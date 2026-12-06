@@ -46,8 +46,8 @@ Build:
 Restart (headless, `http://localhost:5001`):
 
 ```
-Get-Process SolidworksExecution -ErrorAction SilentlyContinue | Stop-Process -Force
-Start-Process execution\solidworks\SolidworksExecution\bin\Debug\SolidworksExecution.exe -WindowStyle Hidden
+Get-Process MCP_Solidworks_Mechdog -ErrorAction SilentlyContinue | Stop-Process -Force
+Start-Process execution\solidworks\SolidworksExecution\bin\Debug\MCP_Solidworks_Mechdog.exe -WindowStyle Hidden
 ```
 
 The server runs headless and must be running while SolidWorks is open (the COM connection is established lazily, on the first tool call). C#-side errors and per-request traces are written to `execution\solidworks\SolidworksExecution\bin\Debug\execution.log`.

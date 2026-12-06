@@ -67,7 +67,7 @@ python -m venv .venv
     "PYTHONIOENCODING": "utf-8",
     "PYTHONUTF8": "1",
     "EXECUTION_BASE_URL": "http://localhost:5001",
-    "EXECUTION_EXE_PATH": "D:\\MCP_Solidworks_Mechdog\\MCP_Solidworks_Mechdog\\execution\\solidworks\\SolidworksExecution\\bin\\Debug\\SolidworksExecution.exe"
+    "EXECUTION_EXE_PATH": "D:\\MCP_Solidworks_Mechdog\\MCP_Solidworks_Mechdog\\execution\\solidworks\\SolidworksExecution\\bin\\Debug\\MCP_Solidworks_Mechdog.exe"
   }
 }
 ```

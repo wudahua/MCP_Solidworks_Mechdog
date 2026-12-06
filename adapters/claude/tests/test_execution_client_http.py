@@ -6,7 +6,7 @@ Two silent failure modes, both of which only showed up on a live machine:
    (HKCU Internet Settings — Clash/V2Ray and friends), because urllib's
    getproxies_registry() never reports ProxyOverride and httpx therefore has no bypass
    list to honour. A proxied /health hangs or answers 502, _server_is_up() reads that as
-   "server is down", and the adapter spawns a SECOND SolidworksExecution.exe that then
+   "server is down", and the adapter spawns a SECOND MCP_Solidworks_Mechdog.exe that then
    collides on the HTTP.sys prefix.
 
 2. The probe swallowed every failure silently, which is why (1) was invisible in

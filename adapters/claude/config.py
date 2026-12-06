@@ -34,7 +34,7 @@ _DEFAULT_EXE = os.path.normpath(
     os.path.join(
         os.path.dirname(os.path.abspath(__file__)),
         "..", "..",
-        "execution", "solidworks", "SolidworksExecution", "bin", "Debug", "SolidworksExecution.exe",
+        "execution", "solidworks", "SolidworksExecution", "bin", "Debug", "MCP_Solidworks_Mechdog.exe",
     )
 )
 EXECUTION_EXE_PATH = os.getenv("EXECUTION_EXE_PATH", _DEFAULT_EXE)

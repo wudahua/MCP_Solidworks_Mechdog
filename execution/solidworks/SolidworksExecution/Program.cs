@@ -34,7 +34,7 @@ namespace SolidworksExecution
                         : configuredAddress.TrimEnd('/') + "/";
                     using (WebApp.Start<Startup>(url: baseAddress))
                     {
-                        Console.WriteLine("SolidworksExecution server running at " + baseAddress);
+                        Console.WriteLine("MCP_Solidworks_Mechdog execution server running at " + baseAddress);
                         Console.WriteLine("Press Ctrl+C to stop.");
                         ExecLog.Write("server started at " + baseAddress);
                         _shutdown.Wait();
