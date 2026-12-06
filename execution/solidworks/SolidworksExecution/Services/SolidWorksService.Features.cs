@@ -70,6 +70,41 @@ namespace SolidworksExecution.Services
                         "INVALID_PARAMETER", "revolve operation must be 'boss' or 'cut'.");
                 bool revolveCut = featureType == "revolve" && revolveOperation == "cut";
 
+                // Thin-wall contract, shared by extrude and revolve. Reject thin-only fields on
+                // non-thin calls instead of silently accepting geometry the user did not request.
+                bool thin = p?.Value<bool?>("thin") ?? false;
+                bool hasThinOnlyParameter = p?["thin_type"] != null
+                    || p?["thin_thickness"] != null || p?["thin_thickness2"] != null;
+                if (!thin && hasThinOnlyParameter)
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "INVALID_PARAMETER", "thin_type/thin_thickness/thin_thickness2 require thin=true.");
+                if (thin && featureType != "boss" && featureType != "cut" && featureType != "revolve")
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "UNSUPPORTED_FEATURE_TYPE", "thin=true supports boss/cut extrude and boss/cut revolve only.");
+                string thinType = (p?.Value<string>("thin_type") ?? "one_direction").ToLowerInvariant();
+                int thinTypeValue;
+                switch (thinType)
+                {
+                    case "one_direction": thinTypeValue = (int)swThinWallType_e.swThinWallOneDirection; break;
+                    case "opposite_direction": thinTypeValue = (int)swThinWallType_e.swThinWallOppDirection; break;
+                    case "mid_plane": thinTypeValue = (int)swThinWallType_e.swThinWallMidPlane; break;
+                    case "two_direction": thinTypeValue = (int)swThinWallType_e.swThinWallTwoDirection; break;
+                    default:
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "INVALID_PARAMETER", "thin_type must be one_direction, opposite_direction, mid_plane, or two_direction.");
+                }
+                double thinThickness = p?.Value<double?>("thin_thickness") ?? 0.0;
+                double thinThickness2 = p?.Value<double?>("thin_thickness2") ?? 0.0;
+                if (thin && thinThickness <= 0)
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "MISSING_PARAMETER", "thin_thickness (> 0 meters) is required when thin=true.");
+                if (thin && thinType == "two_direction" && thinThickness2 <= 0)
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "MISSING_PARAMETER", "thin_thickness2 (> 0 meters) is required for thin_type='two_direction'.");
+                if (thin && thinType != "two_direction" && p?["thin_thickness2"] != null)
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "INVALID_PARAMETER", "thin_thickness2 is only valid for thin_type='two_direction'.");
+
                 // depth (> 0) is required ONLY for a BLIND boss/cut. A through-all (through=true) ignores
                 // depth, and revolve/sweep/loft don't use it — so don't demand it there (KNOWN-LIMITATIONS #13).
                 bool throughAll = p?.Value<bool?>("through") ?? false;
@@ -107,6 +142,9 @@ namespace SolidworksExecution.Services
                 if (modelDoc == null)
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "NO_ACTIVE_DOCUMENT", "No active document found in SolidWorks.");
+                if (thin && (featureType == "cut" || revolveCut) && FindFlatPattern(modelDoc) != null)
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "UNSUPPORTED", "Thin cut on sheet metal requires Normal Cut, which FeatureCutThin2/FeatureRevolve2 do not expose; no geometry was created.");
 
                 // Direction + end-condition controls (boss/cut). reverse flips the feature direction
                 // (needed e.g. for a cut sketched on a part FACE, where "into the body" is the opposite
@@ -181,12 +219,15 @@ namespace SolidworksExecution.Services
                     if (!string.IsNullOrEmpty(profileSketchName))
                         modelDoc.Extension.SelectByID2(profileSketchName, "SKETCH", 0, 0, 0, false, 0, null, 0);
 
-                    // FeatureRevolve2(SingleDir, IsSolid, IsThin, IsCut, ...): the fourth flag is
-                    // the official cut switch. All other revolve semantics remain unchanged.
+                    // FeatureRevolve2(SingleDir, IsSolid, IsThin, IsCut, ..., ThinType,
+                    // ThinThickness1, ThinThickness2, ...). mid_plane thickness is TOTAL;
+                    // SolidWorks applies half on each side. Ordinary revolves keep zero thickness.
                     feature = featureMgr.FeatureRevolve2(
-                        true, true, false, revolveCut, false, false,
+                        true, true, thin, revolveCut, false, false,
                         0, 0, angle, 0, false, false,
-                        0.0, 0.0, 0, 0.0, 0.0, true, true, true) as IFeature;
+                        0.0, 0.0, thin ? thinTypeValue : 0,
+                        thin ? thinThickness : 0.0, thin ? thinThickness2 : 0.0,
+                        true, true, true) as IFeature;
                 }
                 else if (featureType == "sweep")
                 {
@@ -299,7 +340,9 @@ namespace SolidworksExecution.Services
                     bool isSheetMetal = (flatPat != null);
                     bool normalCut = isSheetMetal;
                     bool dir = isSheetMetal ? reverse : !reverse;
-                    feature = FeatureCutOnce(featureMgr, dir, endCond, depthVal, normalCut);
+                    feature = thin
+                        ? FeatureCutThinOnce(featureMgr, dir, endCond, depthVal, thinThickness, thinThickness2, thinTypeValue, useFeatScope: true)
+                        : FeatureCutOnce(featureMgr, dir, endCond, depthVal, normalCut);
                     if (feature == null)
                     {
                         // A null cut is most often the WRONG direction: the default Dir sent the cut AWAY
@@ -318,8 +361,10 @@ namespace SolidworksExecution.Services
                             return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                                 "FACE_NOT_FOUND",
                                 $"up_to_face_index {upToFaceIndex} could not be re-selected for the flipped-direction retry.");
-                        feature = FeatureCutOnce(featureMgr, !dir, endCond, depthVal, normalCut);
-                        ExecLog.Write($"cut: flipped-direction retry (sheetMetal={isSheetMetal}) → feature={(feature != null)}");
+                        feature = thin
+                            ? FeatureCutThinOnce(featureMgr, !dir, endCond, depthVal, thinThickness, thinThickness2, thinTypeValue, useFeatScope: true)
+                            : FeatureCutOnce(featureMgr, !dir, endCond, depthVal, normalCut);
+                        ExecLog.Write($"cut: flipped-direction retry (sheetMetal={isSheetMetal}, thin={thin}) → feature={(feature != null)}");
                     }
 
                     // Restore the rollback bar to the end so Flat-Pattern (and its sub-features) re-apply.
@@ -352,16 +397,19 @@ namespace SolidworksExecution.Services
                     bool merge = true;
                     bool useFeatScope = upToBody ? false : true;
                     bool useAutoSelect = true;
-                    feature = featureMgr.FeatureExtrusion3(
-                        true, false, reverse,
-                        endCond, 0,
-                        depthVal, 0,
-                        false, false, false, false,
-                        0, 0,
-                        false, false, false, false,
-                        merge, useFeatScope, useAutoSelect,
-                        (int)swStartConditions_e.swStartSketchPlane, 0,
-                        false) as IFeature;
+                    feature = thin
+                        ? FeatureExtrusionThinOnce(featureMgr, reverse, endCond, depthVal,
+                            thinThickness, thinThickness2, thinTypeValue, merge, useFeatScope, useAutoSelect)
+                        : featureMgr.FeatureExtrusion3(
+                            true, false, reverse,
+                            endCond, 0,
+                            depthVal, 0,
+                            false, false, false, false,
+                            0, 0,
+                            false, false, false, false,
+                            merge, useFeatScope, useAutoSelect,
+                            (int)swStartConditions_e.swStartSketchPlane, 0,
+                            false) as IFeature;
                 }
 
                 if (feature == null)
@@ -1668,6 +1716,38 @@ namespace SolidworksExecution.Services
                 return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                     "UNEXPECTED_ERROR", ex.Message);
             }
+        }
+
+        private IFeature FeatureExtrusionThinOnce(IFeatureManager featureMgr, bool reverse, int endCond,
+            double depthVal, double thickness1, double thickness2, int thinType,
+            bool merge, bool useFeatScope, bool useAutoSelect)
+        {
+            return featureMgr.FeatureExtrusionThin2(
+                true, false, reverse,
+                endCond, 0,
+                depthVal, 0,
+                false, false, false, false, 0, 0,
+                false, false, false, false,
+                merge,
+                thickness1, thickness2, 0.0, thinType, 0, false, 0.0,
+                useFeatScope, useAutoSelect,
+                (int)swStartConditions_e.swStartSketchPlane, 0, false) as IFeature;
+        }
+
+        private IFeature FeatureCutThinOnce(IFeatureManager featureMgr, bool dir, int endCond,
+            double depthVal, double thickness1, double thickness2, int thinType, bool useFeatScope)
+        {
+            // FeatureCutThin2 has the FeatureExtrusionThin2 shape minus Merge. It has no
+            // Normal Cut switch; sheet-metal requests are rejected before entering this path.
+            return featureMgr.FeatureCutThin2(
+                true, false, dir,
+                endCond, 0,
+                depthVal, 0,
+                false, false, false, false, 0, 0,
+                false, false, false, false,
+                thickness1, thickness2, 0.0, thinType, 0, false, 0.0,
+                useFeatScope, true,
+                (int)swStartConditions_e.swStartSketchPlane, 0, false) as IFeature;
         }
 
         private IFeature FeatureCutOnce(IFeatureManager featureMgr, bool dir, int endCond, double depthVal, bool normalCut)

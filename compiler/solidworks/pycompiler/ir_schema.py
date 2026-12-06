@@ -47,6 +47,7 @@ FACE_SELECTORS = frozenset(("top",))          # v0.5: only 'top'
 POSITIONS = frozenset(("center",))            # v0.5: only 'center'
 THROUGH_DEPTHS = frozenset(("through_all", "through"))
 EXTRUDE_ENDS = frozenset(("blind", "through_all", "up_to_surface", "up_to_body", "mid_plane"))
+THIN_TYPES = frozenset(("one_direction", "opposite_direction", "mid_plane", "two_direction"))
 # Canonical model axes for linear_pattern's direction (the tool selects the default plane whose
 # normal is that axis; 'flip' patterns toward the negative axis).
 PATTERN_DIRECTIONS = frozenset(("x", "y", "z"))
@@ -174,6 +175,7 @@ def validate(graph):
             if node.get("reversed") is not None and not isinstance(node.get("reversed"), bool):
                 errors.append("%s: 'reversed' must be a boolean (the recipe's flipped-direction flag)." % label)
             _check_extrude_end(node, op, label, errors)
+            _check_thin(node, label, errors)
 
         elif ntype == "hole":
             ref = node.get("ref") or {}
@@ -218,6 +220,7 @@ def validate(graph):
             angle = node.get("angle")
             if angle is not None and not _is_pos_number(angle):
                 errors.append("%s: 'angle' must be a positive number (RADIANS; omit for a full 360°)." % label)
+            _check_thin(node, label, errors)
 
         elif ntype == "rib":
             sk = node.get("sketch")
@@ -579,6 +582,30 @@ def validate(graph):
             seen[nid] = ntype
 
     return errors
+
+
+def _check_thin(node, label, errors):
+    """Shared extrude/revolve thin-wall contract; no geometric inference here."""
+    thin = node.get("thin", False)
+    if not isinstance(thin, bool):
+        errors.append("%s: 'thin' must be a boolean." % label)
+        return
+    thin_fields = ("thin_type", "thin_thickness", "thin_thickness2")
+    if not thin:
+        if any(node.get(k) is not None for k in thin_fields):
+            errors.append("%s: thin_type/thin_thickness/thin_thickness2 require thin=true." % label)
+        return
+    thin_type = node.get("thin_type", "one_direction")
+    if thin_type not in THIN_TYPES:
+        errors.append("%s: 'thin_type' must be one of %s (got %r)."
+                      % (label, sorted(THIN_TYPES), thin_type))
+    if not _is_pos_number(node.get("thin_thickness")):
+        errors.append("%s: 'thin_thickness' must be a positive number (meters) when thin=true." % label)
+    if thin_type == "two_direction":
+        if not _is_pos_number(node.get("thin_thickness2")):
+            errors.append("%s: 'thin_thickness2' must be a positive number for two_direction." % label)
+    elif node.get("thin_thickness2") is not None:
+        errors.append("%s: 'thin_thickness2' is only valid for thin_type='two_direction'." % label)
 
 
 def _check_extrude_end(node, op, label, errors):

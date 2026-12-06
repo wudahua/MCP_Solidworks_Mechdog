@@ -1546,6 +1546,87 @@ def test_shell_lowering_and_validation():
         assert port.calls == []
 
 
+def _thin_graph(node_type="extrude"):
+    feature = ({"id": "f1", "type": "extrude", "sketch": "s1", "operation": "boss", "depth": 0.01}
+               if node_type == "extrude" else
+               {"id": "f1", "type": "revolve", "sketch": "s1", "operation": "boss",
+                "axis": {"x1": 0, "y1": 0, "x2": 0, "y2": 0.01}})
+    return {"schema_version": "0.8.0-mechdog-draft", "units": "meters", "nodes": [
+        {"id": "s1", "type": "sketch", "ref": {"datum": "front"},
+         "profile": [{"kind": "line", "x1": 0.01, "y1": 0, "x2": 0.01, "y2": 0.01}]},
+        feature,
+    ]}
+
+
+def test_thin_extrude_four_modes_and_revolve_cut_lowering():
+    import copy
+    for thin_type in ("one_direction", "opposite_direction", "mid_plane", "two_direction"):
+        graph = _thin_graph()
+        graph["nodes"][1].update(thin=True, thin_type=thin_type, thin_thickness=0.002)
+        if thin_type == "two_direction":
+            graph["nodes"][1]["thin_thickness2"] = 0.001
+        port = FakePort()
+        result = compile_and_run(port, graph)
+        assert result.status == "COMPLETED", result.to_dict()
+        params = port.calls[-1][1]
+        assert params["thin"] is True and params["thin_type"] == thin_type
+        assert params["thin_thickness"] == 0.002
+        assert (params.get("thin_thickness2") == 0.001) if thin_type == "two_direction" else ("thin_thickness2" not in params)
+
+    graph = _thin_graph("revolve")
+    graph["nodes"][1].update(operation="cut", thin=True, thin_type="two_direction",
+                             thin_thickness=0.002, thin_thickness2=0.001)
+    port = FakePort()
+    result = compile_and_run(port, graph)
+    assert result.status == "COMPLETED", result.to_dict()
+    params = port.calls[-1][1]
+    assert params["feature_type"] == "revolve" and params["operation"] == "cut"
+    assert params["thin"] is True and params["thin_thickness2"] == 0.001
+
+
+def test_thin_extrude_all_end_conditions_carry_parameters():
+    import copy
+    variants = (
+        {"depth": 0.01},
+        {"end": "through_all"},
+        {"end": "mid_plane", "depth": 0.01},
+        {"end": "up_to_body", "body_index": 0},
+        {"end": "up_to_surface", "up_to": {"face": {"near": [0, 0.05, 0]}}},
+    )
+    for variant in variants:
+        graph = _thin_graph()
+        graph["nodes"][1].pop("depth", None)
+        graph["nodes"][1].update(variant)
+        graph["nodes"][1].update(thin=True, thin_type="mid_plane", thin_thickness=0.002)
+        port = FakePort()
+        result = compile_and_run(port, graph)
+        assert result.status == "COMPLETED", result.to_dict()
+        params = port.calls[-1][1]
+        assert params["thin"] is True and params["thin_type"] == "mid_plane"
+        assert params["thin_thickness"] == 0.002
+
+
+def test_thin_validation_rejections_execute_nothing():
+    import copy
+    mutations = (
+        lambda f: f.update(thin=True, thin_thickness=0),
+        lambda f: f.update(thin=True, thin_type="two_direction", thin_thickness=0.002),
+        lambda f: f.update(thin=True, thin_type="sideways", thin_thickness=0.002),
+        lambda f: f.update(thin=True, thin_type="mid_plane", thin_thickness=0.002, thin_thickness2=0.001),
+        lambda f: f.update(thin_thickness=0.002),
+        lambda f: f.update(thin="yes", thin_thickness=0.002),
+    )
+    for node_type in ("extrude", "revolve"):
+        for mutate in mutations:
+            graph = _thin_graph(node_type)
+            mutate(graph["nodes"][1])
+            port = FakePort()
+            result = compile_and_run(port, graph)
+            assert result.status == "FAILED", (node_type, result.to_dict())
+            assert result.error["code"] == "VALIDATION_FAILED"
+            assert port.calls == []
+
+
 _TESTS = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
 
 

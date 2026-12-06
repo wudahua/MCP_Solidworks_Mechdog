@@ -151,8 +151,14 @@ original — these rules replace the readback discipline there. C1–C5 still ap
 - **`shell` is supported.** Copy thickness/outward and use `remove_faces` indices from the
   pre-shell `analyze_model(faces)` read. Face indices are replay-exact but edit-fragile; verify
   topology and volume after rebuilding. Multi-thickness shell and geometric face filters remain gaps.
+- **`extrude` and `revolve` support thin-wall creation.** Set `thin: true`, `thin_thickness` in
+  meters and `thin_type: one_direction|opposite_direction|mid_plane|two_direction`; two_direction
+  additionally requires `thin_thickness2`. Mid-plane thickness is TOTAL. Boss/cut forms are covered;
+  sheet-metal thin cut is rejected because Normal Cut is not exposed by the thin APIs. REVERSE-reading
+  gap: analyze reports thin feature-tree types and dimensions, but not a normalized thin parameter
+  block, so automatic source-to-IR thin round-trip is not yet covered.
 - **`revolve` supports `operation: boss|cut`.** Copy the source operation and exact axis/angle;
-  cut lowers to FeatureRevolve2.IsCut. Thin revolve remains a gap; do not emulate it silently.
+  cut lowers to FeatureRevolve2.IsCut. Do not infer thin parameters from volume alone.
 - **`fillet` edge anchors reference the PRE-fillet geometry** — in the finished part the
   filleted edges no longer exist (the fillet consumed them). Identify them by topology delta
   (one edge = +1 face/+3 edges/+2 vertices; fillet-face area ≈ (π/2)·r·L pins the edge length)

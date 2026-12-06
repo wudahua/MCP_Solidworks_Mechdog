@@ -108,7 +108,7 @@
   "output": "→ see execution-response.json"
  },
  "extrude_feature": {
-  "description": "Creates a 3D feature from the active sketch profile. Exits sketch mode automatically. feature_type discriminator: 'boss' (solid extrusion, default), 'cut' (material removal, requires existing solid body), 'revolve' (solid of revolution — requires angle and axis coords), 'sweep' (swept solid — requires path_sketch name), 'loft' (lofted solid — requires profiles JSON array of ≥2 sketch names).",
+  "description": "Creates a 3D feature from the active sketch profile. Exits sketch mode automatically. feature_type discriminator: 'boss' (solid extrusion, default), 'cut' (material removal, requires existing solid body), 'revolve' (solid of revolution — requires angle and axis coords), 'sweep' (swept solid — requires path_sketch name), 'loft' (lofted solid — requires profiles JSON array of ≥2 sketch names). thin=true enables thin walls for boss/cut extrude and boss/cut revolve; sheet-metal thin cut is unsupported.",
   "input": {
    "operation_id": "string (required, unique idempotency key)",
    "state_version": "integer (required, must match current execution state)",
@@ -127,7 +127,11 @@
     "through": "boolean (boss/cut — through-all end condition; depth ignored)",
     "up_to_face_index": "integer (optional, default -1 = off; boss/cut — >= 0 selects the UP-TO-SURFACE end condition terminating exactly on that model face; index from analyze_model(faces), same enumeration as create_sketch face_index; depth ignored. The face is append-selected with Mark=1, the FeatureExtrusion3/FeatureCut4 end-condition reference mark)",
     "up_to_body_index": "integer (optional, default -1 = off; BOSS only — >= 0 selects swEndCondUpToBody against the WHOLE body from analyze_model(bodies); SOLIDBODY append-selected with mark=1 and UseFeatScope=false; conflicts with through/up_to_face_index/mid_plane; depth ignored)",
-    "mid_plane": "boolean (optional, default false; boss/cut — swEndCondMidPlane: extrudes SYMMETRICALLY about the sketch plane, depth = TOTAL width; conflicts with through/up_to_face_index)"
+    "mid_plane": "boolean (optional, default false; boss/cut — swEndCondMidPlane: extrudes SYMMETRICALLY about the sketch plane, depth = TOTAL width; conflicts with through/up_to_face_index)",
+    "thin": "boolean (optional, default false; boss/cut extrude and boss/cut revolve only)",
+    "thin_type": "string (optional, default one_direction: one_direction | opposite_direction | mid_plane | two_direction; maps to swThinWallType_e 0/1/2/3; mid_plane thickness is TOTAL)",
+    "thin_thickness": "number (required > 0 meters when thin=true; thin-only parameter)",
+    "thin_thickness2": "number (required > 0 meters only for two_direction; forbidden otherwise)"
    }
   },
   "output": "→ see execution-response.json"

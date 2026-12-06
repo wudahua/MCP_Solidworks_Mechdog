@@ -160,6 +160,18 @@ def _profile_op(prim):
     raise ValueError("unsupported profile kind %r (ir_schema should have rejected it)" % kind)
 
 
+def _thin_params(node):
+    """Deterministically pass the validated thin-wall contract to the execution tool."""
+    if node.get("thin") is not True:
+        return {}
+    thin_type = node.get("thin_type", "one_direction")
+    params = {"thin": True, "thin_type": thin_type,
+              "thin_thickness": float(node["thin_thickness"])}
+    if thin_type == "two_direction":
+        params["thin_thickness2"] = float(node["thin_thickness2"])
+    return params
+
+
 def lower_extrude(node, up_to_face_index=None):
     """extrude -> extrude_feature on the active sketch.
     End condition: explicit 'end' field first (blind | through_all | up_to_surface — the latter
@@ -168,6 +180,7 @@ def lower_extrude(node, up_to_face_index=None):
     op = node["operation"]
     end = node.get("end")
     extra = {"reverse": True} if node.get("reversed") is True else {}
+    extra.update(_thin_params(node))
     if end == "up_to_surface":
         if up_to_face_index is None:
             raise ValueError("up_to_surface lowering requires a resolved face index")
@@ -267,6 +280,7 @@ def lower_revolve(node):
     operation = node.get("operation", "boss")
     if operation == "cut":
         params["operation"] = "cut"  # FeatureRevolve2.IsCut at the execution boundary
+    params.update(_thin_params(node))
     return [Op("extrude_feature", params,
                "revolve %s %.6g rad about (%g,%g)-(%g,%g)"
                % (operation, angle_rad, axis["x1"], axis["y1"], axis["x2"], axis["y2"]))]

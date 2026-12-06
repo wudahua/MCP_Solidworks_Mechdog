@@ -34,14 +34,14 @@
 - PathMate 读取为 `type="path"`；创建尚未开放。装配质量属性继续使用已验证代码路径 `analyze_model(mass_properties)`。
 - `up_to_body`：IR 0.8.0-mechdog-draft 支持 `body_index`，C# boss 路径选择 SOLIDBODY、mark=1、UseFeatScope=false；cut 明确保留为缺口。
 - `analyze_model(precision=6..12)`：默认 6 位兼容，严格重建可用 9 位；平面新增原始法向/点计算的常数项 `d`。
-- `revolve.operation=boss|cut` 已接通 FeatureRevolve2.IsCut；thin revolve 仍为缺口。
+- `revolve.operation=boss|cut` 已接通 FeatureRevolve2.IsCut；v0.1.0 后续开发分支已支持 thin revolve／thin extrude 的 boss/cut、四种厚度方向及 IR 确定性下推，并通过 SolidWorks 2024 SP4 实机几何回归。钣金薄壁切除仍明确拒绝。
 - 环阵列支持 `features` 多种子与真实生效的 `geometry_pattern`，编译器解析全部运行时种子名。
 - 新增 `validate_ir`、`attach_ir`：确定性校验、源 hash 与文档类型核验、备份和原子写入，附着后只能为 unverified。
 - 新增 `shell_feature` 与 IR `shell`：支持厚度、内外方向和移除面索引，mark=1 选面并验证特征树与几何读回。
 
 上述修改已通过全量离线测试。2026-12-06，`v0.1.0` 已在 SolidWorks 2024 SP4 上通过新零件、文档比较、索引边圆角、装配批量写入、up_to_body、圆形几何阵列、抽壳和 15 实例输送机只读实机回归。
 
-输送机隔离副本完成 15/15 组件对账，读回 11 个 `ReferencePattern`、14 个 lightweight 和 1 个真正 suppressed；分析响应正确区分 PART／ASSEMBLY。排除真正抑制的未来版本 `Part 1-1` 后，其余 14 个实例的独立期望体积为 `0.0003536155 m³`，装配读回 `0.000353616 m³`，对账通过。完整特征树读取存在约 120 秒的性能边界；PathMate 创建、thin revolve／thin extrude、component_pattern 和 curve_pattern 等缺口仍未开放。
+输送机隔离副本完成 15/15 组件对账，读回 11 个 `ReferencePattern`、14 个 lightweight 和 1 个真正 suppressed；分析响应正确区分 PART／ASSEMBLY。排除真正抑制的未来版本 `Part 1-1` 后，其余 14 个实例的独立期望体积为 `0.0003536155 m³`，装配读回 `0.000353616 m³`，对账通过。完整特征树读取存在约 120 秒的性能边界；PathMate 创建、component_pattern 和 curve_pattern 等缺口仍未开放。thin revolve／thin extrude 属于 `v0.1.0` 的发布缺口，后续开发分支的验证不改写该 Release 的既有范围。
 
 ## 架构
 

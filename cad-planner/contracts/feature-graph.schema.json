@@ -231,21 +231,29 @@
    }
   },
   "extrude": {
-   "description": "Solid extrusion of a referenced sketch node. MechDog 0.8.0 adds boss-only up_to_body against a WHOLE target solid body; up_to_surface remains for one face's extended surface.",
+   "description": "Solid or thin-wall extrusion of a referenced sketch node. MechDog 0.8.0 adds boss-only up_to_body against a WHOLE target solid body; up_to_surface remains for one face's extended surface. Thin-wall creation/lowering passed the post-v0.1.0 R08 live regression; normalized reverse-reading of thin parameters remains a gap.",
    "sketch": "string — id of a sketch node (must be the immediately preceding node — the extrude consumes the ACTIVE sketch)",
    "operation": "string — 'boss' (add material) | 'cut' (remove material)",
    "end": "string (optional) — 'blind' (default; requires depth) | 'through_all' | 'up_to_surface' (requires up_to) | 'up_to_body' (BOSS only; requires body_index >= 0) | 'mid_plane' (requires depth = the TOTAL width). Back-compat: depth:'through_all'/'through' or through:true still mean through_all.",
    "body_index": "integer >= 0 — up_to_body only; index from analyze_model(bodies). Lowers to up_to_body_index; selects SOLIDBODY at mark=1 with UseFeatScope=false. Not an edit-durable topological reference.",
    "depth": "number — meters (blind: the one-sided depth; mid_plane: the TOTAL symmetric width)",
    "reversed": "boolean (optional, default false) — extrude toward the datum's NEGATIVE normal instead of the positive one (maps to the extrude tool's `reverse` param). Default direction is +normal: Front→+Z, Top→+Y, Right→+X. IGNORED by mid_plane (symmetric by construction). THE HIGH-RISK FLAG ON THE REVERSE PATH: a boss on 'front' grows toward the direction the front view is looked at FROM, so WITHOUT `reversed` the sketch plane is the part's BACK face and every subsequent depth is measured from the wrong end — which produces a MIRRORED part that volume, area and topology all report as correct (recipe R6/R14; observed for real on f-2, IR-ADR-019).",
-   "up_to": "object (up_to_surface only) — { face: face_anchor } : the face the feature terminates on, as a geometric anchor (+ optional hint)"
+   "up_to": "object (up_to_surface only) — { face: face_anchor } : the face the feature terminates on, as a geometric anchor (+ optional hint)",
+   "thin": "boolean (optional, default false) — enable thin-wall extrusion; thin-only fields require thin=true",
+   "thin_type": "one_direction | opposite_direction | mid_plane | two_direction (optional, default one_direction); mid_plane thickness is TOTAL",
+   "thin_thickness": "number > 0 meters — required when thin=true",
+   "thin_thickness2": "number > 0 meters — required only for two_direction; forbidden for every other thin_type"
   },
   "revolve": {
-   "description": "Boss or cut revolution of the referenced sketch node. MechDog 0.8.0 adds operation=boss|cut through FeatureRevolve2.IsCut; thin revolve remains a gap. The profile sketch should contain the axis segment (typically the construction centerline).",
+   "description": "Boss or cut, solid or thin-wall revolution of the referenced sketch node. MechDog 0.8.0 adds operation=boss|cut through FeatureRevolve2.IsCut. Thin-wall creation/lowering passed the post-v0.1.0 R08 live regression; normalized reverse-reading of thin parameters remains a gap. The profile sketch should contain the axis segment (typically the construction centerline).",
    "sketch": "string — id of a sketch node (must be the immediately preceding node — the revolve consumes the ACTIVE sketch)",
    "operation": "string (optional, default 'boss') — 'boss' | 'cut'; cut maps to FeatureRevolve2.IsCut.",
    "axis": "{ x1, y1, x2, y2 } — the axis SEGMENT's exact 2D sketch coordinates (meters), from analyze_model(sketch); normally the sketch's construction centerline",
-   "angle": "number — RADIANS (default 6.283185 = 360°, matching the recipe's SI dimension; the compiler converts to the tool boundary's degrees, C4)"
+   "angle": "number — RADIANS (default 6.283185 = 360°, matching the recipe's SI dimension; the compiler converts to the tool boundary's degrees, C4)",
+   "thin": "boolean (optional, default false) — enable thin-wall revolution through FeatureRevolve2.IsThin",
+   "thin_type": "one_direction | opposite_direction | mid_plane | two_direction (optional, default one_direction); mid_plane thickness is TOTAL",
+   "thin_thickness": "number > 0 meters — required when thin=true",
+   "thin_thickness2": "number > 0 meters — required only for two_direction; forbidden for every other thin_type"
   },
   "sweep": {
    "description": "Swept solid (boss) along a path sketch (COVERED since v0.7.0 — forward-vocabulary session, IR-ADR-017). Lowers to extrude_feature(sweep). GRAMMAR: the PROFILE sketch node must IMMEDIATELY precede the sweep (the tool consumes the ACTIVE sketch as the profile, like extrude); the PATH is an EARLIER sketch node referenced by id — the compiler substitutes its RUNTIME sketch name (node_feature mechanism, localization/numbering-proof, same as loft's profiles). So the node order is: path sketch, ..., profile sketch, sweep. Boss-only (the execution surface has no sweep cut).",

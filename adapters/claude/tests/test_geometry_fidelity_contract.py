@@ -95,6 +95,52 @@ class GeometryFidelityContractTests(unittest.TestCase):
         ):
             self.assertIn(expected, source)
 
+    def test_thin_tool_schema_and_parameter_forwarding(self):
+        tools = {t.name: t for t in asyncio.run(server.mcp.list_tools())}
+        props = tools["extrude_feature"].input_schema["properties"]
+        for name in ("thin", "thin_type", "thin_thickness", "thin_thickness2"):
+            self.assertIn(name, props)
+        self.assertEqual(
+            set(props["thin_type"]["enum"]),
+            {"one_direction", "opposite_direction", "mid_plane", "two_direction"},
+        )
+        original = server._call
+        call = Mock(return_value="COMPLETED")
+        server._call = call
+        try:
+            server.extrude_feature(
+                feature_type="revolve", operation="cut", thin=True,
+                thin_type="two_direction", thin_thickness=0.002, thin_thickness2=0.001,
+            )
+            server.extrude_feature(depth=0.01)
+        finally:
+            server._call = original
+        thin_params = call.call_args_list[0].args[1]
+        self.assertEqual(thin_params["thin"], True)
+        self.assertEqual(thin_params["thin_type"], "two_direction")
+        self.assertEqual(thin_params["thin_thickness"], 0.002)
+        self.assertEqual(thin_params["thin_thickness2"], 0.001)
+        self.assertEqual(thin_params["operation"], "cut")
+        ordinary_params = call.call_args_list[1].args[1]
+        self.assertTrue(all(k not in ordinary_params for k in (
+            "thin", "thin_type", "thin_thickness", "thin_thickness2")))
+
+    def test_thin_execution_uses_official_methods_and_guards(self):
+        path = os.path.join(
+            _REPO, "execution", "solidworks", "SolidworksExecution", "Services",
+            "SolidWorksService.Features.cs",
+        )
+        with open(path, encoding="utf-8") as fh:
+            source = fh.read()
+        for expected in (
+            "FeatureExtrusionThin2(", "FeatureCutThin2(", "FeatureRevolve2(",
+            "true, true, thin, revolveCut", "thin ? thinTypeValue : 0",
+            "thin_thickness2 is only valid", "Thin cut on sheet metal requires Normal Cut",
+            "FeatureCutThinOnce(featureMgr, !dir", "FeatureExtrusionThinOnce(featureMgr",
+            "thickness1, thickness2, 0.0, thinType, 0, false",
+        ):
+            self.assertIn(expected, source)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -527,12 +527,21 @@ def extrude_feature(
     up_to_body_index: Annotated[int, Field(ge=-1, description="Boss only: terminate at the WHOLE solid body with this analyze_model(bodies) index; -1 = off")] = -1,
     mid_plane: bool = False,
     operation: Literal["boss", "cut"] = "boss",
+    thin: bool = False,
+    thin_type: Literal["one_direction", "opposite_direction", "mid_plane", "two_direction"] = "one_direction",
+    thin_thickness: Annotated[float, Field(ge=0, description="Thin-wall thickness in METERS; required > 0 when thin=True. For thin_type='mid_plane' this is the TOTAL thickness")] = 0.0,
+    thin_thickness2: Annotated[float, Field(ge=0, description="Second-direction thickness in METERS; required > 0 only for thin_type='two_direction'")] = 0.0,
 ) -> str:
     """Extrude/feature the active sketch profile.
     feature_type='boss' (default): solid extrusion, requires depth.
     feature_type='cut': material removal, requires depth and existing solid body.
     feature_type='revolve': solid of revolution — angle in DEGREES (default 360 = full revolve); axis defined by axis_x1/y1 to axis_x2/y2 (midpoint of that segment selects the centerline).
-        operation='cut' selects FeatureRevolve2's official IsCut flag; default boss. Thin revolve remains a gap.
+        operation='cut' selects FeatureRevolve2's official IsCut flag; default boss.
+    THIN FEATURES (boss/cut extrude and boss/cut revolve): thin=True enables a thin wall.
+        thin_type='one_direction' (default), 'opposite_direction', 'mid_plane', or 'two_direction'.
+        thin_thickness is in METERS and must be > 0; for 'mid_plane' it is the TOTAL thickness.
+        thin_thickness2 is required > 0 ONLY for 'two_direction'. An OPEN profile is supported for
+        typical thin walls. Thin cut on sheet metal (Normal Cut) is explicitly unsupported.
     feature_type='sweep': sweeps profile along a path — requires path_sketch (name of the path sketch).
     feature_type='loft': lofts through multiple profiles — requires profiles (JSON array of sketch names, e.g. '[\"Sketch1\",\"Sketch2\"]').
     END CONDITION (boss/cut) — pick ONE; depth is required only for BLIND or mid_plane:
@@ -570,6 +579,14 @@ def extrude_feature(
     }
     if feature_type == "revolve" and operation == "cut":
         params["operation"] = "cut"
+    if thin:
+        params.update({
+            "thin": True,
+            "thin_type": thin_type,
+            "thin_thickness": thin_thickness,
+        })
+        if thin_type == "two_direction":
+            params["thin_thickness2"] = thin_thickness2
     return _call("extrude_feature", params)
 
 
