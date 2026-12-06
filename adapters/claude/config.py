@@ -16,7 +16,10 @@ EXECUTE_ENDPOINT = f"{EXECUTION_BASE_URL}/api/tool/execute"
 STATE_ENDPOINT = f"{EXECUTION_BASE_URL}/api/tool/state"
 HEALTH_ENDPOINT = f"{EXECUTION_BASE_URL}/health"
 ENSURE_ENDPOINT = f"{EXECUTION_BASE_URL}/ensure_ready"
-HTTP_TIMEOUT = float(os.getenv("HTTP_TIMEOUT", "30"))
+# SW2024 live regression measured analyze_assembly(components) at ~17–32 s even for
+# small assemblies. A 30 s default therefore produced false client timeouts while the
+# single STA thread later completed normally. Keep the override, but make the default safe.
+HTTP_TIMEOUT = float(os.getenv("HTTP_TIMEOUT", "120"))
 # ensure_ready may cold-launch SolidWorks, which can take tens of seconds — give it room.
 ENSURE_TIMEOUT = float(os.getenv("ENSURE_TIMEOUT", "120"))
 # The CONNECT phase gets its own budget, deliberately NOT derived from the timeouts above.

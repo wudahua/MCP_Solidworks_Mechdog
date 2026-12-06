@@ -137,6 +137,16 @@ def find_connect_floor_drift():
     return errors
 
 
+def find_timeout_budget_drift():
+    """The default read budget must cover observed SolidWorks assembly COM latency."""
+    config_path = os.path.join(_ADAPTER_DIR, "config.py")
+    with open(config_path, encoding="utf-8") as fh:
+        source = fh.read()
+    if 'os.getenv("HTTP_TIMEOUT", "120")' not in source:
+        return ["HTTP_TIMEOUT default must remain 120s: SW2024 assembly reads crossed the old 30s budget"]
+    return []
+
+
 def find_bare_client_calls():
     """Every call site must go through _http_client, not httpx.Client directly.
 
@@ -202,8 +212,8 @@ def find_log_spam():
 
 
 def find_all():
-    return (find_trust_env_drift() + find_connect_floor_drift() + find_bare_client_calls()
-            + find_probe_gaps() + find_log_spam())
+    return (find_trust_env_drift() + find_connect_floor_drift() + find_timeout_budget_drift()
+            + find_bare_client_calls() + find_probe_gaps() + find_log_spam())
 
 
 def test_trust_env_off():

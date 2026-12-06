@@ -27,8 +27,10 @@
 - `verify_state`：增加 `activeDocumentPath`，并正确报告 PART / ASSEMBLY / DRAWING 类型。
 - 装配组件读取：支持 `ReferencePattern` 阵列实例，使用 `GetComponents(true)` 做树序优先、全量兜底对账。
 - 错误诊断：增加可选 tool/stage/HRESULT/selected_count/required_count，adapter 不再丢弃这些字段。
-- `add_edge_feature`：索引边通过实际曲线上点以 mark=1 选择，核验选择集数量，并区分选择失败与几何创建失败。
+- `add_edge_feature`：索引边通过目标 `IEntity.Select4` 和显式 `SelectData.Mark=1` 选择，核验选择集数量，并区分选择失败与几何创建失败。
 - 新增 `insert_components`、`set_component_transform`、`set_component_fixed`：支持 AddComponents3 批插入、13→16 变换显式转换及状态读回。
+- 适配器默认 HTTP 超时为 120 秒（仍可用 `HTTP_TIMEOUT` 覆盖），避免慢速组件读取产生客户端假超时。
+- 保存与导出响应返回执行守卫实际递增后的状态版本，避免下一次调用发生可避免的自动重同步。
 - PathMate 读取为 `type="path"`；创建尚未开放。装配质量属性继续使用已验证代码路径 `analyze_model(mass_properties)`。
 - `up_to_body`：IR 0.8.0-mechdog-draft 支持 `body_index`，C# boss 路径选择 SOLIDBODY、mark=1、UseFeatScope=false；cut 明确保留为缺口。
 - `analyze_model(precision=6..12)`：默认 6 位兼容，严格重建可用 9 位；平面新增原始法向/点计算的常数项 `d`。
@@ -37,7 +39,7 @@
 - 新增 `validate_ir`、`attach_ir`：确定性校验、源 hash 与文档类型核验、备份和原子写入，附着后只能为 unverified。
 - 新增 `shell_feature` 与 IR `shell`：支持厚度、内外方向和移除面索引，mark=1 选面并验证特征树与几何读回。
 
-上述修改已通过离线测试；C# 变更仍需在目标 SolidWorks 版本上构建并做实盘回归。
+上述修改已通过离线测试。2026-12-06 的 `v0.1.0` 候选已在 SolidWorks 2024 SP4 上通过新零件、文档比较、索引边圆角、装配批量写入、up_to_body、圆形几何阵列和抽壳实机回归；15 实例输送机项目资产回归仍待原始资产路径。
 
 ## 架构
 
@@ -55,6 +57,7 @@ WorkBuddy / MCP Host
 
 - Windows 与可用的 SolidWorks 安装。
 - .NET Framework 4.8、Visual Studio 2022/MSBuild。
+- NuGet CLI：执行层使用旧式 `packages.config`，干净环境需先还原依赖；仅运行 MSBuild `-restore` 不会还原这些包。
 - Python 3.9+；推荐为分叉建立独立虚拟环境。
 - 支持 MCP stdio 的客户端。
 
@@ -65,6 +68,7 @@ WorkBuddy / MCP Host
 ```powershell
 python -m venv .venv
 & .\.venv\Scripts\python.exe -m pip install -r .\adapters\claude\requirements.txt
+nuget restore .\execution\solidworks\SolidworksExecution.sln -PackagesDirectory .\execution\solidworks\packages
 & "C:\Program Files\Microsoft Visual Studio\2022\Community\MSBuild\Current\Bin\MSBuild.exe" .\execution\solidworks\SolidworksExecution.sln /t:Build /p:Configuration=Debug
 ```
 

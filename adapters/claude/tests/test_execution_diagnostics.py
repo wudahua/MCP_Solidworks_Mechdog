@@ -47,10 +47,30 @@ class ExecutionDiagnosticTests(unittest.TestCase):
         with open(path, encoding="utf-8") as fh:
             source = fh.read()
         self.assertIn("SelectEdgeWithMark", source)
+        self.assertIn("CreateSelectData()", source)
+        self.assertIn("selData.Mark = 1", source)
+        self.assertIn("entity.Select4(append, selData)", source)
         self.assertIn("GetSelectedObjectCount2(-1)", source)
         self.assertIn('stage: "select_edges"', source)
         self.assertIn('stage: "create_edge_feature"', source)
         self.assertNotIn("edgeEnt.Select4(i > 0, null)", source)
+
+
+    def test_save_and_export_return_the_guard_advanced_state_version(self):
+        path = os.path.join(
+            _REPO, "execution", "solidworks", "SolidworksExecution", "Services",
+            "SolidWorksService.cs",
+        )
+        with open(path, encoding="utf-8") as fh:
+            source = fh.read()
+        for method in ("SaveDocument", "ExportDocument", "BatchExport"):
+            marker = f"public ExecutionResponse {method}(ToolRequest request)"
+            start = source.index(marker)
+            end = source.find("public ExecutionResponse ", start + len(marker))
+            block = source[start:end if end >= 0 else len(source)]
+            self.assertIn("int completedStateVersion = _guard.GetCurrentStateVersion() + 1", block)
+            self.assertGreaterEqual(block.count("StateVersion = completedStateVersion"), 2)
+            self.assertIn("_guard.RegisterCompleted(request.OperationId, response)", block)
 
 
 if __name__ == "__main__":

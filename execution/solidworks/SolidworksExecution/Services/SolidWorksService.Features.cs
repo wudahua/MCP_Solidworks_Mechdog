@@ -521,37 +521,23 @@ namespace SolidworksExecution.Services
             }
         }
 
-        // FeatureFillet/InsertFeatureChamfer require the selected edges at mark=1. IEntity.Select4
-        // does not provide that mark reliably (observed as mark=0 and a null feature), so select the
-        // indexed edge through an ACTUAL on-curve point with SelectByID2(mark=1). GetClosestPointOn
-        // removes the rounding/tolerance error from the reader's midpoint echo.
+        // FeatureFillet/InsertFeatureChamfer require the selected edges at mark=1. Select4 with a
+        // null data object produced mark=0 in the original defect, while coordinate selection can
+        // reject even an exact on-edge point. Select the indexed IEntity directly with explicit
+        // SelectData.Mark=1; this preserves object identity and avoids coordinate ambiguity.
         private bool SelectEdgeWithMark(IModelDoc2 modelDoc, IEdge edge, bool append, out string reason)
         {
             reason = null;
-            JObject data = BuildEdgeJson(edge, -1);
-            JArray point = (data["mid"] as JArray) ?? (data["start"] as JArray);
-            if (point == null || point.Count < 3)
+            var entity = edge as IEntity;
+            var selData = (modelDoc.SelectionManager as ISelectionMgr)?.CreateSelectData();
+            if (entity == null || selData == null)
             {
-                reason = "no on-edge point could be derived from the indexed edge";
+                reason = "could not create direct edge selection data";
                 return false;
             }
-            double x = point[0].Value<double>();
-            double y = point[1].Value<double>();
-            double z = point[2].Value<double>();
-            try
-            {
-                object raw = edge.GetClosestPointOn(x, y, z);
-                double[] closest = raw as double[];
-                if (closest == null && raw is object[] obj)
-                    closest = Array.ConvertAll(obj, o => (double)o);
-                if (closest != null && closest.Length >= 3)
-                {
-                    x = closest[0]; y = closest[1]; z = closest[2];
-                }
-            }
-            catch { /* the evaluated reader point remains the fallback */ }
-            bool selected = modelDoc.Extension.SelectByID2("", "EDGE", x, y, z, append, 1, null, 0);
-            if (!selected) reason = $"SelectByID2 rejected the on-edge point ({x:G9},{y:G9},{z:G9}) with mark=1";
+            selData.Mark = 1;
+            bool selected = entity.Select4(append, selData);
+            if (!selected) reason = "IEntity.Select4 rejected the indexed edge with explicit SelectData.Mark=1";
             return selected;
         }
 
@@ -568,6 +554,9 @@ namespace SolidworksExecution.Services
                 return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                     "COM_ATTACH_FAILED", "SolidWorks process not found or COM not registered.");
 
+            // Catch handlers must retain selection diagnostics even when selection or COM fails.
+            int requiredCount = 0;
+            int selectedCount = 0;
             try
             {
                 var p = request.Params as JObject;
@@ -615,10 +604,10 @@ namespace SolidworksExecution.Services
                     catch { return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(), "INVALID_PARAMETER", "edges_json must be a valid JSON array of {ex,ey,ez} objects."); }
                 }
 
-                int requiredCount = indexArray != null && indexArray.Count > 0
+                requiredCount = indexArray != null && indexArray.Count > 0
                     ? indexArray.Count
                     : edgeArray != null && edgeArray.Count > 0 ? edgeArray.Count : 1;
-                int selectedCount = 0;
+                selectedCount = 0;
 
                 if (indexArray != null && indexArray.Count > 0)
                 {

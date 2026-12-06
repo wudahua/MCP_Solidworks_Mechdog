@@ -680,17 +680,20 @@ namespace SolidworksExecution.Services
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "SAVE_FAILED", $"Save failed. Errors: {saveErrors}, Warnings: {saveWarnings}. Ensure the output path is writable and the extension matches the document type (.sldprt/.sldasm/.slddrw).");
 
-                // Saving does not change CAD geometry — state_version is unchanged (same as export).
+                // Saving does not change geometry, but RegisterCompleted advances the operation
+                // state version (and SaveAs may change document identity). Return that SAME advanced
+                // version; returning the incoming version forces every next adapter call to resync.
                 string savedPath = modelDoc.GetPathName();
+                int completedStateVersion = _guard.GetCurrentStateVersion() + 1;
                 var response = new ExecutionResponse
                 {
                     OperationId = request.OperationId,
                     Status = "COMPLETED",
                     Verified = true,
-                    StateVersion = _guard.GetCurrentStateVersion(),
+                    StateVersion = completedStateVersion,
                     CadState = new CadState
                     {
-                        StateVersion = _guard.GetCurrentStateVersion(),
+                        StateVersion = completedStateVersion,
                         ActiveDocument = modelDoc.GetTitle(),
                         DocumentType = modelDoc is IDrawingDoc ? "DRAWING" : (modelDoc is IAssemblyDoc ? "ASSEMBLY" : "PART"),
                         ActiveSketch = null,
@@ -791,16 +794,18 @@ namespace SolidworksExecution.Services
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "EXPORT_FAILED", $"SaveAs3 failed for format '{format}'. Errors: {exportErrors}, Warnings: {exportWarnings}. Ensure the output path is writable and the format matches the document type.");
 
-                // ExportDocument does NOT increment state_version — no CAD state change
+                // Geometry is unchanged, but the operation guard still advances its version when
+                // registering completion. Return the advanced value to keep client and server aligned.
+                int completedStateVersion = _guard.GetCurrentStateVersion() + 1;
                 var response = new ExecutionResponse
                 {
                     OperationId = request.OperationId,
                     Status = "COMPLETED",
                     Verified = true,
-                    StateVersion = _guard.GetCurrentStateVersion(),
+                    StateVersion = completedStateVersion,
                     CadState = new CadState
                     {
-                        StateVersion = _guard.GetCurrentStateVersion(),
+                        StateVersion = completedStateVersion,
                         ActiveDocument = modelDoc.GetTitle(),
                         DocumentType = isDrawing ? "DRAWING" : "PART",
                         ActiveSketch = null,
@@ -810,7 +815,7 @@ namespace SolidworksExecution.Services
                     Error = null
                 };
 
-                // Register as completed for idempotency but with same state_version
+                // Register for idempotency; the response already carries the resulting version.
                 _guard.RegisterCompleted(request.OperationId, response);
                 return response;
             }
@@ -915,15 +920,16 @@ namespace SolidworksExecution.Services
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "BATCH_EXPORT_FAILED", $"All exports failed. Details: {string.Join(", ", failed)}");
 
+                int completedStateVersion = _guard.GetCurrentStateVersion() + 1;
                 var response = new ExecutionResponse
                 {
                     OperationId = request.OperationId,
                     Status = "COMPLETED",
                     Verified = true,
-                    StateVersion = _guard.GetCurrentStateVersion(),
+                    StateVersion = completedStateVersion,
                     CadState = new CadState
                     {
-                        StateVersion = _guard.GetCurrentStateVersion(),
+                        StateVersion = completedStateVersion,
                         ActiveDocument = modelDoc.GetTitle(),
                         DocumentType = isDrawing ? "DRAWING" : "PART",
                         ActiveSketch = null,
