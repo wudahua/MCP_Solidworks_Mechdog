@@ -115,6 +115,7 @@
    "params": {
     "depth": "number (required for boss/cut — extrusion/cut depth in document units)",
     "feature_type": "string (optional, default 'boss': 'boss' | 'cut' | 'revolve' | 'sweep' | 'loft')",
+    "operation": "string (optional, revolve only, default 'boss': 'boss' | 'cut'; maps to FeatureRevolve2 IsCut)",
     "angle": "number (revolve only — revolution angle in DEGREES, default 360 = full revolve)",
     "axis_x1": "number (revolve only — X of first endpoint of centerline segment)",
     "axis_y1": "number (revolve only — Y of first endpoint of centerline segment)",
@@ -543,6 +544,27 @@
    }
   },
   "output": "The requested recipe section as markdown (or the trimmed contract JSON for the two schema sections)."
+ },
+ "validate_ir": {
+  "description": "Adapter-only structural/grammar validation of a Feature Graph IR using the shipping pycompiler validator; no SolidWorks or file writes; does not prove geometric feasibility.",
+  "input": {
+   "operation_id": "n/a — no CAD operation",
+   "state_version": "n/a — read-only and local",
+   "params": {"graph": "string (required — complete Feature Graph JSON string)"}
+  },
+  "output": "VALID with schema/node/kind, INVALID with every validation error, or FAILED compiler availability"
+ },
+ "attach_ir": {
+  "description": "Adapter-only validated atomic IR attachment to an analysis artifact; verifies current source hash and part/assembly type, writes a .bak backup, and marks the graph unverified.",
+  "input": {
+   "operation_id": "n/a — no CAD operation",
+   "state_version": "n/a — no CAD state change",
+   "params": {
+    "artifact_path": "string (required — existing analysis artifact path)",
+    "graph": "string (required — complete Feature Graph JSON string)"
+   }
+  },
+  "output": "COMPLETED artifact/nodes/unverified/hash/backup, or FAILED without attaching invalid/stale input"
  },
  "save_analysis": {
   "description": "[ADAPTER-ONLY — Phase A analysis pipeline, ADR-040] NOT a COM/execution tool: it has NO ToolController/SolidWorksService case. The adapter orchestrates EXISTING reads (open_document/activate_document + analyze_model features/mass_properties/geometry), computes the file's sha256, and writes the persistent analysis artifact <folder>/.solidpilot/<filename>.analysis.json per cad-planner/contracts/analysis-artifact.schema.json. Artifacts are a CACHE, never truth: identity.source_hash mismatch against the current file = stale, re-analyze. The ir block is left null (the AI/IR pass fills it later — the model gets the mapping rules from the `recipe://usage/*` MCP resources). Leaves the part open and active.",

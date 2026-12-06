@@ -260,36 +260,48 @@ def lower_revolve(node):
     (the execution layer snaps near-360° to an exact full revolve)."""
     axis = node["axis"]
     angle_rad = float(node.get("angle") or (2.0 * math.pi))
-    return [Op("extrude_feature",
-               {"feature_type": "revolve",
-                "angle": round(math.degrees(angle_rad), 6),
-                "axis_x1": float(axis["x1"]), "axis_y1": float(axis["y1"]),
-                "axis_x2": float(axis["x2"]), "axis_y2": float(axis["y2"])},
-               "revolve %.6g rad about (%g,%g)-(%g,%g)"
-               % (angle_rad, axis["x1"], axis["y1"], axis["x2"], axis["y2"]))]
+    params = {"feature_type": "revolve",
+              "angle": round(math.degrees(angle_rad), 6),
+              "axis_x1": float(axis["x1"]), "axis_y1": float(axis["y1"]),
+              "axis_x2": float(axis["x2"]), "axis_y2": float(axis["y2"])}
+    operation = node.get("operation", "boss")
+    if operation == "cut":
+        params["operation"] = "cut"  # FeatureRevolve2.IsCut at the execution boundary
+    return [Op("extrude_feature", params,
+               "revolve %s %.6g rad about (%g,%g)-(%g,%g)"
+               % (operation, angle_rad, axis["x1"], axis["y1"], axis["x2"], axis["y2"]))]
 
 
-def lower_circular_pattern(node):
+def lower_circular_pattern(node, feature_names=None):
     """circular_pattern -> reference axis from two datum planes + create_pattern(circular).
     Two runtime names flow through sentinels: the created AXIS (FROM_PREV_FEATURE — the
     immediately preceding op's response) and the SEED feature (node_feature(id) — recorded when
     that node executed). Both are localization-proof by construction."""
     d1, d2 = node["axis"]["datums"]
+    pattern_params = {
+        "pattern_type": "circular",
+        "axis_name": FROM_PREV_FEATURE,
+        "count": int(node["count"]),
+        "angle": float(node["angle_deg"]),
+        "equal_spacing": node.get("equal_spacing", True) is not False,
+    }
+    if node.get("features") is not None:
+        # Runtime names are resolved by the compiler for EVERY seed, never guessed from the tree.
+        pattern_params["features_json"] = json.dumps(feature_names or [])
+    else:
+        pattern_params["feature_name"] = node_feature(node["feature"])
+    if node.get("geometry_pattern") is True:
+        pattern_params["geometry_pattern"] = True
     return [
         Op("add_reference_geometry",
            {"type": "axis",
             "entity1_name": _PLANE[d1], "entity1_type": "PLANE",
             "entity2_name": _PLANE[d2], "entity2_type": "PLANE"},
            "pattern axis: %s ∩ %s" % (_PLANE[d1], _PLANE[d2])),
-        Op("create_pattern",
-           {"pattern_type": "circular",
-            "feature_name": node_feature(node["feature"]),
-            "axis_name": FROM_PREV_FEATURE,
-            "count": int(node["count"]),
-            "angle": float(node["angle_deg"]),
-            "equal_spacing": node.get("equal_spacing", True) is not False},
-           "circular pattern %dx @ %g deg (seed = node %s)"
-           % (int(node["count"]), float(node["angle_deg"]), node["feature"])),
+        Op("create_pattern", pattern_params,
+           "circular pattern %dx @ %g deg (seeds = %s)"
+           % (int(node["count"]), float(node["angle_deg"]),
+              node.get("features") or node["feature"])),
     ]
 
 

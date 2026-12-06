@@ -32,6 +32,9 @@
 - PathMate 读取为 `type="path"`；创建尚未开放。装配质量属性继续使用已验证代码路径 `analyze_model(mass_properties)`。
 - `up_to_body`：IR 0.8.0-mechdog-draft 支持 `body_index`，C# boss 路径选择 SOLIDBODY、mark=1、UseFeatScope=false；cut 明确保留为缺口。
 - `analyze_model(precision=6..12)`：默认 6 位兼容，严格重建可用 9 位；平面新增原始法向/点计算的常数项 `d`。
+- `revolve.operation=boss|cut` 已接通 FeatureRevolve2.IsCut；thin revolve 仍为缺口。
+- 环阵列支持 `features` 多种子与真实生效的 `geometry_pattern`，编译器解析全部运行时种子名。
+- 新增 `validate_ir`、`attach_ir`：确定性校验、源 hash 与文档类型核验、备份和原子写入，附着后只能为 unverified。
 
 上述修改已通过离线测试；C# 变更仍需在目标 SolidWorks 版本上构建并做实盘回归。
 
@@ -101,6 +104,7 @@ python -m venv .venv
 & .\.venv\Scripts\python.exe .\adapters\claude\tests\test_execution_diagnostics.py
 & .\.venv\Scripts\python.exe .\adapters\claude\tests\test_assembly_write_contract.py
 & .\.venv\Scripts\python.exe .\adapters\claude\tests\test_geometry_fidelity_contract.py
+& .\.venv\Scripts\python.exe .\adapters\claude\tests\test_ir_tools.py
 ```
 
 离线测试通过不代表 SolidWorks COM 行为已验证；真实几何操作仍必须在目标 SolidWorks 版本上回归。

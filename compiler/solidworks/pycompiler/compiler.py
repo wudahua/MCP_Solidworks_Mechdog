@@ -223,7 +223,17 @@ def _plan_node(port, node, state_version, node_features):
     if ntype == "linear_pattern":
         return lowering.lower_linear_pattern(node)
     if ntype == "circular_pattern":
-        return lowering.lower_circular_pattern(node)
+        feature_names = None
+        if node.get("features") is not None:
+            feature_names = []
+            for fid in node["features"]:
+                nm = node_features.get(fid)
+                if not nm:
+                    raise FeatureError("circular_pattern seed '%s' has no recorded runtime feature name "
+                                       "(it must be an earlier feature-producing node)" % fid,
+                                       code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
+                feature_names.append(nm)
+        return lowering.lower_circular_pattern(node, feature_names)
     if ntype == "hole":
         face_index, info = resolve_top_face(port, state_version, node_id=node.get("id"))
         center2d = resolve_center_on_face(info)

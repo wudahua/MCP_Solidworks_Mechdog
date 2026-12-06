@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Runtime.InteropServices;
 using Newtonsoft.Json.Linq;
 using SolidWorks.Interop.sldworks;
@@ -63,6 +64,11 @@ namespace SolidworksExecution.Services
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "UNSUPPORTED_FEATURE_TYPE",
                         $"feature_type '{featureType}' is not supported. Supported: boss, cut, revolve, sweep, loft.");
+                string revolveOperation = (p?.Value<string>("operation") ?? "boss").ToLowerInvariant();
+                if (featureType == "revolve" && revolveOperation != "boss" && revolveOperation != "cut")
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "INVALID_PARAMETER", "revolve operation must be 'boss' or 'cut'.");
+                bool revolveCut = featureType == "revolve" && revolveOperation == "cut";
 
                 // depth (> 0) is required ONLY for a BLIND boss/cut. A through-all (through=true) ignores
                 // depth, and revolve/sweep/loft don't use it — so don't demand it there (KNOWN-LIMITATIONS #13).
@@ -175,8 +181,10 @@ namespace SolidworksExecution.Services
                     if (!string.IsNullOrEmpty(profileSketchName))
                         modelDoc.Extension.SelectByID2(profileSketchName, "SKETCH", 0, 0, 0, false, 0, null, 0);
 
+                    // FeatureRevolve2(SingleDir, IsSolid, IsThin, IsCut, ...): the fourth flag is
+                    // the official cut switch. All other revolve semantics remain unchanged.
                     feature = featureMgr.FeatureRevolve2(
-                        true, true, false, false, false, false,
+                        true, true, false, revolveCut, false, false,
                         0, 0, angle, 0, false, false,
                         0.0, 0.0, 0, 0.0, 0.0, true, true, true) as IFeature;
                 }
@@ -985,15 +993,21 @@ namespace SolidworksExecution.Services
                 var p = request.Params as JObject;
                 string patternType = (p?.Value<string>("pattern_type") ?? "").ToLowerInvariant();
                 string featureName = p?.Value<string>("feature_name");
+                string patternFeaturesJson = p?.Value<string>("features_json");
+                bool hasFeatureArray = !string.IsNullOrWhiteSpace(patternFeaturesJson) && patternFeaturesJson != "[]";
 
                 if (patternType != "linear" && patternType != "circular" && patternType != "mirror")
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "MISSING_PARAMETER",
                         "pattern_type is required: 'linear', 'circular', or 'mirror'.");
-                if (string.IsNullOrEmpty(featureName) && patternType != "mirror")
+                if (string.IsNullOrEmpty(featureName) && patternType == "linear")
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "MISSING_PARAMETER",
-                        "feature_name is required (name of the feature to pattern, e.g. 'Boss-Extrude1').");
+                        "linear requires feature_name (the pattern seed).");
+                if (string.IsNullOrEmpty(featureName) && patternType == "circular" && !hasFeatureArray)
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "MISSING_PARAMETER",
+                        "circular requires feature_name or features_json (a JSON array of seed feature names).");
 
                 var modelDoc = _solidWorks.IActiveDoc2 as IModelDoc2;
                 if (modelDoc == null)
@@ -1151,28 +1165,61 @@ namespace SolidworksExecution.Services
                             "MISSING_PARAMETER",
                             "circular pattern requires axis_name (name of the rotation axis, e.g. 'Axis1'). Create one first with add_reference_geometry.");
 
-                    // Select seed feature with mark=4
-                    modelDoc.ClearSelection2(true);
-                    bool featSel = modelDoc.Extension.SelectByID2(featureName, "BODYFEATURE", 0, 0, 0, false, 4, null, 0);
-                    if (!featSel)
+                    var seedNames = new List<string>();
+                    if (hasFeatureArray)
+                    {
+                        try
+                        {
+                            foreach (var token in JArray.Parse(patternFeaturesJson)) seedNames.Add(token.ToString());
+                        }
+                        catch (Exception ex)
+                        {
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "INVALID_PARAMETER", "features_json must be a JSON array of feature names: " + ex.Message,
+                                stage: "select_seeds");
+                        }
+                    }
+                    else seedNames.Add(featureName);
+                    if (seedNames.Count == 0 || seedNames.Any(string.IsNullOrWhiteSpace))
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                            "FEATURE_NOT_FOUND",
-                            $"Feature '{featureName}' not found.");
+                            "MISSING_PARAMETER", "circular pattern seed names must be non-empty.", stage: "select_seeds");
 
-                    // Select axis with mark=1 — try AXIS type first, then REFERENCECURVES
+                    // Select ALL seed features with mark=4, appending after the first.
+                    modelDoc.ClearSelection2(true);
+                    for (int i = 0; i < seedNames.Count; i++)
+                    {
+                        string seed = seedNames[i];
+                        bool featSel = modelDoc.Extension.SelectByID2(seed, "BODYFEATURE", 0, 0, 0, i > 0, 4, null, 0);
+                        if (!featSel)
+                        {
+                            var fallback = FindFeatureByName(modelDoc, seed, null);
+                            featSel = fallback != null && fallback.Select2(i > 0, 4);
+                        }
+                        if (!featSel)
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "FEATURE_NOT_FOUND", $"Seed feature '{seed}' not found at mark=4.",
+                                stage: "select_seeds", selectedCount: i, requiredCount: seedNames.Count);
+                    }
+
+                    // Select axis with mark=1 — try AXIS type first, then REFERENCECURVES.
                     bool axisSel = modelDoc.Extension.SelectByID2(axisName, "AXIS", 0, 0, 0, true, 1, null, 0);
                     if (!axisSel)
                         axisSel = modelDoc.Extension.SelectByID2(axisName, "REFERENCECURVES", 0, 0, 0, true, 1, null, 0);
                     if (!axisSel)
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                             "AXIS_NOT_FOUND",
-                            $"Axis '{axisName}' not found. Create a reference axis with add_reference_geometry first.");
+                            $"Axis '{axisName}' not found. Create a reference axis with add_reference_geometry first.",
+                            stage: "select_axis", selectedCount: seedNames.Count, requiredCount: seedNames.Count);
 
+                    // FeatureCircularPattern4's fifth argument is GeometryPattern. Use the caller's
+                    // actual value; the adapter exposed it previously while this branch ignored it.
+                    bool geometryPattern = p?.Value<bool?>("geometry_pattern") ?? false;
                     feature = featureMgr.FeatureCircularPattern4(
                         count, angleRad,
                         false,
                         null,
-                        false, equalSpacing, false) as IFeature; // geometryPattern=false (SW default); see KNOWN-LIMITATIONS.md re: disjoint instances
+                        geometryPattern, equalSpacing, false) as IFeature;
+                    ExecLog.Write($"circular: seeds=[{string.Join(",", seedNames)}] geometryPattern={geometryPattern} count={count}");
                 }
 
                 if (feature == null)

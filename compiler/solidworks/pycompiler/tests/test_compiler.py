@@ -1452,6 +1452,72 @@ def test_up_to_body_validation_rejections():
         assert port.calls == []
 
 
+def test_revolve_cut_lowering_and_operation_validation():
+    graph = {
+        "schema_version": "0.8.0-mechdog-draft", "units": "meters",
+        "nodes": [
+            {"id": "s1", "type": "sketch", "ref": {"datum": "front"},
+             "profile": [{"kind": "line", "x1": 0, "y1": 0, "x2": 0.01, "y2": 0}]},
+            {"id": "r1", "type": "revolve", "sketch": "s1", "operation": "cut",
+             "axis": {"x1": 0, "y1": 0, "x2": 0, "y2": 0.01}},
+        ],
+    }
+    port = FakePort()
+    result = compile_and_run(port, graph)
+    assert result.status == "COMPLETED", result.to_dict()
+    assert port.calls[-1][0] == "extrude_feature"
+    assert port.calls[-1][1]["operation"] == "cut"
+
+    import copy
+    invalid = copy.deepcopy(graph)
+    invalid["nodes"][1]["operation"] = "thin-cut"
+    port = FakePort()
+    result = compile_and_run(port, invalid)
+    assert result.status == "FAILED"
+    assert result.error["code"] == "VALIDATION_FAILED"
+    assert port.calls == []
+
+
+def test_circular_pattern_multi_seed_and_geometry_pattern():
+    graph = {
+        "schema_version": "0.8.0-mechdog-draft", "units": "meters",
+        "nodes": [
+            {"id": "n1", "type": "box", "ref": {"datum": "top"},
+             "width": 0.01, "depth": 0.01, "height": 0.01},
+            {"id": "n2", "type": "box", "ref": {"datum": "top"},
+             "width": 0.005, "depth": 0.005, "height": 0.005},
+            {"id": "p1", "type": "circular_pattern", "features": ["n1", "n2"],
+             "axis": {"datums": ["front", "right"]}, "count": 28,
+             "angle_deg": 360, "geometry_pattern": True},
+        ],
+    }
+    port = FakePort()
+    result = compile_and_run(port, graph)
+    assert result.status == "COMPLETED", result.to_dict()
+    tool, params = port.calls[-1]
+    assert tool == "create_pattern"
+    assert params["pattern_type"] == "circular"
+    assert params["geometry_pattern"] is True
+    assert len(json.loads(params["features_json"])) == 2
+    assert all(name.startswith("Ekstrüzyon") for name in json.loads(params["features_json"]))
+
+
+def test_circular_pattern_multi_seed_validation():
+    nodes = [
+        {"id": "n1", "type": "box", "ref": {"datum": "top"},
+         "width": 0.01, "depth": 0.01, "height": 0.01},
+        {"id": "p1", "type": "circular_pattern", "feature": "n1", "features": ["n1"],
+         "axis": {"datums": ["front", "right"]}, "count": 4,
+         "angle_deg": 360, "geometry_pattern": "yes"},
+    ]
+    port = FakePort()
+    result = compile_and_run(port, {"schema_version": "0.8.0-mechdog-draft",
+                                    "units": "meters", "nodes": nodes})
+    assert result.status == "FAILED"
+    assert result.error["code"] == "VALIDATION_FAILED"
+    assert port.calls == []
+
+
 _TESTS = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
 
 

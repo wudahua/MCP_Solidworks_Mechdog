@@ -525,11 +525,13 @@ def extrude_feature(
     up_to_face_index: int = -1,
     up_to_body_index: Annotated[int, Field(ge=-1, description="Boss only: terminate at the WHOLE solid body with this analyze_model(bodies) index; -1 = off")] = -1,
     mid_plane: bool = False,
+    operation: Literal["boss", "cut"] = "boss",
 ) -> str:
     """Extrude/feature the active sketch profile.
     feature_type='boss' (default): solid extrusion, requires depth.
     feature_type='cut': material removal, requires depth and existing solid body.
     feature_type='revolve': solid of revolution — angle in DEGREES (default 360 = full revolve); axis defined by axis_x1/y1 to axis_x2/y2 (midpoint of that segment selects the centerline).
+        operation='cut' selects FeatureRevolve2's official IsCut flag; default boss. Thin revolve remains a gap.
     feature_type='sweep': sweeps profile along a path — requires path_sketch (name of the path sketch).
     feature_type='loft': lofts through multiple profiles — requires profiles (JSON array of sketch names, e.g. '[\"Sketch1\",\"Sketch2\"]').
     END CONDITION (boss/cut) — pick ONE; depth is required only for BLIND or mid_plane:
@@ -551,23 +553,23 @@ def extrude_feature(
     On COMPLETED the result carries result_geometry {volume, faces, edges} after the feature — verify
         the step from that rather than a separate analyze_model.
     Exits sketch mode automatically before executing."""
-    return _call(
-        "extrude_feature",
-        {
-            "depth": depth,
-            "feature_type": feature_type,
-            "angle": angle,
-            "axis_x1": axis_x1, "axis_y1": axis_y1,
-            "axis_x2": axis_x2, "axis_y2": axis_y2,
-            "path_sketch": path_sketch,
-            "profiles": profiles,
-            "reverse": reverse,
-            "through": through,
-            "up_to_face_index": up_to_face_index,
-            "up_to_body_index": up_to_body_index,
-            "mid_plane": mid_plane,
-        },
-    )
+    params = {
+        "depth": depth,
+        "feature_type": feature_type,
+        "angle": angle,
+        "axis_x1": axis_x1, "axis_y1": axis_y1,
+        "axis_x2": axis_x2, "axis_y2": axis_y2,
+        "path_sketch": path_sketch,
+        "profiles": profiles,
+        "reverse": reverse,
+        "through": through,
+        "up_to_face_index": up_to_face_index,
+        "up_to_body_index": up_to_body_index,
+        "mid_plane": mid_plane,
+    }
+    if feature_type == "revolve" and operation == "cut":
+        params["operation"] = "cut"
+    return _call("extrude_feature", params)
 
 
 # ---------------------------------------------------------------------------
@@ -1557,7 +1559,10 @@ def create_pattern(
         Direction maps to default planes: X→Right Plane normal, Y→Top Plane normal, Z→Front Plane normal.
         KNOWN LIMIT: count2/spacing2 are accepted but the second direction has no D2 entity wired —
         two-direction grids do NOT work in one call; compose a grid as a pattern OF a pattern instead.
-    pattern_type='circular': repeats feature_name around axis_name (reference axis, e.g. 'Axis1') with count instances.
+    pattern_type='circular': repeats feature_name OR multiple seeds in features_json around axis_name
+        (reference axis, e.g. 'Axis1') with count instances. All seeds are selected at mark=4.
+        geometry_pattern is wired to FeatureCircularPattern4's fifth argument: true uses geometry
+        without re-solving each feature, important for context-dependent seeds such as up_to_body.
         Create the axis first with add_reference_geometry(type='axis', ...).
         equal_spacing=True (default): angle is the TOTAL spread (use 360 for a full ring); count instances are
             evenly divided across it and NEVER overlap (count distinct == count).
@@ -2052,6 +2057,118 @@ def _feature_graph_schema() -> str:
                           "table, ir block + the formal 'verified' definition.")
 def _analysis_artifact_schema() -> str:
     return _contract_json("analysis-artifact.schema.json")
+
+
+# ---------------------------------------------------------------------------
+# Tools: validate_ir / attach_ir — adapter-only, deterministic, no SolidWorks writes
+# ---------------------------------------------------------------------------
+def _ir_validation_errors(graph_obj) -> list:
+    try:
+        from pycompiler.ir_schema import validate as validate_graph
+    except ImportError:
+        compiler_root = os.path.normpath(os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), "..", "..", "compiler", "solidworks"))
+        if compiler_root not in sys.path:
+            sys.path.insert(0, compiler_root)
+        from pycompiler.ir_schema import validate as validate_graph
+    return validate_graph(graph_obj)
+
+
+@mcp.tool(structured_output=False)
+def validate_ir(graph: str) -> str:
+    """Validate a Feature Graph IR without opening SolidWorks or changing any CAD/file state.
+    graph: complete graph as a JSON STRING. Uses the same pycompiler validator as
+    submit_feature_graph/rebuild_from_ir. Returns VALID with node count and part/assembly kind,
+    or INVALID with every structural/grammar error. It does NOT prove geometric feasibility."""
+    try:
+        graph_obj = json.loads(graph)
+    except Exception as ex:
+        return f"INVALID | INVALID_JSON | {ex}"
+    if not isinstance(graph_obj, dict):
+        return "INVALID | graph root must be a JSON object"
+    try:
+        errors = _ir_validation_errors(graph_obj)
+    except Exception as ex:
+        return f"FAILED | COMPILER_UNAVAILABLE | {type(ex).__name__}: {ex}"
+    if errors:
+        return "INVALID | error_count=%d\n%s" % (
+            len(errors), "\n".join("- " + e for e in errors))
+    nodes = graph_obj.get("nodes") or []
+    is_assembly = any(isinstance(n, dict) and n.get("type") in ("component", "mate") for n in nodes)
+    return (f"VALID | schema_version={graph_obj.get('schema_version')} | nodes={len(nodes)} | "
+            f"kind={'assembly' if is_assembly else 'part'} | structural_only=true")
+
+
+@mcp.tool(structured_output=False)
+def attach_ir(artifact_path: str, graph: str) -> str:
+    """Validate and atomically attach a graph to an analysis artifact, with NO CAD execution.
+    artifact_path: an existing *.analysis.json produced by save_analysis. The source CAD path and
+        sha256 in identity must still match the current file; stale/missing identity is rejected.
+    graph: complete graph JSON STRING. Invalid graphs are never written. Part/assembly kind must
+        match document_type. The existing artifact is preserved as <artifact>.bak; the new ir block
+        is ALWAYS verification.status='unverified' until rebuild_from_ir + compare_* actually run.
+    Returns artifact path, node count and source hash. Does NOT modify the source CAD file."""
+    path = os.path.abspath(artifact_path)
+    if not os.path.isfile(path):
+        return f"FAILED | ARTIFACT_NOT_FOUND | {path}"
+    try:
+        graph_obj = json.loads(graph)
+    except Exception as ex:
+        return f"FAILED | INVALID_JSON | {ex}"
+    if not isinstance(graph_obj, dict):
+        return "FAILED | INVALID_GRAPH | graph root must be an object"
+    try:
+        errors = _ir_validation_errors(graph_obj)
+    except Exception as ex:
+        return f"FAILED | COMPILER_UNAVAILABLE | {type(ex).__name__}: {ex}"
+    if errors:
+        return "FAILED | VALIDATION_FAILED | " + "; ".join(errors)
+
+    try:
+        with open(path, "r", encoding="utf-8-sig") as fh:
+            artifact = json.load(fh)
+    except (OSError, ValueError) as ex:
+        return f"FAILED | ARTIFACT_UNREADABLE | {ex}"
+    identity = artifact.get("identity") or {}
+    source = identity.get("source_path")
+    recorded = identity.get("source_hash")
+    if not source or not recorded or not os.path.isfile(source):
+        return "FAILED | SOURCE_UNAVAILABLE | identity.source_path/source_hash must reference an existing CAD file"
+    digest = hashlib.sha256()
+    with open(source, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            digest.update(chunk)
+    current = "sha256:" + digest.hexdigest()
+    if current != recorded:
+        return f"FAILED | SOURCE_STALE | recorded={recorded} current={current} | re-run save_analysis"
+
+    nodes = graph_obj.get("nodes") or []
+    is_assembly = any(isinstance(n, dict) and n.get("type") in ("component", "mate") for n in nodes)
+    document_type = artifact.get("document_type")
+    if (document_type == "assembly") != is_assembly:
+        return f"FAILED | DOCUMENT_TYPE_MISMATCH | artifact={document_type} graph={'assembly' if is_assembly else 'part'}"
+
+    artifact["ir"] = {
+        "ir_schema_version": graph_obj.get("schema_version"),
+        "graph": graph_obj,
+        "generator": {"kind": "ai", "recipe_version": "0.28.0-mechdog"},
+        "verification": {
+            "status": "unverified",
+            "method": "rebuild_from_ir + compare_parts/compare_assemblies",
+        },
+    }
+    backup = path + ".bak"
+    try:
+        with open(path, "rb") as src, open(backup, "wb") as dst:
+            dst.write(src.read())
+        temp = path + ".tmp"
+        with open(temp, "w", encoding="utf-8") as fh:
+            json.dump(artifact, fh, ensure_ascii=False, indent=2)
+        os.replace(temp, path)
+    except OSError as ex:
+        return f"FAILED | ARTIFACT_WRITE_FAILED | {ex} | original preserved at {backup}"
+    return (f"COMPLETED | artifact={path} | nodes={len(nodes)} | verification=unverified | "
+            f"source_hash={recorded[:19]} | backup={backup}")
 
 
 # ---------------------------------------------------------------------------

@@ -212,6 +212,9 @@ def validate(graph):
                               "sketch coords (normally the construction centerline)." % label)
             elif axis.get("x1") == axis.get("x2") and axis.get("y1") == axis.get("y2"):
                 errors.append("%s: axis start and end coincide — not a segment." % label)
+            operation = node.get("operation", "boss")
+            if operation not in ("boss", "cut"):
+                errors.append("%s: revolve 'operation' must be 'boss' or 'cut' (got %r)." % (label, operation))
             angle = node.get("angle")
             if angle is not None and not _is_pos_number(angle):
                 errors.append("%s: 'angle' must be a positive number (RADIANS; omit for a full 360°)." % label)
@@ -276,12 +279,26 @@ def validate(graph):
 
         elif ntype == "circular_pattern":
             tgt = node.get("feature")
-            if not isinstance(tgt, str) or not tgt:
-                errors.append("%s: 'feature' (id of an earlier feature-producing node — the pattern seed) "
-                              "is required." % label)
+            seeds = node.get("features")
+            if seeds is not None:
+                if tgt is not None:
+                    errors.append("%s: 'feature' and 'features' are mutually exclusive." % label)
+                if not isinstance(seeds, list) or not seeds:
+                    errors.append("%s: 'features' must be a non-empty array of earlier feature-node ids." % label)
+                else:
+                    for seed in seeds:
+                        if not isinstance(seed, str) or not seed:
+                            errors.append("%s: every entry in 'features' must be a node id." % label)
+                        elif seen.get(seed) not in FEATURE_PRODUCERS:
+                            errors.append("%s: seed '%s' must reference an earlier feature-producing node."
+                                          % (label, seed))
+            elif not isinstance(tgt, str) or not tgt:
+                errors.append("%s: 'feature' (one seed) or 'features' (multiple seeds) is required." % label)
             elif seen.get(tgt) not in FEATURE_PRODUCERS:
                 errors.append("%s: 'feature' must reference an earlier %s node (got '%s')."
                               % (label, "/".join(sorted(FEATURE_PRODUCERS)), tgt))
+            if node.get("geometry_pattern") is not None and not isinstance(node.get("geometry_pattern"), bool):
+                errors.append("%s: 'geometry_pattern' must be a boolean." % label)
             axis = node.get("axis")
             datums = axis.get("datums") if isinstance(axis, dict) else None
             if (not isinstance(datums, list) or len(datums) != 2
