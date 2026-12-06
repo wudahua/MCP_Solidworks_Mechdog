@@ -1,6 +1,7 @@
 {
   "state_version": "integer, default: 0, increments on every successful operation",
   "active_document": "string or null",
+  "active_document_path": "string — absolute saved-document path, or empty for an unsaved document; used by compare identity guards",
   "document_type": "PART | ASSEMBLY | DRAWING | null",
   "active_sketch": "string or null",
   "features": ["array of feature names"],

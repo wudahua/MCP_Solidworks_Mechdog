@@ -2314,6 +2314,108 @@ def rebuild_from_ir(artifact_path: str, fresh_document: bool = True) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Shared compare-reference guards. A comparison must never turn into self-comparison.
+# ---------------------------------------------------------------------------
+def _compare_title_key(value: str) -> str:
+    return os.path.splitext(os.path.basename(value.strip()))[0].casefold()
+
+
+def _compare_reference(value: str, label: str) -> dict:
+    if not isinstance(value, str) or not value.strip():
+        raise RuntimeError(f"DOC_{label}_EMPTY | pass an absolute CAD path or an open-document title")
+    raw = value.strip()
+    is_path = os.path.isabs(raw) or "/" in raw or "\\" in raw
+    if not is_path:
+        return {"kind": "title", "input": raw, "title": raw,
+                "title_key": _compare_title_key(raw)}
+    path = os.path.abspath(raw)
+    if not os.path.isfile(path):
+        # Never reinterpret a missing path as a title: that is how a compare lands on the
+        # currently-active source document and manufactures a perfect but false PASS.
+        raise RuntimeError(f"DOC_{label}_NOT_FOUND | {path}")
+    return {"kind": "path", "input": raw, "path": path,
+            "title_key": _compare_title_key(path)}
+
+
+def _compare_references(doc_a: str, doc_b: str):
+    a = _compare_reference(doc_a, "A")
+    b = _compare_reference(doc_b, "B")
+    if a["kind"] == b["kind"] == "path":
+        pa = os.path.normcase(os.path.normpath(a["path"]))
+        pb = os.path.normcase(os.path.normpath(b["path"]))
+        if pa == pb:
+            raise RuntimeError(f"SAME_DOCUMENT | both inputs resolve to {pa}")
+    elif a["kind"] == b["kind"] == "title" and a["title_key"] == b["title_key"]:
+        raise RuntimeError(f"SAME_DOCUMENT | both inputs resolve to title '{a['input']}'")
+    if a["title_key"] == b["title_key"]:
+        raise RuntimeError(
+            "AMBIGUOUS_DOCUMENT_REFERENCE | both inputs have the same SolidWorks title stem "
+            f"'{a['title_key']}'. Rename the rebuilt document or pass its actual unique title; "
+            "SolidWorks cannot safely disambiguate same-title documents in one session.")
+    return a, b
+
+
+def _read_compare_identity(ref: dict, label: str) -> dict:
+    if ref["kind"] == "path":
+        response = _call_raw("open_document", {"file_path": ref["path"]})
+    else:
+        response = _call_raw("activate_document", {"title": ref["title"]})
+    if response.get("status") != "COMPLETED":
+        err = response.get("error") or {}
+        raise RuntimeError(
+            f"DOC_{label}_UNAVAILABLE | {ref['input']} | {err.get('code')}: {err.get('message')}")
+
+    # Read back the ACTIVE document after open/activate. Do not infer success from the
+    # request alone. activeDocumentPath is additive on the fork's execution layer; older
+    # executables still get title verification, never an automatic basename fallback.
+    state_response = _call_raw("verify_state", {})
+    if state_response.get("status") != "COMPLETED":
+        err = state_response.get("error") or {}
+        raise RuntimeError(
+            f"DOC_{label}_IDENTITY_UNAVAILABLE | {err.get('code')}: {err.get('message')}")
+    state = state_response.get("cadState") or {}
+    title = state.get("activeDocument")
+    actual_path = state.get("activeDocumentPath") or ""
+    if not title:
+        raise RuntimeError(f"DOC_{label}_IDENTITY_UNAVAILABLE | activeDocument is empty")
+    if _compare_title_key(title) != ref["title_key"]:
+        raise RuntimeError(
+            f"DOC_{label}_IDENTITY_MISMATCH | requested={ref['input']} | active={title}")
+    if ref["kind"] == "path" and actual_path:
+        expected = os.path.normcase(os.path.normpath(ref["path"]))
+        actual = os.path.normcase(os.path.normpath(actual_path))
+        if actual != expected:
+            raise RuntimeError(
+                f"DOC_{label}_IDENTITY_MISMATCH | requested={expected} | active={actual}")
+
+    resolved_path = os.path.abspath(actual_path) if actual_path else ref.get("path")
+    sha = None
+    if resolved_path and os.path.isfile(resolved_path):
+        digest = hashlib.sha256()
+        with open(resolved_path, "rb") as fh:
+            for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                digest.update(chunk)
+        sha = digest.hexdigest()
+    return {"title": title, "path": resolved_path or "UNSAVED",
+            "title_key": _compare_title_key(title), "sha256": sha}
+
+
+def _assert_distinct_compare_documents(a: dict, b: dict) -> None:
+    same_path = (a["path"] != "UNSAVED" and b["path"] != "UNSAVED"
+                 and os.path.normcase(os.path.normpath(a["path"]))
+                 == os.path.normcase(os.path.normpath(b["path"])))
+    if same_path or a["title_key"] == b["title_key"]:
+        raise RuntimeError(
+            f"SAME_DOCUMENT | A resolved to {a['title']} <{a['path']}>; "
+            f"B resolved to {b['title']} <{b['path']}>")
+
+
+def _compare_document_evidence(a: dict, b: dict) -> str:
+    return (f"A={a['title']}<{a['path']}> sha256={(a['sha256'] or 'n/a')[:12]} | "
+            f"B={b['title']}<{b['path']}> sha256={(b['sha256'] or 'n/a')[:12]}")
+
+
+# ---------------------------------------------------------------------------
 # Tool: compare_parts  (adapter-only — the objective round-trip verifier, ADR-040/A0)
 # ---------------------------------------------------------------------------
 @mcp.tool(structured_output=False)
@@ -2323,7 +2425,10 @@ def compare_parts(doc_a: str, doc_b: str, detail: str = "") -> str:
 
     doc_a / doc_b: EITHER an absolute .SLDPRT path (opened/activated from disk) OR the TITLE of
         an already-open document (e.g. 'Part4' for an unsaved rebuild). doc_a is the REFERENCE
-        (deltas are relative to it — normally the original; doc_b = the rebuild).
+        (deltas are relative to it — normally the original; doc_b = the rebuild). Both references
+        are resolved and read back. Same-title stems are rejected as AMBIGUOUS, a path open failure
+        NEVER falls back to basename activation, and resolved A==B returns SAME_DOCUMENT, never PASS.
+        The result reports each resolved title, full path when saved, and file-hash prefix.
 
     For each doc it runs analyze_model(geometry + mass_properties) and reports topology
     (bodies/faces/edges/vertices), volume, surface area and CG side by side with deltas, plus
@@ -2338,28 +2443,22 @@ def compare_parts(doc_a: str, doc_b: str, detail: str = "") -> str:
         point-query can't do — it turns "which face did my rebuild add/drop?" into one call instead
         of manually pairing two full face lists. Faces are reported with their key attributes + the
         stable index `i` in their own document."""
-    def _read(doc: str, label: str, want_faces: bool):
-        if os.path.isfile(doc):
-            r = _call_raw("open_document", {"file_path": os.path.abspath(doc)})
-            if r.get("status") != "COMPLETED":
-                r = _call_raw("activate_document", {"title": os.path.splitext(os.path.basename(doc))[0]})
-        else:
-            r = _call_raw("activate_document", {"title": doc})
-        if r.get("status") != "COMPLETED":
-            err = r.get("error") or {}
-            raise RuntimeError(f"DOC_{label}_UNAVAILABLE | {doc} | {err.get('code')}: {err.get('message')}")
+    def _read(ref: dict, label: str, want_faces: bool):
+        identity = _read_compare_identity(ref, label)
         geo = _kv_dict(_analysis_items(_call_raw("analyze_model", {"analysis_type": "geometry", "name": ""})))
         mass = _kv_dict(_analysis_items(_call_raw("analyze_model", {"analysis_type": "mass_properties", "name": ""})))
         faces = None
         if want_faces:
             items = _analysis_items(_call_raw("analyze_model", {"analysis_type": "faces", "name": ""}))
             faces = json.loads(items[0]).get("faces", []) if items else []
-        return geo, mass, faces
+        return geo, mass, faces, identity
 
     want_faces = detail == "faces"
     try:
-        geo_a, mass_a, faces_a = _read(doc_a, "A", want_faces)
-        geo_b, mass_b, faces_b = _read(doc_b, "B", want_faces)
+        ref_a, ref_b = _compare_references(doc_a, doc_b)
+        geo_a, mass_a, faces_a, identity_a = _read(ref_a, "A", want_faces)
+        geo_b, mass_b, faces_b, identity_b = _read(ref_b, "B", want_faces)
+        _assert_distinct_compare_documents(identity_a, identity_b)
     except RuntimeError as ex:
         return f"FAILED | {ex}"
 
@@ -2389,7 +2488,8 @@ def compare_parts(doc_a: str, doc_b: str, detail: str = "") -> str:
             f"{'EXACT' if topology_exact else 'DIFFER'} | "
             f"volume A={fmt(mass_a.get('volume'))} B={fmt(mass_b.get('volume'))} dV={fmt(dv, '.4f')}% | "
             f"area A={fmt(mass_a.get('surface_area'))} B={fmt(mass_b.get('surface_area'))} dA={fmt(da, '.4f')}% | "
-            f"cg_distance={fmt(cg_dist)} m | reference=A ({doc_a})")
+            f"cg_distance={fmt(cg_dist)} m | reference=A ({doc_a})\n"
+            f"documents: {_compare_document_evidence(identity_a, identity_b)}")
 
     if want_faces:
         missing, extra = _diff_faces(faces_a, faces_b)
@@ -2502,29 +2602,25 @@ def compare_assemblies(doc_a: str, doc_b: str) -> str:
     count + types match AND mass properties within the V1 thresholds (|dV| <= 1%, |dA| <= 1%).
 
     doc_a / doc_b: EITHER an absolute .SLDASM path OR the TITLE of an already-open document
-        (e.g. 'Assem2' for an unsaved rebuild). doc_a is the REFERENCE (the original).
+        (e.g. 'Assem2' for an unsaved rebuild). doc_a is the REFERENCE (the original). Both
+        references are read back; same-title ambiguity and resolved A==B fail closed, never PASS.
+        The result reports each resolved title, full path when saved, and file-hash prefix.
 
     Components are paired by (source basename, instance ordinal in tree order) — instance
     numbering may legitimately differ between original and rebuild. The verdict is a REPORT;
     writing ir.verification into the artifact stays the caller's job. doc_b is left active."""
-    def _read(doc: str, label: str):
-        if os.path.isfile(doc):
-            r = _call_raw("open_document", {"file_path": os.path.abspath(doc)})
-            if r.get("status") != "COMPLETED":
-                r = _call_raw("activate_document", {"title": os.path.splitext(os.path.basename(doc))[0]})
-        else:
-            r = _call_raw("activate_document", {"title": doc})
-        if r.get("status") != "COMPLETED":
-            err = r.get("error") or {}
-            raise RuntimeError(f"DOC_{label}_UNAVAILABLE | {doc} | {err.get('code')}: {err.get('message')}")
+    def _read(ref: dict, label: str):
+        identity = _read_compare_identity(ref, label)
         comps = json.loads(_analysis_items(_call_raw("analyze_assembly", {"analysis_type": "components"}))[0])
         mates = json.loads(_analysis_items(_call_raw("analyze_assembly", {"analysis_type": "mates"}))[0])
         mass = _kv_dict(_analysis_items(_call_raw("analyze_model", {"analysis_type": "mass_properties", "name": ""})))
-        return comps.get("components", []), mates.get("mates", []), mass
+        return comps.get("components", []), mates.get("mates", []), mass, identity
 
     try:
-        comps_a, mates_a, mass_a = _read(doc_a, "A")
-        comps_b, mates_b, mass_b = _read(doc_b, "B")
+        ref_a, ref_b = _compare_references(doc_a, doc_b)
+        comps_a, mates_a, mass_a, identity_a = _read(ref_a, "A")
+        comps_b, mates_b, mass_b, identity_b = _read(ref_b, "B")
+        _assert_distinct_compare_documents(identity_a, identity_b)
     except (RuntimeError, ValueError, IndexError) as ex:
         return f"FAILED | {ex}"
 
@@ -2577,7 +2673,8 @@ def compare_assemblies(doc_a: str, doc_b: str) -> str:
             f"transforms max_rot={fmt(max_rot, '.3g')} max_pos={fmt(max_pos, '.3g')} m "
             f"{'OK' if transforms_ok else 'FAIL'} | "
             f"mates A={len(mates_a)} B={len(mates_b)} types={'MATCH' if types_a == types_b else 'DIFFER'} | "
-            f"volume dV={fmt(dv, '.4f')}% area dA={fmt(da, '.4f')}% | reference=A ({doc_a})")
+            f"volume dV={fmt(dv, '.4f')}% area dA={fmt(da, '.4f')}% | reference=A ({doc_a})\n"
+            f"documents: {_compare_document_evidence(identity_a, identity_b)}")
 
 
 # ---------------------------------------------------------------------------

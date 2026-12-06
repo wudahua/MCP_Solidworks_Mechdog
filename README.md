@@ -21,6 +21,14 @@
 - `save_analysis → Feature Graph IR → rebuild_from_ir → compare_parts` 逆向回环。
 - DXF/DWG 图纸分析及 `submit_feature_graph` 正向建模。
 
+## 当前分叉修复
+
+- `compare_parts` / `compare_assemblies`：拒绝同名歧义和同文档比较，移除路径打开失败后的基名回退；读回实际活动文档并输出标题、保存路径和 hash 前缀。
+- `verify_state`：增加 `activeDocumentPath`，并正确报告 PART / ASSEMBLY / DRAWING 类型。
+- 装配组件读取：支持 `ReferencePattern` 阵列实例，使用 `GetComponents(true)` 做树序优先、全量兜底对账。
+
+上述修改已通过离线测试；C# 变更仍需在目标 SolidWorks 版本上构建并做实盘回归。
+
 ## 架构
 
 ```text
@@ -82,6 +90,8 @@ python -m venv .venv
 & .\.venv\Scripts\python.exe .\cad-planner\drawing\tests\test_draw_contract.py
 & .\.venv\Scripts\python.exe .\adapters\claude\tests\test_schema_contract.py
 & .\.venv\Scripts\python.exe .\adapters\claude\tests\test_execution_client_http.py
+& .\.venv\Scripts\python.exe .\adapters\claude\tests\test_compare_guards.py
+& .\.venv\Scripts\python.exe .\adapters\claude\tests\test_assembly_reader_source.py
 ```
 
 离线测试通过不代表 SolidWorks COM 行为已验证；真实几何操作仍必须在目标 SolidWorks 版本上回归。

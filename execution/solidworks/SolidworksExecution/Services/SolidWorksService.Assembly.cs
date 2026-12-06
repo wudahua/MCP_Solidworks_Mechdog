@@ -136,37 +136,42 @@ namespace SolidworksExecution.Services
             return null;
         }
 
-        // Component occurrences in FEATURE-TREE order — GetComponents(true) returns an
-        // ARBITRARY order (observed live: second insert listed first), but the IR grammar says
-        // components first, IN TREE ORDER. Component occurrences are features of type
-        // "Reference" whose specific feature is the Component2.
+        // Component occurrences in FEATURE-TREE order, with an ALL-components reconciliation.
+        // Ordinary occurrences are "Reference"; every component-pattern instance is a separate
+        // "ReferencePattern" feature whose specific feature is also IComponent2. The latter used
+        // to be skipped wholesale, reducing an assembly to its pattern seeds. LocalCurvePattern is
+        // the DRIVER, not a component, and is deliberately not accepted here.
         private List<IComponent2> ComponentsInTreeOrder(IModelDoc2 modelDoc, IAssemblyDoc asm)
         {
             var list = new List<IComponent2>();
-            var seen = new HashSet<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var feat = modelDoc.FirstFeature() as IFeature;
             int guard = 0;
             while (feat != null && guard++ < 10000)
             {
-                if ((feat.GetTypeName2() ?? "") == "Reference")
+                string typeName = feat.GetTypeName2() ?? "";
+                if (typeName == "Reference" || typeName == "ReferencePattern")
                 {
                     var comp = feat.GetSpecificFeature2() as IComponent2;
                     if (comp != null && seen.Add(comp.Name2)) list.Add(comp);
                 }
                 feat = feat.GetNextFeature() as IFeature;
             }
-            if (list.Count == 0)
+
+            // GetComponents(true) is authoritative for COMPLETENESS but arbitrary in order.
+            // Keep tree order for recognized occurrences, then append any unmapped occurrence
+            // instead of silently dropping it. This also covers future instantiation aliases.
+            object[] all = null;
+            try { all = asm.GetComponents(true) as object[]; } catch { }
+            if (all != null)
             {
-                // Fallback — never return nothing just because the tree walk found no Reference
-                // features (unexpected): fall back to GetComponents' arbitrary order.
-                object[] comps = asm.GetComponents(true) as object[];
-                if (comps != null)
-                    foreach (var c in comps)
-                    {
-                        var comp = c as IComponent2;
-                        if (comp != null) list.Add(comp);
-                    }
+                foreach (var c in all)
+                {
+                    var comp = c as IComponent2;
+                    if (comp != null && seen.Add(comp.Name2)) list.Add(comp);
+                }
             }
+            ExecLog.Write($"components: tree+all count={list.Count} source={(all == null ? -1 : all.Length)}");
             return list;
         }
 

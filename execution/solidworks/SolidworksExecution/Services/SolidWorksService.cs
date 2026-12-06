@@ -526,7 +526,9 @@ namespace SolidworksExecution.Services
                     {
                         StateVersion = _guard.GetCurrentStateVersion(),
                         ActiveDocument = modelDoc.GetTitle(),
-                        DocumentType = "PART",
+                        ActiveDocumentPath = modelDoc.GetPathName(),
+                        DocumentType = modelDoc is IDrawingDoc ? "DRAWING"
+                                     : modelDoc is IAssemblyDoc ? "ASSEMBLY" : "PART",
                         ActiveSketch = activeSketch != null ? (activeSketch as IFeature)?.Name : null,
                         Features = featureNames,
                         Dimensions = new List<string>()
