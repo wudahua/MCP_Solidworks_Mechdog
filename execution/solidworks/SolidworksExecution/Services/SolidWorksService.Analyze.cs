@@ -595,6 +595,8 @@ namespace SolidworksExecution.Services
             // Extrude/cut end-condition + depth (blind) + reverse flag, so a rebuild knows HOW it was made.
             var ex = ReadExtrude(feat);
             if (ex != null) fj["extrude"] = ex;
+            var revolve = ReadThinRevolve(feat);
+            if (revolve != null) fj["revolve"] = revolve;
 
             return fj;
         }
@@ -822,9 +824,53 @@ namespace SolidworksExecution.Services
                 bool rev = ed.ReverseDirection;
                 if (ProfileSketchNormalSign(feat) < 0) rev = !rev;
                 if (rev) ej["reversed"] = true;
+                var ed2 = feat.GetDefinition() as IExtrudeFeatureData2;
+                if (ed2 != null && ed2.IsThinFeature())
+                {
+                    int thinType = ed2.ThinWallType;
+                    AddThinParameters(ej, thinType, ed2.GetWallThickness(true),
+                        thinType == (int)swThinWallType_e.swThinWallTwoDirection ? ed2.GetWallThickness(false) : 0.0);
+                }
                 return ej;
             }
             catch { return null; }
+        }
+
+        // Thin revolves use the same normalized field names as the IR. The axis remains
+        // sketch geometry rather than a guessed model-space vector; angle is radians.
+        private JObject ReadThinRevolve(IFeature feat)
+        {
+            try
+            {
+                var rd = feat.GetDefinition() as IRevolveFeatureData2;
+                if (rd == null || !rd.IsThinFeature()) return null;
+                var rj = new JObject();
+                rj["operation"] = rd.IsBossFeature() ? "boss" : "cut";
+                rj["angle"] = R6(rd.GetRevolutionAngle(true));
+                int thinType = rd.ThinWallType;
+                AddThinParameters(rj, thinType, rd.GetWallThickness(true),
+                    thinType == (int)swThinWallType_e.swThinWallTwoDirection ? rd.GetWallThickness(false) : 0.0);
+                return rj;
+            }
+            catch { return null; }
+        }
+
+        private static void AddThinParameters(JObject target, int thinType, double thickness1, double thickness2)
+        {
+            target["thin"] = true;
+            target["thin_type"] = ThinWallTypeName(thinType);
+            target["thin_thickness"] = R6(thickness1);
+            if (thinType == (int)swThinWallType_e.swThinWallTwoDirection)
+                target["thin_thickness2"] = R6(thickness2);
+        }
+
+        private static string ThinWallTypeName(int thinType)
+        {
+            if (thinType == (int)swThinWallType_e.swThinWallOneDirection) return "one_direction";
+            if (thinType == (int)swThinWallType_e.swThinWallOppDirection) return "opposite_direction";
+            if (thinType == (int)swThinWallType_e.swThinWallMidPlane) return "mid_plane";
+            if (thinType == (int)swThinWallType_e.swThinWallTwoDirection) return "two_direction";
+            return "unknown_" + thinType;
         }
 
         // swEndConditions_e → short label. The enum constants in the comparisons are compile-time folded to

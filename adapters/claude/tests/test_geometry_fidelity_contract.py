@@ -125,6 +125,24 @@ class GeometryFidelityContractTests(unittest.TestCase):
         self.assertTrue(all(k not in ordinary_params for k in (
             "thin", "thin_type", "thin_thickness", "thin_thickness2")))
 
+    def test_thin_reverse_reader_uses_normalized_ir_fields(self):
+        path = os.path.join(
+            _REPO, "execution", "solidworks", "SolidworksExecution", "Services",
+            "SolidWorksService.Analyze.cs",
+        )
+        with open(path, encoding="utf-8") as fh:
+            source = fh.read()
+        for expected in (
+            "IExtrudeFeatureData2", "ed2.IsThinFeature()", "ed2.GetWallThickness(true)",
+            "IRevolveFeatureData2", "rd.IsThinFeature()", "rd.GetWallThickness(true)",
+            'rj["operation"] = rd.IsBossFeature() ? "boss" : "cut"',
+            'rj["angle"] = R6(rd.GetRevolutionAngle(true))',
+            'target["thin"] = true', 'target["thin_type"] = ThinWallTypeName(thinType)',
+            'target["thin_thickness"] = R6(thickness1)',
+            'target["thin_thickness2"] = R6(thickness2)',
+        ):
+            self.assertIn(expected, source)
+
     def test_thin_execution_uses_official_methods_and_guards(self):
         path = os.path.join(
             _REPO, "execution", "solidworks", "SolidworksExecution", "Services",

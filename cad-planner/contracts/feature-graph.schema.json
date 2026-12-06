@@ -231,7 +231,7 @@
    }
   },
   "extrude": {
-   "description": "Solid or thin-wall extrusion of a referenced sketch node. MechDog 0.8.0 adds boss-only up_to_body against a WHOLE target solid body; up_to_surface remains for one face's extended surface. Thin-wall creation/lowering passed the post-v0.1.0 R08 live regression; normalized reverse-reading of thin parameters remains a gap.",
+   "description": "Solid or thin-wall extrusion of a referenced sketch node. MechDog 0.8.0 adds boss-only up_to_body against a WHOLE target solid body; up_to_surface remains for one face's extended surface. Thin-wall creation/lowering passed the post-v0.1.0 R08 live regression; R09 verifies normalized thin-parameter readback and IR validation/lowering. Automatic mapping of the complete feature tree into a complete IR remains outside this slice.",
    "sketch": "string — id of a sketch node (must be the immediately preceding node — the extrude consumes the ACTIVE sketch)",
    "operation": "string — 'boss' (add material) | 'cut' (remove material)",
    "end": "string (optional) — 'blind' (default; requires depth) | 'through_all' | 'up_to_surface' (requires up_to) | 'up_to_body' (BOSS only; requires body_index >= 0) | 'mid_plane' (requires depth = the TOTAL width). Back-compat: depth:'through_all'/'through' or through:true still mean through_all.",
@@ -245,7 +245,7 @@
    "thin_thickness2": "number > 0 meters — required only for two_direction; forbidden for every other thin_type"
   },
   "revolve": {
-   "description": "Boss or cut, solid or thin-wall revolution of the referenced sketch node. MechDog 0.8.0 adds operation=boss|cut through FeatureRevolve2.IsCut. Thin-wall creation/lowering passed the post-v0.1.0 R08 live regression; normalized reverse-reading of thin parameters remains a gap. The profile sketch should contain the axis segment (typically the construction centerline).",
+   "description": "Boss or cut, solid or thin-wall revolution of the referenced sketch node. MechDog 0.8.0 adds operation=boss|cut through FeatureRevolve2.IsCut. Thin-wall creation/lowering passed the post-v0.1.0 R08 live regression; R09 verifies normalized thin-parameter readback and IR validation/lowering. Automatic mapping of the complete feature tree into a complete IR remains outside this slice. The profile sketch should contain the axis segment (typically the construction centerline).",
    "sketch": "string — id of a sketch node (must be the immediately preceding node — the revolve consumes the ACTIVE sketch)",
    "operation": "string (optional, default 'boss') — 'boss' | 'cut'; cut maps to FeatureRevolve2.IsCut.",
    "axis": "{ x1, y1, x2, y2 } — the axis SEGMENT's exact 2D sketch coordinates (meters), from analyze_model(sketch); normally the sketch's construction centerline",
