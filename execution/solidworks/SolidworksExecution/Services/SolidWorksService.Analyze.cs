@@ -14,6 +14,10 @@ namespace SolidworksExecution.Services
     public partial class SolidWorksService
     {
 
+        // COM reads are serialized on StaExecutor's single STA thread, so this per-call rounding
+        // setting cannot race. AnalyzeModel always resets it to 6 in finally.
+        private static int _analysisPrecision = 6;
+
         // -----------------------------------------------------------------------
         // M16 — analyze_model
         // -----------------------------------------------------------------------
@@ -34,6 +38,11 @@ namespace SolidworksExecution.Services
             {
                 var p = request.Params as JObject;
                 string analysisType = (p?.Value<string>("analysis_type") ?? "mass_properties").ToLowerInvariant();
+                int precision = p?.Value<int?>("precision") ?? 6;
+                if (precision < 6 || precision > 12)
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "INVALID_PARAMETER", "precision must be an integer from 6 to 12 decimal places.");
+                _analysisPrecision = precision;
 
                 var modelDoc = _solidWorks.IActiveDoc2 as IModelDoc2;
                 if (modelDoc == null)
@@ -295,6 +304,10 @@ namespace SolidworksExecution.Services
             {
                 return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                     "UNEXPECTED_ERROR", ex.Message);
+            }
+            finally
+            {
+                _analysisPrecision = 6;
             }
         }
 
@@ -1262,9 +1275,9 @@ namespace SolidworksExecution.Services
             catch { return null; }
         }
 
-        // Round a coordinate/length (meters) to 6 decimals = 1µm. Below SW's selection tolerance,
-        // so pick-points stay valid, while the edges JSON stays small enough for the MCP result cap.
-        private static double R6(double v) { return Math.Round(v, 6); }
+        // Historical name kept to avoid a broad call-site rewrite. Default remains 6 decimals;
+        // strict reconstruction may request 6–12 through analyze_model(precision=...).
+        private static double R6(double v) { return Math.Round(v, _analysisPrecision); }
 
         // Single-edge JSON (start/end/MIDPOINT, +length for closed edges) — the shared reader behind both
         // ReadEdges and get_selection, so an analyzed edge and a user-selected edge report identical fields
@@ -1332,13 +1345,21 @@ namespace SolidworksExecution.Services
                         fj["normal"] = new JArray { R6(n[0]), R6(n[1]), R6(n[2]) };
                     // A representative point ON the plane (UV-mid of the trimmed face). Informational —
                     // selection is by index, so this need not be strictly inside a face with holes.
+                    double[] planePoint = null;
                     var uv = face.GetUVBounds() as double[];
                     if (uv != null && uv.Length >= 4)
                     {
                         var pt = surf.Evaluate((uv[0] + uv[1]) / 2.0, (uv[2] + uv[3]) / 2.0, 0, 0) as double[];
                         if (pt != null && pt.Length >= 3)
+                        {
+                            planePoint = pt;
                             fj["point"] = new JArray { R6(pt[0]), R6(pt[1]), R6(pt[2]) };
+                        }
                     }
+                    // Plane equation n·x=d. Compute from RAW normal + RAW on-plane point, then round
+                    // once at the configured precision; do not derive d from separately rounded fields.
+                    if (n != null && n.Length >= 3 && planePoint != null)
+                        fj["d"] = R6(n[0] * planePoint[0] + n[1] * planePoint[1] + n[2] * planePoint[2]);
                 }
                 else if (surf != null)
                 {

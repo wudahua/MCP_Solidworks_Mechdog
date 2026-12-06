@@ -30,6 +30,8 @@
 - `add_edge_feature`：索引边通过实际曲线上点以 mark=1 选择，核验选择集数量，并区分选择失败与几何创建失败。
 - 新增 `insert_components`、`set_component_transform`、`set_component_fixed`：支持 AddComponents3 批插入、13→16 变换显式转换及状态读回。
 - PathMate 读取为 `type="path"`；创建尚未开放。装配质量属性继续使用已验证代码路径 `analyze_model(mass_properties)`。
+- `up_to_body`：IR 0.8.0-mechdog-draft 支持 `body_index`，C# boss 路径选择 SOLIDBODY、mark=1、UseFeatScope=false；cut 明确保留为缺口。
+- `analyze_model(precision=6..12)`：默认 6 位兼容，严格重建可用 9 位；平面新增原始法向/点计算的常数项 `d`。
 
 上述修改已通过离线测试；C# 变更仍需在目标 SolidWorks 版本上构建并做实盘回归。
 
@@ -98,6 +100,7 @@ python -m venv .venv
 & .\.venv\Scripts\python.exe .\adapters\claude\tests\test_assembly_reader_source.py
 & .\.venv\Scripts\python.exe .\adapters\claude\tests\test_execution_diagnostics.py
 & .\.venv\Scripts\python.exe .\adapters\claude\tests\test_assembly_write_contract.py
+& .\.venv\Scripts\python.exe .\adapters\claude\tests\test_geometry_fidelity_contract.py
 ```
 
 离线测试通过不代表 SolidWorks COM 行为已验证；真实几何操作仍必须在目标 SolidWorks 版本上回归。

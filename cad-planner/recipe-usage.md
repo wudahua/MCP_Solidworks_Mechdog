@@ -1,6 +1,6 @@
 # recipe-usage.md — The IR Generation Recipe (usage edition)
 
-**Version: 0.27.0** · Owner: cad-planner · Served to the model section-by-section through
+**Version: 0.28.0-mechdog** · Owner: cad-planner · Served to the model section-by-section through
 **TWO channels reading this same file**: the **`get_recipe(section)` TOOL** — the one the model
 can actually call, restored 2026-09-03 (ADR-077) — and the `recipe://usage/<slug>` **MCP
 resources**, indexed by `recipe://usage/index` (ADR-069). Resources live in the CLIENT's
@@ -35,8 +35,9 @@ The same part must always yield the same IR, modulo parameter values:
   table is referenced by NAME in the `ir.graph._params` side table
   (`{param_name: {node, field, value_si}}` — additive, ignored by the compiler). Two bolts must
   differ only in parameter values, never in graph shape.
-- **C4 — Units and rounding.** SI meters, radians internally / degrees at tool boundaries;
-  numbers rounded to 6 decimals (1 µm grid) exactly as the recipe reports them.
+- **C4 — Units and precision.** SI meters, radians internally / degrees at tool boundaries.
+  Default reads remain 6 decimals for compatibility; strict reconstruction uses `precision=9`
+  (or higher when justified) consistently across sketch/face/edge reads and records it in the artifact.
 - **C5 — No silent gaps.** A feature the vocabulary cannot express is NOT skipped quietly: stop
   (or degrade explicitly) and record the gap (`VOCABULARY_GAP` with the missing type named).
 - **C6 — Suppressed features** are carried in the recipe but NOT emitted as IR nodes (they add
@@ -103,8 +104,8 @@ original — these rules replace the readback discipline there. C1–C5 still ap
 
 1. Walk `recipe.features` in order; classify each against the CURRENT covered vocabulary —
    **the schema IS the registry**: read the node types from `feature-graph.schema.json`
-   (the `schema://feature-graph` resource). Part vocabulary (0.7.2-draft): `box`,
-   `sketch`+`extrude` boss/cut (ends blind / through_all / up_to_surface / mid_plane),
+   (the `schema://feature-graph` resource). Part vocabulary (0.8.0-mechdog-draft): `box`,
+   `sketch`+`extrude` boss/cut (ends blind / through_all / up_to_surface / up_to_body [boss only] / mid_plane),
    `hole`-on-face, `fillet`, `chamfer`, `revolve`, `sweep`, `rib`, `loft`, `linear_pattern`,
    `circular_pattern`, `mirror`, `sheet_metal`, `sketched_bend`, `edge_flange` (custom-profile
    or simple length mode); profiles rectangle/circle/line/arc/ellipse/spline + construction;
@@ -143,6 +144,10 @@ original — these rules replace the readback discipline there. C1–C5 still ap
   ON the terminating face's plane, taken from the ORIGINAL part's `analyze_model(faces)`
   representative point of that face. The resolver matches by plane containment on the rebuilt
   geometry (coplanar faces are interchangeable for an up-to).
+- **`end: 'up_to_body'` needs `body_index`** from the ORIGINAL's `analyze_model(bodies)` and is
+  BOSS-only. Use it when the feature spans multiple target faces; up_to_surface extends ONE face
+  and is not equivalent. The rebuild selects SOLIDBODY at mark=1 with UseFeatScope=false. If the
+  target is on the opposite sketch-normal side, flip `reversed` once and verify the body readback.
 - **`fillet` edge anchors reference the PRE-fillet geometry** — in the finished part the
   filleted edges no longer exist (the fillet consumed them). Identify them by topology delta
   (one edge = +1 face/+3 edges/+2 vertices; fillet-face area ≈ (π/2)·r·L pins the edge length)

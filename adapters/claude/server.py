@@ -523,6 +523,7 @@ def extrude_feature(
     reverse: bool = False,
     through: bool = False,
     up_to_face_index: int = -1,
+    up_to_body_index: Annotated[int, Field(ge=-1, description="Boss only: terminate at the WHOLE solid body with this analyze_model(bodies) index; -1 = off")] = -1,
     mid_plane: bool = False,
 ) -> str:
     """Extrude/feature the active sketch profile.
@@ -536,6 +537,10 @@ def extrude_feature(
       up_to_face_index >= 0 terminates exactly ON that model face (index from
                             analyze_model('faces'), same indexing as create_sketch face_index);
                             depth ignored. -1 (default) = off.
+      up_to_body_index >= 0 BOSS ONLY: terminate against the WHOLE target body from
+                            analyze_model('bodies'), not one face's extension. The body is selected
+                            as SOLIDBODY at mark=1 and UseFeatScope=false. Conflicts with all other
+                            end conditions. If the target lies on the opposite side, flip reverse once.
       mid_plane=True        SYMMETRIC about the sketch plane; depth is the TOTAL width.
     reverse (boss/cut): flip the direction — needed when a cut/boss sketched on a part FACE has its
         material on the opposite side from the default. DIRECTION IS THE SILENT ONE: a feature built
@@ -559,6 +564,7 @@ def extrude_feature(
             "reverse": reverse,
             "through": through,
             "up_to_face_index": up_to_face_index,
+            "up_to_body_index": up_to_body_index,
             "mid_plane": mid_plane,
         },
     )
@@ -944,6 +950,7 @@ def analyze_model(
     near: str = "",
     k: int = 0,
     axis: str = "",
+    precision: Annotated[int, Field(ge=6, le=12, description="Decimal places for geometry reads; default 6, strict reconstruction typically 9")] = 6,
 ) -> str:
     """Analyze the active SolidWorks PART or ASSEMBLY document (read-only, does NOT change state).
     analysis_type='mass_properties': returns volume, surface_area, center of gravity (cx, cy, cz).
@@ -1002,10 +1009,13 @@ def analyze_model(
         whose direction is ~parallel to axis — for faces that's the planar-face NORMAL (e.g. axis='[0,0,1]' → only
         faces on +Z planes), for edges the chord direction. The response adds total_edge_count/total_face_count so
         you know how many were filtered out. Omitting near preserves the exact historical full-dump behavior.
+    precision (default 6, range 6–12): decimal places for sketch/face/edge/feature_map geometry.
+        Use precision=9 for strict reconstruction. Planar faces additionally return the plane
+        constant d for n·x=d, computed from RAW normal + RAW on-plane point before final rounding.
     Does NOT increment state_version."""
     return _call("analyze_model", {"analysis_type": analysis_type, "name": name,
                                    "from_feature": from_feature, "to_feature": to_feature,
-                                   "near": near, "k": k, "axis": axis})
+                                   "near": near, "k": k, "axis": axis, "precision": precision})
 
 
 # ---------------------------------------------------------------------------

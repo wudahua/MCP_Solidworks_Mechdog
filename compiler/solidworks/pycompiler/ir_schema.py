@@ -46,7 +46,7 @@ PROFILE_FLAGS = frozenset(("construction",))
 FACE_SELECTORS = frozenset(("top",))          # v0.5: only 'top'
 POSITIONS = frozenset(("center",))            # v0.5: only 'center'
 THROUGH_DEPTHS = frozenset(("through_all", "through"))
-EXTRUDE_ENDS = frozenset(("blind", "through_all", "up_to_surface", "mid_plane"))
+EXTRUDE_ENDS = frozenset(("blind", "through_all", "up_to_surface", "up_to_body", "mid_plane"))
 # Canonical model axes for linear_pattern's direction (the tool selects the default plane whose
 # normal is that axis; 'flip' patterns toward the negative axis).
 PATTERN_DIRECTIONS = frozenset(("x", "y", "z"))
@@ -558,6 +558,15 @@ def _check_extrude_end(node, op, label, errors):
     end = node.get("end")
     if end is not None and end not in EXTRUDE_ENDS:
         errors.append("%s: 'end' %r unsupported (only %s)." % (label, end, sorted(EXTRUDE_ENDS)))
+        return
+    if end == "up_to_body":
+        body_index = node.get("body_index")
+        if not isinstance(body_index, int) or isinstance(body_index, bool) or body_index < 0:
+            errors.append("%s: end 'up_to_body' requires integer body_index >= 0 "
+                          "(from analyze_model(bodies))." % label)
+        if op != "boss":
+            errors.append("%s: end 'up_to_body' currently supports operation='boss' only; "
+                          "up-to-body cut is an explicit capability gap." % label)
         return
     if end == "up_to_surface":
         up_to = node.get("up_to") or {}

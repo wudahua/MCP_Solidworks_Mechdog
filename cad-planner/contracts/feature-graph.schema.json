@@ -1,7 +1,7 @@
 {
  "_meta": {
   "name": "feature-graph",
-  "version": "0.7.2-draft",
+  "version": "0.8.0-mechdog-draft",
   "status": "DRAFT — v0.5 vocabulary grown from the REAL production parts in drawing-samples/ (IR-ADR-007): the 1-1 bracket's recorded VOCABULARY_GAP list (path sketch profile, offset datum plane, up_to_surface end condition, edge fillet + edge reference model, construction geometry); v0.5.1 adds the 1-2 flange's gap list (revolve with in-sketch axis, circular_pattern with datum-intersection axis + runtime seed-feature reference). Do NOT freeze before the MAT v1 validation set arrives; v0.6.0 adds the ASSEMBLY sub-vocabulary (component + mate — Phase B, ADR-047), grown from the real assembly samples in drawing-samples/assembly/. v0.7.0 (the FORWARD Feature Graph session, IR-ADR-017) deliberately overrides the grow-from-real-parts mantra ONCE to cover the FULL existing part tool surface: sweep, linear_pattern, ellipse/spline profile primitives, graph-level material, edge_flange simple length mode. Known tool-surface limits recorded there (revolve/sweep/loft are boss-only; linear pattern D2 unwired). v0.7.1 (audit-A1) adds NO vocabulary — it PROMOTES eight closed vocabulary sets that existed only as prose (assembly_node_types, mate_types, mate_alignments, anchor_kinds_face/edge, pattern_directions, chamfer_types, bend_positions, edge_flange_positions) plus the two grammar sets (body_producers, feature_producers) into covered_subset as real arrays, so the schema<->ir_schema.py contract test can machine-diff them. Motivation: circular_pattern's seed list had silently rotted to five stale types since 0.7.0 — prose cannot be tested. v0.7.2 (2026-07-30, IR-ADR-019 follow-up) likewise adds NO vocabulary — it DOCUMENTS `extrude.reversed`, which lowering.py has mapped to the tool's `reverse` param and ir_schema.py has validated as a boolean since v0.5, but which the registry never listed. It was found by reading the COMPILER SOURCE instead of the registry — exactly the inversion audit-A1 exists to prevent, and a blind spot audit-A1 cannot catch because it diffs covered_subset ARRAYS while per-param fields are prose by design. No compiler or validator change; graphs that already used the flag are unaffected.",
   "role": "CAD-NEUTRAL intermediate representation (IR). The host AI (Planner) emits this; the deterministic compiler/solidworks lowers it to tool calls. The model NEVER emits raw tool sequences.",
   "doubles_as": "Capability registry — the set of supported feature node types + params IS the capability list. The Planner validates intent against this single artifact (no separate chatty discovery protocol)."
@@ -89,8 +89,9 @@
   "extrude_ends": [
    "blind",
    "through_all",
-   "up_to_surface",
-   "mid_plane"
+    "up_to_surface",
+    "up_to_body",
+    "mid_plane"
   ],
   "pattern_directions": [
    "x",
@@ -228,10 +229,11 @@
    }
   },
   "extrude": {
-   "description": "Solid extrusion of a referenced sketch node. v0.5 adds explicit end conditions; 0.7.2 DOCUMENTS the long-implemented `reversed` flag.",
+   "description": "Solid extrusion of a referenced sketch node. MechDog 0.8.0 adds boss-only up_to_body against a WHOLE target solid body; up_to_surface remains for one face's extended surface.",
    "sketch": "string — id of a sketch node (must be the immediately preceding node — the extrude consumes the ACTIVE sketch)",
    "operation": "string — 'boss' (add material) | 'cut' (remove material)",
-   "end": "string (optional) — 'blind' (default; requires depth) | 'through_all' | 'up_to_surface' (requires up_to) | 'mid_plane' (requires depth = the TOTAL width; extrudes symmetrically about the sketch plane). Back-compat: depth:'through_all'/'through' or through:true still mean through_all.",
+   "end": "string (optional) — 'blind' (default; requires depth) | 'through_all' | 'up_to_surface' (requires up_to) | 'up_to_body' (BOSS only; requires body_index >= 0) | 'mid_plane' (requires depth = the TOTAL width). Back-compat: depth:'through_all'/'through' or through:true still mean through_all.",
+   "body_index": "integer >= 0 — up_to_body only; index from analyze_model(bodies). Lowers to up_to_body_index; selects SOLIDBODY at mark=1 with UseFeatScope=false. Not an edit-durable topological reference.",
    "depth": "number — meters (blind: the one-sided depth; mid_plane: the TOTAL symmetric width)",
    "reversed": "boolean (optional, default false) — extrude toward the datum's NEGATIVE normal instead of the positive one (maps to the extrude tool's `reverse` param). Default direction is +normal: Front→+Z, Top→+Y, Right→+X. IGNORED by mid_plane (symmetric by construction). THE HIGH-RISK FLAG ON THE REVERSE PATH: a boss on 'front' grows toward the direction the front view is looked at FROM, so WITHOUT `reversed` the sketch plane is the part's BACK face and every subsequent depth is measured from the wrong end — which produces a MIRRORED part that volume, area and topology all report as correct (recipe R6/R14; observed for real on f-2, IR-ADR-019).",
    "up_to": "object (up_to_surface only) — { face: face_anchor } : the face the feature terminates on, as a geometric anchor (+ optional hint)"

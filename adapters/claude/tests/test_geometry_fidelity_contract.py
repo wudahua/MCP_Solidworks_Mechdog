@@ -1,0 +1,67 @@
+"""Offline contract guards for up_to_body and configurable geometry precision."""
+import asyncio
+import os
+import sys
+import unittest
+from unittest.mock import Mock
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_ADAPTER = os.path.dirname(_HERE)
+_REPO = os.path.dirname(os.path.dirname(_ADAPTER))
+if _ADAPTER not in sys.path:
+    sys.path.insert(0, _ADAPTER)
+
+import server  # noqa: E402
+
+
+class GeometryFidelityContractTests(unittest.TestCase):
+    def test_precision_is_optional_six_by_default_and_forwarded(self):
+        tools = {t.name: t for t in asyncio.run(server.mcp.list_tools())}
+        schema = tools["analyze_model"].input_schema["properties"]["precision"]
+        self.assertEqual(schema["default"], 6)
+        self.assertEqual(schema["minimum"], 6)
+        self.assertEqual(schema["maximum"], 12)
+        original = server._call
+        call = Mock(return_value="COMPLETED")
+        server._call = call
+        try:
+            server.analyze_model("sketch", name="Sketch1", precision=9)
+        finally:
+            server._call = original
+        self.assertEqual(call.call_args.args[1]["precision"], 9)
+        self.assertEqual(call.call_args.args[1]["name"], "Sketch1")
+
+    def test_precision_source_resets_and_plane_d_uses_raw_inputs(self):
+        path = os.path.join(
+            _REPO, "execution", "solidworks", "SolidworksExecution", "Services",
+            "SolidWorksService.Analyze.cs",
+        )
+        with open(path, encoding="utf-8") as fh:
+            source = fh.read()
+        for expected in (
+            'p?.Value<int?>("precision") ?? 6', "precision < 6 || precision > 12",
+            "Math.Round(v, _analysisPrecision)", "finally", "_analysisPrecision = 6",
+            'fj["d"] = R6(', "n[0] * planePoint[0]",
+        ):
+            self.assertIn(expected, source)
+
+    def test_up_to_body_tool_and_source_contract(self):
+        tools = {t.name: t for t in asyncio.run(server.mcp.list_tools())}
+        schema = tools["extrude_feature"].input_schema["properties"]["up_to_body_index"]
+        self.assertEqual(schema["default"], -1)
+        path = os.path.join(
+            _REPO, "execution", "solidworks", "SolidworksExecution", "Services",
+            "SolidWorksService.Features.cs",
+        )
+        with open(path, encoding="utf-8") as fh:
+            source = fh.read()
+        for expected in (
+            '"up_to_body_index"', "swEndCondUpToBody", '"SOLIDBODY"',
+            "bool useFeatScope = upToBody ? false : true", "SelectBodyByIndex",
+            '"create_up_to_body"',
+        ):
+            self.assertIn(expected, source)
+
+
+if __name__ == "__main__":
+    unittest.main()

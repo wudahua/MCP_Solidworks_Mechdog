@@ -14,6 +14,32 @@ namespace SolidworksExecution.Services
     public partial class SolidWorksService
     {
 
+        private bool SelectBodyByIndex(IModelDoc2 modelDoc, int bodyIndex, out string error)
+        {
+            error = null;
+            var partDoc = modelDoc as IPartDoc;
+            object[] bodies = partDoc?.GetBodies2((int)swBodyType_e.swSolidBody, true) as object[];
+            if (bodies == null || bodyIndex < 0 || bodyIndex >= bodies.Length)
+            {
+                error = $"up_to_body_index {bodyIndex} is out of range; part has {bodies?.Length ?? 0} solid bodies.";
+                return false;
+            }
+            var body = bodies[bodyIndex] as IBody2;
+            string name = body?.Name;
+            if (string.IsNullOrEmpty(name))
+            {
+                error = $"Body index {bodyIndex} has no usable SOLIDBODY name.";
+                return false;
+            }
+            // A body is NOT IEntity. Select the SOLIDBODY by name, append to the profile at mark=1.
+            if (!modelDoc.Extension.SelectByID2(name, "SOLIDBODY", 0, 0, 0, true, 1, null, 0))
+            {
+                error = $"Could not select target body '{name}' (index {bodyIndex}) with mark=1.";
+                return false;
+            }
+            return true;
+        }
+
         public ExecutionResponse ExtrudeFeature(ToolRequest request)
         {
             if (_guard.IsDuplicate(request.OperationId))
@@ -46,19 +72,28 @@ namespace SolidworksExecution.Services
                 // Depth is ignored, like through-all.
                 int upToFaceIndex = p?.Value<int?>("up_to_face_index") ?? -1;
                 bool upToSurface = upToFaceIndex >= 0;
+                // up_to_body terminates against the WHOLE target body, not one face's extension.
+                int upToBodyIndex = p?.Value<int?>("up_to_body_index") ?? -1;
+                bool upToBody = upToBodyIndex >= 0;
                 // mid_plane=true ⇒ swEndCondMidPlane: the feature extrudes SYMMETRICALLY about the
                 // sketch plane; depth = the TOTAL width (SolidWorks midplane semantics).
                 bool midPlane = p?.Value<bool?>("mid_plane") ?? false;
                 if (upToSurface && featureType != "boss" && featureType != "cut")
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "INVALID_PARAMETER", "up_to_face_index is only valid for feature_type 'boss' or 'cut'.");
+                if (upToBody && featureType != "boss")
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "INVALID_PARAMETER", "up_to_body_index currently supports feature_type='boss' only; cut remains an explicit capability gap.");
                 if (midPlane && featureType != "boss" && featureType != "cut")
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "INVALID_PARAMETER", "mid_plane is only valid for feature_type 'boss' or 'cut'.");
-                if (midPlane && (throughAll || upToSurface))
+                if (midPlane && (throughAll || upToSurface || upToBody))
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                        "INVALID_PARAMETER", "mid_plane conflicts with through/up_to_face_index — pick ONE end condition.");
-                if ((featureType == "boss" || featureType == "cut") && !throughAll && !upToSurface && (depth == null || depth.Value <= 0))
+                        "INVALID_PARAMETER", "mid_plane conflicts with through/up_to_face_index/up_to_body_index — pick ONE end condition.");
+                if (upToBody && (throughAll || upToSurface))
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "INVALID_PARAMETER", "up_to_body_index conflicts with through/up_to_face_index — pick ONE end condition.");
+                if ((featureType == "boss" || featureType == "cut") && !throughAll && !upToSurface && !upToBody && (depth == null || depth.Value <= 0))
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "MISSING_PARAMETER", "depth (> 0 meters) is required for a blind or mid-plane boss/cut. Pass through=true for a through-all instead.");
 
@@ -71,7 +106,9 @@ namespace SolidworksExecution.Services
                 // (needed e.g. for a cut sketched on a part FACE, where "into the body" is the opposite
                 // side from a cut sketched on a boundary plane). through = through-all (depth ignored).
                 bool reverse = p?.Value<bool?>("reverse") ?? false;
-                int endCond = upToSurface
+                int endCond = upToBody
+                    ? (int)swEndConditions_e.swEndCondUpToBody
+                    : upToSurface
                     ? (int)swEndConditions_e.swEndCondUpToSurface
                     : midPlane
                         ? (int)swEndConditions_e.swEndCondMidPlane
@@ -294,8 +331,19 @@ namespace SolidworksExecution.Services
                     if (upToSurface && !SelectFaceByIndexAppend(modelDoc, upToFaceIndex, 1))
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                             "FACE_NOT_FOUND",
-                            $"up_to_face_index {upToFaceIndex} could not be selected. Call analyze_model(faces) for valid indices.");
+                            $"up_to_face_index {upToFaceIndex} could not be selected. Call analyze_model(faces) for valid indices.",
+                            stage: "select_end_reference", requiredCount: 1);
+                    string bodyError;
+                    if (upToBody && !SelectBodyByIndex(modelDoc, upToBodyIndex, out bodyError))
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "BODY_NOT_FOUND", bodyError, stage: "select_end_reference",
+                            selectedCount: 0, requiredCount: 1);
 
+                    // UpToBody requires UseFeatScope=false (the target body was selected explicitly).
+                    // Keep the historical boss flags for every other end condition.
+                    bool merge = true;
+                    bool useFeatScope = upToBody ? false : true;
+                    bool useAutoSelect = true;
                     feature = featureMgr.FeatureExtrusion3(
                         true, false, reverse,
                         endCond, 0,
@@ -303,14 +351,19 @@ namespace SolidworksExecution.Services
                         false, false, false, false,
                         0, 0,
                         false, false, false, false,
-                        true, true, true,
+                        merge, useFeatScope, useAutoSelect,
                         (int)swStartConditions_e.swStartSketchPlane, 0,
                         false) as IFeature;
                 }
 
                 if (feature == null)
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                        "EXTRUSION_FAILED", $"Feature creation returned null for feature_type '{featureType}'. Check the profile is a closed/valid sketch, the cut direction hits existing material, and (cut) a solid body exists.");
+                        "EXTRUSION_FAILED",
+                        $"Feature creation returned null for feature_type '{featureType}'. Check the profile is valid and direction hits material. " +
+                        (upToBody
+                            ? $"UpToBody target index={upToBodyIndex}; UseFeatScope=false was used. If the target lies on the opposite sketch-normal side, flip reverse once. Partial geometry may remain."
+                            : "For cuts, ensure a solid body exists and the direction hits existing material."),
+                        stage: upToBody ? "create_up_to_body" : "create_feature");
 
                 var response = new ExecutionResponse
                 {
@@ -338,12 +391,12 @@ namespace SolidworksExecution.Services
             catch (COMException ex)
             {
                 return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                    "COM_ERROR", ex.Message);
+                    "COM_ERROR", ex.Message, stage: "create_feature", hresult: ex.HResult);
             }
             catch (Exception ex)
             {
                 return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                    "UNEXPECTED_ERROR", ex.Message);
+                    "UNEXPECTED_ERROR", ex.Message, stage: "create_feature");
             }
         }
 

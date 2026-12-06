@@ -1412,6 +1412,46 @@ def test_rib_reverse_thickness_dir_passthrough():
     assert rib == {"thickness": 0.005, "two_sided": False, "reverse_thickness_dir": True}
 
 
+def test_up_to_body_lowering_without_face_resolver():
+    graph = {
+        "schema_version": "0.8.0-mechdog-draft", "units": "meters",
+        "nodes": [
+            {"id": "s1", "type": "sketch", "ref": {"datum": "front"},
+             "profile": [{"kind": "circle", "diameter": 0.01}]},
+            {"id": "e1", "type": "extrude", "sketch": "s1", "operation": "boss",
+             "end": "up_to_body", "body_index": 0, "reversed": True},
+        ],
+    }
+    port = FakePort()
+    result = compile_and_run(port, graph)
+    assert result.status == "COMPLETED", result.to_dict()
+    assert _tools(port) == ["create_sketch", "add_sketch_entity", "extrude_feature"], _tools(port)
+    assert port.calls[-1][1] == {"feature_type": "boss", "up_to_body_index": 0, "reverse": True}, port.calls[-1][1]
+
+
+def test_up_to_body_validation_rejections():
+    base = [
+        {"id": "s1", "type": "sketch", "ref": {"datum": "front"},
+         "profile": [{"kind": "circle", "diameter": 0.01}]},
+        {"id": "e1", "type": "extrude", "sketch": "s1", "operation": "boss",
+         "end": "up_to_body", "body_index": 0},
+    ]
+    for mutate in (
+        lambda nodes: nodes[1].update(body_index=-1),
+        lambda nodes: nodes[1].update(body_index=True),
+        lambda nodes: nodes[1].update(operation="cut"),
+    ):
+        import copy
+        nodes = copy.deepcopy(base)
+        mutate(nodes)
+        port = FakePort()
+        result = compile_and_run(port, {"schema_version": "0.8.0-mechdog-draft",
+                                        "units": "meters", "nodes": nodes})
+        assert result.status == "FAILED"
+        assert result.error["code"] == "VALIDATION_FAILED"
+        assert port.calls == []
+
+
 _TESTS = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
 
 

@@ -175,6 +175,11 @@ def lower_extrude(node, up_to_face_index=None):
         params.update(extra)
         return [Op("extrude_feature", params,
                    "extrude %s (up to surface, face #%d)" % (op, up_to_face_index))]
+    if end == "up_to_body":
+        params = {"feature_type": op, "up_to_body_index": int(node["body_index"])}
+        params.update(extra)
+        return [Op("extrude_feature", params,
+                   "extrude %s (up to body #%d)" % (op, node["body_index"]))]
     if end == "mid_plane":
         params = {"feature_type": op, "depth": float(node["depth"]), "mid_plane": True}
         params.update(extra)
