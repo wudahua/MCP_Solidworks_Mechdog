@@ -1647,7 +1647,7 @@ namespace SolidworksExecution.Services
                     {
                         StateVersion = _guard.GetCurrentStateVersion() + 1,
                         ActiveDocument = modelDoc.GetTitle(),
-                        DocumentType = "PART",
+                        DocumentType = DocumentTypeName(modelDoc),
                         ActiveSketch = null,
                         Features = action == "delete" ? new List<string>() : new List<string> { resultName },
                         Dimensions = new List<string>()

@@ -18,6 +18,12 @@ namespace SolidworksExecution.Services
         // setting cannot race. AnalyzeModel always resets it to 6 in finally.
         private static int _analysisPrecision = 6;
 
+        private static string DocumentTypeName(IModelDoc2 modelDoc)
+        {
+            return modelDoc is IDrawingDoc ? "DRAWING"
+                 : modelDoc is IAssemblyDoc ? "ASSEMBLY" : "PART";
+        }
+
         // -----------------------------------------------------------------------
         // M16 — analyze_model
         // -----------------------------------------------------------------------
@@ -287,7 +293,7 @@ namespace SolidworksExecution.Services
                     {
                         StateVersion = _guard.GetCurrentStateVersion(),
                         ActiveDocument = modelDoc.GetTitle(),
-                        DocumentType = "PART",
+                        DocumentType = DocumentTypeName(modelDoc),
                         ActiveSketch = null,
                         Features = results,
                         Dimensions = new List<string>()
@@ -403,7 +409,7 @@ namespace SolidworksExecution.Services
                     {
                         StateVersion = _guard.GetCurrentStateVersion(),
                         ActiveDocument = modelDoc.GetTitle(),
-                        DocumentType = "PART",
+                        DocumentType = DocumentTypeName(modelDoc),
                         ActiveSketch = (modelDoc.SketchManager.ActiveSketch as IFeature)?.Name,
                         Features = new List<string> { root.ToString(Newtonsoft.Json.Formatting.None) },
                         Dimensions = new List<string>()

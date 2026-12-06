@@ -25,7 +25,7 @@
 
 - `compare_parts` / `compare_assemblies`：拒绝同名歧义和同文档比较，移除路径打开失败后的基名回退；读回实际活动文档并输出标题、保存路径和 hash 前缀。
 - `verify_state`：增加 `activeDocumentPath`，并正确报告 PART / ASSEMBLY / DRAWING 类型。
-- 装配组件读取：支持 `ReferencePattern` 阵列实例，使用 `GetComponents(true)` 做树序优先、全量兜底对账。
+- 装配组件读取：支持 `ReferencePattern` 阵列实例，使用 `GetComponents(true)` 做树序优先、全量兜底对账；通过 `GetSuppression2()` 明确区分 suppressed、lightweight 和 resolved，避免把轻化组件误报为抑制。
 - 错误诊断：增加可选 tool/stage/HRESULT/selected_count/required_count，adapter 不再丢弃这些字段。
 - `add_edge_feature`：索引边通过目标 `IEntity.Select4` 和显式 `SelectData.Mark=1` 选择，核验选择集数量，并区分选择失败与几何创建失败。
 - 新增 `insert_components`、`set_component_transform`、`set_component_fixed`：支持 AddComponents3 批插入、13→16 变换显式转换及状态读回。
@@ -39,7 +39,9 @@
 - 新增 `validate_ir`、`attach_ir`：确定性校验、源 hash 与文档类型核验、备份和原子写入，附着后只能为 unverified。
 - 新增 `shell_feature` 与 IR `shell`：支持厚度、内外方向和移除面索引，mark=1 选面并验证特征树与几何读回。
 
-上述修改已通过离线测试。2026-12-06 的 `v0.1.0` 候选已在 SolidWorks 2024 SP4 上通过新零件、文档比较、索引边圆角、装配批量写入、up_to_body、圆形几何阵列和抽壳实机回归；15 实例输送机项目资产回归仍待原始资产路径。
+上述修改已通过全量离线测试。2026-12-06，`v0.1.0` 已在 SolidWorks 2024 SP4 上通过新零件、文档比较、索引边圆角、装配批量写入、up_to_body、圆形几何阵列、抽壳和 15 实例输送机只读实机回归。
+
+输送机隔离副本完成 15/15 组件对账，读回 11 个 `ReferencePattern`、14 个 lightweight 和 1 个真正 suppressed；分析响应正确区分 PART／ASSEMBLY。排除真正抑制的未来版本 `Part 1-1` 后，其余 14 个实例的独立期望体积为 `0.0003536155 m³`，装配读回 `0.000353616 m³`，对账通过。完整特征树读取存在约 120 秒的性能边界；PathMate 创建、thin revolve／thin extrude、component_pattern 和 curve_pattern 等缺口仍未开放。
 
 ## 架构
 
@@ -69,7 +71,7 @@ WorkBuddy / MCP Host
 python -m venv .venv
 & .\.venv\Scripts\python.exe -m pip install -r .\adapters\claude\requirements.txt
 nuget restore .\execution\solidworks\SolidworksExecution.sln -PackagesDirectory .\execution\solidworks\packages
-& "C:\Program Files\Microsoft Visual Studio\2022\Community\MSBuild\Current\Bin\MSBuild.exe" .\execution\solidworks\SolidworksExecution.sln /t:Build /p:Configuration=Debug
+& "C:\Program Files\Microsoft Visual Studio\2022\Community\MSBuild\Current\Bin\MSBuild.exe" .\execution\solidworks\SolidworksExecution.sln /t:Build /p:Configuration=Release
 ```
 
 若 SolidWorks 不在默认目录，构建前设置 `$env:SOLIDWORKS_INSTALL_DIR`，例如 `D:\Program Files\SOLIDWORKS Corp\SOLIDWORKS`。MSBuild 的 BuildTools 路径也应按本机实际安装位置调整。
@@ -89,7 +91,7 @@ nuget restore .\execution\solidworks\SolidworksExecution.sln -PackagesDirectory 
     "PYTHONIOENCODING": "utf-8",
     "PYTHONUTF8": "1",
     "EXECUTION_BASE_URL": "http://localhost:5001",
-    "EXECUTION_EXE_PATH": "D:\\MCP_Solidworks_Mechdog\\MCP_Solidworks_Mechdog\\execution\\solidworks\\SolidworksExecution\\bin\\Debug\\MCP_Solidworks_Mechdog.exe"
+    "EXECUTION_EXE_PATH": "D:\\MCP_Solidworks_Mechdog\\MCP_Solidworks_Mechdog\\execution\\solidworks\\SolidworksExecution\\bin\\Release\\MCP_Solidworks_Mechdog.exe"
   }
 }
 ```

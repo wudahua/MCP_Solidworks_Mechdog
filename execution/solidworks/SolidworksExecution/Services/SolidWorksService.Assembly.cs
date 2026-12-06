@@ -176,6 +176,40 @@ namespace SolidworksExecution.Services
             return list;
         }
 
+        // IsSuppressed() also returns TRUE for lightweight components. GetSuppression2
+        // distinguishes suppressed=0, lightweight=1/4 and resolved=2/3 (swComponentSuppressionState_e).
+        private static void AddSuppressionState(JObject cj, IComponent2 comp)
+        {
+            try
+            {
+                int state = comp.GetSuppression2();
+                cj["suppression_state_code"] = state;
+                switch (state)
+                {
+                    case 0:
+                        cj["suppression_state"] = "suppressed";
+                        cj["suppressed"] = true;
+                        break;
+                    case 1:
+                    case 4:
+                        cj["suppression_state"] = "lightweight";
+                        cj["lightweight"] = true;
+                        break;
+                    case 2:
+                    case 3:
+                        cj["suppression_state"] = "resolved";
+                        break;
+                    default:
+                        cj["suppression_state"] = "unknown";
+                        break;
+                }
+            }
+            catch
+            {
+                cj["suppression_state"] = "unknown";
+            }
+        }
+
         // One component occurrence -> its JSON entry (shared by the flat and top-level reads).
         private JObject ComponentJson(IComponent2 comp, int idx)
         {
@@ -190,7 +224,7 @@ namespace SolidworksExecution.Services
             }
             catch { }
             cj["fixed"] = comp.IsFixed();
-            if (comp.IsSuppressed()) cj["suppressed"] = true;
+            AddSuppressionState(cj, comp);
             var t = TransformJson(comp);
             if (t != null) cj["transform"] = t;
             return cj;
@@ -232,18 +266,7 @@ namespace SolidworksExecution.Services
                 foreach (var comp in comps)
                 {
                     if (comp == null) continue;
-                    var cj = new JObject();
-                    cj["i"] = idx++;
-                    cj["name"] = comp.Name2;
-                    try { cj["path"] = comp.GetPathName(); } catch { }
-                    try
-                    {
-                        var cfg = comp.ReferencedConfiguration;
-                        if (!string.IsNullOrEmpty(cfg)) cj["config"] = cfg;
-                    }
-                    catch { }
-                    cj["fixed"] = comp.IsFixed();
-                    if (comp.IsSuppressed()) cj["suppressed"] = true;
+                    var cj = ComponentJson(comp, idx++);
                     try
                     {
                         int children = comp.IGetChildrenCount();

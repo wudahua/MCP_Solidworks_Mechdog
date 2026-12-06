@@ -45,6 +45,22 @@ class GeometryFidelityContractTests(unittest.TestCase):
         ):
             self.assertIn(expected, source)
 
+    def test_analysis_and_feature_edit_preserve_real_document_type(self):
+        services = os.path.join(
+            _REPO, "execution", "solidworks", "SolidworksExecution", "Services",
+        )
+        with open(os.path.join(services, "SolidWorksService.Analyze.cs"), encoding="utf-8") as fh:
+            analyze = fh.read()
+        with open(os.path.join(services, "SolidWorksService.Features.cs"), encoding="utf-8") as fh:
+            features = fh.read()
+        self.assertIn("private static string DocumentTypeName(IModelDoc2 modelDoc)", analyze)
+        self.assertIn('modelDoc is IDrawingDoc ? "DRAWING"', analyze)
+        self.assertIn('modelDoc is IAssemblyDoc ? "ASSEMBLY"', analyze)
+        self.assertEqual(analyze.count("DocumentType = DocumentTypeName(modelDoc)"), 2)
+        edit_start = features.index("public ExecutionResponse EditFeature(ToolRequest request)")
+        edit_end = features.index("private IFeature FeatureCutOnce", edit_start)
+        self.assertIn("DocumentType = DocumentTypeName(modelDoc)", features[edit_start:edit_end])
+
     def test_up_to_body_tool_and_source_contract(self):
         tools = {t.name: t for t in asyncio.run(server.mcp.list_tools())}
         schema = tools["extrude_feature"].input_schema["properties"]["up_to_body_index"]

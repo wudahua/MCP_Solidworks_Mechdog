@@ -186,8 +186,9 @@ def analyze_assembly(
 ) -> str:
     """Analyze the active ASSEMBLY document (read-only, does NOT change state).
     analysis_type='components': top-level component occurrences in FEATURE-TREE order — per
-        instance: name (instance-numbered, e.g. 'Shaft-1'), source file path, config, fixed /
-        suppressed flags, children count (a subassembly — out of scope, recorded as a gap), and
+        instance: name (instance-numbered, e.g. 'Shaft-1'), source file path, config, fixed flag,
+        suppression_state ('suppressed' / 'lightweight' / 'resolved'; lightweight is NOT suppressed),
+        children count (a subassembly — out of scope, recorded as a gap), and
         the FULL transform (13 numbers: 3x3 rotation row-major + translation in meters + scale)
         — the position ground truth for round-trip verification.
     analysis_type='components_flat': LEAF occurrences across ALL nesting levels (depth-first
