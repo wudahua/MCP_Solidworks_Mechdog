@@ -21,7 +21,7 @@ from response_mapper import map_response
 # `Field` constraints (units/ranges). Coordinates stay plain float (negative/zero are
 # legitimate); open-ended selector strings (entity1_type, plane/material names) stay str
 # so valid selectors are never rejected. Editing this file requires reconnecting the
-# `solidworks` MCP server (no hot-reload — KNOWN-LIMITATIONS #4).
+# `MCP_Solidworks_Mechdog` MCP server (no hot-reload — KNOWN-LIMITATIONS #4).
 
 # Every tool is registered with `structured_output=False`. All 46 return a `str`, so the
 # SDK's structured mirror is `{"result": "<the same string>"}` — the whole payload a second
@@ -47,7 +47,7 @@ from response_mapper import map_response
 # spec-correct, free, and a future host may use them.
 _RECIPE_CACHE = CacheHint(ttl_ms=3_600_000, scope="public")  # 1 h
 mcp = MCPServer(
-    "solidworks-execution-adapter",
+    "MCP_Solidworks_Mechdog",
     cache_hints={
         "resources/read": _RECIPE_CACHE,
         "resources/list": _RECIPE_CACHE,

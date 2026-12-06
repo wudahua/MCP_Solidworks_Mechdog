@@ -43,7 +43,7 @@ Build:
 & "C:\Program Files\Microsoft Visual Studio\2022\Community\MSBuild\Current\Bin\MSBuild.exe" execution\solidworks\SolidworksExecution.sln /t:Build /p:Configuration=Debug
 ```
 
-Restart (headless, `http://localhost:5000`):
+Restart (headless, `http://localhost:5001`):
 
 ```
 Get-Process SolidworksExecution -ErrorAction SilentlyContinue | Stop-Process -Force

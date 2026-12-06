@@ -25,7 +25,13 @@ namespace SolidworksExecution
             {
                 try
                 {
-                    string baseAddress = "http://localhost:5000/";
+                    // Keep this fork separate from an upstream SolidPilot execution server on 5000.
+                    // The adapter reads the same EXECUTION_BASE_URL variable; localhost is intentional
+                    // because the OWIN HTTP.sys prefix is host-header sensitive.
+                    string configuredAddress = Environment.GetEnvironmentVariable("EXECUTION_BASE_URL");
+                    string baseAddress = string.IsNullOrWhiteSpace(configuredAddress)
+                        ? "http://localhost:5001/"
+                        : configuredAddress.TrimEnd('/') + "/";
                     using (WebApp.Start<Startup>(url: baseAddress))
                     {
                         Console.WriteLine("SolidworksExecution server running at " + baseAddress);

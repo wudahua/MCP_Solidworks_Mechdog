@@ -1,17 +1,93 @@
-> [!IMPORTANT]
-> **The commercial version is now in closed beta.**
-> If you’d like to test it or learn more, email me at [cagataybkn@gmail.com](mailto:cagataybkn@gmail.com).
+# MCP_Solidworks_Mechdog
 
-# MCP Server for SolidWorks
+面向真实 SolidWorks 逆向与三维建模任务的维护型 MCP 分叉。
 
-This repository is archived. I’ve ended development of this open-source version and am keeping the code available for reference. Thank you to everyone who tested it, shared feedback, or contributed.
+本仓库分叉自 [eyfel/mcp-server-solidworks](https://github.com/eyfel/mcp-server-solidworks)（SolidPilot），上游基线为 `17656272ece24d33396e98114caedcce615d5011`。上游开源版已归档；本分叉用于持续修复真实项目中发现的执行可信度、装配、读取器和 Feature Graph IR 问题。
 
-The server connected AI assistants to SolidWorks through the Model Context Protocol (MCP). It could build 3D parts from feature descriptions and reconstruct parts from 2D technical drawings.
+## 统一标识
 
-![SolidWorks automation demo](./sample2.gif)
+- GitHub 项目：`wudahua/MCP_Solidworks_Mechdog`
+- MCP 内部名称：`MCP_Solidworks_Mechdog`
+- WorkBuddy MCP 注册名称：`MCP_Solidworks_Mechdog`
+- 默认执行服务地址：`http://localhost:5001`
+
+端口 5001 用于与默认占用 5000 的上游 SolidPilot 执行服务隔离。两个服务不应同时驱动同一个 SolidWorks 文档。
+
+## 核心能力
+
+- 零件草图、拉伸、旋转、扫描、放样、筋、圆角、倒角、阵列、镜像和钣金。
+- 装配组件、变换、配合、结构读取与比较。
+- 工程图创建、视图、标注和 STEP/IGES/STL/PDF/DWG/DXF 导出。
+- `save_analysis → Feature Graph IR → rebuild_from_ir → compare_parts` 逆向回环。
+- DXF/DWG 图纸分析及 `submit_feature_graph` 正向建模。
+
+## 架构
+
+```text
+WorkBuddy / MCP Host
+  → Python MCP Adapter
+  → Feature Graph IR + deterministic pycompiler
+  → C# .NET 4.8 REST execution service
+  → single STA thread → SolidWorks COM
+```
+
+只有 C# 执行层接触 SolidWorks COM。编译器是确定性代码，不包含第二次 LLM 推理。
+
+## 环境要求
+
+- Windows 与可用的 SolidWorks 安装。
+- .NET Framework 4.8、Visual Studio 2022/MSBuild。
+- Python 3.9+；推荐为分叉建立独立虚拟环境。
+- 支持 MCP stdio 的客户端。
+
+## 安装与构建
+
+在仓库根目录执行：
+
+```powershell
+python -m venv .venv
+& .\.venv\Scripts\python.exe -m pip install -r .\adapters\claude\requirements.txt
+& "C:\Program Files\Microsoft Visual Studio\2022\Community\MSBuild\Current\Bin\MSBuild.exe" .\execution\solidworks\SolidworksExecution.sln /t:Build /p:Configuration=Debug
+```
+
+若 SolidWorks 不在默认目录，构建前设置 `$env:SOLIDWORKS_INSTALL_DIR`，例如 `D:\Program Files\SOLIDWORKS Corp\SOLIDWORKS`。MSBuild 的 BuildTools 路径也应按本机实际安装位置调整。
+
+## WorkBuddy 注册
+
+在 `~/.workbuddy/mcp.json` 的 `mcpServers` 中合并以下条目，不要覆盖其他服务：
+
+```json
+"MCP_Solidworks_Mechdog": {
+  "command": "D:\\MCP_Solidworks_Mechdog\\MCP_Solidworks_Mechdog\\.venv\\Scripts\\python.exe",
+  "args": [
+    "D:\\MCP_Solidworks_Mechdog\\MCP_Solidworks_Mechdog\\adapters\\claude\\server.py"
+  ],
+  "cwd": "D:\\MCP_Solidworks_Mechdog\\MCP_Solidworks_Mechdog\\adapters\\claude",
+  "env": {
+    "PYTHONIOENCODING": "utf-8",
+    "PYTHONUTF8": "1",
+    "EXECUTION_BASE_URL": "http://localhost:5001",
+    "EXECUTION_EXE_PATH": "D:\\MCP_Solidworks_Mechdog\\MCP_Solidworks_Mechdog\\execution\\solidworks\\SolidworksExecution\\bin\\Debug\\SolidworksExecution.exe"
+  }
+}
+```
+
+修改配置后，在 WorkBuddy 的连接器管理页面打开“自定义连接器”，对 `MCP_Solidworks_Mechdog` 点击“信任”。修改 `server.py` 后需要重新连接，MCP adapter 不支持热重载。
+
+## 离线验证
+
+```powershell
+& .\.venv\Scripts\python.exe .\compiler\solidworks\pycompiler\tests\test_compiler.py
+& .\.venv\Scripts\python.exe .\compiler\solidworks\pycompiler\tests\test_ir_schema_contract.py
+& .\.venv\Scripts\python.exe .\cad-planner\drawing\tests\test_draw_contract.py
+& .\.venv\Scripts\python.exe .\adapters\claude\tests\test_schema_contract.py
+& .\.venv\Scripts\python.exe .\adapters\claude\tests\test_execution_client_http.py
+```
+
+离线测试通过不代表 SolidWorks COM 行为已验证；真实几何操作仍必须在目标 SolidWorks 版本上回归。
 
 ## License
 
-Copyright © 2025–2026 Çağatay Bakan.
+Original upstream code: Copyright © 2025–2026 Çağatay Bakan.
 
-The code in this repository is licensed under the [GNU Affero General Public License v3.0](./LICENSE). A separate commercial license is available for proprietary use. For licensing inquiries, [contact me by email](mailto:cagataybkn@gmail.com).
+This fork remains licensed under the [GNU Affero General Public License v3.0](./LICENSE). See the upstream `CLA.md` only for contributions submitted back to the original project. SolidWorks interop assemblies and other third-party components retain their own licenses and redistribution terms.
