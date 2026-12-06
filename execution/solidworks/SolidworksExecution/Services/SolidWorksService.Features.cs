@@ -460,6 +460,40 @@ namespace SolidworksExecution.Services
             }
         }
 
+        // FeatureFillet/InsertFeatureChamfer require the selected edges at mark=1. IEntity.Select4
+        // does not provide that mark reliably (observed as mark=0 and a null feature), so select the
+        // indexed edge through an ACTUAL on-curve point with SelectByID2(mark=1). GetClosestPointOn
+        // removes the rounding/tolerance error from the reader's midpoint echo.
+        private bool SelectEdgeWithMark(IModelDoc2 modelDoc, IEdge edge, bool append, out string reason)
+        {
+            reason = null;
+            JObject data = BuildEdgeJson(edge, -1);
+            JArray point = (data["mid"] as JArray) ?? (data["start"] as JArray);
+            if (point == null || point.Count < 3)
+            {
+                reason = "no on-edge point could be derived from the indexed edge";
+                return false;
+            }
+            double x = point[0].Value<double>();
+            double y = point[1].Value<double>();
+            double z = point[2].Value<double>();
+            try
+            {
+                object raw = edge.GetClosestPointOn(x, y, z);
+                double[] closest = raw as double[];
+                if (closest == null && raw is object[] obj)
+                    closest = Array.ConvertAll(obj, o => (double)o);
+                if (closest != null && closest.Length >= 3)
+                {
+                    x = closest[0]; y = closest[1]; z = closest[2];
+                }
+            }
+            catch { /* the evaluated reader point remains the fallback */ }
+            bool selected = modelDoc.Extension.SelectByID2("", "EDGE", x, y, z, append, 1, null, 0);
+            if (!selected) reason = $"SelectByID2 rejected the on-edge point ({x:G9},{y:G9},{z:G9}) with mark=1";
+            return selected;
+        }
+
         public ExecutionResponse AddEdgeFeature(ToolRequest request)
         {
             if (_guard.IsDuplicate(request.OperationId))
@@ -520,10 +554,15 @@ namespace SolidworksExecution.Services
                     catch { return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(), "INVALID_PARAMETER", "edges_json must be a valid JSON array of {ex,ey,ez} objects."); }
                 }
 
+                int requiredCount = indexArray != null && indexArray.Count > 0
+                    ? indexArray.Count
+                    : edgeArray != null && edgeArray.Count > 0 ? edgeArray.Count : 1;
+                int selectedCount = 0;
+
                 if (indexArray != null && indexArray.Count > 0)
                 {
-                    // Flatten all solid-body edges in the SAME order analyze_model(edges) reports, then select
-                    // the i-th IEdge directly (no coordinate pick).
+                    // Flatten in the SAME order analyze_model(edges) reports. Selection then uses an
+                    // actual on-curve point with the required mark=1 (not IEntity.Select4's mark=0).
                     var partDoc = modelDoc as IPartDoc;
                     var allEdges = new List<IEdge>();
                     object[] bodies = partDoc?.GetBodies2((int)swBodyType_e.swSolidBody, true) as object[];
@@ -541,12 +580,15 @@ namespace SolidworksExecution.Services
                         int ei = indexArray[i].Value<int>();
                         if (ei < 0 || ei >= allEdges.Count)
                             return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                                "EDGE_NOT_FOUND", $"Edge index {ei} out of range (part has {allEdges.Count} edges). Call analyze_model(edges) for valid indices.");
-                        var edgeEnt = allEdges[ei] as IEntity;
-                        bool sel = edgeEnt != null && edgeEnt.Select4(i > 0, null);
+                                "EDGE_NOT_FOUND", $"Edge index {ei} out of range (part has {allEdges.Count} edges). Call analyze_model(edges) for valid indices.",
+                                stage: "select_edges", selectedCount: selectedCount, requiredCount: requiredCount);
+                        string selectReason;
+                        bool sel = SelectEdgeWithMark(modelDoc, allEdges[ei], i > 0, out selectReason);
                         if (!sel)
                             return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                                "EDGE_NOT_FOUND", $"Failed to select edge index {ei}.");
+                                "EDGE_SELECTION_FAILED", $"Failed to select edge index {ei}: {selectReason}",
+                                stage: "select_edges", selectedCount: selectedCount, requiredCount: requiredCount);
+                        selectedCount++;
                     }
                 }
                 else if (edgeArray != null && edgeArray.Count > 0)
@@ -556,10 +598,12 @@ namespace SolidworksExecution.Services
                         double ex = edgeArray[i].Value<double>("ex");
                         double ey = edgeArray[i].Value<double>("ey");
                         double ez = edgeArray[i].Value<double>("ez");
-                        bool sel = modelDoc.Extension.SelectByID2("", "EDGE", ex, ey, ez, i > 0, 0, null, 0);
+                        bool sel = modelDoc.Extension.SelectByID2("", "EDGE", ex, ey, ez, i > 0, 1, null, 0);
                         if (!sel)
                             return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                                "EDGE_NOT_FOUND", $"No edge found at or near ({ex}, {ey}, {ez}) (edge index {i}).");
+                                "EDGE_SELECTION_FAILED", $"No edge found at or near ({ex}, {ey}, {ez}) (edge index {i}).",
+                                stage: "select_edges", selectedCount: selectedCount, requiredCount: requiredCount);
+                        selectedCount++;
                     }
                 }
                 else
@@ -570,11 +614,23 @@ namespace SolidworksExecution.Services
                     if (ex == null || ey == null || ez == null)
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                             "MISSING_PARAMETER", "ex, ey, ez are required (3D coordinates of a point on the target edge), or provide edges_json for multiple edges.");
-                    bool sel = modelDoc.Extension.SelectByID2("", "EDGE", ex.Value, ey.Value, ez.Value, false, 0, null, 0);
+                    bool sel = modelDoc.Extension.SelectByID2("", "EDGE", ex.Value, ey.Value, ez.Value, false, 1, null, 0);
                     if (!sel)
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                            "EDGE_NOT_FOUND", $"No edge found at or near ({ex.Value}, {ey.Value}, {ez.Value}).");
+                            "EDGE_SELECTION_FAILED", $"No edge found at or near ({ex.Value}, {ey.Value}, {ez.Value}).",
+                            stage: "select_edges", selectedCount: selectedCount, requiredCount: requiredCount);
+                    selectedCount = 1;
                 }
+
+                int selectionSetCount = selectedCount;
+                var selectionMgr = modelDoc.SelectionManager as ISelectionMgr;
+                if (selectionMgr != null)
+                    selectionSetCount = selectionMgr.GetSelectedObjectCount2(-1);
+                if (selectionSetCount < requiredCount)
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "SELECTION_INCOMPLETE",
+                        $"The selection set contains {selectionSetCount} item(s), but {requiredCount} edge(s) were requested.",
+                        stage: "select_edges", selectedCount: selectionSetCount, requiredCount: requiredCount);
 
                 IFeature feature;
                 if (featureType == "fillet")
@@ -640,7 +696,10 @@ namespace SolidworksExecution.Services
 
                 if (feature == null)
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                        "FEATURE_CREATION_FAILED", $"add_edge_feature '{featureType}' returned null. Ensure the selected edge(s) belong to an existing solid body.");
+                        "FEATURE_CREATION_FAILED",
+                        $"add_edge_feature '{featureType}' returned null after selection succeeded. " +
+                        "This is now a geometry/kernel failure, not a silent selection miss; check radius vs local geometry.",
+                        stage: "create_edge_feature", selectedCount: selectionSetCount, requiredCount: requiredCount);
 
                 var response = new ExecutionResponse
                 {
@@ -654,9 +713,10 @@ namespace SolidworksExecution.Services
                         ActiveDocument = modelDoc.GetTitle(),
                         DocumentType = "PART",
                         ActiveSketch = null,
-                        Features = new List<string> { feature.Name },
+                        Features = new List<string> { feature.Name, $"selected_count={selectionSetCount}", $"required_count={requiredCount}" },
                         Dimensions = new List<string>()
                     },
+                    ResultGeometry = BuildBodySummary(modelDoc),
                     Error = null
                 };
 
@@ -666,12 +726,14 @@ namespace SolidworksExecution.Services
             catch (COMException ex)
             {
                 return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                    "COM_ERROR", ex.Message);
+                    "COM_ERROR", ex.Message, stage: "create_edge_feature", hresult: ex.HResult,
+                    selectedCount: selectedCount, requiredCount: requiredCount);
             }
             catch (Exception ex)
             {
                 return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                    "UNEXPECTED_ERROR", ex.Message);
+                    "UNEXPECTED_ERROR", ex.Message, stage: "create_edge_feature",
+                    selectedCount: selectedCount, requiredCount: requiredCount);
             }
         }
 

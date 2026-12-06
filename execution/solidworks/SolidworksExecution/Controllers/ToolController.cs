@@ -132,7 +132,15 @@ namespace SolidworksExecution.Controllers
             }
 
             if (response.Status == "FAILED")
-                ExecLog.Write($"<- {request.Tool} FAILED {response.Error?.Code}: {response.Error?.Message}");
+            {
+                // Add the transport-independent tool identity even when a service failure path did not
+                // populate optional diagnostic fields itself.
+                if (response.Error != null && string.IsNullOrEmpty(response.Error.Tool))
+                    response.Error.Tool = request.Tool;
+                ExecLog.Write($"<- {request.Tool} FAILED {response.Error?.Code}: {response.Error?.Message} " +
+                    $"stage={response.Error?.Stage} hresult={response.Error?.HResult} " +
+                    $"selected={response.Error?.SelectedCount} required={response.Error?.RequiredCount}");
+            }
             else
                 ExecLog.Write($"<- {request.Tool} {response.Status} sv={response.StateVersion}");
 
@@ -182,6 +190,9 @@ namespace SolidworksExecution.Controllers
                 case "analyze_assembly":       return _service.AnalyzeAssembly(request);
                 case "open_new_assembly":      return _service.OpenNewAssembly(request);
                 case "insert_component":       return _service.InsertComponent(request);
+                case "insert_components":      return _service.InsertComponents(request);
+                case "set_component_transform": return _service.SetComponentTransform(request);
+                case "set_component_fixed":    return _service.SetComponentFixed(request);
                 case "add_mate":               return _service.AddMateTool(request);
                 case "save_body_as_part":      return _service.SaveBodyAsPart(request);
                 default:                       return null;

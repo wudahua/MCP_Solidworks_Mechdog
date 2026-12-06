@@ -40,9 +40,15 @@ def map_response(response: dict) -> str:
 
     if status == "FAILED":
         error = response.get("error") or {}
+        details = []
+        for key in ("tool", "stage", "hresult", "selected_count", "required_count"):
+            value = error.get(key)
+            if value is not None:
+                details.append(f"{key}={value}")
+        suffix = " | " + " | ".join(details) if details else ""
         raise RuntimeError(
             f"CAD operation failed | code={error.get('code')} | "
-            f"message={error.get('message')}"
+            f"message={error.get('message')}{suffix}"
         )
 
     raise RuntimeError(f"Unknown execution response status: {status}")

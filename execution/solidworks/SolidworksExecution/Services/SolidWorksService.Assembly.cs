@@ -37,6 +37,7 @@ namespace SolidworksExecution.Services
                 case 6: return "angle";
                 case 8: return "symmetric";
                 case 11: return "width";
+                case 15: return "path";
                 case 16: return "lock";
                 case 20: return "coordinate";
                 case 21: return "slot";
@@ -632,7 +633,10 @@ namespace SolidworksExecution.Services
         // then close the preloaded doc (the assembly holds its own reference). fixed=true fixes
         // the inserted instance; fixed=false explicitly unfixes (SolidWorks auto-fixes a first
         // component in some flows — we make the state deterministic either way, C7 spirit).
-        public ExecutionResponse InsertComponent(ToolRequest request)
+        // Kept temporarily as a reference for the old AddComponent5 route. The public entry now
+        // delegates to AddComponents3 in SolidWorksService.AssemblyWrite.cs; no automatic fallback
+        // is allowed after a batch failure because partial insertions may already exist.
+        private ExecutionResponse InsertComponentLegacy(ToolRequest request)
         {
             if (_guard.IsDuplicate(request.OperationId))
                 return _guard.GetDuplicate(request.OperationId);

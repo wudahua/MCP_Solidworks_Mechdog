@@ -630,6 +630,41 @@
   },
   "output": "-> see execution-response.json - Features = [Name2, 'fixed=...', 'transform=[...]']"
  },
+ "insert_components": {
+  "description": "Insert one or more components into the active assembly via IAssemblyDoc.AddComponents3; validates all inputs, converts MCP 13-number transforms to native 16-double arrays, rebuilds, and reads back transform/config/fixed state.",
+  "input": {
+   "operation_id": "string (required, unique idempotency key)",
+   "state_version": "integer (required, must match current execution state)",
+   "params": {
+    "components_json": "string (required — JSON array of {file_path, x?, y?, z?, transform_json?, config?, fixed?, coordinate_system?}; transform_json is exactly 13 numbers, row-major rotation + translation meters + scale)"
+   }
+  },
+  "output": "-> execution-response.json; error includes stage, selected_count (inserted count), required_count; partial insertions may remain"
+ },
+ "set_component_transform": {
+  "description": "Set an existing component occurrence's Transform2 from the MCP 13-number transform, force rebuild, and verify the readback.",
+  "input": {
+   "operation_id": "string (required, unique idempotency key)",
+   "state_version": "integer (required, must match current execution state)",
+   "params": {
+    "component_name": "string (required — exact occurrence Name2)",
+    "transform_json": "string (required — exactly 13 numbers: row-major 3x3 rotation + translation xyz meters + scale)"
+   }
+  },
+  "output": "-> execution-response.json; Features = [Name2, transform=...]"
+ },
+ "set_component_fixed": {
+  "description": "Fix or unfix an existing component occurrence, rebuild, and verify IsFixed readback.",
+  "input": {
+   "operation_id": "string (required, unique idempotency key)",
+   "state_version": "integer (required, must match current execution state)",
+   "params": {
+    "component_name": "string (required — exact occurrence Name2)",
+    "fixed": "boolean (required)"
+   }
+  },
+  "output": "-> execution-response.json; Features = [Name2, fixed=...]"
+ },
  "add_mate": {
   "description": "Add a mate between two entities in the ACTIVE assembly (AddMate5). Entity selection is INDEX-FIRST (KNOWN-LIMITATIONS #6): each side = (component Name2, kind face|edge, index from analyze_assembly(faces|edges, component)); the entity object is selected directly (IEntity.Select4, mark 1) - no coordinate/name picks. value: METERS for distance, DEGREES for angle (C4 tool boundary). After the mate: EditRebuild3 + response carries the mate feature name and BOTH sides' component transforms (the per-mate stop check). ErrorStatus 1 = success (swAddMateError_e, observed live). Bumps state_version.",
   "input": {

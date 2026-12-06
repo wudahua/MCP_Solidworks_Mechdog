@@ -26,6 +26,10 @@
 - `compare_parts` / `compare_assemblies`：拒绝同名歧义和同文档比较，移除路径打开失败后的基名回退；读回实际活动文档并输出标题、保存路径和 hash 前缀。
 - `verify_state`：增加 `activeDocumentPath`，并正确报告 PART / ASSEMBLY / DRAWING 类型。
 - 装配组件读取：支持 `ReferencePattern` 阵列实例，使用 `GetComponents(true)` 做树序优先、全量兜底对账。
+- 错误诊断：增加可选 tool/stage/HRESULT/selected_count/required_count，adapter 不再丢弃这些字段。
+- `add_edge_feature`：索引边通过实际曲线上点以 mark=1 选择，核验选择集数量，并区分选择失败与几何创建失败。
+- 新增 `insert_components`、`set_component_transform`、`set_component_fixed`：支持 AddComponents3 批插入、13→16 变换显式转换及状态读回。
+- PathMate 读取为 `type="path"`；创建尚未开放。装配质量属性继续使用已验证代码路径 `analyze_model(mass_properties)`。
 
 上述修改已通过离线测试；C# 变更仍需在目标 SolidWorks 版本上构建并做实盘回归。
 
@@ -92,9 +96,18 @@ python -m venv .venv
 & .\.venv\Scripts\python.exe .\adapters\claude\tests\test_execution_client_http.py
 & .\.venv\Scripts\python.exe .\adapters\claude\tests\test_compare_guards.py
 & .\.venv\Scripts\python.exe .\adapters\claude\tests\test_assembly_reader_source.py
+& .\.venv\Scripts\python.exe .\adapters\claude\tests\test_execution_diagnostics.py
+& .\.venv\Scripts\python.exe .\adapters\claude\tests\test_assembly_write_contract.py
 ```
 
 离线测试通过不代表 SolidWorks COM 行为已验证；真实几何操作仍必须在目标 SolidWorks 版本上回归。
+
+## Release 策略
+
+- 首个正式 Release 为 `v0.1.0`，在 C# 构建和首轮回归通过后发布。
+- 不是每个 commit 都发布；只有经过测试、可安装、可回滚的版本才发布。
+- 修复递增 patch，新增兼容能力递增 minor，破坏性契约变更递增 major。
+- Release 必须附构建产物、SHA-256、测试报告、已知限制和回滚说明。
 
 ## License
 

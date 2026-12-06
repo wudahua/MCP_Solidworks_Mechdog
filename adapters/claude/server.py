@@ -220,6 +220,7 @@ def insert_component(
     transform_json: str = "[]",
 ) -> str:
     """Insert a part file as a component of the ACTIVE assembly (open_new_assembly first).
+    This is the backward-compatible single-item wrapper of insert_components/AddComponents3.
     file_path: the .SLDPRT to insert (meters for all coordinates).
     x/y/z: insertion point — used when transform_json is not given.
     transform_json: OPTIONAL full placement as a JSON array STRING of 13 numbers
@@ -234,6 +235,47 @@ def insert_component(
     if transform_json and transform_json != "[]":
         params["transform_json"] = transform_json
     return _call("insert_component", params)
+
+
+# ---------------------------------------------------------------------------
+# Tools: batch component insertion + post-insert state correction
+# ---------------------------------------------------------------------------
+@mcp.tool(structured_output=False)
+def insert_components(components_json: str) -> str:
+    """Insert ONE OR MORE components into the ACTIVE assembly via IAssemblyDoc.AddComponents3.
+    components_json: JSON array STRING; each item is {
+        file_path: absolute part/assembly path (required),
+        x/y/z: optional insertion translation in METERS (identity rotation/scale by default),
+        transform_json: optional JSON STRING of EXACTLY 13 numbers in the analyze_assembly
+            layout (row-major 3x3 rotation + translation xyz + scale; overrides x/y/z),
+        config: optional referenced configuration name,
+        fixed: optional boolean,
+        coordinate_system: optional user coordinate-system name, default ''.
+    }.
+    The adapter does not transpose silently: the execution layer converts 13→16 explicitly.
+    Every input is validated before insertion. After the forced rebuild, every occurrence's
+    transform, fixed state and requested config are read back. Returns runtime Name2 values.
+    Failure reports stage and inserted_count/required_count; partial insertions may remain."""
+    return _call("insert_components", {"components_json": components_json})
+
+
+@mcp.tool(structured_output=False)
+def set_component_transform(component_name: str, transform_json: str) -> str:
+    """Write an EXISTING component occurrence's Transform2, force rebuild and read it back.
+    component_name: exact Name2 from analyze_assembly(components).
+    transform_json: JSON STRING of EXACTLY 13 numbers — row-major 3x3 rotation + translation
+        xyz (METERS) + scale, exactly analyze_assembly's transform layout. Native 16-double
+        ArrayData is NOT accepted; conversion is explicit and tested. Bumps state_version."""
+    return _call("set_component_transform", {
+        "component_name": component_name, "transform_json": transform_json})
+
+
+@mcp.tool(structured_output=False)
+def set_component_fixed(component_name: str, fixed: bool) -> str:
+    """Set an EXISTING component occurrence fixed/floating, rebuild and verify IsFixed().
+    component_name: exact Name2 from analyze_assembly(components). Use this to override the
+    first component SolidWorks auto-fixed, without reinserting it. Bumps state_version."""
+    return _call("set_component_fixed", {"component_name": component_name, "fixed": fixed})
 
 
 # ---------------------------------------------------------------------------
@@ -254,6 +296,7 @@ def add_mate(
     value: float = 0.0,
 ) -> str:
     """Add a mate between two component entities in the ACTIVE assembly.
+    PathMate is NOT supported for creation; analyze_assembly(mates) reports it as type='path'.
     Entity selection is INDEX-based (robust — coordinate picks miss real geometry): each side is
     (component name from analyze_assembly(components), kind 'face'|'edge', index from
     analyze_assembly(faces|edges, component=...)).
@@ -584,11 +627,13 @@ def add_edge_feature(
         (D2, METERS, required > 0). A distance-distance chamfer is DIRECTIONAL — if D1/D2 land on the wrong
         faces (the chamfer leans the wrong way), set chamfer_flip=True to swap the sides (FlipDirection).
     PREFERRED edge selection: edge_indices — a JSON array of integer indices from analyze_model(analysis_type='edges'),
-    e.g. '[3,5]'. This selects edges directly (no coordinate pick), so it works on crowded or CONCAVE edges
-    (inner-corner / small-radius step edges) that a coordinate pick can't disambiguate. Takes priority over
-    edges_json / ex-ey-ez.
+    e.g. '[3,5]'. The execution layer resolves each index to its IEdge, derives an ACTUAL on-curve point and
+    selects with mark=1 (required by FeatureFillet/InsertFeatureChamfer). It never proceeds with a missing
+    selection. Takes priority over edges_json / ex-ey-ez.
     Fallback — single edge: ex/ey/ez (3D point on the edge); multiple edges: edges_json e.g. '[{\"ex\":0.05,\"ey\":0.05,\"ez\":0.05}]'.
-    All coordinates/distances in METERS. Requires an active part document with an existing solid body."""
+    All coordinates/distances in METERS. Requires an active part document with an existing solid body.
+    Failures distinguish select_edges from create_edge_feature and report selected_count/required_count;
+    COM failures include hresult. A null feature AFTER complete selection is a geometry/kernel failure."""
     params = {
         "feature_type": feature_type,
         "radius_or_distance": radius_or_distance,
@@ -900,8 +945,10 @@ def analyze_model(
     k: int = 0,
     axis: str = "",
 ) -> str:
-    """Analyze the active SolidWorks part document (read-only, does NOT change state).
-    analysis_type='mass_properties': returns volume, surface_area, center of gravity (cx, cy, cz) in document units.
+    """Analyze the active SolidWorks PART or ASSEMBLY document (read-only, does NOT change state).
+    analysis_type='mass_properties': returns volume, surface_area, center of gravity (cx, cy, cz).
+        Works for the active ASSEMBLY too (compare_assemblies uses this same path); the other modes
+        require a PART as stated below. Values are SI readback, not display-unit strings.
     analysis_type='geometry': returns bodies, faces, edges, vertices counts of all solid bodies.
     analysis_type='bodies': PER-BODY fingerprints for multibody parts (e.g. a flattened assembly
         STEP import): volume, area, centroid, edge/vertex counts, and the body's face-index RANGE

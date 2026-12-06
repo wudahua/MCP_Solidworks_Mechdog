@@ -30,5 +30,16 @@ namespace SolidworksExecution.Models
     {
         public string Code { get; set; }
         public string Message { get; set; }
+
+        [JsonProperty("tool", NullValueHandling = NullValueHandling.Ignore)]
+        public string Tool { get; set; }
+        [JsonProperty("stage", NullValueHandling = NullValueHandling.Ignore)]
+        public string Stage { get; set; }
+        [JsonProperty("hresult", NullValueHandling = NullValueHandling.Ignore)]
+        public int? HResult { get; set; }
+        [JsonProperty("selected_count", NullValueHandling = NullValueHandling.Ignore)]
+        public int? SelectedCount { get; set; }
+        [JsonProperty("required_count", NullValueHandling = NullValueHandling.Ignore)]
+        public int? RequiredCount { get; set; }
     }
 }

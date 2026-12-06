@@ -14,7 +14,12 @@
     "cad_state": "→ state-format.json structure",
     "error": {
       "code": "string (e.g. FEATURE_CREATION_FAILED)",
-      "message": "string (human readable)"
+      "message": "string (human readable)",
+      "tool": "string (optional at service level; ToolController always fills it before returning)",
+      "stage": "string (optional — e.g. select_edges, insert_components, readback)",
+      "hresult": "integer (optional — COM HRESULT when available)",
+      "selected_count": "integer (optional — actual selected/inserted item count)",
+      "required_count": "integer (optional — requested item count)"
     }
   },
   "DUPLICATE": {

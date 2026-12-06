@@ -1124,7 +1124,8 @@ namespace SolidworksExecution.Services
             return found;
         }
 
-        private ExecutionResponse BuildFailed(string operationId, int stateVersion, string code, string message)
+        private ExecutionResponse BuildFailed(string operationId, int stateVersion, string code, string message,
+            string stage = null, int? hresult = null, int? selectedCount = null, int? requiredCount = null)
         {
             return new ExecutionResponse
             {
@@ -1136,7 +1137,11 @@ namespace SolidworksExecution.Services
                 Error = new ExecutionError
                 {
                     Code = code,
-                    Message = message
+                    Message = message,
+                    Stage = stage,
+                    HResult = hresult,
+                    SelectedCount = selectedCount,
+                    RequiredCount = requiredCount
                 }
             };
         }
