@@ -1518,6 +1518,34 @@ def test_circular_pattern_multi_seed_validation():
     assert port.calls == []
 
 
+def test_shell_lowering_and_validation():
+    graph = {
+        "schema_version": "0.8.0-mechdog-draft", "units": "meters",
+        "nodes": [
+            {"id": "n1", "type": "box", "ref": {"datum": "top"},
+             "width": 0.1, "depth": 0.1, "height": 0.02},
+            {"id": "sh1", "type": "shell", "thickness": 0.006,
+             "outward": False, "remove_faces": [0, 3]},
+        ],
+    }
+    port = FakePort()
+    result = compile_and_run(port, graph)
+    assert result.status == "COMPLETED", result.to_dict()
+    assert port.calls[-1][0] == "shell_feature"
+    assert port.calls[-1][1]["thickness"] == 0.006
+    assert json.loads(port.calls[-1][1]["remove_face_indices"]) == [0, 3]
+
+    import copy
+    for field, value in (("thickness", 0), ("outward", "yes"), ("remove_faces", [-1])):
+        invalid = copy.deepcopy(graph)
+        invalid["nodes"][1][field] = value
+        port = FakePort()
+        result = compile_and_run(port, invalid)
+        assert result.status == "FAILED"
+        assert result.error["code"] == "VALIDATION_FAILED"
+        assert port.calls == []
+
+
 _TESTS = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
 
 

@@ -37,7 +37,7 @@ ANCHOR_KINDS_FACE = frozenset(("plane", "cylinder", "cone", "sphere"))
 ANCHOR_KINDS_EDGE = frozenset(("line", "circle"))
 ANCHOR_KINDS = ANCHOR_KINDS_FACE | ANCHOR_KINDS_EDGE
 NODE_TYPES = frozenset(("box", "sketch", "extrude", "revolve", "sweep", "rib", "hole", "fillet",
-                        "chamfer", "loft", "linear_pattern", "circular_pattern", "sheet_metal",
+                        "chamfer", "shell", "loft", "linear_pattern", "circular_pattern", "sheet_metal",
                         "sketched_bend", "mirror", "edge_flange")) \
     | ASSEMBLY_NODE_TYPES
 PROFILE_KINDS = frozenset(("rectangle", "circle", "line", "arc", "ellipse", "spline"))
@@ -55,7 +55,7 @@ BODY_PRODUCERS = frozenset(("box", "extrude", "revolve", "sweep"))  # node types
 # (the compiler substitutes the seed's runtime-created feature name). Patterns themselves are
 # producers too: a grid composes as a pattern OF a pattern (the D2-less linear tool).
 FEATURE_PRODUCERS = frozenset(("box", "extrude", "revolve", "sweep", "rib", "hole", "fillet", "chamfer",
-                               "loft", "linear_pattern", "circular_pattern", "sheet_metal",
+                               "shell", "loft", "linear_pattern", "circular_pattern", "sheet_metal",
                                "sketched_bend", "mirror", "edge_flange"))
 CHAMFER_TYPES = frozenset(("distance_angle", "distance_distance"))
 BEND_POSITIONS = frozenset(("centerline", "material_inside", "material_outside", "bend_outside"))
@@ -314,6 +314,18 @@ def validate(graph):
             eq = node.get("equal_spacing")
             if eq is not None and not isinstance(eq, bool):
                 errors.append("%s: 'equal_spacing' must be a boolean." % label)
+
+        elif ntype == "shell":
+            if not _is_pos_number(node.get("thickness")):
+                errors.append("%s: shell 'thickness' must be a positive number (meters)." % label)
+            if node.get("outward") is not None and not isinstance(node.get("outward"), bool):
+                errors.append("%s: shell 'outward' must be a boolean." % label)
+            remove_faces = node.get("remove_faces")
+            if remove_faces is not None:
+                if not isinstance(remove_faces, list):
+                    errors.append("%s: shell 'remove_faces' must be an array of face indices." % label)
+                elif any(not isinstance(i, int) or isinstance(i, bool) or i < 0 for i in remove_faces):
+                    errors.append("%s: shell remove_faces entries must be integers >= 0." % label)
 
         elif ntype == "fillet":
             if not _is_pos_number(node.get("radius")):

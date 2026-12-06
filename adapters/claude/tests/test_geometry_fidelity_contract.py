@@ -62,6 +62,23 @@ class GeometryFidelityContractTests(unittest.TestCase):
         ):
             self.assertIn(expected, source)
 
+    def test_shell_tool_surface_and_execution_source(self):
+        tools = {t.name: t for t in asyncio.run(server.mcp.list_tools())}
+        props = tools["shell_feature"].input_schema["properties"]
+        self.assertEqual(set(props), {"thickness", "outward", "remove_face_indices"})
+        path = os.path.join(
+            _REPO, "execution", "solidworks", "SolidworksExecution", "Services",
+            "SolidWorksService.Features.cs",
+        )
+        with open(path, encoding="utf-8") as fh:
+            source = fh.read()
+        for expected in (
+            "public ExecutionResponse ShellFeature", "InsertFeatureShell(thickness, outward)",
+            'stage: "select_remove_faces"', 'stage: "create_shell"',
+            "_guard.RegisterCompleted(request.OperationId, response)",
+        ):
+            self.assertIn(expected, source)
+
 
 if __name__ == "__main__":
     unittest.main()

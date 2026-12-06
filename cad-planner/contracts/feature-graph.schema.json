@@ -48,6 +48,7 @@
    "hole",
    "fillet",
    "chamfer",
+   "shell",
    "loft",
    "linear_pattern",
    "circular_pattern",
@@ -155,6 +156,7 @@
    "hole",
    "fillet",
    "chamfer",
+   "shell",
    "loft",
    "linear_pattern",
    "circular_pattern",
@@ -276,6 +278,12 @@
    "count": "integer >= 2 — total instances incl. the seed",
    "angle_deg": "number — DEGREES; with equal_spacing=true the TOTAL spread (360 = full ring), else the spacing BETWEEN instances (reproduce the recipe's CirPattern verbatim: count=instances, angle_deg=spacing_deg, equal_spacing as reported — see create_pattern's round-trip guidance)",
    "equal_spacing": "boolean (default true)"
+  },
+  "shell": {
+   "description": "Shell an existing solid body through shell_feature/InsertFeatureShell. Supports inward/outward thickness and replay face indices to remove; indices are not durable across upstream edits.",
+   "thickness": "number > 0 — wall thickness in meters",
+   "outward": "boolean (optional, default false) — false=inward, true=outward",
+   "remove_faces": "array of integers >= 0 (optional, default []) — face indices from analyze_model(faces), selected at mark=1"
   },
   "hole": {
    "description": "Parametric hole. Encapsulates sketch+cut; the compiler expands it (resolve top face -> create_sketch(on_face, face_index) -> circle at centre -> through cut).",

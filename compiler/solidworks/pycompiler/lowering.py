@@ -490,6 +490,16 @@ def lower_fillet(node, edge_indices):
                "fillet r=%g on edges %s" % (float(node["radius"]), idx))]
 
 
+def lower_shell(node):
+    """shell -> shell_feature; remove_faces are replay indices from analyze_model(faces)."""
+    params = {"thickness": float(node["thickness"]),
+              "outward": node.get("outward", False) is True,
+              "remove_face_indices": json.dumps(node.get("remove_faces") or [])}
+    return [Op("shell_feature", params,
+               "shell t=%g outward=%s remove=%s" %
+               (node["thickness"], node.get("outward", False), node.get("remove_faces") or []))]
+
+
 def lower_chamfer(node, edge_indices):
     """chamfer -> ONE add_edge_feature(chamfer) over the resolver-matched edge indices (same hybrid
     edge anchors as fillet, IR-ADR-008). Two modes:

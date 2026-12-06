@@ -168,6 +168,19 @@
   },
   "output": "→ see execution-response.json"
  },
+ "shell_feature": {
+  "description": "Create a shell on an active part via IModelDoc2.InsertFeatureShell; removed faces use analyze_model(faces) indices selected at mark=1; feature-tree and geometry readback verify creation.",
+  "input": {
+   "operation_id": "string (required, unique idempotency key)",
+   "state_version": "integer (required, must match current execution state)",
+   "params": {
+    "thickness": "number (required > 0, meters)",
+    "outward": "boolean (optional, default false = inward)",
+    "remove_face_indices": "string (optional, default '[]' — JSON array of non-negative face indices)"
+   }
+  },
+  "output": "-> execution-response.json; diagnostics distinguish select_remove_faces/create_shell and include selected_count/required_count"
+ },
  "create_drawing": {
   "description": "Opens a new SolidWorks drawing document (A3 sheet, 1:1 scale). model_path is optional — an empty drawing is created if omitted. add_drawing_view requires the referenced part to be saved to disk.",
   "input": {

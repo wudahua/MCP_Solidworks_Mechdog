@@ -659,6 +659,26 @@ def add_edge_feature(
 
 
 # ---------------------------------------------------------------------------
+# Tool: shell_feature
+# ---------------------------------------------------------------------------
+@mcp.tool(structured_output=False)
+def shell_feature(
+    thickness: Annotated[float, Field(gt=0, description="Shell wall thickness in METERS")],
+    outward: bool = False,
+    remove_face_indices: str = "[]",
+) -> str:
+    """Create a shell from the active PART's existing solid body via InsertFeatureShell.
+    thickness: wall thickness in METERS (>0). outward=False thickens inward; True outward.
+    remove_face_indices: JSON array STRING of face indices from analyze_model(faces), e.g.
+        '[2,5]'. Each is selected at mark=1; empty means no explicit remove-face selection.
+    Creation is verified by a feature-tree change plus result_geometry readback. Failures
+    distinguish select_remove_faces from create_shell and report selected/required counts.
+    Face indices are replay indices, NOT durable topological names after upstream edits."""
+    return _call("shell_feature", {"thickness": thickness, "outward": outward,
+                                   "remove_face_indices": remove_face_indices})
+
+
+# ---------------------------------------------------------------------------
 # Tool: create_drawing
 # ---------------------------------------------------------------------------
 @mcp.tool(structured_output=False)

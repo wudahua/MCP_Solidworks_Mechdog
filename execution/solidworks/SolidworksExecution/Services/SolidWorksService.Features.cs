@@ -798,6 +798,112 @@ namespace SolidworksExecution.Services
             }
         }
 
+        // shell_feature — IModelDoc2.InsertFeatureShell(thickness, outward). Removed faces are
+        // selected by the SAME face enumeration analyze_model(faces) reports, always at mark=1.
+        public ExecutionResponse ShellFeature(ToolRequest request)
+        {
+            if (_guard.IsDuplicate(request.OperationId)) return _guard.GetDuplicate(request.OperationId);
+            if (!_guard.IsStateVersionValid(request.StateVersion))
+                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                    "INVALID_STATE_VERSION", "Incoming state_version does not match current state.");
+            if (!EnsureConnected())
+                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                    "COM_ATTACH_FAILED", "SolidWorks process not found or COM not registered.");
+            try
+            {
+                var p = request.Params as JObject;
+                double thickness = p?.Value<double?>("thickness") ?? 0.0;
+                bool outward = p?.Value<bool?>("outward") ?? false;
+                if (thickness <= 0)
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "MISSING_PARAMETER", "shell thickness must be > 0 meters.");
+                var modelDoc = _solidWorks.IActiveDoc2 as IModelDoc2;
+                if (!(modelDoc is IPartDoc))
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "WRONG_DOCUMENT_TYPE", "shell_feature requires an active PART with a solid body.");
+
+                var indices = new List<int>();
+                string json = p?.Value<string>("remove_face_indices");
+                if (!string.IsNullOrWhiteSpace(json) && json != "[]")
+                {
+                    try
+                    {
+                        foreach (var token in JArray.Parse(json))
+                        {
+                            int index = token.Value<int>();
+                            if (index < 0) throw new FormatException("face indices must be >= 0");
+                            indices.Add(index);
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "INVALID_PARAMETER", "remove_face_indices must be a JSON array of non-negative integers: " + ex.Message,
+                            stage: "validate_inputs");
+                    }
+                }
+
+                modelDoc.ClearSelection2(true);
+                for (int i = 0; i < indices.Count; i++)
+                {
+                    if (!SelectFaceByIndexAppend(modelDoc, indices[i], 1))
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "FACE_NOT_FOUND", $"Could not select remove-face index {indices[i]} with mark=1.",
+                            stage: "select_remove_faces", selectedCount: i, requiredCount: indices.Count);
+                }
+                int selected = 0;
+                var selectionMgr = modelDoc.SelectionManager as ISelectionMgr;
+                if (selectionMgr != null) selected = selectionMgr.GetSelectedObjectCount2(-1);
+                if (selected < indices.Count)
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "SELECTION_INCOMPLETE",
+                        $"Selected {selected} face(s), expected {indices.Count} remove-face(s).",
+                        stage: "select_remove_faces", selectedCount: selected, requiredCount: indices.Count);
+
+                string before = LastFeatureName(modelDoc);
+                modelDoc.InsertFeatureShell(thickness, outward);
+                modelDoc.EditRebuild3();
+                string after = LastFeatureName(modelDoc);
+                if (after == before)
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "SHELL_FAILED",
+                        "InsertFeatureShell created no new feature after rebuild. Check thickness, outward direction and remove-face topology; partial geometry may remain.",
+                        stage: "create_shell", selectedCount: selected, requiredCount: indices.Count);
+
+                var response = new ExecutionResponse
+                {
+                    OperationId = request.OperationId,
+                    Status = "COMPLETED",
+                    Verified = true,
+                    StateVersion = _guard.GetCurrentStateVersion() + 1,
+                    CadState = new CadState
+                    {
+                        StateVersion = _guard.GetCurrentStateVersion() + 1,
+                        ActiveDocument = modelDoc.GetTitle(),
+                        ActiveDocumentPath = modelDoc.GetPathName(),
+                        DocumentType = "PART",
+                        ActiveSketch = null,
+                        Features = new List<string> { after, $"removed_faces={indices.Count}", $"outward={outward}" },
+                        Dimensions = new List<string>()
+                    },
+                    ResultGeometry = BuildBodySummary(modelDoc),
+                    Error = null
+                };
+                _guard.RegisterCompleted(request.OperationId, response);
+                return response;
+            }
+            catch (COMException ex)
+            {
+                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                    "COM_ERROR", ex.Message, stage: "create_shell", hresult: ex.HResult);
+            }
+            catch (Exception ex)
+            {
+                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                    "UNEXPECTED_ERROR", ex.Message, stage: "create_shell");
+            }
+        }
+
         // -----------------------------------------------------------------------
         // M19 — add_reference_geometry
         // -----------------------------------------------------------------------

@@ -234,6 +234,8 @@ def _plan_node(port, node, state_version, node_features):
                                        code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
                 feature_names.append(nm)
         return lowering.lower_circular_pattern(node, feature_names)
+    if ntype == "shell":
+        return lowering.lower_shell(node)
     if ntype == "hole":
         face_index, info = resolve_top_face(port, state_version, node_id=node.get("id"))
         center2d = resolve_center_on_face(info)

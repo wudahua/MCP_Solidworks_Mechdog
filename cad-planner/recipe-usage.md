@@ -87,7 +87,7 @@ original — these rules replace the readback discipline there. C1–C5 still ap
   pattern OF a pattern (a `linear_pattern` seeding on an earlier `linear_pattern` — the tool
   has no second direction).
 - **Know what is NOT expressible** (state it, don't improvise a lookalike): sweep/revolve/loft
-  are BOSS-only; revolve supports boss|cut; no shell/draft/dome/wrap/hole-wizard/thread; `linear_pattern` is
+  are BOSS-only; revolve supports boss|cut; shell is supported; no draft/dome/wrap/hole-wizard/thread; `linear_pattern` is
   single-direction (+`flip`); mirror planes are canonical datums only. If the intent needs one
   of these, report the gap (C5).
 - **Self-verify without an original:** before submitting, COMPUTE the expected outcome from
@@ -148,6 +148,9 @@ original — these rules replace the readback discipline there. C1–C5 still ap
   BOSS-only. Use it when the feature spans multiple target faces; up_to_surface extends ONE face
   and is not equivalent. The rebuild selects SOLIDBODY at mark=1 with UseFeatScope=false. If the
   target is on the opposite sketch-normal side, flip `reversed` once and verify the body readback.
+- **`shell` is supported.** Copy thickness/outward and use `remove_faces` indices from the
+  pre-shell `analyze_model(faces)` read. Face indices are replay-exact but edit-fragile; verify
+  topology and volume after rebuilding. Multi-thickness shell and geometric face filters remain gaps.
 - **`revolve` supports `operation: boss|cut`.** Copy the source operation and exact axis/angle;
   cut lowers to FeatureRevolve2.IsCut. Thin revolve remains a gap; do not emulate it silently.
 - **`fillet` edge anchors reference the PRE-fillet geometry** — in the finished part the
