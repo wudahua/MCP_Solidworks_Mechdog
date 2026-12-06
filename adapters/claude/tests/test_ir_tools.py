@@ -222,6 +222,77 @@ class IrToolTests(unittest.TestCase):
         self.assertEqual(revolve["axis"], {"x1": 0.0, "y1": 0.0, "x2": 0.0, "y2": 0.01})
         self.assertTrue(ir["graph"]["nodes"][0]["profile"][1]["construction"])
 
+    def test_auto_ir_maps_ordinary_revolve_boss_and_cut_chain(self):
+        segments = [
+            {"kind": "line", "x1": 0.01, "y1": 0.0, "x2": 0.02, "y2": 0.0},
+            {"kind": "line", "x1": 0.02, "y1": 0.0, "x2": 0.02, "y2": 0.02},
+            {"kind": "line", "x1": 0.02, "y1": 0.02, "x2": 0.01, "y2": 0.02},
+            {"kind": "line", "x1": 0.01, "y1": 0.02, "x2": 0.01, "y2": 0.0},
+            {"kind": "line", "x1": 0.0, "y1": 0.0, "x2": 0.0, "y2": 0.02,
+             "construction": True},
+        ]
+        features = {"features": [
+            _sketch_feature("草图1"),
+            {"name": "旋转1", "type": "Revolution", "revolve": {
+                "operation": "boss", "angle": 6.283185, "revolve_type": "one_direction"}},
+            _sketch_feature("草图2"),
+            {"name": "切除旋转1", "type": "RevCut", "revolve": {
+                "operation": "cut", "angle": 3.141593, "revolve_type": "one_direction"}},
+        ]}
+        details = {"草图1": _sketch_detail(segments), "草图2": _sketch_detail(segments)}
+        ir = server.thin_ir_mapper.build_auto_ir(
+            features, lambda name: details[name], server._ir_validation_errors)
+        self.assertEqual(ir["verification"]["status"], "unverified")
+        nodes = ir["graph"]["nodes"]
+        self.assertEqual(len(nodes), 4)
+        self.assertEqual([nodes[1]["operation"], nodes[3]["operation"]], ["boss", "cut"])
+        self.assertEqual(nodes[1]["angle"], 6.283185)
+        self.assertEqual(nodes[3]["angle"], 3.141593)
+        for node in (nodes[1], nodes[3]):
+            self.assertNotIn("thin", node)
+            self.assertEqual(node["axis"], {
+                "x1": 0.0, "y1": 0.0, "x2": 0.0, "y2": 0.02})
+
+    def test_save_analysis_persists_ordinary_revolve_ir(self):
+        segments = [
+            {"kind": "line", "x1": 0.01, "y1": 0.0, "x2": 0.01, "y2": 0.01},
+            {"kind": "line", "x1": 0.0, "y1": 0.0, "x2": 0.0, "y2": 0.01,
+             "construction": True},
+        ]
+        features = {"features": [_sketch_feature(), {
+            "name": "旋转1", "type": "Revolution", "revolve": {
+                "operation": "boss", "angle": 6.283185, "revolve_type": "one_direction"}}]}
+        result, artifact, calls = _run_save_analysis(features, {"草图1": _sketch_detail(segments)})
+        self.assertIn("ir=unverified", result)
+        self.assertIn("ir_nodes=2", result)
+        node = artifact["ir"]["graph"]["nodes"][1]
+        self.assertEqual(node["operation"], "boss")
+        self.assertNotIn("thin", node)
+        self.assertEqual(server._ir_validation_errors(artifact["ir"]["graph"]), [])
+        self.assertEqual([call[1].get("analysis_type") for call in calls].count("sketch"), 1)
+
+    def test_auto_ir_rejects_unsupported_revolve_directions(self):
+        line = {"kind": "line", "x1": 0.01, "y1": 0.0, "x2": 0.01, "y2": 0.01}
+        axis = {"kind": "line", "x1": 0.0, "y1": 0.0, "x2": 0.0, "y2": 0.01,
+                "construction": True}
+        for revolve_type, reversed_flag in (
+                ("mid_plane", False), ("two_direction", False), ("one_direction", True)):
+            with self.subTest(revolve_type=revolve_type, reversed=reversed_flag):
+                block = {"operation": "boss", "angle": 3.141593,
+                         "revolve_type": revolve_type}
+                if reversed_flag:
+                    block["reversed"] = True
+                features = {"features": [_sketch_feature(), {
+                    "name": "旋转1", "type": "Revolution", "revolve": block}]}
+                ir = server.thin_ir_mapper.build_auto_ir(
+                    features, lambda name: _sketch_detail([line, axis]),
+                    server._ir_validation_errors)
+                self.assertIsNone(ir["graph"])
+                self.assertEqual(ir["verification"]["status"], "failed")
+                self.assertEqual(ir["verification"]["detail"]["reason"], "VOCABULARY_GAP")
+                self.assertIn("only non-reversed one-direction",
+                              ir["verification"]["detail"]["missing"][0])
+
     def test_save_analysis_persists_complete_unverified_thin_ir(self):
         line = {"kind": "line", "x1": -0.02, "y1": 0.0, "x2": 0.02, "y2": 0.0}
         features = _thin_tree({"end": "blind", "depth": 0.01, "thin": True,

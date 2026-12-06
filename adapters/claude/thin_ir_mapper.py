@@ -1,9 +1,9 @@
-"""Deterministic, fail-closed Feature Graph mapping for thin extrude/revolve parts.
+"""Deterministic, fail-closed Feature Graph mapping for a narrow extrude/revolve slice.
 
-This is deliberately a narrow vertical slice, not a general feature-tree mapper. A part is
-eligible only when its tree contains at least one normalized thin feature and every geometric
-feature is a supported sketch -> extrude/revolve pair. Ordinary blind/through-all/mid-plane
-extrudes are accepted as prerequisites for thin cuts. No partial graph is returned on failure.
+A part is eligible when its tree contains a normalized thin feature or any revolve, and every
+geometric feature is a supported sketch -> extrude/revolve pair. Ordinary single-direction
+revolves and blind/through-all/mid-plane extrudes compose with thin features. Unsupported
+revolve directions and all unknown geometry fail closed; no partial graph is returned.
 """
 from __future__ import annotations
 
@@ -35,27 +35,28 @@ class ThinIrMappingError(ValueError):
         self.reason = reason
 
 
-def has_thin_features(features: dict) -> bool:
-    """Only thin-containing part recipes enter this deterministic mapping slice."""
+def has_auto_features(features: dict) -> bool:
+    """Enter for any revolve or thin feature; ordinary extrude-only parts keep ir=null."""
     if not isinstance(features, dict):
         return False
     for feature in features.get("features") or []:
         if not isinstance(feature, dict):
             continue
-        if any(isinstance(feature.get(kind), dict) and feature[kind].get("thin") is True
-               for kind in ("extrude", "revolve")):
-            return True
+        for kind in ("extrude", "revolve"):
+            block = feature.get(kind)
+            if isinstance(block, dict) and (kind == "revolve" or block.get("thin") is True):
+                return True
     return False
 
 
-def build_thin_ir(features: dict, read_sketch, validate) -> Optional[dict]:
-    """Return the artifact's complete ir block, or None for a part without thin features.
+def build_auto_ir(features: dict, read_sketch, validate) -> Optional[dict]:
+    """Return a complete ir block, or None outside the deterministic mapping slice.
 
     read_sketch(name) must return the existing analyze_model(sketch) structured payload.
     validate(graph) is the real pycompiler validator supplied by the adapter. Expected mapping,
     read and validation failures produce graph=null plus a machine-readable failure reason.
     """
-    if not has_thin_features(features):
+    if not has_auto_features(features):
         return None
     try:
         graph = map_thin_graph(features, read_sketch)
@@ -67,7 +68,11 @@ def build_thin_ir(features: dict, read_sketch, validate) -> Optional[dict]:
     except ThinIrMappingError as exc:
         return _failed_ir(exc.reason, str(exc))
     except (RuntimeError, TypeError, ValueError, KeyError, IndexError) as exc:
-        return _failed_ir("RESOLVER_GAP", f"thin IR source read failed: {exc}")
+        return _failed_ir("RESOLVER_GAP", f"automatic IR source read failed: {exc}")
+
+
+# Backward-compatible internal name retained for earlier adapter tests and integrations.
+build_thin_ir = build_auto_ir
 
 
 def map_thin_graph(features: dict, read_sketch) -> dict:
@@ -88,7 +93,7 @@ def map_thin_graph(features: dict, read_sketch) -> dict:
         if feature.get("suppressed") is True:
             raise ThinIrMappingError(
                 "VOCABULARY_GAP",
-                f"{feature_name} ({feature_type}): suppressed features are outside automatic thin mapping")
+                f"{feature_name} ({feature_type}): suppressed features are outside automatic mapping")
 
         if feature_type == "ProfileFeature":
             if not isinstance(feature.get("sketch"), dict):
@@ -105,12 +110,12 @@ def map_thin_graph(features: dict, read_sketch) -> dict:
         revolve = feature.get("revolve")
         if isinstance(extrude, dict):
             consumer = _extrude_node(feature, extrude)
-        elif isinstance(revolve, dict) and revolve.get("thin") is True:
+        elif isinstance(revolve, dict):
             consumer = _revolve_node(feature, revolve)
         else:
             raise ThinIrMappingError(
                 "VOCABULARY_GAP",
-                f"{feature_name} ({feature_type}): unsupported feature in automatic thin mapping")
+                f"{feature_name} ({feature_type}): unsupported feature in automatic mapping")
 
         if pending_sketch is None:
             raise ThinIrMappingError(
@@ -129,7 +134,7 @@ def map_thin_graph(features: dict, read_sketch) -> dict:
         raise ThinIrMappingError(
             "VOCABULARY_GAP", f"{pending_sketch.get('name')}: unconsumed sketch at end of tree")
     if not nodes:
-        raise ThinIrMappingError("VOCABULARY_GAP", "no mappable thin feature nodes")
+        raise ThinIrMappingError("VOCABULARY_GAP", "no mappable extrude/revolve feature nodes")
     return {"schema_version": IR_SCHEMA_VERSION, "units": "meters", "nodes": nodes}
 
 
@@ -158,9 +163,18 @@ def _extrude_node(feature: dict, block: dict) -> dict:
 
 
 def _revolve_node(feature: dict, block: dict) -> dict:
-    node = {"type": "revolve", "operation": block.get("operation", "boss")}
-    if "angle" in block:
-        node["angle"] = block["angle"]
+    name = feature.get("name")
+    revolve_type = block.get("revolve_type", "one_direction")
+    if revolve_type != "one_direction" or block.get("reversed") is True:
+        raise ThinIrMappingError(
+            "VOCABULARY_GAP",
+            f"{name}: only non-reversed one-direction revolves are replayable; "
+            f"revolve_type={revolve_type!r}, reversed={block.get('reversed') is True}")
+    operation = block.get("operation")
+    if operation not in ("boss", "cut") or "angle" not in block:
+        raise ThinIrMappingError(
+            "RESOLVER_GAP", f"{name}: normalized revolve operation and angle are required")
+    node = {"type": "revolve", "operation": operation, "angle": block["angle"]}
     node.update(_thin_fields(feature, block))
     return node
 
@@ -265,5 +279,5 @@ def _ir_block(graph, status: str, method: str, detail=None) -> dict:
 
 
 def _failed_ir(reason: str, message: str) -> dict:
-    return _ir_block(None, "failed", "deterministic thin-feature mapping",
+    return _ir_block(None, "failed", "deterministic extrude/revolve mapping",
                      {"reason": reason, "missing": [message]})

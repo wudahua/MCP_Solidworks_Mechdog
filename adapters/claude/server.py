@@ -1023,7 +1023,9 @@ def analyze_model(
         at that height — sketch on the face there). Each extrude/cut reports extrude:{end (blind/through_all/
         ...), depth (blind only), reversed (present only when the direction is flipped)} so you know HOW it
         was built; for direction use the sketch's plane.offset (offset != 0 ⇒ a face, so a cut goes into the
-        part). Features are listed in tree (history) ORDER — reproduce them in that exact order (order
+        part). Each revolve reports revolve:{operation, angle (radians), revolve_type, reversed when true};
+        thin extrudes/revolves additionally carry normalized thin_type/thickness fields. Features are listed
+        in tree (history) ORDER — reproduce them in that exact order (order
         matters wherever features overlap). It does NOT dump every sketch segment's coordinates — that keeps the payload small
         and is enough to understand the part and build dimension/pattern variants. Use this first.
     analysis_type='sketch' (requires name=...): ONE sketch's FULL geometry — every segment's coordinates (rounded
@@ -2305,11 +2307,12 @@ def save_analysis(file_path: str) -> str:
 
     The artifact is a CACHE of the file's state at analysis time: consumers must compare
     identity.source_hash against the current file and re-analyze on a mismatch. For parts with
-    normalized thin extrude/revolve features, a deterministic fail-closed mapper reads the exact
-    consumed sketches and emits a complete UNVERIFIED ir.graph only when every geometric feature
-    is covered; ordinary blind/through-all/mid-plane extrudes may serve as thin-cut prerequisites.
-    Unsupported features/references produce graph=null plus verification.detail, never a partial
-    graph. Other parts keep ir=null for the AI/IR pass (`recipe://usage/index`). The part is left
+    normalized thin features or ordinary single-direction revolves, a deterministic fail-closed
+    mapper reads the exact consumed sketches and emits a complete UNVERIFIED ir.graph only when
+    every geometric feature is covered; ordinary blind/through-all/mid-plane extrudes may serve
+    as prerequisites. Unsupported features/references/directions produce graph=null plus
+    verification.detail, never a partial graph. Other parts keep ir=null for the AI/IR pass
+    (`recipe://usage/index`). The part is left
     OPEN and ACTIVE for follow-up work.
 
     file_path: absolute path of the .SLDPRT part OR .SLDASM assembly to analyze (drawing
@@ -2363,15 +2366,15 @@ def save_analysis(file_path: str) -> str:
 
     parameters: list = []
     _collect_parameters(features, parameters)
-    auto_ir = thin_ir_mapper.build_thin_ir(
+    auto_ir = thin_ir_mapper.build_auto_ir(
         features, _read_thin_ir_sketch, _ir_validation_errors)
     if auto_ir is not None:
         verification = auto_ir.get("verification") or {}
         if verification.get("status") == "unverified":
-            notes.append("automatic thin IR generated deterministically; rebuild/compare still required")
+            notes.append("automatic extrude/revolve IR generated deterministically; rebuild/compare still required")
         else:
             detail = verification.get("detail") or {}
-            notes.append("automatic thin IR failed closed: %s — %s" % (
+            notes.append("automatic extrude/revolve IR failed closed: %s — %s" % (
                 detail.get("reason"), "; ".join(detail.get("missing") or [])))
 
     # V1 relationships: drawing files next to the part whose stem is the part's stem, optionally

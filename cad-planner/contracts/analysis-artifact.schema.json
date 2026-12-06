@@ -51,7 +51,7 @@
   },
 
   "ir": {
-    "_note": "OPTIONAL block. Populated by the AI pass or by save_analysis's deterministic thin extrude/revolve vertical slice. That slice is fail-closed: it emits a complete unverified graph only when every geometric feature and sketch reference is covered; otherwise graph=null with verification.detail. Other parts remain null for the AI pass. Trust model: 'the LLM proposes, the round-trip decides' (IR-ADR-006) — only status='verified' IR may be trusted for rebuilds/patterns.",
+    "_note": "OPTIONAL block. Populated by the AI pass or by save_analysis's deterministic extrude/revolve vertical slice (thin features and ordinary single-direction revolves). That slice is fail-closed: it emits a complete unverified graph only when every geometric feature and sketch reference is covered; otherwise graph=null with verification.detail. Ordinary extrude-only and other uncovered parts remain null for the AI pass. Trust model: 'the LLM proposes, the round-trip decides' (IR-ADR-006) — only status='verified' IR may be trusted for rebuilds/patterns.",
     "ir_schema_version": "string (required — feature-graph.schema.json version the graph targets)",
     "graph": "object | null (the Feature Graph IR; null when the attempt failed before producing a graph)",
     "generator": "object { kind: 'deterministic' | 'ai', model: 'string (when ai)', recipe_version: 'string' }",

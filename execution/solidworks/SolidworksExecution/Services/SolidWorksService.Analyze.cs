@@ -595,7 +595,7 @@ namespace SolidworksExecution.Services
             // Extrude/cut end-condition + depth (blind) + reverse flag, so a rebuild knows HOW it was made.
             var ex = ReadExtrude(feat);
             if (ex != null) fj["extrude"] = ex;
-            var revolve = ReadThinRevolve(feat);
+            var revolve = ReadRevolve(feat);
             if (revolve != null) fj["revolve"] = revolve;
 
             return fj;
@@ -836,23 +836,44 @@ namespace SolidworksExecution.Services
             catch { return null; }
         }
 
-        // Thin revolves use the same normalized field names as the IR. The axis remains
-        // sketch geometry rather than a guessed model-space vector; angle is radians.
-        private JObject ReadThinRevolve(IFeature feat)
+        // Solid and thin revolves share normalized operation/angle fields. revolve_type and the
+        // raw reverse flag make unsupported two-direction/mid-plane/reversed sources fail closed
+        // in the deterministic mapper instead of silently rebuilding different geometry.
+        // The axis remains sketch geometry rather than a guessed model-space vector; angle is radians.
+        private JObject ReadRevolve(IFeature feat)
         {
             try
             {
                 var rd = feat.GetDefinition() as IRevolveFeatureData2;
-                if (rd == null || !rd.IsThinFeature()) return null;
+                if (rd == null) return null;
                 var rj = new JObject();
                 rj["operation"] = rd.IsBossFeature() ? "boss" : "cut";
                 rj["angle"] = R6(rd.GetRevolutionAngle(true));
-                int thinType = rd.ThinWallType;
-                AddThinParameters(rj, thinType, rd.GetWallThickness(true),
-                    thinType == (int)swThinWallType_e.swThinWallTwoDirection ? rd.GetWallThickness(false) : 0.0);
+                rj["revolve_type"] = RevolveTypeName(rd.Type);
+                if (rd.ReverseDirection) rj["reversed"] = true;
+                if (rd.IsThinFeature())
+                {
+                    int thinType = rd.ThinWallType;
+                    AddThinParameters(rj, thinType, rd.GetWallThickness(true),
+                        thinType == (int)swThinWallType_e.swThinWallTwoDirection ? rd.GetWallThickness(false) : 0.0);
+                }
                 return rj;
             }
             catch { return null; }
+        }
+
+        private static string RevolveTypeName(int revolveType)
+        {
+            if (revolveType == (int)swRevolveType_e.swRevolveTypeOneDirection ||
+                revolveType == (int)swRevolveType_e.swRevolveTypeOneDirection360Degrees)
+                return "one_direction";
+            if (revolveType == (int)swRevolveType_e.swRevolveTypeMidPlane ||
+                revolveType == (int)swRevolveType_e.swRevolveTypeMidPlane360Degrees)
+                return "mid_plane";
+            if (revolveType == (int)swRevolveType_e.swRevolveTypeTwoDirection ||
+                revolveType == (int)swRevolveType_e.swRevolveTypeTwoDirection360Degrees)
+                return "two_direction";
+            return "unknown_" + revolveType;
         }
 
         private static void AddThinParameters(JObject target, int thinType, double thickness1, double thickness2)
