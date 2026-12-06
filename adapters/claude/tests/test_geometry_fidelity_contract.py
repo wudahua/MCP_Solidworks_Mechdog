@@ -45,6 +45,16 @@ class GeometryFidelityContractTests(unittest.TestCase):
         ):
             self.assertIn(expected, source)
 
+    def test_profile_normal_uses_true_sketch_z_axis(self):
+        path = os.path.join(
+            _REPO, "execution", "solidworks", "SolidworksExecution", "Services",
+            "SolidWorksService.Analyze.cs",
+        )
+        with open(path, encoding="utf-8") as fh:
+            source = fh.read()
+        self.assertGreaterEqual(source.count("double nx = d[6], ny = d[7], nz = d[8];"), 2)
+        self.assertNotIn("double nx = d[2], ny = d[5], nz = d[8];", source)
+
     def test_analysis_and_feature_edit_preserve_real_document_type(self):
         services = os.path.join(
             _REPO, "execution", "solidworks", "SolidworksExecution", "Services",

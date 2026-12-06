@@ -12,6 +12,7 @@ from mcp.server.caching import CacheHint
 from mcp.server.mcpserver.exceptions import ResourceError
 from execution_client import call_tool, get_state, ensure_ready as _ensure_ready, ExecutionLayerError
 from response_mapper import map_response
+import thin_ir_mapper
 # NOTE: pycompiler is reached via `from ir_execution_port import run_feature_graph` imported
 # LAZILY inside rebuild_from_ir and submit_feature_graph — a missing compiler tree degrades to a
 # clean tool error instead of killing the whole MCP server at startup.
@@ -2261,6 +2262,18 @@ def _kv_dict(items: list) -> dict:
     return out
 
 
+def _read_thin_ir_sketch(name: str) -> dict:
+    """Read one exact source sketch through the existing execution API for automatic IR."""
+    items = _analysis_items(_call_raw(
+        "analyze_model", {"analysis_type": "sketch", "name": name, "precision": 6}))
+    if len(items) != 1:
+        raise RuntimeError(f"analyze_model(sketch) returned {len(items)} payloads for {name!r}")
+    payload = json.loads(items[0])
+    if not isinstance(payload, dict):
+        raise RuntimeError(f"analyze_model(sketch) returned a non-object payload for {name!r}")
+    return payload
+
+
 def _collect_parameters(node, out: list, feature_name: str = "") -> None:
     """Walk the features recipe and lift dimension entries into the flat named-parameter table.
 
@@ -2291,10 +2304,13 @@ def save_analysis(file_path: str) -> str:
     cad-planner/contracts/analysis-artifact.schema.json.
 
     The artifact is a CACHE of the file's state at analysis time: consumers must compare
-    identity.source_hash against the current file and re-analyze on a mismatch. The `ir` block
-    is left null here — the AI/IR pass fills it later: BEFORE writing an ir.graph, read the MCP
-    resource `recipe://usage/index` for the mapping rules. The part is left OPEN and
-    ACTIVE for follow-up work.
+    identity.source_hash against the current file and re-analyze on a mismatch. For parts with
+    normalized thin extrude/revolve features, a deterministic fail-closed mapper reads the exact
+    consumed sketches and emits a complete UNVERIFIED ir.graph only when every geometric feature
+    is covered; ordinary blind/through-all/mid-plane extrudes may serve as thin-cut prerequisites.
+    Unsupported features/references produce graph=null plus verification.detail, never a partial
+    graph. Other parts keep ir=null for the AI/IR pass (`recipe://usage/index`). The part is left
+    OPEN and ACTIVE for follow-up work.
 
     file_path: absolute path of the .SLDPRT part OR .SLDASM assembly to analyze (drawing
         artifacts arrive with later pipeline steps). An assembly artifact's recipe holds the
@@ -2347,6 +2363,16 @@ def save_analysis(file_path: str) -> str:
 
     parameters: list = []
     _collect_parameters(features, parameters)
+    auto_ir = thin_ir_mapper.build_thin_ir(
+        features, _read_thin_ir_sketch, _ir_validation_errors)
+    if auto_ir is not None:
+        verification = auto_ir.get("verification") or {}
+        if verification.get("status") == "unverified":
+            notes.append("automatic thin IR generated deterministically; rebuild/compare still required")
+        else:
+            detail = verification.get("detail") or {}
+            notes.append("automatic thin IR failed closed: %s — %s" % (
+                detail.get("reason"), "; ".join(detail.get("missing") or [])))
 
     # V1 relationships: drawing files next to the part whose stem is the part's stem, optionally
     # followed by a suffix word (e.g. 'part-1 drawing.SLDDRW' for 'part-1.SLDPRT').
@@ -2379,7 +2405,7 @@ def save_analysis(file_path: str) -> str:
             "equations": [],
         },
         "parameters": parameters,
-        "ir": None,
+        "ir": auto_ir,
         "relationships": {"drawings": drawings, "category": None, "cluster_signals": {}},
         "notes": notes + ["bbox/material/equations extraction pending refinement (A2 live pass)"],
     }
@@ -2392,10 +2418,15 @@ def save_analysis(file_path: str) -> str:
 
     geo = geometry if isinstance(geometry, dict) else {}
     feature_count = len(features.get("features", [])) if isinstance(features, dict) else "?"
+    ir_summary = ""
+    if auto_ir is not None:
+        ir_graph = auto_ir.get("graph") or {}
+        ir_summary = (" | ir=%s | ir_nodes=%d" % (
+            (auto_ir.get("verification") or {}).get("status"), len(ir_graph.get("nodes") or [])))
     return (f"COMPLETED | artifact={out_path} | features={feature_count} | "
             f"parameters={len(parameters)} | geometry={{bodies:{geo.get('bodies')},"
             f"faces:{geo.get('faces')},edges:{geo.get('edges')},vertices:{geo.get('vertices')}}} | "
-            f"drawings_linked={len(drawings)} | hash=sha256:{sha[:12]}")
+            f"drawings_linked={len(drawings)} | hash=sha256:{sha[:12]}" + ir_summary)
 
 
 def _save_assembly_analysis(src: str, sha: str) -> str:
@@ -2507,8 +2538,9 @@ def rebuild_from_ir(artifact_path: str, fresh_document: bool = True) -> str:
         status = (ir.get("verification") or {}).get("status")
         reason = ((ir.get("verification") or {}).get("detail") or {}).get("reason")
         return (f"FAILED | NO_IR_GRAPH | the artifact carries no executable ir.graph"
-                f"{f' (verification: {status} | {reason})' if status else ''} — run the AI/IR "
-                f"pass per cad-planner/recipe.md first")
+                f"{f' (verification: {status} | {reason})' if status else ''} — inspect "
+                f"ir.verification.detail; graphs outside the deterministic thin slice still require "
+                f"the AI/IR pass per cad-planner/recipe.md")
 
     # Stale-source signal (cache discipline, ADR-040): informative, not blocking — the graph
     # legitimately rebuilds the part AS-ANALYZED.

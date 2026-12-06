@@ -909,7 +909,10 @@ namespace SolidworksExecution.Services
                     var s2m = sk?.ModelToSketchTransform?.IInverse();
                     double[] d = s2m?.ArrayData as double[];
                     if (d == null || d.Length < 12) return 0;
-                    double nx = d[2], ny = d[5], nz = d[8];
+                    // The sketch→model rotation is column-major: Z/normal is d[6..8].
+                    // The diagonal d[2],d[5],d[8] is NOT the normal; on Top Plane it
+                    // reports -Y although xdir×ydir is +Y, reversing the rebuilt base.
+                    double nx = d[6], ny = d[7], nz = d[8];
                     double ax = Math.Abs(nx), ay = Math.Abs(ny), az = Math.Abs(nz);
                     double dom = (az >= ax && az >= ay) ? nz : (ay >= ax ? ny : nx);
                     if (Math.Abs(dom) < 0.999) return 0;  // angled plane — don't guess
@@ -931,7 +934,7 @@ namespace SolidworksExecution.Services
                 double[] d = s2m.ArrayData as double[];
                 if (d == null || d.Length < 12) return null;
                 double ox = d[9], oy = d[10], oz = d[11];
-                double nx = d[2], ny = d[5], nz = d[8];
+                double nx = d[6], ny = d[7], nz = d[8];
                 var pj = new JObject();
                 // The FULL sketch frame (in-plane axes + origin in model space, columns of the
                 // sketch→model rotation). {ref, offset} alone is LOSSY: it drops the support's
@@ -941,10 +944,9 @@ namespace SolidworksExecution.Services
                 // on 2-1's Sketch5). The compiler compares this recorded frame against the frame
                 // create_sketch MEASURES on the rebuild and transforms coordinates — no assumptions.
                 // ArrayData layout is COLUMN-major w.r.t. sketch axes (proven empirically on the
-                // 2-1 rebuild: its Right-plane sketch builds toward -Z, and only the d[0..2]
-                // reading yields xdir=(0,0,-1) to match): sketch x-axis = d[0..2], y = d[3..5],
-                // normal = d[6..8]. (The legacy nx/ny/nz=(d[2],d[5],d[8]) classification above is
-                // abs-based and live-proven — deliberately left untouched.)
+                // 2-1 rebuild): sketch x-axis = d[0..2], y = d[3..5], normal = d[6..8].
+                // The diagonal d[2],d[5],d[8] is not a normal; R10 exposed its -Y false
+                // reading on Top Plane, which incorrectly flipped a base extrude.
                 pj["frame"] = new JObject
                 {
                     ["origin"] = new JArray { R6(ox), R6(oy), R6(oz) },
