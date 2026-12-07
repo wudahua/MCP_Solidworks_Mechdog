@@ -189,7 +189,7 @@ class IrToolTests(unittest.TestCase):
              "extrude": {"end": "blind", "depth": 0.02}},
             _sketch_feature("草图2"),
             {"name": "薄壁切除1", "type": "CutThin", "extrude": {
-                "end": "blind", "depth": 0.01, "reversed": True, "thin": True,
+                "end": "blind", "depth": 0.01, "reversed": False, "thin": True,
                 "thin_type": "mid_plane", "thin_thickness": 0.002}},
         ]}
         details = {"草图1": _sketch_detail(base_lines), "草图2": _sketch_detail([circle])}
@@ -201,7 +201,7 @@ class IrToolTests(unittest.TestCase):
         self.assertEqual(nodes[1]["operation"], "boss")
         self.assertNotIn("thin", nodes[1])
         self.assertEqual(nodes[3]["operation"], "cut")
-        self.assertTrue(nodes[3]["reversed"])
+        self.assertIs(nodes[3]["reversed"], False)
         self.assertEqual(nodes[2]["profile"][0], {
             "kind": "circle", "cx": 0.02, "cy": 0.02, "diameter": 0.02})
 

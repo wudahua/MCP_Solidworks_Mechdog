@@ -86,7 +86,7 @@ namespace SolidworksExecution.Services
                     if (partDoc == null)
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                             "WRONG_DOCUMENT_TYPE",
-                            "analysis_type='geometry' requires a part document.");
+                            "analysis_type='geometry' requires a PART document. For an assembly, use analyze_assembly('components' or 'components_flat') for occurrence transforms and analyze_assembly('faces'/'edges', component=...) for component-local topology.");
 
                     object[] bodies = partDoc.GetBodies2((int)swBodyType_e.swSolidBody, true) as object[];
                     int bodyCount = bodies != null ? bodies.Length : 0;
@@ -593,7 +593,7 @@ namespace SolidworksExecution.Services
                 TryReadMirror(feat, modelDoc, fj);
 
             // Extrude/cut end-condition + depth (blind) + reverse flag, so a rebuild knows HOW it was made.
-            var ex = ReadExtrude(feat);
+            var ex = ReadExtrude(feat, type);
             if (ex != null) fj["extrude"] = ex;
             var revolve = ReadRevolve(feat);
             if (revolve != null) fj["revolve"] = revolve;
@@ -795,13 +795,13 @@ namespace SolidworksExecution.Services
             catch { }
         }
 
-        // Read an extrude/cut feature's end-condition + depth (blind only) + the raw ReverseDirection flag.
+        // Read an extrude/cut feature's end-condition + depth (blind only) + normalized MCP reverse flag.
         // We deliberately do NOT synthesize an absolute axis ("+Z"/"-Z"): tested on the gear, SW's cut
         // direction is "into material", which a simple sketch-normal × reverse does NOT capture (a top-face
         // pocket reads reverse=false yet cuts -Z), so a computed axis would be WRONG for cuts. The sketch
-        // plane's offset (≠0 ⇒ a face) already gives the real direction cue; `reversed` is ground truth.
-        // A guaranteed-correct absolute direction is deferred (KNOWN-LIMITATIONS #19).
-        private JObject ReadExtrude(IFeature feat)
+        // plane's offset (≠0 ⇒ a face) already gives the real direction cue. Native cut direction flags are
+        // inverted below to match the creation tool; a guaranteed-correct absolute direction is deferred.
+        private JObject ReadExtrude(IFeature feat, string featureType)
         {
             try
             {
@@ -812,18 +812,24 @@ namespace SolidworksExecution.Services
                 ej["end"] = EndConditionName(endc);
                 if (endc == (int)swEndConditions_e.swEndCondBlind)
                     ej["depth"] = R6(ed.GetDepth(true));
-                // `reversed` is normalized against the CANONICAL plane axis, not the raw flag: the
-                // real extrude direction = profile-sketch normal ⊕ ReverseDirection, and a sketch's
-                // OWN normal depends on how it was authored (a Front-Plane sketch drawn "from behind"
+                // `reversed` is normalized against the CANONICAL plane axis, not the raw flag: for a
+                // boss the direction = profile-sketch normal ⊕ ReverseDirection, and a sketch's OWN
+                // normal depends on how it was authored (a Front-Plane sketch drawn "from behind"
                 // carries a -Z normal). Found live on 1-1: Boss-Extrude2 read "not reversed" (raw
-                // flag false) yet the wall is built toward -Z — a recipe replay via create_sketch
+                // flag false) yet the wall was built toward -Z — a recipe replay via create_sketch
                 // (which always sketches with the canonical +axis normal) then extruded the mirror.
-                // After normalization, reversed=true ⇔ the feature's material lies toward the
-                // canonical -axis ⇔ replay with extrude_feature(reverse=true). Non-axis-aligned
-                // sketch planes (sign unknown) keep the raw flag unchanged.
+                // Non-axis-aligned sketch planes (sign unknown) keep the native-operation-normalized flag.
+                // Creation passes Dir=!reverse to FeatureCut4/FeatureCutThin2, whereas a boss passes
+                // reverse directly. The saved cut ReverseDirection follows the native Dir convention:
+                // a successful default cut (reverse=false) reads back true. Normalize cuts back to the
+                // MCP/IR reverse contract BEFORE canonical sketch-normal normalization. ICE is the
+                // native GetTypeName2 value observed for an ordinary cut-extrude on SW2024.
+                bool isCut = featureType == "Cut" || featureType == "CutThin" || featureType == "ICE";
                 bool rev = ed.ReverseDirection;
+                if (isCut) rev = !rev;
                 if (ProfileSketchNormalSign(feat) < 0) rev = !rev;
-                if (rev) ej["reversed"] = true;
+                // Preserve an explicit false for cuts so automatic IR can disable direction recovery.
+                if (rev || isCut) ej["reversed"] = rev;
                 var ed2 = feat.GetDefinition() as IExtrudeFeatureData2;
                 if (ed2 != null && ed2.IsThinFeature())
                 {

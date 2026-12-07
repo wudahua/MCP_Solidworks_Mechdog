@@ -104,9 +104,10 @@ namespace SolidworksExecution.Services
             }
         }
 
-        // Component transform readback — Transform2.ArrayData: [0..8] = 3x3 rotation (row major),
-        // [9..11] = translation (meters), [12] = scale. Rounded to 9dp: comfortably beyond the
-        // ADR-047 verification tolerances (pos <= 1µm, rot <= 1e-6) without rounding AT them.
+        // Component transform readback uses the SAME MCP contract as writes: row-major R for
+        // world = R * local, then translation xyz + scale. Transform2.ArrayData stores the three
+        // native axis vectors (the transpose of that row-major R). Returning it verbatim and then
+        // treating it as MCP in TransformMatches caused every non-symmetric rotation to false-fail.
         private static JArray TransformJson(IComponent2 comp)
         {
             try
@@ -117,8 +118,10 @@ namespace SolidworksExecution.Services
                 if (d == null && xf.ArrayData is object[] oa)
                     d = Array.ConvertAll(oa, o => (double)o);
                 if (d == null || d.Length < 13) return null;
+                var mcp = new[] { d[0], d[3], d[6], d[1], d[4], d[7], d[2], d[5], d[8],
+                                  d[9], d[10], d[11], d[12] };
                 var arr = new JArray();
-                for (int i = 0; i < 13; i++) arr.Add(Math.Round(d[i], 9));
+                for (int i = 0; i < mcp.Length; i++) arr.Add(Math.Round(mcp[i], 9));
                 return arr;
             }
             catch { return null; }

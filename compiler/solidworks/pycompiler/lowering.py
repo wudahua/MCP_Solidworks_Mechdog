@@ -180,6 +180,11 @@ def lower_extrude(node, up_to_face_index=None):
     op = node["operation"]
     end = node.get("end")
     extra = {"reverse": True} if node.get("reversed") is True else {}
+    # An explicitly recorded cut direction is authoritative. The low-level tool may still
+    # auto-recover omitted directions for backward compatibility, but IR replay must not
+    # silently flip a false/true source value and report the opposite geometry as success.
+    if op == "cut" and "reversed" in node:
+        extra["allow_direction_recovery"] = False
     extra.update(_thin_params(node))
     if end == "up_to_surface":
         if up_to_face_index is None:

@@ -76,6 +76,16 @@ def _is_point3(v):
     return isinstance(v, list) and len(v) == 3 and all(_is_number(c) for c in v)
 
 
+def _is_face_anchor(v):
+    if not isinstance(v, dict):
+        return False
+    has_near = _is_point3(v.get("near"))
+    index = v.get("face_index")
+    has_index = isinstance(index, int) and not isinstance(index, bool) and index >= 0
+    # Exactly one explicit, well-formed selector. Do not silently prefer one when both exist.
+    return has_near != has_index and ("near" in v) == has_near and ("face_index" in v) == has_index
+
+
 def validate(graph):
     """Return a list of human-readable error strings ([] == structurally valid)."""
     errors = []
@@ -627,9 +637,9 @@ def _check_extrude_end(node, op, label, errors):
     if end == "up_to_surface":
         up_to = node.get("up_to") or {}
         face = up_to.get("face") if isinstance(up_to, dict) else None
-        if not isinstance(face, dict) or not _is_point3(face.get("near")):
-            errors.append("%s: end 'up_to_surface' requires up_to.face.near = [x, y, z] "
-                          "(a point ON the terminating face's plane, meters)." % label)
+        if not _is_face_anchor(face):
+            errors.append("%s: end 'up_to_surface' requires up_to.face with exactly one selector: "
+                          "near=[x,y,z] (meters) or integer face_index >= 0." % label)
         return
     if end == "through_all":
         return
@@ -658,12 +668,13 @@ def _check_datum(node, label, errors):
         errors.append("%s: 'ref' must be an object." % label)
         return
     # v0.5.5: a sketch may sit on a NON-axis-aligned support (a bent flange's face) via a face
-    # anchor instead of datum+offset — {face: {near:[x,y,z], hint?}}. Mutually exclusive with datum.
+    # anchor instead of datum+offset — {face: {near:[x,y,z], hint?}} or {face:{face_index:N}}.
+    # Exactly one selector; mutually exclusive with datum.
     face = ref.get("face")
     if face is not None:
-        if not isinstance(face, dict) or not _is_point3(face.get("near")):
-            errors.append("%s: ref.face must be {near:[x,y,z], hint?} — a point ON the support "
-                          "face's plane (from the ORIGINAL's analyze read)." % label)
+        if not _is_face_anchor(face):
+            errors.append("%s: ref.face requires exactly one selector: {near:[x,y,z], hint?} "
+                          "or {face_index:N} (N >= 0, from the original analyze read)." % label)
         if ref.get("datum") is not None or ref.get("offset") is not None:
             errors.append("%s: ref.face and ref.datum/offset are mutually exclusive." % label)
         return

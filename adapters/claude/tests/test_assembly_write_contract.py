@@ -60,6 +60,16 @@ class AssemblyWriteContractTests(unittest.TestCase):
         self.assertIn("native[3] = mcp[1]", source)
         self.assertIn("native[6] = mcp[2]", source)
 
+    def test_transform_readback_transposes_native_axes_to_mcp_rows(self):
+        path = os.path.join(
+            _REPO, "execution", "solidworks", "SolidworksExecution", "Services",
+            "SolidWorksService.Assembly.cs",
+        )
+        with open(path, encoding="utf-8") as fh:
+            source = fh.read()
+        self.assertIn("d[0], d[3], d[6], d[1], d[4], d[7], d[2], d[5], d[8]", source)
+        self.assertIn("world = R * local", source)
+
     def test_path_mate_is_read_explicitly_but_not_opened_for_creation(self):
         path = os.path.join(
             _REPO, "execution", "solidworks", "SolidworksExecution", "Services",

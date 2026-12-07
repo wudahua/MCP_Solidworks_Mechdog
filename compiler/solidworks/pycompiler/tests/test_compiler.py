@@ -1627,6 +1627,68 @@ def test_thin_validation_rejections_execute_nothing():
             assert port.calls == []
 
 
+def test_trailing_sketch_exits_but_intermediate_sketch_does_not():
+    trailing = {
+        "schema_version": "0.0.1-draft-ir-exp", "units": "meters",
+        "nodes": [{"id": "s1", "type": "sketch", "ref": {"datum": "top"},
+                   "profile": [{"kind": "circle", "diameter": 0.01}]}],
+    }
+    port = FakePort()
+    result = compile_and_run(port, trailing)
+    assert result.status == "COMPLETED", result.to_dict()
+    assert [c[0] for c in port.calls] == ["create_sketch", "add_sketch_entity", "exit_sketch"]
+
+    consumed = {
+        "schema_version": "0.0.1-draft-ir-exp", "units": "meters",
+        "nodes": [trailing["nodes"][0],
+                  {"id": "e1", "type": "extrude", "sketch": "s1", "operation": "boss", "depth": 0.01}],
+    }
+    port = FakePort()
+    result = compile_and_run(port, consumed)
+    assert result.status == "COMPLETED", result.to_dict()
+    assert "exit_sketch" not in [c[0] for c in port.calls]
+
+
+def test_explicit_cut_direction_disables_silent_recovery_for_true_and_false():
+    for reversed_value in (False, True):
+        graph = {
+            "schema_version": "0.0.1-draft-ir-exp", "units": "meters",
+            "nodes": [{"id": "s1", "type": "sketch", "ref": {"datum": "top"},
+                       "profile": [{"kind": "circle", "diameter": 0.01}]},
+                      {"id": "c1", "type": "extrude", "sketch": "s1", "operation": "cut",
+                       "depth": 0.01, "reversed": reversed_value}],
+        }
+        port = FakePort()
+        result = compile_and_run(port, graph)
+        assert result.status == "COMPLETED", result.to_dict()
+        params = port.calls[-1][1]
+        assert params["allow_direction_recovery"] is False
+        assert ("reverse" in params) == reversed_value
+
+
+def test_face_index_anchor_has_auditable_resolution_and_validates_exclusivity():
+    graph = {
+        "schema_version": "0.0.1-draft-ir-exp", "units": "meters",
+        "nodes": [{"id": "s1", "type": "sketch", "ref": {"face": {"face_index": 2}},
+                   "profile": [{"kind": "circle", "diameter": 0.01}]}],
+    }
+    port = FakePort()
+    result = compile_and_run(port, graph)
+    assert result.status == "COMPLETED", result.to_dict()
+    create = next(c for c in port.calls if c[0] == "create_sketch")
+    assert create[1]["face_index"] == 2
+    resolution = result.node_log[0]["resolution"]
+    assert resolution["resolution"] == "face_index" and resolution["face_index"] == 2
+    assert resolution["normal"] == [1, 0, 0] and resolution["d"] == 0.025
+    assert resolution["area"] == 0.0025 and resolution["point"] == [0.025, 0.025, 0]
+
+    graph["nodes"][0]["ref"]["face"] = {"face_index": 2, "near": [0.025, 0.025, 0]}
+    port = FakePort()
+    result = compile_and_run(port, graph)
+    assert result.status == "FAILED" and result.error["code"] == "VALIDATION_FAILED"
+    assert port.calls == []
+
+
 _TESTS = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
 
 

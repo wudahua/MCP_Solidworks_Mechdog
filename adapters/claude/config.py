@@ -31,13 +31,13 @@ ENSURE_TIMEOUT = float(os.getenv("ENSURE_TIMEOUT", "120"))
 CONNECT_TIMEOUT = float(os.getenv("CONNECT_TIMEOUT", "10"))
 
 # Auto-start of the execution server (so the user never has to launch the exe by hand).
-# Default points at the standard Debug build output, two dirs up from this adapter package
-# (adapters/claude → repo root → execution/solidworks/...). Override via .env if needed.
+# Match the README's supported build: Release, not a stale/opaque Debug binary. The path is anchored
+# two dirs up from this adapter package; EXECUTION_EXE_PATH still takes precedence for custom builds.
 _DEFAULT_EXE = os.path.normpath(
     os.path.join(
         os.path.dirname(os.path.abspath(__file__)),
         "..", "..",
-        "execution", "solidworks", "SolidworksExecution", "bin", "Debug", "MCP_Solidworks_Mechdog.exe",
+        "execution", "solidworks", "SolidworksExecution", "bin", "Release", "MCP_Solidworks_Mechdog.exe",
     )
 )
 EXECUTION_EXE_PATH = os.getenv("EXECUTION_EXE_PATH", _DEFAULT_EXE)

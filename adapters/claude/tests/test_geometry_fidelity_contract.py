@@ -159,6 +159,22 @@ class GeometryFidelityContractTests(unittest.TestCase):
         self.assertNotIn("ReadThinRevolve", source)
         self.assertNotIn("rd == null || !rd.IsThinFeature()", source)
 
+    def test_cut_reader_normalizes_native_direction_to_tool_contract(self):
+        path = os.path.join(
+            _REPO, "execution", "solidworks", "SolidworksExecution", "Services",
+            "SolidWorksService.Analyze.cs",
+        )
+        with open(path, encoding="utf-8") as fh:
+            source = fh.read()
+        for expected in (
+            "ReadExtrude(feat, type)",
+            "private JObject ReadExtrude(IFeature feat, string featureType)",
+            'featureType == "Cut" || featureType == "CutThin" || featureType == "ICE"',
+            "if (isCut) rev = !rev;",
+            'if (rev || isCut) ej["reversed"] = rev;',
+        ):
+            self.assertIn(expected, source)
+
     def test_thin_execution_uses_official_methods_and_guards(self):
         path = os.path.join(
             _REPO, "execution", "solidworks", "SolidworksExecution", "Services",

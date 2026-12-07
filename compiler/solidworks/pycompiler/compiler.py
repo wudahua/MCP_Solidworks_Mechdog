@@ -86,7 +86,11 @@ def compile_and_run(port, graph):
         ntype = node.get("type")
         rec = {"id": nid, "type": ntype, "status": "PENDING", "ops": []}
         try:
-            ops = _plan_node(port, node, sv, node_features)  # may do a live (read-only) resolve
+            ops = _plan_node(port, node, sv, node_features, rec)  # may do a live (read-only) resolve
+            if node is nodes[-1] and ntype == "sketch":
+                # Only a TRAILING standalone sketch needs an explicit close. Intermediate sketches
+                # stay active for their consuming feature, and loft profiles retain historical behavior.
+                ops = list(ops) + [lowering.Op("exit_sketch", {}, "close trailing sketch and rebuild")]
             last_resp = None
             frame_fn = None  # 2D coord transform for this node's entities (sketch frame fix)
             frame_mirror = False
@@ -182,7 +186,7 @@ def compile_and_run(port, graph):
     return result
 
 
-def _plan_node(port, node, state_version, node_features):
+def _plan_node(port, node, state_version, node_features, rec=None):
     ntype = node["type"]
     if ntype == "box":
         return lowering.lower_box(node)
@@ -193,8 +197,10 @@ def _plan_node(port, node, state_version, node_features):
             # v0.5.5: NON-axis-aligned support (a bent flange's face) — the anchor resolves to a
             # concrete face index (plane-containment, same resolver as extrude's up_to). Unlike
             # the datum/offset path this MUST resolve (there is no plane to fall back to).
-            face_index, _info = resolve_face_by_anchor(port, state_version, face_ref["near"],
+            face_index, info = resolve_face_by_anchor(port, state_version, face_ref,
                                                        node_id=node.get("id"))
+            if rec is not None:
+                rec["resolution"] = info
             return lowering.lower_sketch(node, face_index=face_index)
         offset = float(ref.get("offset") or 0.0)
         face_index = None
@@ -207,9 +213,11 @@ def _plan_node(port, node, state_version, node_features):
         return lowering.lower_sketch(node, face_index=face_index)
     if ntype == "extrude":
         if node.get("end") == "up_to_surface":
-            near = ((node.get("up_to") or {}).get("face") or {}).get("near")
-            face_index, _info = resolve_face_by_anchor(port, state_version, near,
+            face_anchor = ((node.get("up_to") or {}).get("face") or {})
+            face_index, info = resolve_face_by_anchor(port, state_version, face_anchor,
                                                        node_id=node.get("id"))
+            if rec is not None:
+                rec["resolution"] = info
             return lowering.lower_extrude(node, up_to_face_index=face_index)
         return lowering.lower_extrude(node)
     if ntype == "revolve":

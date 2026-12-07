@@ -114,20 +114,57 @@ def _dist3(a, b):
     return math.sqrt((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2)
 
 
-def resolve_face_by_anchor(port, state_version, near, node_id=None):
-    """Face anchor -> face index (the up-to-surface end-condition reference).
+def _face_resolution(face, resolution, near=None, plane_distance=None, coplanar_candidates=None):
+    """Auditable face evidence for compiler node_log, never just a bare index."""
+    n, p = face.get("normal"), face.get("point")
+    info = {
+        "resolution": resolution,
+        "face_index": int(face["i"]),
+        "normal": n,
+        "point": p,
+        "d": sum(n[i] * p[i] for i in range(3)),
+        "area": face.get("area"),
+    }
+    if near is not None:
+        info["near"] = list(near)
+        info["distance"] = _dist3(near, p)
+    if plane_distance is not None:
+        info["plane_distance"] = plane_distance
+    if coplanar_candidates is not None:
+        info["coplanar_candidates"] = coplanar_candidates
+    return info
 
-    Match rule: planar faces whose PLANE contains 'near' (|(near - point) . normal| <= _PLANE_TOL).
-    The face's reported 'point' is a REPRESENTATIVE on-plane point, not a centroid — so the plane
-    test is primary and the nearest representative point only breaks ties among COPLANAR matches
-    (coplanar faces share the same surface, so any of them terminates an up-to identically).
-    Faces on DISTINCT planes both matching => REFERENCE_AMBIGUOUS (anchor sits between two planes
-    closer than the tolerance — should not happen on a 1µm-rounded rebuild)."""
+
+def resolve_face_by_anchor(port, state_version, anchor, node_id=None):
+    """Resolve {face_index:N} OR {near:[x,y,z]} to a planar face with full evidence.
+
+    A direct face_index is useful when the original analyze read already has stable topology.
+    The near form retains plane-containment matching: coplanar faces are interchangeable for an
+    up-to-surface; distinct matching planes are ambiguous. Missing/malformed geometry fails closed.
+    A legacy bare near vector remains accepted for existing callers/tests."""
     step = "resolve_face_by_anchor"
+    face_index = anchor.get("face_index") if isinstance(anchor, dict) else None
+    near = anchor.get("near") if isinstance(anchor, dict) else anchor
+    if face_index is not None and near is not None:
+        raise FeatureError("face anchor face_index and near are mutually exclusive",
+                           code="REFERENCE_UNRESOLVED", node_id=node_id, step=step)
     data = _analyze_payload(port, state_version, "faces", node_id, step)
+    faces = data.get("faces") or []
 
-    matches = []  # (euclidean_dist_to_point, face_index, plane_key)
-    for f in data.get("faces") or []:
+    if face_index is not None:
+        selected = next((f for f in faces if f.get("i") == face_index), None)
+        n, p = (selected or {}).get("normal"), (selected or {}).get("point")
+        if (selected is None or not selected.get("planar") or
+                not (isinstance(n, list) and isinstance(p, list) and len(n) >= 3 and len(p) >= 3)):
+            raise FeatureError("face_index %r did not resolve to a planar face with complete geometry"
+                               % (face_index,), code="REFERENCE_UNRESOLVED", node_id=node_id, step=step)
+        return int(face_index), _face_resolution(selected, "face_index")
+
+    if not (isinstance(near, (list, tuple)) and len(near) >= 3):
+        raise FeatureError("face anchor requires exactly one of face_index or near",
+                           code="REFERENCE_UNRESOLVED", node_id=node_id, step=step)
+    matches = []  # (euclidean_dist_to_point, face_index, plane_key, plane_distance, face)
+    for f in faces:
         if not f.get("planar"):
             continue
         n = f.get("normal")
@@ -136,11 +173,9 @@ def resolve_face_by_anchor(port, state_version, near, node_id=None):
             continue
         plane_dist = abs((near[0] - p[0]) * n[0] + (near[1] - p[1]) * n[1] + (near[2] - p[2]) * n[2])
         if plane_dist <= _PLANE_TOL:
-            # Plane key: normal direction (sign-insensitive) + plane offset, quantized, so
-            # coplanar faces group together and distinct planes are told apart.
             nn = tuple(round(abs(c), 3) for c in n[:3])
             d = round(abs(near[0] * n[0] + near[1] * n[1] + near[2] * n[2]), 5)
-            matches.append((_dist3(near, p), int(f.get("i", -1)), (nn, d)))
+            matches.append((_dist3(near, p), int(f.get("i", -1)), (nn, d), plane_dist, f))
 
     if not matches:
         raise FeatureError("no planar face's plane contains the anchor point %s — the up-to face "
@@ -152,11 +187,13 @@ def resolve_face_by_anchor(port, state_version, near, node_id=None):
                            % (list(near), len(distinct_planes)),
                            code="REFERENCE_AMBIGUOUS", node_id=node_id, step=step)
     matches.sort(key=lambda m: m[0])
-    idx = matches[0][1]
+    match = matches[0]
+    idx = match[1]
     if idx < 0:
         raise FeatureError("anchored face has no valid index",
                            code="REFERENCE_UNRESOLVED", node_id=node_id, step=step)
-    return idx, {"face_index": idx, "coplanar_candidates": len(matches)}
+    return idx, _face_resolution(match[4], "near_plane", near=near, plane_distance=match[3],
+                                coplanar_candidates=len(matches))
 
 
 _DATUM_AXIS = {"front": (0.0, 0.0, 1.0), "top": (0.0, 1.0, 0.0), "right": (1.0, 0.0, 0.0)}

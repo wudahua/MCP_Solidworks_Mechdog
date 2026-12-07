@@ -168,6 +168,93 @@ namespace SolidworksExecution.Services
             }
         }
 
+        public ExecutionResponse ExitSketch(ToolRequest request)
+        {
+            if (_guard.IsDuplicate(request.OperationId))
+                return _guard.GetDuplicate(request.OperationId);
+            if (!_guard.IsStateVersionValid(request.StateVersion))
+                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                    "INVALID_STATE_VERSION", "Incoming state_version does not match current state.");
+            if (!EnsureConnected())
+                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                    "COM_ATTACH_FAILED", "SolidWorks process not found or COM not registered.");
+            try
+            {
+                var modelDoc = _solidWorks.IActiveDoc2 as IModelDoc2;
+                if (modelDoc == null)
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "NO_ACTIVE_DOCUMENT", "No active document found in SolidWorks.");
+
+                var active = modelDoc.SketchManager.ActiveSketch;
+                if (active == null)
+                {
+                    // Read-only/no-change completion: safe to call at a graph boundary and does not
+                    // advance state_version when there was no sketch to close.
+                    return new ExecutionResponse
+                    {
+                        OperationId = request.OperationId,
+                        Status = "COMPLETED",
+                        Verified = true,
+                        StateVersion = _guard.GetCurrentStateVersion(),
+                        CadState = new CadState
+                        {
+                            StateVersion = _guard.GetCurrentStateVersion(),
+                            ActiveDocument = modelDoc.GetTitle(),
+                            ActiveDocumentPath = modelDoc.GetPathName(),
+                            DocumentType = modelDoc is IDrawingDoc ? "DRAWING" : modelDoc is IAssemblyDoc ? "ASSEMBLY" : "PART",
+                            ActiveSketch = null,
+                            Features = new List<string>(),
+                            Dimensions = new List<string>()
+                        },
+                        Error = null
+                    };
+                }
+
+                string sketchName = (active as IFeature)?.Name ?? "Sketch";
+                modelDoc.SketchManager.InsertSketch(true);
+                if (modelDoc.SketchManager.ActiveSketch != null)
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "SKETCH_EXIT_FAILED", $"Sketch '{sketchName}' is still active after InsertSketch(true).",
+                        stage: "exit_sketch");
+                if (!modelDoc.EditRebuild3())
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "SKETCH_REBUILD_FAILED", $"Sketch '{sketchName}' exited, but the document rebuild returned false.",
+                        stage: "rebuild_after_exit");
+
+                int completedStateVersion = _guard.GetCurrentStateVersion() + 1;
+                var response = new ExecutionResponse
+                {
+                    OperationId = request.OperationId,
+                    Status = "COMPLETED",
+                    Verified = true,
+                    StateVersion = completedStateVersion,
+                    CadState = new CadState
+                    {
+                        StateVersion = completedStateVersion,
+                        ActiveDocument = modelDoc.GetTitle(),
+                        ActiveDocumentPath = modelDoc.GetPathName(),
+                        DocumentType = modelDoc is IDrawingDoc ? "DRAWING" : modelDoc is IAssemblyDoc ? "ASSEMBLY" : "PART",
+                        ActiveSketch = null,
+                        Features = new List<string> { sketchName },
+                        Dimensions = new List<string>()
+                    },
+                    Error = null
+                };
+                _guard.RegisterCompleted(request.OperationId, response);
+                return response;
+            }
+            catch (COMException ex)
+            {
+                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                    "COM_ERROR", ex.Message, stage: "exit_sketch", hresult: ex.HResult);
+            }
+            catch (Exception ex)
+            {
+                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                    "UNEXPECTED_ERROR", ex.Message, stage: "exit_sketch");
+            }
+        }
+
         // The single-entity CREATE core shared by add_sketch_entity and add_sketch_entities (Batch-3):
         // one switch, never forked. Creates ONE entity record (entity_type + its params, incl. the
         // per-record construction flag) in the ACTIVE sketch. Returns null on success (createdSeg /

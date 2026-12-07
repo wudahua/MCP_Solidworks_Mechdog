@@ -150,6 +150,9 @@ namespace SolidworksExecution.Services
                 // (needed e.g. for a cut sketched on a part FACE, where "into the body" is the opposite
                 // side from a cut sketched on a boundary plane). through = through-all (depth ignored).
                 bool reverse = p?.Value<bool?>("reverse") ?? false;
+                // IR replay sets this false whenever the source explicitly recorded `reversed`.
+                // Low-level callers retain the historical null-cut recovery unless they opt out.
+                bool allowDirectionRecovery = p?.Value<bool?>("allow_direction_recovery") ?? true;
                 int endCond = upToBody
                     ? (int)swEndConditions_e.swEndCondUpToBody
                     : upToSurface
@@ -343,7 +346,7 @@ namespace SolidworksExecution.Services
                     feature = thin
                         ? FeatureCutThinOnce(featureMgr, dir, endCond, depthVal, thinThickness, thinThickness2, thinTypeValue, useFeatScope: true)
                         : FeatureCutOnce(featureMgr, dir, endCond, depthVal, normalCut);
-                    if (feature == null)
+                    if (feature == null && allowDirectionRecovery)
                     {
                         // A null cut is most often the WRONG direction: the default Dir sent the cut AWAY
                         // from material so nothing was removed. This happens whenever the sketch sits on a
@@ -413,6 +416,11 @@ namespace SolidworksExecution.Services
                 }
 
                 if (feature == null)
+                {
+                    // A failed FeatureCut4 can leave the mass-property cache unavailable even though
+                    // the B-rep is intact. Rebuild before returning so subsequent reads do not misreport
+                    // the surviving solid as an empty document. No silent geometry retry occurs here.
+                    if (featureType == "cut") modelDoc.EditRebuild3();
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "EXTRUSION_FAILED",
                         $"Feature creation returned null for feature_type '{featureType}'. Check the profile is valid and direction hits material. " +
@@ -420,6 +428,14 @@ namespace SolidworksExecution.Services
                             ? $"UpToBody target index={upToBodyIndex}; UseFeatScope=false was used. If the target lies on the opposite sketch-normal side, flip reverse once. Partial geometry may remain."
                             : "For cuts, ensure a solid body exists and the direction hits existing material."),
                         stage: upToBody ? "create_up_to_body" : "create_feature");
+                }
+
+                // Feature APIs can update topology while leaving GetMassProperties2 stale. Rebuild
+                // before the in-band geometry claim, especially for blind cuts.
+                if (!modelDoc.EditRebuild3())
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "REBUILD_FAILED", $"Feature '{feature.Name}' was created, but the post-feature rebuild returned false; geometry may remain for inspection.",
+                        stage: "rebuild_feature");
 
                 var response = new ExecutionResponse
                 {
@@ -589,6 +605,138 @@ namespace SolidworksExecution.Services
             return selected;
         }
 
+        // Deterministic geometric edge filter. All distances are meters. `axis` applies to LINEAR
+        // edges only (their start->end chord); `near`+`max_distance` measures the reported midpoint.
+        // Unsupported keys and incomplete condition pairs are rejected instead of silently widening the set.
+        private static bool TryParseEdgeConditions(string json, out JObject conditions, out string error)
+        {
+            conditions = null;
+            error = null;
+            try
+            {
+                conditions = JObject.Parse(json);
+                var allowed = new HashSet<string> { "kind", "axis", "min_length", "max_length", "near", "max_distance" };
+                foreach (var property in conditions.Properties())
+                    if (!allowed.Contains(property.Name))
+                    {
+                        error = $"Unsupported edge condition '{property.Name}'. Allowed: kind, axis, min_length, max_length, near, max_distance.";
+                        return false;
+                    }
+                if (conditions.Count == 0) { error = "edge_conditions_json must contain at least one geometric condition."; return false; }
+                string kind = conditions.Value<string>("kind");
+                if (kind != null)
+                {
+                    kind = kind.ToLowerInvariant();
+                    conditions["kind"] = kind;
+                    if (kind != "line" && kind != "circle" && kind != "other")
+                    { error = "edge condition kind must be 'line', 'circle', or 'other'."; return false; }
+                }
+                foreach (string key in new[] { "axis", "near" })
+                {
+                    if (conditions[key] == null) continue;
+                    var point = conditions[key] as JArray;
+                    if (point == null || point.Count != 3 || point.Any(t =>
+                        (t.Type != JTokenType.Integer && t.Type != JTokenType.Float) ||
+                        double.IsNaN(t.Value<double>()) || double.IsInfinity(t.Value<double>())))
+                    { error = $"edge condition {key} must be exactly three finite numbers [x,y,z]."; return false; }
+                    if (key == "axis" && point.Sum(t => Math.Pow(t.Value<double>(), 2)) < 1e-18)
+                    { error = "edge condition axis must be a non-zero vector."; return false; }
+                }
+                foreach (string key in new[] { "min_length", "max_length", "max_distance" })
+                {
+                    if (conditions[key] == null) continue;
+                    var token = conditions[key];
+                    double value;
+                    if ((token.Type != JTokenType.Integer && token.Type != JTokenType.Float) ||
+                        double.IsNaN(value = token.Value<double>()) || double.IsInfinity(value))
+                    { error = $"edge condition {key} must be a finite number in meters."; return false; }
+                }
+                double? minLength = conditions.Value<double?>("min_length");
+                double? maxLength = conditions.Value<double?>("max_length");
+                double? maxDistance = conditions.Value<double?>("max_distance");
+                if (minLength.HasValue && minLength.Value < 0) { error = "min_length must be >= 0 meters."; return false; }
+                if (maxLength.HasValue && maxLength.Value <= 0) { error = "max_length must be > 0 meters."; return false; }
+                if (minLength.HasValue && maxLength.HasValue && maxLength.Value < minLength.Value)
+                { error = "max_length must be >= min_length."; return false; }
+                if (maxDistance.HasValue != (conditions["near"] != null))
+                { error = "near and max_distance must be provided together; max_distance must be >= 0 meters."; return false; }
+                if (maxDistance.HasValue && maxDistance.Value < 0) { error = "max_distance must be >= 0 meters."; return false; }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                conditions = null;
+                error = "edge_conditions_json must be a valid JSON object with numeric geometric conditions: " + ex.Message;
+                return false;
+            }
+        }
+
+        private static bool EdgeMatchesConditions(IEdge edge, JObject c)
+        {
+            var curve = edge.IGetCurve();
+            bool isLine = curve != null && curve.IsLine();
+            // Do NOT call IsCircle() on a LINE curve: the SW2024 interop path can throw a
+            // NullReferenceException instead of returning false. Circle edges never take this branch.
+            bool isCircle = !isLine && curve != null && curve.IsCircle();
+            string kind = c.Value<string>("kind");
+            if (kind == "line" && !isLine) return false;
+            if (kind == "circle" && !isCircle) return false;
+            if (kind == "other" && (isLine || isCircle)) return false;
+
+            var cp = edge.GetCurveParams2() as double[];
+            if (cp == null || cp.Length < 8) return false;
+            if (c["axis"] != null)
+            {
+                if (!isLine) return false;
+                var a = (JArray)c["axis"];
+                double dx = cp[3] - cp[0], dy = cp[4] - cp[1], dz = cp[5] - cp[2];
+                double dl = Math.Sqrt(dx * dx + dy * dy + dz * dz);
+                double al = Math.Sqrt(a.Sum(t => Math.Pow(t.Value<double>(), 2)));
+                if (dl < 1e-12 || al < 1e-12) return false;
+                double dot = Math.Abs((dx * a[0].Value<double>() + dy * a[1].Value<double>() + dz * a[2].Value<double>()) / (dl * al));
+                if (dot < 0.999999) return false;
+            }
+            if (c["min_length"] != null || c["max_length"] != null)
+            {
+                if (curve == null) return false;
+                double length;
+                if (isLine)
+                {
+                    double dx = cp[3] - cp[0], dy = cp[4] - cp[1], dz = cp[5] - cp[2];
+                    length = Math.Sqrt(dx * dx + dy * dy + dz * dz);
+                }
+                else length = curve.GetLength3(cp[6], cp[7]);
+                double? minLength = c.Value<double?>("min_length");
+                double? maxLength = c.Value<double?>("max_length");
+                if (minLength.HasValue && length < minLength.Value - 1e-9) return false;
+                if (maxLength.HasValue && length > maxLength.Value + 1e-9) return false;
+            }
+            if (c["near"] != null)
+            {
+                var near = (JArray)c["near"];
+                double chordSq = Math.Pow(cp[3] - cp[0], 2) + Math.Pow(cp[4] - cp[1], 2) + Math.Pow(cp[5] - cp[2], 2);
+                double mx, my, mz;
+                if (chordSq > 1e-18)
+                {
+                    // Exact for lines and consistent with analyze_model's reported edge midpoint for arcs.
+                    mx = (cp[0] + cp[3]) / 2.0; my = (cp[1] + cp[4]) / 2.0; mz = (cp[2] + cp[5]) / 2.0;
+                }
+                else
+                {
+                    if (curve == null) return false;
+                    var evaluated = curve.Evaluate2((cp[6] + cp[7]) / 2.0, 0) as double[];
+                    if (evaluated == null || evaluated.Length < 3) return false;
+                    mx = evaluated[0]; my = evaluated[1]; mz = evaluated[2];
+                }
+                double dx = mx - near[0].Value<double>();
+                double dy = my - near[1].Value<double>();
+                double dz = mz - near[2].Value<double>();
+                double distance = Math.Sqrt(dx * dx + dy * dy + dz * dz);
+                if (distance > c.Value<double>("max_distance") + 1e-9) return false;
+            }
+            return true;
+        }
+
         public ExecutionResponse AddEdgeFeature(ToolRequest request)
         {
             if (_guard.IsDuplicate(request.OperationId))
@@ -652,17 +800,34 @@ namespace SolidworksExecution.Services
                     catch { return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(), "INVALID_PARAMETER", "edges_json must be a valid JSON array of {ex,ey,ez} objects."); }
                 }
 
-                requiredCount = indexArray != null && indexArray.Count > 0
-                    ? indexArray.Count
-                    : edgeArray != null && edgeArray.Count > 0 ? edgeArray.Count : 1;
-                selectedCount = 0;
+                bool selectAllEdges = p?.Value<bool?>("select_all_edges") ?? false;
+                string edgeConditionsJson = p?.Value<string>("edge_conditions_json");
+                bool hasEdgeConditions = !string.IsNullOrWhiteSpace(edgeConditionsJson);
+                bool hasIndexedSelection = indexArray != null && indexArray.Count > 0;
+                bool hasCoordinateSelection = edgeArray != null && edgeArray.Count > 0;
+                if (selectAllEdges && hasEdgeConditions)
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "INVALID_PARAMETER", "select_all_edges and edge_conditions_json are mutually exclusive.", stage: "validate_selection");
+                if ((selectAllEdges || hasEdgeConditions) && (hasIndexedSelection || hasCoordinateSelection))
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "INVALID_PARAMETER", "Bulk/geometric edge selection cannot be combined with edge_indices or edges_json.", stage: "validate_selection");
 
-                if (indexArray != null && indexArray.Count > 0)
+                JObject edgeConditions = null;
+                if (hasEdgeConditions)
                 {
-                    // Flatten in the SAME order analyze_model(edges) reports. Selection then uses an
-                    // actual on-curve point with the required mark=1 (not IEntity.Select4's mark=0).
+                    string conditionError;
+                    if (!TryParseEdgeConditions(edgeConditionsJson, out edgeConditions, out conditionError))
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "INVALID_PARAMETER", conditionError, stage: "validate_selection");
+                }
+
+                var selectedEdgeIndices = new List<int>();
+                var allEdges = new List<IEdge>();
+                if (selectAllEdges || hasEdgeConditions || hasIndexedSelection)
+                {
+                    // The exact enumeration used by analyze_model(edges). Bulk/conditional selection
+                    // resolves to indices FIRST; the common loop below performs every actual selection.
                     var partDoc = modelDoc as IPartDoc;
-                    var allEdges = new List<IEdge>();
                     object[] bodies = partDoc?.GetBodies2((int)swBodyType_e.swSolidBody, true) as object[];
                     if (bodies != null)
                         foreach (var b in bodies)
@@ -673,9 +838,46 @@ namespace SolidworksExecution.Services
                             if (es == null) continue;
                             foreach (var e in es) { var ed = e as IEdge; if (ed != null) allEdges.Add(ed); }
                         }
-                    for (int i = 0; i < indexArray.Count; i++)
+                    if (selectAllEdges)
+                        selectedEdgeIndices.AddRange(Enumerable.Range(0, allEdges.Count));
+                    else if (hasEdgeConditions)
+                        for (int i = 0; i < allEdges.Count; i++)
+                        {
+                            bool matches;
+                            try { matches = EdgeMatchesConditions(allEdges[i], edgeConditions); }
+                            catch (Exception ex)
+                            {
+                                ExecLog.Write($"edge_conditions index={i}: {ex}");
+                                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                    "EDGE_CONDITION_EVALUATION_FAILED",
+                                    $"Could not evaluate edge index {i}: {ex.GetType().Name}: {ex.Message}",
+                                    stage: "evaluate_edge_conditions", selectedCount: 0, requiredCount: 0);
+                            }
+                            if (matches) selectedEdgeIndices.Add(i);
+                        }
+                    else
+                        foreach (var token in indexArray) selectedEdgeIndices.Add(token.Value<int>());
+                }
+
+                string selectionMode = selectAllEdges ? "all_edges" : hasEdgeConditions ? "geometric_conditions"
+                    : hasIndexedSelection ? "indices" : "coordinates";
+                requiredCount = (selectAllEdges || hasEdgeConditions || hasIndexedSelection)
+                    ? selectedEdgeIndices.Count
+                    : hasCoordinateSelection ? edgeArray.Count : 1;
+                selectedCount = 0;
+
+                if (selectAllEdges || hasEdgeConditions || hasIndexedSelection)
+                {
+                    if (selectedEdgeIndices.Count == 0)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            hasEdgeConditions ? "EDGE_CONDITION_NO_MATCH" : "EDGE_NOT_FOUND",
+                            hasEdgeConditions
+                                ? "No solid-body edge matched edge_conditions_json; no feature was created. Loosen the geometric conditions or inspect analyze_model(edges)."
+                                : "No solid-body edges were selected; the part may have no solid body or the index list is empty.",
+                            stage: "select_edges", selectedCount: 0, requiredCount: requiredCount);
+                    for (int i = 0; i < selectedEdgeIndices.Count; i++)
                     {
-                        int ei = indexArray[i].Value<int>();
+                        int ei = selectedEdgeIndices[i];
                         if (ei < 0 || ei >= allEdges.Count)
                             return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                                 "EDGE_NOT_FOUND", $"Edge index {ei} out of range (part has {allEdges.Count} edges). Call analyze_model(edges) for valid indices.",
@@ -689,7 +891,7 @@ namespace SolidworksExecution.Services
                         selectedCount++;
                     }
                 }
-                else if (edgeArray != null && edgeArray.Count > 0)
+                else if (hasCoordinateSelection)
                 {
                     for (int i = 0; i < edgeArray.Count; i++)
                     {
@@ -711,7 +913,7 @@ namespace SolidworksExecution.Services
                     double? ez = p?.Value<double?>("ez");
                     if (ex == null || ey == null || ez == null)
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                            "MISSING_PARAMETER", "ex, ey, ez are required (3D coordinates of a point on the target edge), or provide edges_json for multiple edges.");
+                            "MISSING_PARAMETER", "Provide select_all_edges=true, edge_conditions_json, edge_indices, edges_json, or ex/ey/ez.");
                     bool sel = modelDoc.Extension.SelectByID2("", "EDGE", ex.Value, ey.Value, ez.Value, false, 1, null, 0);
                     if (!sel)
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
@@ -798,7 +1000,15 @@ namespace SolidworksExecution.Services
                         $"add_edge_feature '{featureType}' returned null after selection succeeded. " +
                         "This is now a geometry/kernel failure, not a silent selection miss; check radius vs local geometry.",
                         stage: "create_edge_feature", selectedCount: selectionSetCount, requiredCount: requiredCount);
+                if (!modelDoc.EditRebuild3())
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "REBUILD_FAILED", $"Edge feature '{feature.Name}' was created, but the post-feature rebuild returned false.",
+                        stage: "rebuild_edge_feature", selectedCount: selectionSetCount, requiredCount: requiredCount);
 
+                var resultGeometry = BuildBodySummary(modelDoc);
+                resultGeometry["selection_mode"] = selectionMode;
+                resultGeometry["selected_count"] = selectionSetCount;
+                resultGeometry["selected_edge_indices"] = new JArray(selectedEdgeIndices);
                 var response = new ExecutionResponse
                 {
                     OperationId = request.OperationId,
@@ -812,9 +1022,12 @@ namespace SolidworksExecution.Services
                         DocumentType = "PART",
                         ActiveSketch = null,
                         Features = new List<string> { feature.Name, $"selected_count={selectionSetCount}", $"required_count={requiredCount}" },
-                        Dimensions = new List<string>()
+                        Dimensions = new List<string>(),
+                        SelectionMode = selectionMode,
+                        SelectedCount = selectionSetCount,
+                        SelectedEdgeIndices = selectedEdgeIndices
                     },
-                    ResultGeometry = BuildBodySummary(modelDoc),
+                    ResultGeometry = resultGeometry,
                     Error = null
                 };
 

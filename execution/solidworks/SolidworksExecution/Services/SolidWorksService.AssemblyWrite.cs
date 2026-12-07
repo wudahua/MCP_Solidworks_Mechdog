@@ -231,6 +231,7 @@ namespace SolidworksExecution.Services
                 modelDoc.EditRebuild3();
 
                 var features = new List<string>();
+                var insertedNames = string.Join(", ", inserted.Select(c => c.Name2));
                 for (int i = 0; i < inserted.Count; i++)
                 {
                     var comp = inserted[i];
@@ -238,7 +239,7 @@ namespace SolidworksExecution.Services
                     if (!TransformMatches(actual, expected[i]))
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                             "TRANSFORM_READBACK_MISMATCH",
-                            $"Component '{comp.Name2}' transform differs from the requested value; inserted components remain for inspection.",
+                            $"Component '{comp.Name2}' transform differs from the requested value; inserted components remain for inspection. inserted=[{insertedNames}]",
                             stage: "readback", selectedCount: insertedCount, requiredCount: requiredCount);
                     if (fixedFlags[i].HasValue && comp.IsFixed() != fixedFlags[i].Value)
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),

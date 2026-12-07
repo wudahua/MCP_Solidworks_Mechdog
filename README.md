@@ -27,7 +27,9 @@
 - `verify_state`：增加 `activeDocumentPath`，并正确报告 PART / ASSEMBLY / DRAWING 类型。
 - 装配组件读取：支持 `ReferencePattern` 阵列实例，使用 `GetComponents(true)` 做树序优先、全量兜底对账；通过 `GetSuppression2()` 明确区分 suppressed、lightweight 和 resolved，避免把轻化组件误报为抑制。
 - 错误诊断：增加可选 tool/stage/HRESULT/selected_count/required_count，adapter 不再丢弃这些字段。
-- `add_edge_feature`：索引边通过目标 `IEntity.Select4` 和显式 `SelectData.Mark=1` 选择，核验选择集数量，并区分选择失败与几何创建失败。
+- `add_edge_feature`：索引边通过目标 `IEntity.Select4` 和显式 `SelectData.Mark=1` 选择；新增 `select_all_edges` 与 `edge_conditions_json`（类型、无向轴平行、长度、中点距离），成功回执包含实际选中索引，零匹配与混用输入 fail closed。
+- `exit_sketch`：支持尾草图显式退出和重建；IR 只在最后一个节点是 sketch 时自动追加，不改变消费草图的特征语义。面引用支持 `face_index`，并在 IR 节点日志记录法向、平面常数、面积和匹配距离。
+- 装配非对称矩阵按 MCP 行主序与 SolidWorks 原生轴向量显式互转；显式 IR cut 方向禁止静默翻转，切除后强制重建再读取质量属性。`verify_state(allow_empty=true)`、SaveAs 目标占用诊断、Release 默认路径和 MCP server 版本均已补齐。
 - 新增 `insert_components`、`set_component_transform`、`set_component_fixed`：支持 AddComponents3 批插入、13→16 变换显式转换及状态读回。
 - 适配器默认 HTTP 超时为 120 秒（仍可用 `HTTP_TIMEOUT` 覆盖），避免慢速组件读取产生客户端假超时。
 - 保存与导出响应返回执行守卫实际递增后的状态版本，避免下一次调用发生可避免的自动重同步。
@@ -40,7 +42,7 @@
 - 新增 `validate_ir`、`attach_ir`：确定性校验、源 hash 与文档类型核验、备份和原子写入，附着后只能为 unverified。
 - 新增 `shell_feature` 与 IR `shell`：支持厚度、内外方向和移除面索引，mark=1 选面并验证特征树与几何读回。
 
-上述修改已通过全量离线测试。`v0.1.1` 的 Release 候选在 SolidWorks 2024 SP4 上通过 R00–R09 全量复跑，以及 R10 薄壁、R11 普通旋转自动 IR 闭环；11 份实机报告均为 PASS，最终发布以同一源码提交和 EXE 哈希的证据闸门为准。
+上述修改已通过全量离线测试。`v0.1.2` 在 SolidWorks 2024 SP4 上使用同一最终 EXE 通过 R00–R11 全量复跑（11 份报告均 PASS）及 R12 选边与反馈回归（15/15 PASS）；适配器 41/41、编译器 64/64、IR 19 组／88 tokens 均通过。仅实测 SolidWorks 2024 SP4，SolidWorks 2026 的面草图 frame 和中文乱码反馈仍需目标环境复测。
 
 2026-12-06，`v0.1.0` 已在 SolidWorks 2024 SP4 上通过新零件、文档比较、索引边圆角、装配批量写入、up_to_body、圆形几何阵列、抽壳和 15 实例输送机只读实机回归。
 
@@ -73,11 +75,20 @@ WorkBuddy / MCP Host
 ```powershell
 python -m venv .venv
 & .\.venv\Scripts\python.exe -m pip install -r .\adapters\claude\requirements.txt
-nuget restore .\execution\solidworks\SolidworksExecution.sln -PackagesDirectory .\execution\solidworks\packages
-& "C:\Program Files\Microsoft Visual Studio\2022\Community\MSBuild\Current\Bin\MSBuild.exe" .\execution\solidworks\SolidworksExecution.sln /t:Build /p:Configuration=Release
+
+# packages.config 必须先由 NuGet CLI 还原；没有 nuget 时可从官方地址下载：
+New-Item -ItemType Directory -Force .\.tools | Out-Null
+Invoke-WebRequest https://dist.nuget.org/win-x86-commandline/latest/nuget.exe -OutFile .\.tools\nuget.exe
+& .\.tools\nuget.exe restore .\execution\solidworks\SolidworksExecution.sln -PackagesDirectory .\execution\solidworks\packages
+
+# 自动定位 Community / Professional / BuildTools，不限定 Community 路径：
+$vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+$msbuild = & $vswhere -latest -products * -requires Microsoft.Component.MSBuild -find MSBuild\**\Bin\MSBuild.exe | Select-Object -First 1
+if (-not $msbuild) { throw "MSBuild not found; install Visual Studio 2022 Build Tools." }
+& $msbuild .\execution\solidworks\SolidworksExecution.sln /t:Build /p:Configuration=Release '-p:Platform=Any CPU'
 ```
 
-若 SolidWorks 不在默认目录，构建前设置 `$env:SOLIDWORKS_INSTALL_DIR`，例如 `D:\Program Files\SOLIDWORKS Corp\SOLIDWORKS`。MSBuild 的 BuildTools 路径也应按本机实际安装位置调整。
+若 SolidWorks 不在默认目录，构建前设置 `$env:SOLIDWORKS_INSTALL_DIR`，例如 `D:\Program Files\SOLIDWORKS Corp\SOLIDWORKS`。若所用 PyPI 镜像尚未同步 MCP SDK 2.x，可在确认网络与组织策略允许后，对上述 pip 安装命令追加 `--index-url https://pypi.org/simple`；这不是对所有镜像可用性的预设。默认运行 Release EXE，`EXECUTION_EXE_PATH` 只用于显式覆盖。
 
 ## WorkBuddy 注册
 

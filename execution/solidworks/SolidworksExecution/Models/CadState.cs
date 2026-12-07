@@ -12,5 +12,9 @@ namespace SolidworksExecution.Models
         public string ActiveSketch { get; set; }
         public List<string> Features { get; set; }
         public List<string> Dimensions { get; set; }
+        // Populated by edge features when deterministic bulk/conditional selection is used.
+        public string SelectionMode { get; set; }
+        public int? SelectedCount { get; set; }
+        public List<int> SelectedEdgeIndices { get; set; }
     }
 }

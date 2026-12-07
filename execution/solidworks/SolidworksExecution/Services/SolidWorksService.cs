@@ -498,8 +498,31 @@ namespace SolidworksExecution.Services
             {
                 var modelDoc = _solidWorks.IActiveDoc2 as IModelDoc2;
                 if (modelDoc == null)
-                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                        "NO_ACTIVE_DOCUMENT", "No active document found in SolidWorks.");
+                {
+                    bool allowEmpty = (request.Params as JObject)?.Value<bool?>("allow_empty") ?? false;
+                    if (!allowEmpty)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "NO_ACTIVE_DOCUMENT", "No active document found in SolidWorks. Pass allow_empty=true when an empty session is an expected state.");
+                    // Explicit empty-session probe: read-only, verified, and no state-version bump.
+                    return new ExecutionResponse
+                    {
+                        OperationId = request.OperationId,
+                        Status = "COMPLETED",
+                        Verified = true,
+                        StateVersion = _guard.GetCurrentStateVersion(),
+                        CadState = new CadState
+                        {
+                            StateVersion = _guard.GetCurrentStateVersion(),
+                            ActiveDocument = null,
+                            ActiveDocumentPath = null,
+                            DocumentType = null,
+                            ActiveSketch = null,
+                            Features = new List<string>(),
+                            Dimensions = new List<string>()
+                        },
+                        Error = null
+                    };
+                }
 
                 var featureNames = new List<string>();
                 object[] rawFeatures = modelDoc.FeatureManager.GetFeatures(true) as object[];
@@ -664,6 +687,28 @@ namespace SolidworksExecution.Services
                 }
                 else
                 {
+                    // SaveAs cannot replace a file owned by ANOTHER open SolidWorks document.
+                    // Detect it before touching the target and name the owner instead of returning
+                    // an opaque SAVE_FAILED. Saving the current document to its own path is allowed.
+                    string targetPath = System.IO.Path.GetFullPath(filePath);
+                    string currentPath = modelDoc.GetPathName();
+                    var openDocuments = _solidWorks.GetDocuments() as Array;
+                    if (openDocuments != null)
+                        foreach (var value in openDocuments)
+                        {
+                            var openDoc = value as IModelDoc2;
+                            string openPath = openDoc?.GetPathName();
+                            if (openDoc == null || string.IsNullOrEmpty(openPath)) continue;
+                            if (!string.IsNullOrEmpty(currentPath) &&
+                                string.Equals(System.IO.Path.GetFullPath(openPath), System.IO.Path.GetFullPath(currentPath), StringComparison.OrdinalIgnoreCase))
+                                continue;
+                            if (string.Equals(System.IO.Path.GetFullPath(openPath), targetPath, StringComparison.OrdinalIgnoreCase))
+                                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                    "SAVE_TARGET_OPEN",
+                                    $"SaveAs target is already open in SolidWorks as '{openDoc.GetTitle()}': {openPath}. Close that document or choose a different target path.",
+                                    stage: "validate_save_target");
+                        }
+
                     // SaveAs to an explicit path. Ensure output directory exists.
                     string dir = System.IO.Path.GetDirectoryName(filePath);
                     if (!string.IsNullOrEmpty(dir) && !System.IO.Directory.Exists(dir))

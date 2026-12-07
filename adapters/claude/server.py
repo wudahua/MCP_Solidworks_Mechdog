@@ -49,6 +49,7 @@ import thin_ir_mapper
 _RECIPE_CACHE = CacheHint(ttl_ms=3_600_000, scope="public")  # 1 h
 mcp = MCPServer(
     "MCP_Solidworks_Mechdog",
+    version="0.1.2",
     cache_hints={
         "resources/read": _RECIPE_CACHE,
         "resources/list": _RECIPE_CACHE,
@@ -360,6 +361,19 @@ def create_sketch(
 
 
 # ---------------------------------------------------------------------------
+# Tool: exit_sketch
+# ---------------------------------------------------------------------------
+@mcp.tool(structured_output=False)
+def exit_sketch() -> str:
+    """Exit the active sketch and rebuild the document.
+
+    Use when a standalone sketch is the final modeling operation. Feature-creating tools already
+    consume/exit their profile sketches automatically. Calling with no active sketch is a verified
+    no-change completion; a successful exit increments state_version."""
+    return _call("exit_sketch", {})
+
+
+# ---------------------------------------------------------------------------
 # Tool: add_sketch_entity
 # ---------------------------------------------------------------------------
 @mcp.tool(structured_output=False)
@@ -527,6 +541,7 @@ def extrude_feature(
     up_to_face_index: int = -1,
     up_to_body_index: Annotated[int, Field(ge=-1, description="Boss only: terminate at the WHOLE solid body with this analyze_model(bodies) index; -1 = off")] = -1,
     mid_plane: bool = False,
+    allow_direction_recovery: bool = True,
     operation: Literal["boss", "cut"] = "boss",
     thin: bool = False,
     thin_type: Literal["one_direction", "opposite_direction", "mid_plane", "two_direction"] = "one_direction",
@@ -578,6 +593,8 @@ def extrude_feature(
         "up_to_body_index": up_to_body_index,
         "mid_plane": mid_plane,
     }
+    if feature_type == "cut" and not allow_direction_recovery:
+        params["allow_direction_recovery"] = False
     if feature_type == "revolve" and operation == "cut":
         params["operation"] = "cut"
     if thin:
@@ -644,6 +661,8 @@ def add_edge_feature(
     angle: Annotated[float, Field(gt=0, lt=90, description="Chamfer angle in DEGREES (distance_angle mode only; default 45)")] = 45.0,
     distance2: Annotated[float, Field(ge=0, description="Chamfer SECOND-face setback (D2) in METERS (distance_distance mode only; must be > 0 there)")] = 0.0,
     chamfer_flip: bool = False,
+    select_all_edges: bool = False,
+    edge_conditions_json: str = "",
 ) -> str:
     """Apply a 3D edge modifier to solid body edges (post-extrusion). Distinct from sketch fillet/chamfer.
     feature_type='fillet': rounds selected edge(s) with given radius_or_distance.
@@ -653,11 +672,17 @@ def add_edge_feature(
       - 'distance_distance': radius_or_distance = first-face setback (D1), distance2 = second-face setback
         (D2, METERS, required > 0). A distance-distance chamfer is DIRECTIONAL — if D1/D2 land on the wrong
         faces (the chamfer leans the wrong way), set chamfer_flip=True to swap the sides (FlipDirection).
-    PREFERRED edge selection: edge_indices — a JSON array of integer indices from analyze_model(analysis_type='edges'),
-    e.g. '[3,5]'. The execution layer resolves each index to its IEdge, derives an ACTUAL on-curve point and
-    selects with mark=1 (required by FeatureFillet/InsertFeatureChamfer). It never proceeds with a missing
-    selection. Takes priority over edges_json / ex-ey-ez.
-    Fallback — single edge: ex/ey/ez (3D point on the edge); multiple edges: edges_json e.g. '[{\"ex\":0.05,\"ey\":0.05,\"ez\":0.05}]'.
+    Deterministic bulk selection (mutually exclusive with edge_indices / edges_json):
+      • select_all_edges=True selects EVERY current solid-body edge.
+      • edge_conditions_json is a JSON object string with any of: kind='line'|'circle'|'other';
+        axis=[x,y,z] (unsigned parallel direction, LINE edges only); min_length/max_length in METERS;
+        near=[x,y,z] plus max_distance in METERS (distance from the actual curve midpoint).
+        Conditions are ANDed; zero matches fail before feature creation. Success echoes selection_mode,
+        selected_count and selected_edge_indices in result_geometry and cadState.
+    Explicit selection: edge_indices — a JSON array of integer indices from analyze_model(analysis_type='edges'),
+    e.g. '[3,5]'. The execution layer selects each indexed IEdge directly with mark=1. It never proceeds
+    with a missing selection. Fallback — single edge: ex/ey/ez (3D point on the edge); multiple edges:
+    edges_json e.g. '[{\"ex\":0.05,\"ey\":0.05,\"ez\":0.05}]'.
     All coordinates/distances in METERS. Requires an active part document with an existing solid body.
     Failures distinguish select_edges from create_edge_feature and report selected_count/required_count;
     COM failures include hresult. A null feature AFTER complete selection is a geometry/kernel failure."""
@@ -669,6 +694,10 @@ def add_edge_feature(
     }
     if edge_indices:
         params["edge_indices"] = edge_indices
+    if select_all_edges:
+        params["select_all_edges"] = True
+    if edge_conditions_json:
+        params["edge_conditions_json"] = edge_conditions_json
     if feature_type == "chamfer":
         params["chamfer_type"] = chamfer_type
         params["angle"] = angle
@@ -946,9 +975,12 @@ def batch_export(file_path_base: str, formats_json: str) -> str:
 # Tool: verify_state
 # ---------------------------------------------------------------------------
 @mcp.tool(structured_output=False)
-def verify_state() -> str:
-    """Read and return the current CAD state without modifying it."""
-    return _call("verify_state", {})
+def verify_state(allow_empty: bool = False) -> str:
+    """Read current CAD state without modifying it.
+
+    allow_empty=True treats no active document as a verified empty session (COMPLETED with an
+    empty cadState), useful for lifecycle probes. The default retains NO_ACTIVE_DOCUMENT."""
+    return _call("verify_state", {"allow_empty": allow_empty})
 
 
 # ---------------------------------------------------------------------------

@@ -38,6 +38,15 @@
   },
   "output": "→ see execution-response.json"
  },
+ "exit_sketch": {
+  "description": "Exits the active sketch, verifies ActiveSketch=null, and rebuilds the document. With no active sketch, returns a verified no-change COMPLETED response without incrementing state_version.",
+  "input": {
+   "operation_id": "string (required, unique idempotency key)",
+   "state_version": "integer (required, must match current execution state)",
+   "params": {}
+  },
+  "output": "→ see execution-response.json — ActiveSketch=null; a real exit increments state_version"
+ },
  "add_sketch_entity": {
   "description": "Adds a sketch entity to the active sketch. Supported types: 'rectangle' (x1,y1,x2,y2), 'circle' (cx,cy,radius), 'line' (x1,y1,x2,y2), 'arc' (x1,y1 start, x2,y2 end, xm,ym mid-arc point), 'arc_center' (cx,cy exact center, x1,y1 start, x2,y2 end, direction +1 CCW/-1 CW — radius-exact, stable for shallow arcs; created with SketchManager.AddToDB=true so SW input inference/snapping cannot skew the radius), 'ellipse' (cx,cy center, x1,y1 major-axis point, x2,y2 minor-axis point), 'spline' (points=[x1,y1,...] through-points), 'fillet' (vx,vy vertex to round, radius), 'chamfer' (vx,vy vertex to cut, distance). Mirror of analyze_model's sketch-segment output (every emitted segment kind maps to an entity_type here). On COMPLETED the response carries result_geometry: the REAL created geometry read back from SW (not the input) for in-band self-verification. New entity types are added at the execution layer without changing this schema.",
   "input": {
@@ -128,6 +137,7 @@
     "up_to_face_index": "integer (optional, default -1 = off; boss/cut — >= 0 selects the UP-TO-SURFACE end condition terminating exactly on that model face; index from analyze_model(faces), same enumeration as create_sketch face_index; depth ignored. The face is append-selected with Mark=1, the FeatureExtrusion3/FeatureCut4 end-condition reference mark)",
     "up_to_body_index": "integer (optional, default -1 = off; BOSS only — >= 0 selects swEndCondUpToBody against the WHOLE body from analyze_model(bodies); SOLIDBODY append-selected with mark=1 and UseFeatScope=false; conflicts with through/up_to_face_index/mid_plane; depth ignored)",
     "mid_plane": "boolean (optional, default false; boss/cut — swEndCondMidPlane: extrudes SYMMETRICALLY about the sketch plane, depth = TOTAL width; conflicts with through/up_to_face_index)",
+    "allow_direction_recovery": "boolean (optional, default true; cut only — false disables the flipped-direction retry so an explicitly requested direction can never be silently reversed)",
     "thin": "boolean (optional, default false; boss/cut extrude and boss/cut revolve only)",
     "thin_type": "string (optional, default one_direction: one_direction | opposite_direction | mid_plane | two_direction; maps to swThinWallType_e 0/1/2/3; mid_plane thickness is TOTAL)",
     "thin_thickness": "number (required > 0 meters when thin=true; thin-only parameter)",
@@ -167,7 +177,9 @@
     "chamfer_type": "string (chamfer only: 'distance_angle' (default) | 'distance_distance')",
     "angle": "number (chamfer distance_angle only: chamfer angle in DEGREES, default 45)",
     "distance2": "number (chamfer distance_distance only: second-face setback D2 in meters, required > 0 there)",
-    "chamfer_flip": "boolean (chamfer only: swap which face gets D1 vs D2 / flip direction, default false)"
+    "chamfer_flip": "boolean (chamfer only: swap which face gets D1 vs D2 / flip direction, default false)",
+    "select_all_edges": "boolean (optional, default false — select EVERY solid-body edge; mutually exclusive with edge_conditions_json/edge_indices/edges_json)",
+    "edge_conditions_json": "string (optional JSON OBJECT — ANDed conditions: kind=line|circle|other; axis=[x,y,z] for unsigned parallel LINE edges; min_length/max_length meters; near=[x,y,z]+max_distance meters from actual curve midpoint. Zero matches fail before feature creation)"
    }
   },
   "output": "→ see execution-response.json"
@@ -303,11 +315,13 @@
   "output": "→ see execution-response.json — result_geometry holds {section_view, label}."
  },
  "verify_state": {
-  "description": "Reads and returns the current CAD state without modifying the document, used to confirm expected state before or after operations.",
+  "description": "Reads and returns current CAD state without modifying the document. allow_empty=true converts no-active-document into a verified COMPLETED empty CadState without incrementing state_version; default false preserves NO_ACTIVE_DOCUMENT.",
   "input": {
    "operation_id": "string (required, unique idempotency key)",
    "state_version": "integer (required, must match current execution state)",
-   "params": {}
+   "params": {
+    "allow_empty": "boolean (optional, default false — accept an empty SolidWorks session)"
+   }
   },
   "output": "→ see execution-response.json"
  },

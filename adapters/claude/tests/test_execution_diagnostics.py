@@ -10,11 +10,12 @@ if _ADAPTER not in sys.path:
     sys.path.insert(0, _ADAPTER)
 
 from response_mapper import map_response  # noqa: E402
+from mcp.server.mcpserver.exceptions import ToolError  # noqa: E402
 
 
 class ExecutionDiagnosticTests(unittest.TestCase):
     def test_mapper_preserves_all_optional_error_details(self):
-        with self.assertRaises(RuntimeError) as ctx:
+        with self.assertRaises(ToolError) as ctx:
             map_response({
                 "status": "FAILED",
                 "error": {
@@ -35,7 +36,7 @@ class ExecutionDiagnosticTests(unittest.TestCase):
             self.assertIn(expected, text)
 
     def test_mapper_stays_compact_without_optional_details(self):
-        with self.assertRaises(RuntimeError) as ctx:
+        with self.assertRaises(ToolError) as ctx:
             map_response({"status": "FAILED", "error": {"code": "X", "message": "Y"}})
         self.assertEqual(str(ctx.exception), "CAD operation failed | code=X | message=Y")
 

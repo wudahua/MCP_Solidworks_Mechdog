@@ -156,8 +156,9 @@ def _extrude_node(feature: dict, block: dict) -> dict:
     node = {"type": "extrude", "operation": operation, "end": end}
     if end in ("blind", "mid_plane") and "depth" in block:
         node["depth"] = block["depth"]
-    if block.get("reversed") is True:
-        node["reversed"] = True
+    if "reversed" in block:
+        # Preserve explicit false as well: lowering disables cut-direction recovery for either value.
+        node["reversed"] = block["reversed"] is True
     node.update(_thin_fields(feature, block))
     return node
 
