@@ -42,7 +42,7 @@ TOOL_CATEGORIES: dict[str, str] = {
     "export_document": "bootstrap",
     "batch_export": "bootstrap",
     "verify_state": "bootstrap",
-    # IR mainline, validation, repair & capability (10)
+    # IR mainline, validation, repair, capability & Stage 4 governance (13)
     "submit_feature_graph": "ir_primary",
     "rebuild_from_ir": "ir_primary",
     "validate_ir": "ir_primary",
@@ -52,6 +52,9 @@ TOOL_CATEGORIES: dict[str, str] = {
     "run_bounded_repair": "ir_primary",
     "get_capability_registry": "ir_primary",
     "compile_evidence_context": "ir_primary",
+    "compute_cost_report": "ir_primary",
+    "build_run_record": "ir_primary",
+    "compare_replay_runs": "ir_primary",
     "get_recipe": "ir_primary",
     # sketch (8)
     "create_sketch": "sketch",
@@ -82,7 +85,7 @@ TOOL_CATEGORIES: dict[str, str] = {
     "set_component_transform": "assembly",
     "analyze_assembly": "assembly",
     "compare_assemblies": "assembly",
-    # drawing (10)
+    # drawing (12)
     "create_drawing": "drawing",
     "add_drawing_view": "drawing",
     "add_section_view": "drawing",
@@ -93,8 +96,11 @@ TOOL_CATEGORIES: dict[str, str] = {
     "auto_center_marks": "drawing",
     "analyze_drawing": "drawing",
     "analyze_slddrw_test": "drawing",
-    # durable references & selection (3)
+    "build_drawing_evidence": "drawing",
+    "validate_drawing_evidence": "drawing",
+    # durable references & selection (4)
     "capture_reference_evidence": "reference",
+    "build_reference_request": "reference",
     "resolve_durable_reference": "reference",
     "get_selection": "reference",
     # inspection & comparison (2)
@@ -292,7 +298,7 @@ def apply_discovery_mode(
                 "inspection",
             ]
         ] = None,
-        limit: Annotated[int, Field(ge=1, le=60)] = 10,
+        limit: Annotated[int, Field(ge=1, le=100)] = 10,
     ) -> str:
         """Search the full 60-tool Mechdog catalog by keyword or category (supports EN/ZH terms).
 

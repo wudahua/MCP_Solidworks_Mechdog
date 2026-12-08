@@ -196,6 +196,75 @@ def _match_reasons(entity, kind, constraints):
     return reasons
 
 
+def build_reference_request(
+    source_evidence,
+    entity_kind,
+    source_index,
+    *,
+    role="sketch_plane",
+    point_padding_m=0.001,
+    measure_rel_padding=0.05,
+):
+    """Build a valid `r8-request/1` payload directly from `capture_reference_evidence` output.
+
+    Validates *source_evidence* first (fails clearly if the document was unsaved or incomplete),
+    extracts the exact owner/direction/point/measure/adjacent_normals for *source_index*, and
+    emits both tight `source_constraints` and padded target `constraints` ready for
+    `resolve_reference(request, current)`.
+    """
+    validate_evidence(source_evidence)
+    _require(entity_kind in ("face", "edge"), "unsupported entity_kind (expected 'face' or 'edge')")
+    _require(_index(source_index), "invalid source_index (expected non-negative int)")
+    _require(isinstance(role, str) and role.strip(), "missing semantic role")
+    _require(_number(point_padding_m) and point_padding_m >= 0, "point_padding_m must be >= 0")
+    _require(_number(measure_rel_padding) and 0 <= measure_rel_padding < 1, "measure_rel_padding must be in [0, 1)")
+
+    entities = source_evidence[entity_kind + "s"]
+    entity = next((x for x in entities if x["i"] == source_index), None)
+    expected_geom = "plane" if entity_kind == "face" else "line"
+    _require(
+        entity is not None and entity["kind"] == expected_geom,
+        f"source {entity_kind} index {source_index} not found or not {expected_geom}",
+    )
+
+    direction = copy.deepcopy(entity["normal" if entity_kind == "face" else "direction"])
+    point = entity["point"]
+    measure = float(entity["area" if entity_kind == "face" else "length"])
+    adj_normals = copy.deepcopy(entity["adjacent_normals"])
+    owner = copy.deepcopy(entity["owner"])
+
+    src_pt_pad = 1e-6
+    src_m_lo = max(1e-12, measure * (1.0 - 1e-6))
+    src_m_hi = measure * (1.0 + 1e-6)
+
+    tgt_m_lo = max(1e-12, measure * (1.0 - float(measure_rel_padding)))
+    tgt_m_hi = measure * (1.0 + float(measure_rel_padding))
+
+    source_constraints = {
+        "owner": copy.deepcopy(owner),
+        "direction": copy.deepcopy(direction),
+        "point_ranges": [[p - src_pt_pad, p + src_pt_pad] for p in point],
+        "measure_range": [src_m_lo, src_m_hi],
+        "adjacent_normals": copy.deepcopy(adj_normals),
+    }
+    target_constraints = {
+        "owner": owner,
+        "direction": direction,
+        "point_ranges": [[p - float(point_padding_m), p + float(point_padding_m)] for p in point],
+        "measure_range": [tgt_m_lo, tgt_m_hi],
+        "adjacent_normals": adj_normals,
+    }
+    return {
+        "schema_version": "r8-request/1",
+        "entity_kind": entity_kind,
+        "role": role.strip(),
+        "source": copy.deepcopy(source_evidence),
+        "source_index": source_index,
+        "source_constraints": source_constraints,
+        "constraints": target_constraints,
+    }
+
+
 def resolve_reference(request, current):
     """Resolve a target face/edge strictly by audited hard constraints (never nearest-point or array order)."""
     result = {

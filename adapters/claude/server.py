@@ -51,7 +51,7 @@ import thin_ir_mapper
 _RECIPE_CACHE = CacheHint(ttl_ms=3_600_000, scope="public")  # 1 h
 mcp = MCPServer(
     "MCP_Solidworks_Mechdog",
-    version="0.1.6",
+    version="0.1.7",
     cache_hints={
         "resources/read": _RECIPE_CACHE,
         "resources/list": _RECIPE_CACHE,
@@ -3231,13 +3231,57 @@ def validate_part_reconstruction(
     )
 
 
+def _load_json_or_file(raw_or_path: str, param_name: str):
+    """Parse *raw_or_path* as JSON text, or load it from disk if it points to an existing file."""
+    text = (raw_or_path or "").strip()
+    if not text:
+        _fail(f"FAILED | INVALID_PARAMETER | {param_name} must not be empty")
+    if not text.startswith(("{", "[")) and os.path.isfile(text):
+        try:
+            with open(text, "r", encoding="utf-8-sig") as fh:
+                return json.load(fh)
+        except (OSError, ValueError) as ex:
+            _fail(f"FAILED | FILE_UNREADABLE | {param_name} ({text}): {ex}")
+    try:
+        return json.loads(text)
+    except Exception as ex:  # noqa: BLE001
+        _fail(f"FAILED | INVALID_JSON | {param_name}: {ex}")
+
+
 @mcp.tool(structured_output=False)
-def capture_reference_evidence() -> str:
+def capture_reference_evidence(evidence_path: str = "") -> str:
     """Capture complete planar-face / linear-edge durable reference evidence from the active PART.
+
     Read-only (does not bump state_version). Verifies single-body scope including hidden bodies,
     collects owner features, adjacency pairs, raw coverage, and full state/snapshot binding for
-    resolve_durable_reference and reference_guard_json pre-write checks."""
-    return _call("capture_reference_evidence", {})
+    build_reference_request / resolve_durable_reference and reference_guard_json pre-write checks.
+
+    Returns a directly `json.loads`-parseable `r8-evidence/1` JSON string (no Python repr wrapper).
+    Note: the active SolidWorks PART must be saved to disk so `binding.path` and `source_sha256`
+    are populated before passing evidence to build_reference_request / resolve_durable_reference.
+
+    evidence_path: optional file path to atomically save the captured JSON evidence for reuse."""
+    resp = _call_raw("capture_reference_evidence", {})
+    if resp.get("status") != "COMPLETED":
+        err = resp.get("error") or {}
+        _fail(f"FAILED | REFERENCE_READ_FAILED | {err.get('code')}: {err.get('message')}")
+    items = _analysis_items(resp)
+    if not items:
+        _fail("FAILED | PAYLOAD_UNPARSEABLE | capture_reference_evidence returned empty payload")
+    try:
+        payload_obj = json.loads(items[0])
+    except Exception as ex:  # noqa: BLE001
+        _fail(f"FAILED | PAYLOAD_UNPARSEABLE | {ex}")
+    if not isinstance(payload_obj, dict):
+        _fail("FAILED | PAYLOAD_UNPARSEABLE | expected JSON object from capture_reference_evidence")
+    rendered = json.dumps(payload_obj, ensure_ascii=False)
+    if evidence_path and evidence_path.strip():
+        out_path = os.path.abspath(evidence_path.strip())
+        try:
+            atomic_write_text(out_path, json.dumps(payload_obj, ensure_ascii=False, indent=2) + "\n")
+        except OSError as ex:
+            _fail(f"FAILED | WRITE_FAILED | {out_path}: {ex}")
+    return rendered
 
 
 def _load_durable_reference():
@@ -3251,24 +3295,81 @@ def _load_durable_reference():
 
 
 @mcp.tool(structured_output=False)
+def build_reference_request(
+    evidence_json: str,
+    entity_kind: Literal["face", "edge"],
+    source_index: Annotated[int, Field(ge=0)],
+    role: str = "sketch_plane",
+    point_padding_m: Annotated[float, Field(ge=0.0)] = 0.001,
+    measure_rel_padding: Annotated[float, Field(ge=0.0, lt=1.0)] = 0.05,
+) -> str:
+    """Build a valid `r8-request/1` JSON payload directly from `capture_reference_evidence` output.
+
+    Eliminates manual construction of `source_constraints` / `constraints` for
+    `resolve_durable_reference`.
+
+    evidence_json: `r8-evidence/1` JSON string OR file path written by `capture_reference_evidence`.
+    entity_kind: 'face' (planar face) or 'edge' (linear edge).
+    source_index: entity index `i` from `evidence['faces']` or `evidence['edges']`.
+    role: semantic role label (e.g. 'sketch_plane', 'fillet_edge', 'chamfer_edge').
+    point_padding_m: symmetric XYZ range padding in meters for target `constraints.point_ranges`.
+    measure_rel_padding: relative area/length tolerance in [0, 1) for `constraints.measure_range`."""
+    evidence = _load_json_or_file(evidence_json, "evidence_json")
+    try:
+        dr = _load_durable_reference()
+        req = dr.build_reference_request(
+            evidence,
+            entity_kind,
+            source_index,
+            role=role,
+            point_padding_m=point_padding_m,
+            measure_rel_padding=measure_rel_padding,
+        )
+    except Exception as ex:  # noqa: BLE001
+        _fail(f"FAILED | INVALID_REFERENCE_REQUEST | {ex}")
+    return json.dumps(req, ensure_ascii=False)
+
+
+@mcp.tool(structured_output=False)
 def resolve_durable_reference(
     request_json: str,
     current_evidence_json: str = "",
 ) -> str:
     """Resolve a planar-face or linear-edge durable reference by audited hard constraints (Stage 2).
+
     Returns JSON with status=RESOLVED | AMBIGUOUS | UNRESOLVED, selected index, candidate reasons,
     and (when RESOLVED) the exact `reference_guard` binding to pass into create_sketch/add_edge_feature.
-    If current_evidence_json is blank, captures fresh evidence from the active SolidWorks PART."""
-    try:
-        req = json.loads(request_json)
-    except Exception as ex:
-        _fail(f"FAILED | INVALID_JSON | request_json: {ex}")
+
+    Workflow:
+      1. Save the PART to disk (`save_document`) so `binding.path` and `source_sha256` are non-empty.
+      2. Call `capture_reference_evidence()` to get `r8-evidence/1` JSON.
+      3. Call `build_reference_request(evidence_json, entity_kind, source_index)` to generate `request_json`.
+      4. Call `resolve_durable_reference(request_json)` (or pass `current_evidence_json`).
+
+    Minimal `r8-request/1` schema (when constructing manually):
+      {
+        "schema_version": "r8-request/1",
+        "entity_kind": "face" | "edge",
+        "role": "sketch_plane",
+        "source": <r8-evidence/1 dict from capture_reference_evidence>,
+        "source_index": 0,
+        "source_constraints": {
+          "owner": {"name": "...", "type": "..."},
+          "direction": [nx, ny, nz],
+          "point_ranges": [[xmin, xmax], [ymin, ymax], [zmin, zmax]],
+          "measure_range": [min_area_or_len, max_area_or_len],
+          "adjacent_normals": [[nx, ny, nz], ...]
+        },
+        "constraints": <same shape as source_constraints, with padded point_ranges/measure_range>
+      }
+
+    request_json: `r8-request/1` JSON string OR file path to a saved request JSON.
+    current_evidence_json: optional `r8-evidence/1` JSON string OR file path; if blank, captures
+        fresh evidence from the active SolidWorks PART."""
+    req = _load_json_or_file(request_json, "request_json")
 
     if current_evidence_json and current_evidence_json.strip():
-        try:
-            current = json.loads(current_evidence_json)
-        except Exception as ex:
-            _fail(f"FAILED | INVALID_JSON | current_evidence_json: {ex}")
+        current = _load_json_or_file(current_evidence_json, "current_evidence_json")
     else:
         resp = _call_raw("capture_reference_evidence", {})
         if resp.get("status") != "COMPLETED":
@@ -3446,8 +3547,13 @@ def run_bounded_repair(
 @mcp.tool(structured_output=False)
 def get_capability_registry(baseline_json: str = "") -> str:
     """Return Mechdog's 6-stage Capability Registry (extract/normalize/ir/compile/execute/validate)
-    with live SHA-256 fingerprints of authoritative source files and CLEAN/DRIFT status.
-    Optional baseline_json: JSON object of previous stage_fingerprints to detect source drift."""
+    with live SHA-256 fingerprints of authoritative source files and drift status:
+      - UNBOUND: no baseline_json was supplied, so drift cannot be judged (NOT an error or drift).
+      - CLEAN: every authoritative source file matches the supplied baseline_json SHA-256.
+      - DRIFT: one or more source files changed relative to baseline_json (listed in drifted_files).
+
+    Each capability entry also reports `mcp_surface` and `mcp_tools`.
+    Optional baseline_json: JSON object of previous `stage_fingerprints` to detect source drift."""
     planner_dir = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "cad-planner"))
     repo_root = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
     if planner_dir not in sys.path:
@@ -3488,6 +3594,189 @@ def compile_evidence_context(
     from context.engine import compile_context
     ctx = compile_context(artifact, level=level)
     return json.dumps(ctx, ensure_ascii=False)
+
+
+def _ensure_planner_on_path() -> str:
+    planner_dir = os.path.normpath(
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "cad-planner")
+    )
+    if planner_dir not in sys.path:
+        sys.path.insert(0, planner_dir)
+    return planner_dir
+
+
+@mcp.tool(structured_output=False)
+def compute_cost_report(runs_json: str) -> str:
+    """Aggregate Stage 4 verified-model cost metrics across a list of run records.
+
+    Strict accounting: failed / MANUAL_REVIEW / UNKNOWN runs remain in the numerator (total
+    consumption); only VERIFIED runs (deduplicated by `run_id`) enter the denominator; missing or
+    non-finite metrics stay 'UNKNOWN' (never coerced to 0).
+
+    runs_json: JSON array of run dicts (or file path to a JSON array), each containing keys such as
+        `run_id`, `verified`, `prompt_tokens`, `completion_tokens`, `duration_s`, `ai_calls`,
+        `exec_ops`, `repair_rounds`."""
+    runs = _load_json_or_file(runs_json, "runs_json")
+    if not isinstance(runs, list):
+        _fail("FAILED | INVALID_PARAMETER | runs_json must decode to a JSON array of run dicts")
+    _ensure_planner_on_path()
+    from cost.engine import compute_cost_report as _compute_cost_report
+    try:
+        report = _compute_cost_report(runs)
+    except Exception as ex:  # noqa: BLE001
+        _fail(f"FAILED | COST_REPORT_ERROR | {ex}")
+    return json.dumps(report, ensure_ascii=False)
+
+
+@mcp.tool(structured_output=False)
+def build_drawing_evidence(
+    source_path: str,
+    raw_analysis_json: str,
+    reader_version: str = "mechdog-dxf-reader/1",
+    evidence_path: str = "",
+) -> str:
+    """Pin an existing DXF/DWG analysis payload with source SHA-256, field_status, and snapshot_sha256.
+
+    Wraps Mechdog's existing DXF/DWG reader output without replacing it (Stage 4 Drawing Evidence).
+
+    source_path: path to the source DXF/DWG file on disk (hashed for provenance).
+    raw_analysis_json: JSON object (or file path) containing the drawing analysis (`views`,
+        `dimensions`, `notes`, `title_block`, `units`, `dimlfac`).
+    reader_version: optional reader identifier (default 'mechdog-dxf-reader/1').
+    evidence_path: optional output file path to atomically save the pinned evidence JSON."""
+    raw_analysis = _load_json_or_file(raw_analysis_json, "raw_analysis_json")
+    if not isinstance(raw_analysis, dict):
+        _fail("FAILED | INVALID_PARAMETER | raw_analysis_json must decode to a JSON object")
+    _ensure_planner_on_path()
+    from drawing.evidence import wrap_drawing_evidence
+    try:
+        ev = wrap_drawing_evidence(source_path, raw_analysis, reader_version=reader_version)
+    except FileNotFoundError as ex:
+        _fail(f"FAILED | FILE_NOT_FOUND | {ex}")
+    except Exception as ex:  # noqa: BLE001
+        _fail(f"FAILED | DRAWING_EVIDENCE_ERROR | {ex}")
+    if evidence_path and evidence_path.strip():
+        out_path = os.path.abspath(evidence_path.strip())
+        try:
+            atomic_write_text(out_path, json.dumps(ev, ensure_ascii=False, indent=2) + "\n")
+        except OSError as ex:
+            _fail(f"FAILED | WRITE_FAILED | {out_path}: {ex}")
+    return json.dumps(ev, ensure_ascii=False)
+
+
+@mcp.tool(structured_output=False)
+def validate_drawing_evidence(
+    evidence_json: str,
+    expected_spec_json: str,
+    tolerance: Annotated[float, Field(gt=0.0)] = 0.001,
+) -> str:
+    """Independently validate pinned drawing evidence against expected_spec (PASS / FAIL / UNKNOWN).
+
+    Verifies snapshot_sha256 integrity, optional source_sha256, view_count, required_dimensions
+    (within `tolerance`), and required_notes. Never hides FAIL behind UNKNOWN or PASS.
+
+    evidence_json: `mechdog-drawing-evidence/1` JSON string OR file path from `build_drawing_evidence`.
+    expected_spec_json: JSON object (or file path) with optional `source_sha256`, `view_count`,
+        `required_dimensions` (list of numbers), `required_notes` (list of strings).
+    tolerance: numeric matching tolerance for `required_dimensions` (default 0.001)."""
+    evidence = _load_json_or_file(evidence_json, "evidence_json")
+    expected = _load_json_or_file(expected_spec_json, "expected_spec_json")
+    if not isinstance(evidence, dict) or not isinstance(expected, dict):
+        _fail("FAILED | INVALID_PARAMETER | evidence_json and expected_spec_json must be JSON objects")
+    _ensure_planner_on_path()
+    from drawing.evidence import validate_drawing_evidence as _validate_drawing_evidence
+    try:
+        report = _validate_drawing_evidence(evidence, expected, tolerance=tolerance)
+    except Exception as ex:  # noqa: BLE001
+        _fail(f"FAILED | DRAWING_VALIDATION_ERROR | {ex}")
+    return json.dumps(report, ensure_ascii=False)
+
+
+@mcp.tool(structured_output=False)
+def build_run_record(
+    run_id: str,
+    graph_json: str,
+    operations_json: str,
+    validation_report_json: str = "",
+    server_version: str = "0.1.7",
+    exe_sha256: str = "",
+    stop_reason: str = "",
+    artifacts_json: str = "{}",
+    measured_readback_json: str = "{}",
+    record_path: str = "",
+) -> str:
+    """Create a self-contained Stage 4 replayable run record (`mechdog-run-record/1`).
+
+    Captures `ir_sha256`, versions, operations, artifacts, measured readback, and independent
+    validation verdict (`engineering_verified` is True ONLY when `validation_report.verdict == 'PASS'`).
+
+    graph_json: Feature Graph IR JSON object (or file path).
+    operations_json: JSON array (or file path) of operation records.
+    validation_report_json: optional validation report JSON object (or file path); blank => UNKNOWN.
+    record_path: optional output path to atomically save the run record JSON."""
+    graph = _load_json_or_file(graph_json, "graph_json")
+    operations = _load_json_or_file(operations_json, "operations_json")
+    if not isinstance(graph, dict):
+        _fail("FAILED | INVALID_PARAMETER | graph_json must be a JSON object")
+    if not isinstance(operations, list):
+        _fail("FAILED | INVALID_PARAMETER | operations_json must be a JSON array")
+    val_report = (
+        _load_json_or_file(validation_report_json, "validation_report_json")
+        if validation_report_json and validation_report_json.strip()
+        else None
+    )
+    artifacts = _load_json_or_file(artifacts_json or "{}", "artifacts_json")
+    readback = _load_json_or_file(measured_readback_json or "{}", "measured_readback_json")
+    if not isinstance(artifacts, dict) or not isinstance(readback, dict):
+        _fail("FAILED | INVALID_PARAMETER | artifacts_json and measured_readback_json must be JSON objects")
+
+    _ensure_planner_on_path()
+    from replay.record import build_run_record as _build_run_record
+    record = _build_run_record(
+        run_id=run_id,
+        graph=graph,
+        operations=operations,
+        validation_report=val_report,
+        server_version=server_version,
+        exe_sha256=exe_sha256 or None,
+        stop_reason=stop_reason or None,
+        artifacts=artifacts,
+        measured_readback=readback,
+    )
+    if record_path and record_path.strip():
+        out_path = os.path.abspath(record_path.strip())
+        try:
+            atomic_write_text(out_path, json.dumps(record, ensure_ascii=False, indent=2) + "\n")
+        except OSError as ex:
+            _fail(f"FAILED | WRITE_FAILED | {out_path}: {ex}")
+    return json.dumps(record, ensure_ascii=False)
+
+
+@mcp.tool(structured_output=False)
+def compare_replay_runs(records_json: str) -> str:
+    """Compare N Stage 4 replay run records while keeping `replay_consistent` distinct from
+    `engineering_verified` (N identical runs with FAIL/UNKNOWN verdicts are NEVER engineering_verified).
+
+    records_json: JSON array of run-record objects (or JSON array of file paths to saved run records,
+        or path to a JSON file containing an array of run-record objects)."""
+    raw_records = _load_json_or_file(records_json, "records_json")
+    if not isinstance(raw_records, list):
+        _fail("FAILED | INVALID_PARAMETER | records_json must decode to a JSON array")
+    records = []
+    for idx, item in enumerate(raw_records):
+        if isinstance(item, str):
+            loaded = _load_json_or_file(item, f"records_json[{idx}]")
+            if not isinstance(loaded, dict):
+                _fail(f"FAILED | INVALID_PARAMETER | records_json[{idx}] must be a run record object")
+            records.append(loaded)
+        elif isinstance(item, dict):
+            records.append(item)
+        else:
+            _fail(f"FAILED | INVALID_PARAMETER | records_json[{idx}] must be a run record object or path")
+
+    _ensure_planner_on_path()
+    from replay.record import compare_replay_runs as _compare_replay_runs
+    return json.dumps(_compare_replay_runs(records), ensure_ascii=False)
 
 
 # ---------------------------------------------------------------------------

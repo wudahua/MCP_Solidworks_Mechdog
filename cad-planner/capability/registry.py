@@ -42,6 +42,8 @@ STAGE_SOURCE_FILES: dict[str, list[str]] = {
 CAPABILITY_MATRIX: list[dict[str, Any]] = [
     {
         "capability": "extrude_thin_boss_cut",
+        "mcp_surface": "exposed",
+        "mcp_tools": ["extrude_feature", "submit_feature_graph", "save_analysis", "rebuild_from_ir"],
         "stages": {
             "extract": "verified_sw2024",
             "normalize": "verified_sw2024",
@@ -54,6 +56,8 @@ CAPABILITY_MATRIX: list[dict[str, Any]] = [
     },
     {
         "capability": "revolve_ordinary_and_thin",
+        "mcp_surface": "exposed",
+        "mcp_tools": ["extrude_feature", "submit_feature_graph", "save_analysis", "rebuild_from_ir"],
         "stages": {
             "extract": "verified_sw2024",
             "normalize": "verified_sw2024",
@@ -62,10 +66,12 @@ CAPABILITY_MATRIX: list[dict[str, Any]] = [
             "execute": "verified_sw2024",
             "validate": "verified_sw2024",
         },
-        "evidence": "R08/R09/R11",
+        "evidence": "R08/R09/R11 + SW2026 acceptance",
     },
     {
         "capability": "durable_reference_planar_linear",
+        "mcp_surface": "exposed",
+        "mcp_tools": ["capture_reference_evidence", "build_reference_request", "resolve_durable_reference"],
         "stages": {
             "extract": "verified_sw2024",
             "normalize": "verified_sw2024",
@@ -74,10 +80,12 @@ CAPABILITY_MATRIX: list[dict[str, Any]] = [
             "execute": "verified_sw2024",
             "validate": "verified_sw2024",
         },
-        "evidence": "R15",
+        "evidence": "R15 + SW2026 acceptance",
     },
     {
         "capability": "bounded_repair_extrude_params",
+        "mcp_surface": "exposed",
+        "mcp_tools": ["run_bounded_repair", "validate_part_reconstruction"],
         "stages": {
             "extract": "verified_sw2024",
             "normalize": "verified_sw2024",
@@ -86,10 +94,34 @@ CAPABILITY_MATRIX: list[dict[str, Any]] = [
             "execute": "verified_sw2024",
             "validate": "verified_sw2024",
         },
-        "evidence": "R16",
+        "evidence": "R16 + SW2026 acceptance",
+    },
+    {
+        "capability": "stage4_cost_drawing_replay",
+        "mcp_surface": "exposed",
+        "mcp_tools": [
+            "compute_cost_report",
+            "build_drawing_evidence",
+            "validate_drawing_evidence",
+            "build_run_record",
+            "compare_replay_runs",
+            "compile_evidence_context",
+            "get_capability_registry",
+        ],
+        "stages": {
+            "extract": "not_applicable",
+            "normalize": "offline_verified",
+            "ir": "not_applicable",
+            "compile": "not_applicable",
+            "execute": "not_applicable",
+            "validate": "offline_verified",
+        },
+        "evidence": "Stage 4 offline suite (v0.1.7 MCP exposed)",
     },
     {
         "capability": "deterministic_edge_selection",
+        "mcp_surface": "exposed",
+        "mcp_tools": ["add_edge_feature", "submit_feature_graph"],
         "stages": {
             "extract": "verified_sw2024",
             "normalize": "verified_sw2024",
@@ -102,6 +134,8 @@ CAPABILITY_MATRIX: list[dict[str, Any]] = [
     },
     {
         "capability": "assembly_read_and_write",
+        "mcp_surface": "exposed",
+        "mcp_tools": ["insert_component", "insert_components", "add_mate", "analyze_assembly", "compare_assemblies"],
         "stages": {
             "extract": "verified_sw2024",
             "normalize": "verified_sw2024",
@@ -114,6 +148,8 @@ CAPABILITY_MATRIX: list[dict[str, Any]] = [
     },
     {
         "capability": "linear_pattern_second_direction",
+        "mcp_surface": "fail_fast_unsupported",
+        "mcp_tools": ["create_pattern"],
         "stages": {
             "extract": "not_extracted",
             "normalize": "unsupported",
@@ -126,6 +162,8 @@ CAPABILITY_MATRIX: list[dict[str, Any]] = [
     },
     {
         "capability": "path_mate_create",
+        "mcp_surface": "read_only",
+        "mcp_tools": ["analyze_assembly"],
         "stages": {
             "extract": "verified_sw2024",
             "normalize": "read_only",
@@ -138,6 +176,8 @@ CAPABILITY_MATRIX: list[dict[str, Any]] = [
     },
     {
         "capability": "component_pattern_and_curve_pattern",
+        "mcp_surface": "read_only",
+        "mcp_tools": ["analyze_assembly"],
         "stages": {
             "extract": "read_only",
             "normalize": "unsupported",

@@ -663,13 +663,29 @@
   "output": "Structured summary: COMPLETED | mode=roundtrip|spec | verdict=PASS|FAIL|UNKNOWN | pass/fail/unknown counts and metric names."
  },
  "capture_reference_evidence": {
-  "description": "Read-only full-coverage planar-face and linear-edge durable reference capture for single-body PART documents (Stage 2). Verifies hidden bodies cannot bypass single-body scope, collects owner features, adjacency pairs, raw coverage, and full state/snapshot binding.",
+  "description": "Read-only full-coverage planar-face and linear-edge durable reference capture for single-body PART documents (Stage 2). Returns clean r8-evidence/1 JSON directly and optionally writes it atomically to evidence_path.",
   "input": {
    "operation_id": "string (required, unique idempotency key)",
    "state_version": "integer (required, must match current execution state)",
-   "params": {}
+   "params": {
+    "evidence_path": "string (optional — file path to atomically save captured r8-evidence/1 JSON)"
+   }
   },
-  "output": "→ see execution-response.json — CadState.Features[0] carries r8-evidence/1 JSON; does not bump state_version"
+  "output": "clean r8-evidence/1 JSON string (does not bump state_version)"
+ },
+ "build_reference_request": {
+  "description": "ADAPTER-ONLY — builds a valid r8-request/1 payload directly from capture_reference_evidence output for resolve_durable_reference.",
+  "input": {
+   "params": {
+    "evidence_json": "string (required — r8-evidence/1 JSON string or file path)",
+    "entity_kind": "string (required — 'face' | 'edge')",
+    "source_index": "integer >= 0 (required — entity index i from evidence faces/edges)",
+    "role": "string (optional, default 'sketch_plane')",
+    "point_padding_m": "number >= 0 (optional, default 0.001)",
+    "measure_rel_padding": "number in [0, 1) (optional, default 0.05)"
+   }
+  },
+  "output": "JSON r8-request/1 payload ready for resolve_durable_reference"
  },
  "resolve_durable_reference": {
   "description": "ADAPTER-ONLY orchestration — resolves a planar-face or linear-edge durable reference against captured evidence by audited hard constraints (Stage 2). Returns RESOLVED (+ reference_guard binding), AMBIGUOUS, or UNRESOLVED.",
@@ -840,5 +856,64 @@
    }
   },
   "output": "-> see execution-response.json - Features = [file name, 'body_name=<source body name>' when available]"
+ },
+ "compute_cost_report": {
+  "description": "ADAPTER-ONLY (Stage 4) — aggregates verified-model cost metrics across run records; failed/unverified runs stay in numerator and missing readings stay UNKNOWN.",
+  "input": {
+   "params": {
+    "runs_json": "string (required — JSON array of run dicts or path to JSON array file)"
+   }
+  },
+  "output": "JSON mechdog-cost/1 report"
+ },
+ "build_drawing_evidence": {
+  "description": "ADAPTER-ONLY (Stage 4) — pins an existing DXF/DWG analysis payload with source SHA-256, field_status, and canonical snapshot_sha256.",
+  "input": {
+   "params": {
+    "source_path": "string (required — source DXF/DWG path)",
+    "raw_analysis_json": "string (required — JSON object or file path)",
+    "reader_version": "string (optional, default 'mechdog-dxf-reader/1')",
+    "evidence_path": "string (optional — output JSON file path)"
+   }
+  },
+  "output": "JSON mechdog-drawing-evidence/1 payload"
+ },
+ "validate_drawing_evidence": {
+  "description": "ADAPTER-ONLY (Stage 4) — independently validates pinned drawing evidence against expected_spec (PASS / FAIL / UNKNOWN).",
+  "input": {
+   "params": {
+    "evidence_json": "string (required — mechdog-drawing-evidence/1 JSON or file path)",
+    "expected_spec_json": "string (required — expected spec JSON object or file path)",
+    "tolerance": "number > 0 (optional, default 0.001)"
+   }
+  },
+  "output": "JSON mechdog-drawing-validation/1 report"
+ },
+ "build_run_record": {
+  "description": "ADAPTER-ONLY (Stage 4) — builds a self-contained replayable run record (mechdog-run-record/1).",
+  "input": {
+   "params": {
+    "run_id": "string (required)",
+    "graph_json": "string (required — IR graph JSON or file path)",
+    "operations_json": "string (required — JSON array of operations or file path)",
+    "validation_report_json": "string (optional — validation report JSON or file path)",
+    "server_version": "string (optional, default '0.1.7')",
+    "exe_sha256": "string (optional)",
+    "stop_reason": "string (optional)",
+    "artifacts_json": "string (optional, default '{}')",
+    "measured_readback_json": "string (optional, default '{}')",
+    "record_path": "string (optional — output JSON file path)"
+   }
+  },
+  "output": "JSON mechdog-run-record/1 payload"
+ },
+ "compare_replay_runs": {
+  "description": "ADAPTER-ONLY (Stage 4) — compares N replay run records while keeping replay_consistent distinct from engineering_verified.",
+  "input": {
+   "params": {
+    "records_json": "string (required — JSON array of run records or file paths)"
+   }
+  },
+  "output": "JSON replay comparison report"
  }
 }

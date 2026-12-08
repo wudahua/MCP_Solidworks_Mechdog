@@ -19,7 +19,7 @@
 - 装配组件、变换、配合、结构读取与比较。
 - 工程图创建、视图、标注和 STEP/IGES/STL/PDF/DWG/DXF 导出。
 - `save_analysis → Feature Graph IR → rebuild_from_ir → compare_parts` 逆向回环。
-- DXF/DWG 图纸分析及 `submit_feature_graph` 正向建模。
+- DXF/DWG 图纸分析（当前 `analyze_drawing` 仅对带 `UP/DOWN` 折弯标注的钣金展开图提供直接构建路径；其他图纸返回 `NOT_DIRECT` 并附完整分析供 `submit_feature_graph` 使用）及 `submit_feature_graph` 正向建模。
 
 ## 当前分叉修复
 
@@ -58,6 +58,10 @@
   - **可选 MCP `search` 发现模式（IR 主线置顶，5 工具）**：通过环境变量 `MECHDOG_MCP_DISCOVERY=search` 启用（默认 `full` 保持 60 工具向后兼容），常驻暴露 `ensure_ready` + `submit_feature_graph` + 3 个元工具（`mechdog_search_tools` / `mechdog_describe_tool` / `mechdog_call_tool`），`tools/list` 序列化体积由 95.6 KB 降至 4.9 KB（节省约 **94.9%**），同时保留完整 Pydantic 校验、`additionalProperties: false` 与 `ToolError` 语义。
   - **只读体检与一键注册**：新增 `scripts/cad_doctor.py`（7 项只读诊断：venv/MCP SDK、Release EXE + 8 NuGet DLL、残留 `SolidWorks.Interop.*.dll`、`localhost:5001/health`、SW 安装探测、僵尸进程与 UAC 权限一致性）及 `scripts/register_mcp.py` / `scripts/register_mcp.ps1`（自动合并 WorkBuddy / Claude / Cursor / Codex 配置，默认写入 `MECHDOG_MCP_DISCOVERY=search`，写入前强制 `.bak-*` 备份与原子落盘）。
   - **零件工艺知识包（Subskill / Recipe）**：新增 `cad-planner/subskills/`（`threaded-holes`、`fillet-chamfer-cnc`），通过 `recipe://subskill/index` 与 `recipe://subskill/{name}` 按需加载，示例 `.ir.json` 全部受 `pycompiler.ir_schema.validate` 离线门禁校验（工程图能力由独立专项项目 `Solidworks_AssetMate_MechDog` 承接）。
+- `v0.1.7` SW2026 验收反馈闭环（纯 Python / 契约 / 文档增量，零 C# 改动，66 个 MCP 工具）：
+  - **第四阶段剩余 3 项能力全面暴露为 MCP 工具**：新增 `compute_cost_report`、`build_drawing_evidence`、`validate_drawing_evidence`、`build_run_record`、`compare_replay_runs`；`get_capability_registry` 每个能力条目新增 `mcp_surface` 与 `mcp_tools`，并在 docstring 明确说明 `UNBOUND`（无基线，非漂移）/ `CLEAN` / `DRIFT` 语义。
+  - **持久引用工作流大幅降门槛**：新增 `build_reference_request`（直接从 `capture_reference_evidence` 输出生成合法 `r8-request/1`）；`capture_reference_evidence` 升级为直接返回可一步 `json.loads` 的纯净 JSON（去除外层 Python repr 包装）并支持可选 `evidence_path` 原子落盘；`resolve_durable_reference` 在 docstring 内附最小可复制 `r8-request/1` 示例并支持直接传文件路径。
+  - **错误与文档口径同步**：`analyze_drawing` 硬性失败统一抛 `ToolError`（`NOT_DIRECT` 保持正常结果）；明确说明 `analyze_drawing` 当前直接构建仅适用于带 `UP/DOWN` 标注的钣金展开图。
 
 上述修改已通过全量离线测试。`v0.1.5`（60 个 MCP 工具）离线适配器 73/73、契约 60 工具 + 13 资源 + 1 模板全同步、编译器 64/64、IR 19 组／88 tokens 均通过；执行层沿用 `v0.1.4` 在 SolidWorks 2024 SP4 上通过 R14（6/6 PASS）、R15（6/6 PASS）及 R16（4/4 PASS）的同一 Release EXE。`v0.1.3` 已验证干净目录动态 Interop 启动与 C1–C4（R13 6/6 PASS），`v0.1.2` 已在同一基线通过 R00–R12（12 份报告 PASS）。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产。SW2026 仍需目标环境复测本版能力。
 
