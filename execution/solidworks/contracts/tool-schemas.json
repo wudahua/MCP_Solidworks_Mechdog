@@ -699,6 +699,29 @@
   },
   "output": "JSON object with status=VERIFIED|MANUAL_REVIEW, run_id, rounds_consumed, max_rounds, verdict, ledger_path, and reason."
  },
+ "get_capability_registry": {
+  "description": "ADAPTER-ONLY — returns Mechdog's 6-stage Capability Registry (extract/normalize/ir/compile/execute/validate) with live SHA-256 source fingerprints and CLEAN/DRIFT detection (Stage 4).",
+  "input": {
+   "operation_id": "n/a at this level",
+   "state_version": "n/a at this level",
+   "params": {
+    "baseline_json": "string (optional JSON object of previous stage_fingerprints to check for source DRIFT)"
+   }
+  },
+  "output": "JSON object with drift_status (CLEAN|DRIFT|UNBOUND), stage_fingerprints, drifted_files, and capabilities matrix."
+ },
+ "compile_evidence_context": {
+  "description": "ADAPTER-ONLY — compiles token-frugal L0/L1/L2/L3 evidence-preserving AI context from a *.analysis.json artifact (Stage 4). Never strips units, direction/reversed flags, hashes, or field_status.",
+  "input": {
+   "operation_id": "n/a at this level",
+   "state_version": "n/a at this level",
+   "params": {
+    "artifact_path": "string (required — path to existing *.analysis.json artifact)",
+    "level": "string (optional — 'L0' | 'L1' (default) | 'L2' | 'L3')"
+   }
+  },
+  "output": "JSON context object at the requested detail level with mandatory provenance preserved."
+ },
  "open_new_assembly": {
   "description": "Opens a new blank ASSEMBLY document (the twin of open_new_part). Template: explicit template_path, else the user-configured default assembly template, else the first *.asmdot found. Bumps state_version.",
   "input": {

@@ -25,7 +25,7 @@ import thin_ir_mapper
 # so valid selectors are never rejected. Editing this file requires reconnecting the
 # `MCP_Solidworks_Mechdog` MCP server (no hot-reload — KNOWN-LIMITATIONS #4).
 
-# Every tool is registered with `structured_output=False`. All 58 return a `str`, so the
+# Every tool is registered with `structured_output=False`. All 60 return a `str`, so the
 # SDK's structured mirror is `{"result": "<the same string>"}` — the whole payload a second
 # time, for zero added information (measured: exactly 2.00x on both SDKs). Switching it off
 # halves the wire cost of every reader (the 33 KB `schema://feature-graph` read went over at
@@ -51,7 +51,7 @@ import thin_ir_mapper
 _RECIPE_CACHE = CacheHint(ttl_ms=3_600_000, scope="public")  # 1 h
 mcp = MCPServer(
     "MCP_Solidworks_Mechdog",
-    version="0.1.4",
+    version="0.1.5",
     cache_hints={
         "resources/read": _RECIPE_CACHE,
         "resources/list": _RECIPE_CACHE,
@@ -2483,7 +2483,7 @@ def save_analysis(file_path: str) -> str:
 
     evidence_obj = {
         "schema_version": "1.0.0-mechdog",
-        "analyzer_version": "0.1.4",
+        "analyzer_version": "0.1.5",
         "server_instance": (
             (verify_resp or {}).get("server_instance")
             or (geometry_resp or {}).get("server_instance")
@@ -3403,6 +3403,53 @@ def run_bounded_repair(
         "reason": result.get("reason"),
     }
     return json.dumps(out, ensure_ascii=False)
+
+
+@mcp.tool(structured_output=False)
+def get_capability_registry(baseline_json: str = "") -> str:
+    """Return Mechdog's 6-stage Capability Registry (extract/normalize/ir/compile/execute/validate)
+    with live SHA-256 fingerprints of authoritative source files and CLEAN/DRIFT status.
+    Optional baseline_json: JSON object of previous stage_fingerprints to detect source drift."""
+    planner_dir = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "cad-planner"))
+    repo_root = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+    if planner_dir not in sys.path:
+        sys.path.insert(0, planner_dir)
+    baseline = None
+    if baseline_json and baseline_json.strip():
+        try:
+            baseline = json.loads(baseline_json)
+        except Exception as ex:
+            _fail(f"FAILED | INVALID_JSON | baseline_json: {ex}")
+        if not isinstance(baseline, dict):
+            _fail("FAILED | INVALID_PARAMETER | baseline_json must be a JSON object")
+    from capability.registry import build_capability_registry
+    reg = build_capability_registry(repo_root, baseline_fingerprints=baseline)
+    return json.dumps(reg, ensure_ascii=False)
+
+
+@mcp.tool(structured_output=False)
+def compile_evidence_context(
+    artifact_path: str,
+    level: Literal["L0", "L1", "L2", "L3"] = "L1",
+) -> str:
+    """Compile a token-frugal, provenance-preserving AI context from a *.analysis.json artifact.
+    L0: minimal provenance + geometry/bbox invariants; L1 (default): + compact modeling features & IR summary;
+    L2: + sketch parameters, operation pointers, and full IR graph; L3: + raw artifact.
+    Units, direction/reversed flags, source/snapshot hashes, and field_status are NEVER dropped."""
+    path = os.path.abspath(artifact_path)
+    if not os.path.isfile(path):
+        _fail(f"FAILED | ARTIFACT_NOT_FOUND | {path}")
+    try:
+        with open(path, "r", encoding="utf-8-sig") as fh:
+            artifact = json.load(fh)
+    except (OSError, ValueError) as ex:
+        _fail(f"FAILED | ARTIFACT_UNREADABLE | {ex}")
+    planner_dir = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "cad-planner"))
+    if planner_dir not in sys.path:
+        sys.path.insert(0, planner_dir)
+    from context.engine import compile_context
+    ctx = compile_context(artifact, level=level)
+    return json.dumps(ctx, ensure_ascii=False)
 
 
 # ---------------------------------------------------------------------------
