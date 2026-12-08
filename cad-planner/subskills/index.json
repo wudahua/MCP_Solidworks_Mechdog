@@ -23,6 +23,17 @@
       "examples": [
         "fillet-chamfer-cnc/examples/cnc_pocket_fillet_chamfer.ir.json"
       ]
+    },
+    {
+      "id": "surface-loft-knit",
+      "title": "Native Surface Loft, Knit-to-Solid, Thicken & Curved Durable References",
+      "keywords": ["surface", "loft", "sweep", "helix", "knit", "thicken", "mirror_body", "combine", "bspline", "r9", "曲面", "放样", "缝合", "加厚", "螺旋", "体镜像", "球鼻艏", "桨叶"],
+      "ir_nodes": ["sketch", "sketch_3d", "helix", "sweep", "loft", "surface_extrude", "surface_loft", "surface_planar", "knit_surface", "thicken", "mirror_body", "combine"],
+      "recipe_path": "surface-loft-knit/recipe.md",
+      "manifest_path": "surface-loft-knit/manifest.json",
+      "examples": [
+        "surface-loft-knit/examples/half_hull_knit_solid.ir.json"
+      ]
     }
   ]
 }

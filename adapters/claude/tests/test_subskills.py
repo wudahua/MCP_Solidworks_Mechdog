@@ -27,7 +27,7 @@ class SubskillsContractTests(unittest.TestCase):
         index_data = json.loads(server._subskill_index_resource())
         subskills = index_data.get("subskills", [])
         ids = [s["id"] for s in subskills]
-        self.assertEqual(sorted(ids), ["fillet-chamfer-cnc", "threaded-holes"])
+        self.assertEqual(sorted(ids), ["fillet-chamfer-cnc", "surface-loft-knit", "threaded-holes"])
 
         for item in subskills:
             manifest_abs = os.path.join(_SUBSKILLS_DIR, item["manifest_path"])
@@ -45,7 +45,7 @@ class SubskillsContractTests(unittest.TestCase):
         self.assertIn("recipe://subskill/index", static_uris)
         self.assertIn("recipe://subskill/{name}", templates)
 
-        for slug in ("threaded-holes", "fillet-chamfer-cnc"):
+        for slug in ("threaded-holes", "fillet-chamfer-cnc", "surface-loft-knit"):
             md = server._subskill_recipe_resource(slug)
             self.assertIn("submit_feature_graph", md)
 
@@ -66,7 +66,7 @@ class SubskillsContractTests(unittest.TestCase):
                 errors = validate_graph(graph)
                 self.assertEqual(errors, [], f"IR validation failed for {rel_path}: {errors}")
                 checked += 1
-        self.assertGreaterEqual(checked, 2, "Expected at least 2 validated subskill example IRs")
+        self.assertGreaterEqual(checked, 3, "Expected at least 3 validated subskill example IRs")
 
 
 if __name__ == "__main__":

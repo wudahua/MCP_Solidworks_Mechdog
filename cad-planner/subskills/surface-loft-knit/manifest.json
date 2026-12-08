@@ -1,0 +1,29 @@
+{
+  "id": "surface-loft-knit",
+  "version": "1.0.0",
+  "title": "Native Surface Loft, Knit-to-Solid, Thicken & Curved Durable References",
+  "domain": "surface_modeling",
+  "ir_first": true,
+  "ir_nodes": [
+    "sketch",
+    "sketch_3d",
+    "helix",
+    "sweep",
+    "loft",
+    "surface_extrude",
+    "surface_loft",
+    "surface_planar",
+    "knit_surface",
+    "thicken",
+    "mirror_body",
+    "combine"
+  ],
+  "capability_boundaries": [
+    "All lengths in Feature Graph IR are SI meters; angles in radians (except circular_pattern.angle_deg).",
+    "For Loft start/end tangency, 'default' maps to SolidWorks ILoftFeatureData code 6 (swBoundaryBossTangency_Default via ModifyDefinition), while 'normal_to_profile' maps to code 1.",
+    "Curved durable references require capture_reference_evidence(include_curved=True) -> r9-evidence/1; default include_curved=False remains r8-evidence/1 (planar/linear only)."
+  ],
+  "examples": [
+    "examples/half_hull_knit_solid.ir.json"
+  ]
+}

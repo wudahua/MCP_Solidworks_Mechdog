@@ -1,0 +1,75 @@
+{
+  "schema_version": "0.8.0-mechdog-draft",
+  "units": "meters",
+  "nodes": [
+    {
+      "id": "s_aft",
+      "type": "sketch",
+      "ref": { "datum": "front", "offset": 0.0 },
+      "profile": [
+        {
+          "kind": "spline",
+          "points": [0.0, 0.02, 0.015, 0.015, 0.02, 0.0, 0.015, -0.015, 0.0, -0.02]
+        }
+      ]
+    },
+    {
+      "id": "s_mid",
+      "type": "sketch",
+      "ref": { "datum": "front", "offset": 0.04 },
+      "profile": [
+        {
+          "kind": "spline",
+          "points": [0.0, 0.016, 0.012, 0.012, 0.016, 0.0, 0.012, -0.012, 0.0, -0.016]
+        }
+      ]
+    },
+    {
+      "id": "s_tip",
+      "type": "sketch",
+      "ref": { "datum": "front", "offset": 0.08 },
+      "profile": [
+        { "kind": "point", "x": 0.0, "y": 0.0 }
+      ]
+    },
+    {
+      "id": "hull_stbd",
+      "type": "surface_loft",
+      "profiles": ["s_aft", "s_mid", "s_tip"]
+    },
+    {
+      "id": "hull_port",
+      "type": "mirror_body",
+      "plane": { "datum": "right" },
+      "bodies": ["hull_stbd"],
+      "knit_surfaces": false
+    },
+    {
+      "id": "s_aft_cap",
+      "type": "sketch",
+      "ref": { "datum": "front", "offset": 0.0 },
+      "profile": [
+        {
+          "kind": "spline",
+          "points": [0.0, 0.02, 0.015, 0.015, 0.02, 0.0, 0.015, -0.015, 0.0, -0.02]
+        },
+        {
+          "kind": "spline",
+          "points": [0.0, -0.02, -0.015, -0.015, -0.02, 0.0, -0.015, 0.015, 0.0, 0.02]
+        }
+      ]
+    },
+    {
+      "id": "aft_cap",
+      "type": "surface_planar",
+      "sketch": "s_aft_cap"
+    },
+    {
+      "id": "hull_solid",
+      "type": "knit_surface",
+      "surfaces": ["hull_stbd", "hull_port", "aft_cap"],
+      "try_to_form_solid": true,
+      "knit_tolerance": 0.0001
+    }
+  ]
+}
