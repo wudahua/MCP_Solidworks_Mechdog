@@ -41,8 +41,13 @@
 - 环阵列支持 `features` 多种子与真实生效的 `geometry_pattern`，编译器解析全部运行时种子名。
 - 新增 `validate_ir`、`attach_ir`：确定性校验、源 hash 与文档类型核验、备份和原子写入，附着后只能为 unverified。
 - 新增 `shell_feature` 与 IR `shell`：支持厚度、内外方向和移除面索引，mark=1 选面并验证特征树与几何读回。
+- `v0.1.3` 跨版本互操作与实盘止血：
+  - 新增 `SolidWorksInteropResolver`，启动时按 `SOLIDWORKS_INSTALL_DIR` → 运行中 `SLDWORKS` 进程 → COM 注册表 → 标准安装目录动态解析 `SolidWorks.Interop.*` 程序集（不再向输出目录复制或硬绑定 SW2024 interop），预编译执行层可直接适配 SW2024 / SW2026 等多版本。
+  - Release 执行层 ZIP 自包含 8 个 NuGet 运行时依赖 DLL（不含 SolidWorks 自带 interop），干净目录解压即可启动。
+  - 草图编辑态调用 `analyze_model(mass_properties)` 返回专用错误码 `ACTIVE_SKETCH_IN_EDIT` 并提示先调用 `exit_sketch`；线性阵列 `count2 > 1` 快速失败返回 `UNSUPPORTED_SECOND_DIRECTION`；适配器侧 `compare_parts`、`save_analysis`、`attach_ir`、`rebuild_from_ir`、`submit_feature_graph` 失败时统一抛出 `ToolError`（MCP `isError=true`），`validate_ir` 保持返回 `INVALID |`。
+  - 修复 `SolidWorksService.Drawing.cs` `ReadSectionMetadata` 剖视图切面法向读取（`d[2],d[5],d[8]` → `d[6..8]`）；新增 `server_instance`、`update_stamp` 与 Windows 原子落盘有界重试（`atomic_io.py`）。
 
-上述修改已通过全量离线测试。`v0.1.2` 在 SolidWorks 2024 SP4 上使用同一最终 EXE 通过 R00–R11 全量复跑（11 份报告均 PASS）及 R12 选边与反馈回归（15/15 PASS）；适配器 41/41、编译器 64/64、IR 19 组／88 tokens 均通过。仅实测 SolidWorks 2024 SP4，SolidWorks 2026 的面草图 frame 和中文乱码反馈仍需目标环境复测。
+上述修改已通过全量离线测试。`v0.1.3` 在 SolidWorks 2024 SP4 上通过 R13 干净目录动态 Interop 启动与 C1/C2/C3/底座实机回归（6/6 PASS）；适配器 47/47、编译器 64/64、IR 19 组／88 tokens 均通过。`v0.1.2` 已在同一基线通过 R00–R11（11 份报告 PASS）及 R12（15/15 PASS）。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产。SW2026 仍需目标环境复测本版动态 Interop 解析与修复。
 
 2026-12-06，`v0.1.0` 已在 SolidWorks 2024 SP4 上通过新零件、文档比较、索引边圆角、装配批量写入、up_to_body、圆形几何阵列、抽壳和 15 实例输送机只读实机回归。
 

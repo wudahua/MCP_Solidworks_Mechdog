@@ -553,6 +553,7 @@ namespace SolidworksExecution.Services
                         DocumentType = modelDoc is IDrawingDoc ? "DRAWING"
                                      : modelDoc is IAssemblyDoc ? "ASSEMBLY" : "PART",
                         ActiveSketch = activeSketch != null ? (activeSketch as IFeature)?.Name : null,
+                        UpdateStamp = modelDoc.GetUpdateStamp(),
                         Features = featureNames,
                         Dimensions = new List<string>()
                     },

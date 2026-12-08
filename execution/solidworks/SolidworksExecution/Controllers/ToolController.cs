@@ -12,6 +12,9 @@ namespace SolidworksExecution.Controllers
     [RoutePrefix("api/tool")]
     public class ToolController : ApiController
     {
+        // Process-unique execution server identity for cross-request evidence binding.
+        public static readonly string ServerInstanceId = Guid.NewGuid().ToString("D");
+
         private readonly SolidWorksService _service;
         private readonly IOperationGuard _guard;
 
@@ -32,7 +35,8 @@ namespace SolidworksExecution.Controllers
         {
             return Request.CreateResponse(HttpStatusCode.OK, new
             {
-                stateVersion = _guard.GetCurrentStateVersion()
+                stateVersion = _guard.GetCurrentStateVersion(),
+                server_instance = ServerInstanceId
             });
         }
 
@@ -48,6 +52,7 @@ namespace SolidworksExecution.Controllers
             {
                 ["status"] = "UP",
                 ["stateVersion"] = _guard.GetCurrentStateVersion(),
+                ["server_instance"] = ServerInstanceId,
                 ["serverTimeUtc"] = DateTime.UtcNow.ToString("o"),
             };
             try
@@ -80,6 +85,7 @@ namespace SolidworksExecution.Controllers
             {
                 ["status"] = "UP",
                 ["stateVersion"] = _guard.GetCurrentStateVersion(),
+                ["server_instance"] = ServerInstanceId,
                 ["serverTimeUtc"] = DateTime.UtcNow.ToString("o"),
             };
             try
@@ -130,6 +136,9 @@ namespace SolidworksExecution.Controllers
                 return Request.CreateResponse(HttpStatusCode.BadRequest,
                     new { error = $"Unknown tool: {request.Tool}" });
             }
+
+            if (string.IsNullOrEmpty(response.ServerInstance))
+                response.ServerInstance = ServerInstanceId;
 
             if (response.Status == "FAILED")
             {

@@ -14,6 +14,9 @@ namespace SolidworksExecution.Models
         [JsonProperty("last_known_state_version", NullValueHandling = NullValueHandling.Ignore)]
         public int? LastKnownStateVersion { get; set; }
 
+        [JsonProperty("server_instance", NullValueHandling = NullValueHandling.Ignore)]
+        public string ServerInstance { get; set; }
+
         public CadState CadState { get; set; }
 
         // Read-only echo of the REAL geometry a create tool just produced (e.g. an arc's actual

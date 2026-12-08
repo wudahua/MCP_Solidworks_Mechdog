@@ -69,9 +69,30 @@ namespace SolidworksExecution.Services
                         props = System.Array.ConvertAll(objArr, o => (double)o);
 
                     if (props == null || props.Length < 5)
+                    {
+                        ISketch activeSketch = modelDoc.SketchManager != null
+                            ? modelDoc.SketchManager.ActiveSketch as ISketch
+                            : null;
+                        if (activeSketch != null)
+                        {
+                            string sketchName = (activeSketch as IFeature)?.Name ?? "active sketch";
+                            int solidBodies = 0;
+                            var partForCount = modelDoc as IPartDoc;
+                            if (partForCount != null)
+                            {
+                                object[] b = partForCount.GetBodies2((int)swBodyType_e.swSolidBody, true) as object[];
+                                solidBodies = b != null ? b.Length : 0;
+                            }
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "ACTIVE_SKETCH_IN_EDIT",
+                                $"Cannot read mass_properties while sketch '{sketchName}' is open for editing (solid_bodies={solidBodies}). Call exit_sketch first, then retry analyze_model(mass_properties).",
+                                stage: "mass_properties");
+                        }
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                             "ANALYSIS_FAILED",
-                            "GetMassProperties2 returned null or insufficient data. Ensure the document has at least one solid body.");
+                            "GetMassProperties2 returned null or insufficient data. Ensure the document has at least one solid body.",
+                            stage: "mass_properties");
+                    }
 
                     // GetMassProperties2 layout: [0]=cx, [1]=cy, [2]=cz, [3]=volume, [4]=surface_area
                     results.Add($"volume={props[3]:G6}");

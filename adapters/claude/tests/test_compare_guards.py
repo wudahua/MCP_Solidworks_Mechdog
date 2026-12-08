@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock
+from mcp.server.mcpserver.exceptions import ToolError
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _ADAPTER_DIR = os.path.dirname(_HERE)
@@ -52,10 +53,11 @@ class CompareGuardTests(unittest.TestCase):
         original = server._call_raw
         server._call_raw = call
         try:
-            result = server.compare_parts("Part1", "part1.SLDPRT")
+            with self.assertRaises(ToolError) as ctx:
+                server.compare_parts("Part1", "part1.SLDPRT")
         finally:
             server._call_raw = original
-        self.assertIn("FAILED | SAME_DOCUMENT", result)
+        self.assertIn("FAILED | SAME_DOCUMENT", str(ctx.exception))
         call.assert_not_called()
 
     def test_same_assembly_titles_fail_before_any_execution(self):
@@ -63,20 +65,20 @@ class CompareGuardTests(unittest.TestCase):
         original = server._call_raw
         server._call_raw = call
         try:
-            result = server.compare_assemblies("Assembly", "assembly.SLDASM")
+            with self.assertRaises(ToolError) as ctx:
+                server.compare_assemblies("Assembly", "assembly.SLDASM")
         finally:
             server._call_raw = original
-        self.assertIn("FAILED | SAME_DOCUMENT", result)
+        self.assertIn("FAILED | SAME_DOCUMENT", str(ctx.exception))
         call.assert_not_called()
 
     def test_path_and_matching_title_are_ambiguous(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "disk.SLDPRT"
             path.write_bytes(b"fixture")
-            self.assertIn(
-                "FAILED | AMBIGUOUS_DOCUMENT_REFERENCE",
-                server.compare_parts(str(path), "disk"),
-            )
+            with self.assertRaises(ToolError) as ctx:
+                server.compare_parts(str(path), "disk")
+            self.assertIn("FAILED | AMBIGUOUS_DOCUMENT_REFERENCE", str(ctx.exception))
 
     def test_same_stem_paths_in_different_directories_are_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -86,10 +88,9 @@ class CompareGuardTests(unittest.TestCase):
             b.parent.mkdir()
             a.write_bytes(b"a")
             b.write_bytes(b"b")
-            self.assertIn(
-                "FAILED | AMBIGUOUS_DOCUMENT_REFERENCE",
-                server.compare_parts(str(a), str(b)),
-            )
+            with self.assertRaises(ToolError) as ctx:
+                server.compare_parts(str(a), str(b))
+            self.assertIn("FAILED | AMBIGUOUS_DOCUMENT_REFERENCE", str(ctx.exception))
 
     def test_open_failure_never_falls_back_to_basename_activation(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -102,10 +103,11 @@ class CompareGuardTests(unittest.TestCase):
             original = server._call_raw
             server._call_raw = call
             try:
-                result = server.compare_parts(str(path), "Rebuild")
+                with self.assertRaises(ToolError) as ctx:
+                    server.compare_parts(str(path), "Rebuild")
             finally:
                 server._call_raw = original
-            self.assertIn("DOC_A_UNAVAILABLE", result)
+            self.assertIn("DOC_A_UNAVAILABLE", str(ctx.exception))
             self.assertEqual(call.call_count, 1)
             self.assertEqual(call.call_args.args[0], "open_document")
 
@@ -114,9 +116,11 @@ class CompareGuardTests(unittest.TestCase):
         original = server._call_raw
         server._call_raw = fake
         try:
-            result = server.compare_parts("Original", "Rebuild")
+            with self.assertRaises(ToolError) as ctx:
+                server.compare_parts("Original", "Rebuild")
         finally:
             server._call_raw = original
+        result = str(ctx.exception)
         self.assertTrue(result.startswith("FAILED |"))
         self.assertTrue("SAME_DOCUMENT" in result or "DOC_B_IDENTITY_MISMATCH" in result)
         self.assertNotIn("verified_criteria=PASS", result)

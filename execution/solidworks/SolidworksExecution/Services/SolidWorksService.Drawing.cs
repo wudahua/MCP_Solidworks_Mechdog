@@ -924,9 +924,9 @@ namespace SolidworksExecution.Services
                 double[] d = v2m != null ? v2m.ArrayData as double[] : null;
                 if (d != null && d.Length >= 12)
                 {
-                    // Same column reading as ReadSketchPlane: normal = mapped view-Z (d[2],d[5],d[8]);
-                    // in-plane axes xdir = d[0..2], ydir = d[3..5].
-                    double nx = d[2], ny = d[5], nz = d[8];
+                    // View→model Z axis (third row in SolidWorks IMathTransform row-major layout = d[6..8]),
+                    // matching ReadSketchPlane / ProfileSketchNormalSign; diagonal d[2],d[5],d[8] is not the normal.
+                    double nx = d[6], ny = d[7], nz = d[8];
                     double nlen = Math.Sqrt(nx * nx + ny * ny + nz * nz);
                     if (nlen > 1e-9) { nx /= nlen; ny /= nlen; nz /= nlen; }
                     sj["cut_normal"] = new JArray { R6(nx), R6(ny), R6(nz) };

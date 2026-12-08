@@ -1385,6 +1385,12 @@ namespace SolidworksExecution.Services
                     double spacing2 = p?.Value<double?>("spacing2") ?? 0.01;
                     bool flip = p?.Value<bool?>("flip") ?? false;
 
+                    if (count2 > 1)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "UNSUPPORTED_SECOND_DIRECTION",
+                            "Linear pattern second direction (count2 > 1) is not supported because no direction-2 entity is wired. Compose a 2D grid by creating a second linear pattern of the first pattern instead.",
+                            stage: "validate_parameters");
+
                     // Select seed feature with mark=4
                     modelDoc.ClearSelection2(true);
                     bool featSel = modelDoc.Extension.SelectByID2(featureName, "BODYFEATURE", 0, 0, 0, false, 4, null, 0);

@@ -15,6 +15,10 @@ namespace SolidworksExecution
         // SolidWorks COM requires an STA thread. We host OWIN from a dedicated STA thread.
         static void Main(string[] args)
         {
+            // Register dynamic SolidWorks interop resolution before any COM type is JIT'd so the
+            // same prebuilt EXE works on SW 2024, SW 2026, etc. without manual bindingRedirects.
+            SolidWorksInteropResolver.Register();
+
             // Graceful Ctrl+C when run interactively; headless runs stay up until the
             // process is killed.
             Console.CancelKeyPress += (s, e) => { e.Cancel = true; _shutdown.Set(); };

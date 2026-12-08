@@ -9,7 +9,8 @@ from typing import Annotated, Literal, Optional
 from pydantic import Field
 from mcp.server import MCPServer
 from mcp.server.caching import CacheHint
-from mcp.server.mcpserver.exceptions import ResourceError
+from mcp.server.mcpserver.exceptions import ResourceError, ToolError
+from atomic_io import atomic_write_text
 from execution_client import call_tool, get_state, ensure_ready as _ensure_ready, ExecutionLayerError
 from response_mapper import map_response
 import thin_ir_mapper
@@ -24,14 +25,15 @@ import thin_ir_mapper
 # so valid selectors are never rejected. Editing this file requires reconnecting the
 # `MCP_Solidworks_Mechdog` MCP server (no hot-reload — KNOWN-LIMITATIONS #4).
 
-# Every tool is registered with `structured_output=False`. All 46 return a `str`, so the
+# Every tool is registered with `structured_output=False`. All 54 return a `str`, so the
 # SDK's structured mirror is `{"result": "<the same string>"}` — the whole payload a second
 # time, for zero added information (measured: exactly 2.00x on both SDKs). Switching it off
 # halves the wire cost of every reader (the 33 KB `schema://feature-graph` read went over at
 # 66 KB before this) and drops the per-tool `outputSchema` from the tools/list prompt. Restore
 # it only for a tool that returns real structure, never for a `-> str` one.
 
-# Cache hints for the resource surface (SEP-2549, protocol 2026-07-28). NOTE: `ttl_ms`/
+# Cache hints for the resource surface (SEP-2549; negotiated protocol depends on installed MCP SDK,
+# e.g. 2025-11-25 on mcp==2.3.0). NOTE: `ttl_ms`/
 # `cache_scope` are set PER METHOD at construction, NOT per resource — the high-level
 # `@mcp.resource` decorator returns str/bytes, so an individual handler cannot carry its own TTL.
 # One value therefore covers every resource. `scope="public"`: the recipe rules and contract
@@ -49,7 +51,7 @@ import thin_ir_mapper
 _RECIPE_CACHE = CacheHint(ttl_ms=3_600_000, scope="public")  # 1 h
 mcp = MCPServer(
     "MCP_Solidworks_Mechdog",
-    version="0.1.2",
+    version="0.1.3",
     cache_hints={
         "resources/read": _RECIPE_CACHE,
         "resources/list": _RECIPE_CACHE,
@@ -1602,6 +1604,12 @@ def add_reference_geometry(
 
 
 # ---------------------------------------------------------------------------
+def _fail(message: str):
+    """Raise ToolError for adapter-side FAILED outcomes so MCP sets isError=true consistently."""
+    raise ToolError(message)
+
+
+# ---------------------------------------------------------------------------
 # Tool: create_pattern
 # ---------------------------------------------------------------------------
 @mcp.tool(structured_output=False)
@@ -1627,11 +1635,14 @@ def create_pattern(
     geometry_pattern: bool = False,
 ) -> str:
     """Create a linear, circular, or mirror feature pattern.
+    UNSUPPORTED: component_pattern and curve_pattern are NOT supported by this tool (only
+        'linear', 'circular', and 'mirror' are accepted).
     pattern_type='linear': repeats feature_name along direction ('X', 'Y', or 'Z') with spacing (meters) and count instances.
         flip=True patterns toward the NEGATIVE axis (default False = positive).
         Direction maps to default planes: X→Right Plane normal, Y→Top Plane normal, Z→Front Plane normal.
-        KNOWN LIMIT: count2/spacing2 are accepted but the second direction has no D2 entity wired —
-        two-direction grids do NOT work in one call; compose a grid as a pattern OF a pattern instead.
+        KNOWN LIMIT: count2/spacing2 are kept for schema compatibility only — passing count2 > 1 fails
+        fast with UNSUPPORTED_SECOND_DIRECTION because no direction-2 entity is wired; compose a 2D
+        grid as a second linear pattern of the first pattern instead.
     pattern_type='circular': repeats feature_name OR multiple seeds in features_json around axis_name
         (reference axis, e.g. 'Axis1') with count instances. All seeds are selected at mark=4.
         geometry_pattern is wired to FeatureCircularPattern4's fifth argument: true uses geometry
@@ -2162,7 +2173,7 @@ def validate_ir(graph: str) -> str:
     try:
         errors = _ir_validation_errors(graph_obj)
     except Exception as ex:
-        return f"FAILED | COMPILER_UNAVAILABLE | {type(ex).__name__}: {ex}"
+        _fail(f"FAILED | COMPILER_UNAVAILABLE | {type(ex).__name__}: {ex}")
     if errors:
         return "INVALID | error_count=%d\n%s" % (
             len(errors), "\n".join("- " + e for e in errors))
@@ -2183,43 +2194,43 @@ def attach_ir(artifact_path: str, graph: str) -> str:
     Returns artifact path, node count and source hash. Does NOT modify the source CAD file."""
     path = os.path.abspath(artifact_path)
     if not os.path.isfile(path):
-        return f"FAILED | ARTIFACT_NOT_FOUND | {path}"
+        _fail(f"FAILED | ARTIFACT_NOT_FOUND | {path}")
     try:
         graph_obj = json.loads(graph)
     except Exception as ex:
-        return f"FAILED | INVALID_JSON | {ex}"
+        _fail(f"FAILED | INVALID_JSON | {ex}")
     if not isinstance(graph_obj, dict):
-        return "FAILED | INVALID_GRAPH | graph root must be an object"
+        _fail("FAILED | INVALID_GRAPH | graph root must be an object")
     try:
         errors = _ir_validation_errors(graph_obj)
     except Exception as ex:
-        return f"FAILED | COMPILER_UNAVAILABLE | {type(ex).__name__}: {ex}"
+        _fail(f"FAILED | COMPILER_UNAVAILABLE | {type(ex).__name__}: {ex}")
     if errors:
-        return "FAILED | VALIDATION_FAILED | " + "; ".join(errors)
+        _fail("FAILED | VALIDATION_FAILED | " + "; ".join(errors))
 
     try:
         with open(path, "r", encoding="utf-8-sig") as fh:
             artifact = json.load(fh)
     except (OSError, ValueError) as ex:
-        return f"FAILED | ARTIFACT_UNREADABLE | {ex}"
+        _fail(f"FAILED | ARTIFACT_UNREADABLE | {ex}")
     identity = artifact.get("identity") or {}
     source = identity.get("source_path")
     recorded = identity.get("source_hash")
     if not source or not recorded or not os.path.isfile(source):
-        return "FAILED | SOURCE_UNAVAILABLE | identity.source_path/source_hash must reference an existing CAD file"
+        _fail("FAILED | SOURCE_UNAVAILABLE | identity.source_path/source_hash must reference an existing CAD file")
     digest = hashlib.sha256()
     with open(source, "rb") as fh:
         for chunk in iter(lambda: fh.read(1024 * 1024), b""):
             digest.update(chunk)
     current = "sha256:" + digest.hexdigest()
     if current != recorded:
-        return f"FAILED | SOURCE_STALE | recorded={recorded} current={current} | re-run save_analysis"
+        _fail(f"FAILED | SOURCE_STALE | recorded={recorded} current={current} | re-run save_analysis")
 
     nodes = graph_obj.get("nodes") or []
     is_assembly = any(isinstance(n, dict) and n.get("type") in ("component", "mate") for n in nodes)
     document_type = artifact.get("document_type")
     if (document_type == "assembly") != is_assembly:
-        return f"FAILED | DOCUMENT_TYPE_MISMATCH | artifact={document_type} graph={'assembly' if is_assembly else 'part'}"
+        _fail(f"FAILED | DOCUMENT_TYPE_MISMATCH | artifact={document_type} graph={'assembly' if is_assembly else 'part'}")
 
     artifact["ir"] = {
         "ir_schema_version": graph_obj.get("schema_version"),
@@ -2234,12 +2245,9 @@ def attach_ir(artifact_path: str, graph: str) -> str:
     try:
         with open(path, "rb") as src, open(backup, "wb") as dst:
             dst.write(src.read())
-        temp = path + ".tmp"
-        with open(temp, "w", encoding="utf-8") as fh:
-            json.dump(artifact, fh, ensure_ascii=False, indent=2)
-        os.replace(temp, path)
+        atomic_write_text(path, json.dumps(artifact, ensure_ascii=False, indent=2))
     except OSError as ex:
-        return f"FAILED | ARTIFACT_WRITE_FAILED | {ex} | original preserved at {backup}"
+        _fail(f"FAILED | ARTIFACT_WRITE_FAILED | {ex} | original preserved at {backup}")
     return (f"COMPLETED | artifact={path} | nodes={len(nodes)} | verification=unverified | "
             f"source_hash={recorded[:19]} | backup={backup}")
 
@@ -2355,11 +2363,11 @@ def save_analysis(file_path: str) -> str:
     read it from there when the full content is needed."""
     src = os.path.abspath(file_path)
     if not os.path.isfile(src):
-        return f"FAILED | FILE_NOT_FOUND | {src}"
+        _fail(f"FAILED | FILE_NOT_FOUND | {src}")
     is_assembly = src.lower().endswith(".sldasm")
     if not src.lower().endswith(".sldprt") and not is_assembly:
-        return ("FAILED | UNSUPPORTED_TYPE | save_analysis analyzes .SLDPRT parts and .SLDASM "
-                "assemblies (drawing artifacts come with later pipeline steps)")
+        _fail("FAILED | UNSUPPORTED_TYPE | save_analysis analyzes .SLDPRT parts and .SLDASM "
+              "assemblies (drawing artifacts come with later pipeline steps)")
     with open(src, "rb") as fh:
         sha = hashlib.sha256(fh.read()).hexdigest()
 
@@ -2369,7 +2377,7 @@ def save_analysis(file_path: str) -> str:
         activated = _call_raw("activate_document", {"title": os.path.basename(src)})
         if activated.get("status") == "FAILED":
             err = opened.get("error") or {}
-            return f"FAILED | OPEN_FAILED | {err.get('code')}: {err.get('message')}"
+            _fail(f"FAILED | OPEN_FAILED | {err.get('code')}: {err.get('message')}")
 
     if is_assembly:
         return _save_assembly_analysis(src, sha)
@@ -2379,11 +2387,11 @@ def save_analysis(file_path: str) -> str:
         mass_kv = _kv_dict(_analysis_items(_call_raw("analyze_model", {"analysis_type": "mass_properties", "name": ""})))
         geometry = _kv_dict(_analysis_items(_call_raw("analyze_model", {"analysis_type": "geometry", "name": ""})))
     except RuntimeError as ex:
-        return f"FAILED | ANALYZE_FAILED | {ex}"
+        _fail(f"FAILED | ANALYZE_FAILED | {ex}")
 
     notes = []
     if not features_items:
-        return "FAILED | NO_PAYLOAD | analyze_model(features) returned an empty payload"
+        _fail("FAILED | NO_PAYLOAD | analyze_model(features) returned an empty payload")
     try:
         features = json.loads(features_items[0])
     except (ValueError, TypeError):
@@ -2448,8 +2456,10 @@ def save_analysis(file_path: str) -> str:
     out_dir = os.path.join(folder, ".solidpilot")
     os.makedirs(out_dir, exist_ok=True)
     out_path = os.path.join(out_dir, os.path.basename(src) + ".analysis.json")
-    with open(out_path, "w", encoding="utf-8") as fh:
-        json.dump(artifact, fh, ensure_ascii=False, indent=2)
+    try:
+        atomic_write_text(out_path, json.dumps(artifact, ensure_ascii=False, indent=2))
+    except OSError as ex:
+        _fail(f"FAILED | ARTIFACT_WRITE_FAILED | {ex}")
 
     geo = geometry if isinstance(geometry, dict) else {}
     feature_count = len(features.get("features", [])) if isinstance(features, dict) else "?"
@@ -2474,12 +2484,12 @@ def _save_assembly_analysis(src: str, sha: str) -> str:
         mate_items = _analysis_items(_call_raw("analyze_assembly", {"analysis_type": "mates"}))
         mass_kv = _kv_dict(_analysis_items(_call_raw("analyze_model", {"analysis_type": "mass_properties", "name": ""})))
     except RuntimeError as ex:
-        return f"FAILED | ANALYZE_FAILED | {ex}"
+        _fail(f"FAILED | ANALYZE_FAILED | {ex}")
     try:
         components = json.loads(comp_items[0]) if comp_items else {}
         mates = json.loads(mate_items[0]) if mate_items else {}
     except (ValueError, TypeError) as ex:
-        return f"FAILED | PAYLOAD_UNPARSEABLE | {ex}"
+        _fail(f"FAILED | PAYLOAD_UNPARSEABLE | {ex}")
 
     part_files = []
     seen_paths = set()
@@ -2525,8 +2535,10 @@ def _save_assembly_analysis(src: str, sha: str) -> str:
     out_dir = os.path.join(os.path.dirname(src), ".solidpilot")
     os.makedirs(out_dir, exist_ok=True)
     out_path = os.path.join(out_dir, os.path.basename(src) + ".analysis.json")
-    with open(out_path, "w", encoding="utf-8") as fh:
-        json.dump(artifact, fh, ensure_ascii=False, indent=2)
+    try:
+        atomic_write_text(out_path, json.dumps(artifact, ensure_ascii=False, indent=2))
+    except OSError as ex:
+        _fail(f"FAILED | ARTIFACT_WRITE_FAILED | {ex}")
 
     return (f"COMPLETED | artifact={out_path} | components={components.get('component_count')} | "
             f"mates={mates.get('mate_count')} | part_files={len(part_files)} | hash=sha256:{sha[:12]}")
@@ -2558,24 +2570,24 @@ def rebuild_from_ir(artifact_path: str, fresh_document: bool = True) -> str:
     global _state_version
     path = os.path.abspath(artifact_path)
     if not os.path.isfile(path):
-        return f"FAILED | ARTIFACT_NOT_FOUND | {path}"
+        _fail(f"FAILED | ARTIFACT_NOT_FOUND | {path}")
     try:
         # utf-8-sig: tolerate a BOM — artifacts hand-edited or written by other Windows tools
         # (e.g. PowerShell 5.1 Out-File) may carry one; save_analysis itself writes without.
         with open(path, "r", encoding="utf-8-sig") as fh:
             artifact = json.load(fh)
     except (ValueError, OSError) as ex:
-        return f"FAILED | ARTIFACT_UNREADABLE | {ex}"
+        _fail(f"FAILED | ARTIFACT_UNREADABLE | {ex}")
 
     ir = artifact.get("ir") or {}
     graph = ir.get("graph")
     if not isinstance(graph, dict) or not graph.get("nodes"):
         status = (ir.get("verification") or {}).get("status")
         reason = ((ir.get("verification") or {}).get("detail") or {}).get("reason")
-        return (f"FAILED | NO_IR_GRAPH | the artifact carries no executable ir.graph"
-                f"{f' (verification: {status} | {reason})' if status else ''} — inspect "
-                f"ir.verification.detail; graphs outside the deterministic thin slice still require "
-                f"the AI/IR pass per cad-planner/recipe.md")
+        _fail(f"FAILED | NO_IR_GRAPH | the artifact carries no executable ir.graph"
+              f"{f' (verification: {status} | {reason})' if status else ''} — inspect "
+              f"ir.verification.detail; graphs outside the deterministic thin slice still require "
+              f"the AI/IR pass per cad-planner/recipe.md")
 
     # Stale-source signal (cache discipline, ADR-040): informative, not blocking — the graph
     # legitimately rebuilds the part AS-ANALYZED.
@@ -2589,7 +2601,9 @@ def rebuild_from_ir(artifact_path: str, fresh_document: bool = True) -> str:
             source_stale = " | source_stale=true (file changed since analysis — regenerate the artifact)"
 
     text, ok, _sv = _run_graph(graph, fresh_document)
-    return text + (f" | artifact={os.path.basename(path)}{source_stale}" if ok else "")
+    if not ok or text.startswith("FAILED"):
+        _fail(text)
+    return text + f" | artifact={os.path.basename(path)}{source_stale}"
 
 
 # ---------------------------------------------------------------------------
@@ -2739,7 +2753,7 @@ def compare_parts(doc_a: str, doc_b: str, detail: str = "") -> str:
         geo_b, mass_b, faces_b, identity_b = _read(ref_b, "B", want_faces)
         _assert_distinct_compare_documents(identity_a, identity_b)
     except RuntimeError as ex:
-        return f"FAILED | {ex}"
+        _fail(f"FAILED | {ex}")
 
     topo_keys = ("bodies", "faces", "edges", "vertices")
     topo_a = [geo_a.get(k) for k in topo_keys]
@@ -2901,7 +2915,7 @@ def compare_assemblies(doc_a: str, doc_b: str) -> str:
         comps_b, mates_b, mass_b, identity_b = _read(ref_b, "B")
         _assert_distinct_compare_documents(identity_a, identity_b)
     except (RuntimeError, ValueError, IndexError) as ex:
-        return f"FAILED | {ex}"
+        _fail(f"FAILED | {ex}")
 
     def _key_seq(comps):
         counters: dict = {}
@@ -3055,10 +3069,12 @@ def submit_feature_graph(graph: str, fresh_document: bool = True) -> str:
     try:
         graph_obj = json.loads(graph)
     except Exception as ex:  # noqa: BLE001
-        return f"FAILED | INVALID_JSON | the graph is not valid JSON: {ex}"
+        _fail(f"FAILED | INVALID_JSON | the graph is not valid JSON: {ex}")
 
     text, ok, sv = _run_graph(graph_obj, fresh_document)
-    return text + (f" | state_version={sv}" if ok else "")
+    if not ok or text.startswith("FAILED"):
+        _fail(text)
+    return text + f" | state_version={sv}"
 
 
 # ---------------------------------------------------------------------------

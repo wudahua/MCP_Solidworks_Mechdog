@@ -14,6 +14,7 @@ if _ADAPTER not in sys.path:
     sys.path.insert(0, _ADAPTER)
 
 import server  # noqa: E402
+from mcp.server.mcpserver.exceptions import ToolError  # noqa: E402
 
 
 def _graph():
@@ -131,8 +132,9 @@ class IrToolTests(unittest.TestCase):
                 "ir": None,
             }
             artifact.write_text(json.dumps(original), encoding="utf-8")
-            result = server.attach_ir(str(artifact), json.dumps(_graph()))
-            self.assertIn("SOURCE_STALE", result)
+            with self.assertRaises(ToolError) as ctx:
+                server.attach_ir(str(artifact), json.dumps(_graph()))
+            self.assertIn("SOURCE_STALE", str(ctx.exception))
             self.assertEqual(json.loads(artifact.read_text(encoding="utf-8")), original)
             self.assertFalse(Path(str(artifact) + ".bak").exists())
 
@@ -147,8 +149,9 @@ class IrToolTests(unittest.TestCase):
                 "document_type": "assembly",
                 "ir": None,
             }), encoding="utf-8")
-            result = server.attach_ir(str(artifact), json.dumps(_graph()))
-            self.assertIn("DOCUMENT_TYPE_MISMATCH", result)
+            with self.assertRaises(ToolError) as ctx:
+                server.attach_ir(str(artifact), json.dumps(_graph()))
+            self.assertIn("DOCUMENT_TYPE_MISMATCH", str(ctx.exception))
 
     def test_thin_ir_maps_all_extrude_modes_deterministically(self):
         line = {"kind": "line", "x1": -0.02, "y1": 0.0, "x2": 0.02, "y2": 0.0}
