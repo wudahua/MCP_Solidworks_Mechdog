@@ -25,7 +25,7 @@ import thin_ir_mapper
 # so valid selectors are never rejected. Editing this file requires reconnecting the
 # `MCP_Solidworks_Mechdog` MCP server (no hot-reload — KNOWN-LIMITATIONS #4).
 
-# Every tool is registered with `structured_output=False`. All 57 return a `str`, so the
+# Every tool is registered with `structured_output=False`. All 58 return a `str`, so the
 # SDK's structured mirror is `{"result": "<the same string>"}` — the whole payload a second
 # time, for zero added information (measured: exactly 2.00x on both SDKs). Switching it off
 # halves the wire cost of every reader (the 33 KB `schema://feature-graph` read went over at
@@ -51,7 +51,7 @@ import thin_ir_mapper
 _RECIPE_CACHE = CacheHint(ttl_ms=3_600_000, scope="public")  # 1 h
 mcp = MCPServer(
     "MCP_Solidworks_Mechdog",
-    version="0.1.4.dev0",
+    version="0.1.4",
     cache_hints={
         "resources/read": _RECIPE_CACHE,
         "resources/list": _RECIPE_CACHE,
@@ -2483,7 +2483,7 @@ def save_analysis(file_path: str) -> str:
 
     evidence_obj = {
         "schema_version": "1.0.0-mechdog",
-        "analyzer_version": "0.1.4.dev0",
+        "analyzer_version": "0.1.4",
         "server_instance": (
             (verify_resp or {}).get("server_instance")
             or (geometry_resp or {}).get("server_instance")
@@ -3256,6 +3256,151 @@ def resolve_durable_reference(
         "reason": resolution["reason"],
         "candidate_count": len(resolution["candidates"]),
         "reference_guard": current.get("binding") if resolution["status"] == "RESOLVED" and isinstance(current, dict) else None,
+    }
+    return json.dumps(out, ensure_ascii=False)
+
+
+def _collect_live_actual_evidence() -> dict:
+    """Independently read active document state, geometry (+bbox), mass_properties, and features."""
+    verify_resp = _call_raw("verify_state", {})
+    if verify_resp.get("status") != "COMPLETED":
+        err = verify_resp.get("error") or {}
+        raise RuntimeError(f"VERIFY_STATE_FAILED | {err.get('code')}: {err.get('message')}")
+    geo_resp = _call_raw("analyze_model", {"analysis_type": "geometry", "name": ""})
+    mass_resp = _call_raw("analyze_model", {"analysis_type": "mass_properties", "name": ""})
+    feat_resp = _call_raw("analyze_model", {"analysis_type": "features", "name": ""})
+    geo_kv = _kv_dict(_analysis_items(geo_resp))
+    mass_kv = _kv_dict(_analysis_items(mass_resp))
+    feat_items = _analysis_items(feat_resp)
+    features_payload = json.loads(feat_items[0]) if feat_items else None
+
+    vs_state = verify_resp.get("cadState") or {}
+    bbox_keys = ("min_x", "min_y", "min_z", "max_x", "max_y", "max_z", "dx", "dy", "dz")
+    if all(isinstance(geo_kv.get(f"bbox_{k}"), (int, float)) for k in bbox_keys):
+        geo_kv["bounding_box"] = {k: geo_kv[f"bbox_{k}"] for k in bbox_keys}
+
+    def _op_entry(resp: dict) -> dict:
+        return {
+            "operation_id": resp.get("operationId"),
+            "state_version": resp.get("stateVersion"),
+            "server_instance": resp.get("server_instance"),
+        }
+
+    return {
+        "server_instance": verify_resp.get("server_instance"),
+        "solidworks_version": vs_state.get("solidworks_version"),
+        "document": {
+            "title": vs_state.get("activeDocument"),
+            "path": vs_state.get("activeDocumentPath"),
+            "configuration": vs_state.get("activeConfiguration"),
+            "is_dirty": vs_state.get("is_dirty"),
+            "update_stamp": vs_state.get("update_stamp"),
+        },
+        "operations": {
+            "verify_state": _op_entry(verify_resp),
+            "geometry": _op_entry(geo_resp),
+            "mass_properties": _op_entry(mass_resp),
+            "features": _op_entry(feat_resp),
+        },
+        "geometry": geo_kv,
+        "mass_properties": {
+            "volume_m3": mass_kv.get("volume"),
+            "surface_area_m2": mass_kv.get("surface_area"),
+            "cg": {"x": mass_kv.get("cx"), "y": mass_kv.get("cy"), "z": mass_kv.get("cz")},
+        },
+        "features": features_payload,
+    }
+
+
+def _load_repair_session():
+    planner_dir = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "cad-planner"))
+    if planner_dir not in sys.path:
+        sys.path.insert(0, planner_dir)
+    from repair import session as repair_session
+    return repair_session
+
+
+@mcp.tool(structured_output=False)
+def run_bounded_repair(
+    source_artifact_path: str,
+    candidate_graph_json: str,
+    session_dir: str,
+    run_id: str = "",
+    max_rounds: Annotated[int, Field(ge=1, le=2, description="Maximum repair rounds (strictly capped at 2)")] = 2,
+    verify_source_file: bool = True,
+) -> str:
+    """Run Stage 3 bounded structured repair loop (Diagnose -> Patch -> Safety Gate -> Fresh Rebuild -> Revalidate).
+
+    Never overwrites the source CAD or source analysis artifact. Each round rebuilds in a dedicated
+    fresh unsaved document, runs Stage 1 independent roundtrip validation, and closes the temporary
+    document. Budget (max 2 rounds) is persisted in `<session_dir>/ledger.json` by lineage hash so
+    changing run_id or restarting from a failed child graph cannot reset the budget.
+    Returns JSON summary with status=VERIFIED | MANUAL_REVIEW, rounds_consumed, ledger_path, and reason."""
+    art_path = os.path.abspath(source_artifact_path)
+    if not os.path.isfile(art_path):
+        _fail(f"FAILED | ARTIFACT_NOT_FOUND | {art_path}")
+    try:
+        with open(art_path, "r", encoding="utf-8-sig") as fh:
+            source_artifact = json.load(fh)
+    except (OSError, ValueError) as ex:
+        _fail(f"FAILED | ARTIFACT_UNREADABLE | {ex}")
+
+    try:
+        candidate_graph = json.loads(candidate_graph_json)
+    except Exception as ex:
+        _fail(f"FAILED | INVALID_JSON | candidate_graph_json: {ex}")
+    if not isinstance(candidate_graph, dict):
+        _fail("FAILED | INVALID_GRAPH | candidate_graph_json root must be a JSON object")
+
+    try:
+        vengine = _load_validation_engine()
+        rsession = _load_repair_session()
+    except Exception as ex:
+        _fail(f"FAILED | REPAIR_ENGINE_UNAVAILABLE | {type(ex).__name__}: {ex}")
+
+    expected_sha = (
+        (source_artifact.get("evidence") or {}).get("snapshot_sha256")
+        or vengine.canonical_snapshot_sha256(source_artifact.get("recipe") or {})
+    )
+
+    def _rebuild_and_validate(graph_obj: dict, _round_idx: int) -> dict:
+        text, ok, _sv = _run_graph(graph_obj, fresh_document=True)
+        try:
+            if not ok or text.startswith("FAILED"):
+                raise RuntimeError(f"REBUILD_FAILED | {text}")
+            actual = _collect_live_actual_evidence()
+            return vengine.validate_roundtrip_evidence(
+                source_artifact, actual, verify_source_file=verify_source_file,
+            )
+        finally:
+            try:
+                _call_raw("close_document", {"save": False})
+            except Exception:
+                pass
+
+    try:
+        initial_report = _rebuild_and_validate(candidate_graph, 0)
+    except Exception as ex:
+        _fail(f"FAILED | INITIAL_VALIDATION_FAILED | {ex}")
+
+    result = rsession.run_repair_session(
+        candidate_graph,
+        initial_report,
+        expected_sha,
+        _rebuild_and_validate,
+        session_dir,
+        run_id=run_id or None,
+        max_rounds=max_rounds,
+        source_input_path=art_path,
+    )
+    out = {
+        "status": result["status"],
+        "run_id": result["run_id"],
+        "rounds_consumed": result["rounds_consumed"],
+        "max_rounds": result["max_rounds"],
+        "verdict": (result.get("final_validation") or {}).get("verdict"),
+        "ledger_path": result.get("ledger_path"),
+        "reason": result.get("reason"),
     }
     return json.dumps(out, ensure_ascii=False)
 

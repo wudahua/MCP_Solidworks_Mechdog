@@ -683,6 +683,22 @@
   },
   "output": "JSON object with status=RESOLVED|AMBIGUOUS|UNRESOLVED, selected, reason, candidate_count, and reference_guard (when RESOLVED)."
  },
+ "run_bounded_repair": {
+  "description": "ADAPTER-ONLY orchestration — Stage 3 bounded structured repair loop (Diagnose -> Patch Proposal -> Safety Gate -> Fresh Rebuild -> Independent Revalidate). Persists max-2-round lineage budget in ledger.json; never overwrites source CAD or analysis artifact.",
+  "input": {
+   "operation_id": "n/a at this level",
+   "state_version": "n/a at this level",
+   "params": {
+    "source_artifact_path": "string (required — path to source *.analysis.json used as independent expected reference)",
+    "candidate_graph_json": "string (required — candidate Feature Graph IR JSON string to validate and bounded-repair if FAIL)",
+    "session_dir": "string (required — directory where ledger.json and per-round repair artifacts are atomically written)",
+    "run_id": "string (optional — explicit run identifier; changing run_id never resets lineage budget)",
+    "max_rounds": "integer (optional, 1..2, default 2 — maximum repair rounds)",
+    "verify_source_file": "boolean (optional, default true — re-hash on-disk source CAD file during roundtrip validation)"
+   }
+  },
+  "output": "JSON object with status=VERIFIED|MANUAL_REVIEW, run_id, rounds_consumed, max_rounds, verdict, ledger_path, and reason."
+ },
  "open_new_assembly": {
   "description": "Opens a new blank ASSEMBLY document (the twin of open_new_part). Template: explicit template_path, else the user-configured default assembly template, else the first *.asmdot found. Bumps state_version.",
   "input": {

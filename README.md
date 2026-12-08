@@ -46,8 +46,12 @@
   - Release 执行层 ZIP 自包含 8 个 NuGet 运行时依赖 DLL（不含 SolidWorks 自带 interop），干净目录解压即可启动。
   - 草图编辑态调用 `analyze_model(mass_properties)` 返回专用错误码 `ACTIVE_SKETCH_IN_EDIT` 并提示先调用 `exit_sketch`；线性阵列 `count2 > 1` 快速失败返回 `UNSUPPORTED_SECOND_DIRECTION`；适配器侧 `compare_parts`、`save_analysis`、`attach_ir`、`rebuild_from_ir`、`submit_feature_graph` 失败时统一抛出 `ToolError`（MCP `isError=true`），`validate_ir` 保持返回 `INVALID |`。
   - 修复 `SolidWorksService.Drawing.cs` `ReadSectionMetadata` 剖视图切面法向读取（`d[2],d[5],d[8]` → `d[6..8]`）；新增 `server_instance`、`update_stamp` 与 Windows 原子落盘有界重试（`atomic_io.py`）。
+- `v0.1.4` 可信闭环（第一至第三阶段）：
+  - **第一阶段（证据 + 逐轴 bbox + 独立双模式验证）**：C# `BuildBodySummary` 补齐 `body_count` 与逐轴 `bounding_box`，`verify_state` 补齐 `activeConfiguration` / `is_dirty` / `solidworks_version`；`save_analysis` 输出完整 `evidence` 块（含 `field_status`、`operations`、`snapshot_sha256`）与 `recipe.bbox`；新增 `cad-planner/validation/engine.py` 与 `validate_part_reconstruction`（模式 A 逆向自洽 + 模式 B 外部规格，保留 `PASS / FAIL / UNKNOWN`，不隐藏 `FAIL`）。
+  - **第二阶段（稳定引用 + 写前守卫）**：新增 `ReferenceDocumentIdentity.cs`（`ISldWorks.IsSame` + 强引用 GUID 防跨请求 COM 包装漂移）、`capture_reference_evidence`（复用 `BuildFaceJson`/`BuildEdgeJson` 并核验含隐藏实体在内的单实体边界）、`durable_reference.py`（`RESOLVED / AMBIGUOUS / UNRESOLVED`）、`resolve_durable_reference`，以及 `create_sketch` / `add_edge_feature` 的 STA `reference_guard_json` 写前守卫。
+  - **第三阶段（结构化有界修复闭环）**：新增 `cad-planner/repair/{engine,session}.py` 与 `run_bounded_repair`（确定性诊断 `depth` / `reversed` / `thin_thickness` → 结构化 Patch Proposal → Safety Gate → 专用新文档重建 → 独立再验证），按血缘持久化最多 2 轮预算（改 `run_id` 或以失败子件为根均不能重置），复用 Windows 原子落盘，绝不覆盖源 CAD 或源 artifact。
 
-上述修改已通过全量离线测试。`v0.1.3` 在 SolidWorks 2024 SP4 上通过 R13 干净目录动态 Interop 启动与 C1/C2/C3/底座实机回归（6/6 PASS）；适配器 47/47、编译器 64/64、IR 19 组／88 tokens 均通过。`v0.1.2` 已在同一基线通过 R00–R11（11 份报告 PASS）及 R12（15/15 PASS）。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产。SW2026 仍需目标环境复测本版动态 Interop 解析与修复。
+上述修改已通过全量离线测试。`v0.1.4`（58 个 MCP 工具）在 SolidWorks 2024 SP4 上通过 R14 第一阶段独立验证（6/6 PASS，模式 A 29/29 指标全通）、R15 第二阶段稳定引用与守卫（6/6 PASS）及 R16 第三阶段有界修复（4/4 PASS）；离线适配器 68/68、契约 58 工具 + 13 资源 + 1 模板全同步、编译器 64/64、IR 19 组／88 tokens 均通过。`v0.1.3` 已验证干净目录动态 Interop 启动与 C1–C4（R13 6/6 PASS），`v0.1.2` 已在同一基线通过 R00–R12（12 份报告 PASS）。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产。SW2026 仍需目标环境复测本版能力。
 
 2026-12-06，`v0.1.0` 已在 SolidWorks 2024 SP4 上通过新零件、文档比较、索引边圆角、装配批量写入、up_to_body、圆形几何阵列、抽壳和 15 实例输送机只读实机回归。
 
