@@ -85,8 +85,13 @@
   - **单一权威版本号 `VERSION` + 防漂移门禁**：新增仓库根 `VERSION` 文件，统一 `MCPServer.version`、`save_analysis` 的 `analyzer_version` 与 `build_run_record` 的 `server_version` 默认值，并在 `test_schema_contract.py` 加入 `VERSION == server.py == README.md` 离线断言。
   - **契约与诊断细节收口**：`resolve_durable_reference` docstring 同步升级至 `r9-evidence/1` / `r9-request/1`（保留 `r8` 向后兼容说明）；`tool-schemas.json` 与 `feature-graph.schema.json` 补齐 `loft` 切向 `'default'` 描述；`create_helix` docstring 注明中文界面本地化特征名规则；`SurfaceFinishFeature` 触发 `FillVolume` 兜底时显式回传 `solid_closure_fallback=true`；补全 `MateEntityKind` 枚举；修正 `cad_doctor.py` D4 诊断措辞。
   - **Assembly mate 锚点解析按单次编译期缓存**：`pycompiler` 按 `(component, faces|edges)` 缓存局部几何列表，减少多配合装配体的重复 COM 枚举（R24 实机 1 件固定 + 4 件浮动 + 6 条配合全部 `0.0°` / `0.0 mm` 零残差通过）。
+- `v0.2.5` SW2024 深度逆向回归反馈闭环（`feature_map` + 惯性张量 + 防旧 EXE 体检 D8 + Capability Registry 补全）：
+  - **修复 `analyze_model(feature_map)` 默认全树遍历失败**：`NoiseFeatureTypes` 补齐 `ConfigTableFolder` / `TableFolder` / `DesignTableFolder` / `FtrFolder` 等非几何文件夹，且 `BuildFeatureMap` 基线回滚遇到不可回滚头节点时自动前推至首个可回滚几何特征，解决 `ROLLBACK_FAILED before 'Tables'`。
+  - **`analyze_model(mass_properties)` 补齐质量、密度与质心惯性张量**：在向后兼容原有 5 项（并将有效数字提升至 `G9`）的基础上，新增 `mass`、`density`、`Ixx`、`Iyy`、`Izz`、`Ixy`、`Ixz`、`Iyz` 与 `inertia_frame=center_of_mass_aligned`。
+  - **`cad_doctor.py` 新增 D8 客户端 EXE 覆盖体检**：自动扫描 WorkBuddy / Cursor / Claude MCP 配置中的 `EXECUTION_EXE_PATH`，若指向非 `bin/Release` 的旧 Debug/过期 EXE 则告警，堵住「ZIP 升级假成功」陷阱。
+  - **Capability Registry 补全与版本自证**：`get_capability_registry` 新增 `mcp_version` 字段并补齐 `shell_feature` / `extrude_up_to_body` / `combine_boolean` / `thin_revolve` 四个已实机验证条目。
 
-上述修改已通过全量离线测试，并已在 **SolidWorks 2024 SP4** 与 **SolidWorks 2026（34.0.0.5070 中文版）** 双版本完成实机验证。`v0.2.4`（71 个 MCP 工具）离线适配器 **109/109**、契约 **71 工具 + 14 资源 + 2 模板 + VERSION 同步**、编译器 **65/65**、IR **25 组／126 tokens** 均通过；在 SolidWorks 2024 SP4 上已完成 R00–R25 连续实机回归，在 SolidWorks 2026（34.0.0.5070）双机干净目录（0 interop DLL）上完成 `v0.2.3` 全核心链路复验。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
+上述修改已通过全量离线测试，并已在 **SolidWorks 2024 SP4** 与 **SolidWorks 2026（34.0.0.5070 中文版）** 双版本完成实机验证。`v0.2.5`（71 个 MCP 工具）离线适配器 **110/110**、契约 **71 工具 + 14 资源 + 2 模板 + VERSION 同步**、编译器 **65/65**、IR **25 组／126 tokens** 均通过；在 SolidWorks 2024 SP4 上已完成 R00–R26 连续实机回归，在 SolidWorks 2026（34.0.0.5070）双机干净目录（0 interop DLL）上完成核心链路跨版本复验。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
 
 2026-12-06，`v0.1.0` 已在 SolidWorks 2024 SP4 上通过新零件、文档比较、索引边圆角、装配批量写入、up_to_body、圆形几何阵列、抽壳和 15 实例输送机只读实机回归。
 

@@ -25,7 +25,7 @@ import thin_ir_mapper
 # so valid selectors are never rejected. Editing this file requires reconnecting the
 # `MCP_Solidworks_Mechdog` MCP server (no hot-reload — KNOWN-LIMITATIONS #4).
 
-# Every tool is registered with `structured_output=False`. All 60 return a `str`, so the
+# Every tool is registered with `structured_output=False`. All tools return a `str`, so the
 # SDK's structured mirror is `{"result": "<the same string>"}` — the whole payload a second
 # time, for zero added information (measured: exactly 2.00x on both SDKs). Switching it off
 # halves the wire cost of every reader (the 33 KB `schema://feature-graph` read went over at

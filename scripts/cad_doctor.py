@@ -562,13 +562,89 @@ def check_sldworks_processes_and_uac(
     return d6, d7
 
 
+def _default_mcp_client_configs() -> list[tuple[str, str]]:
+    home = os.path.expanduser("~")
+    return [
+        ("workbuddy", os.path.join(home, ".workbuddy", "mcp.json")),
+        ("cursor", os.path.join(home, ".cursor", "mcp.json")),
+        ("claude", os.path.join(home, ".claude.json")),
+    ]
+
+
+def check_client_exe_overrides(
+    release_dir: str,
+    *,
+    config_paths: Optional[list[tuple[str, str]]] = None,
+) -> CheckResult:
+    """D8: Detect client mcp.json EXECUTION_EXE_PATH overrides pointing away from bin/Release."""
+    expected_exe = os.path.normcase(
+        os.path.abspath(os.path.join(release_dir, "MCP_Solidworks_Mechdog.exe"))
+    )
+    configs = config_paths if config_paths is not None else _default_mcp_client_configs()
+    mismatches: list[dict[str, Any]] = []
+    inspected: list[dict[str, Any]] = []
+
+    for client_name, cfg_path in configs:
+        if not os.path.isfile(cfg_path):
+            continue
+        try:
+            with open(cfg_path, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+        except Exception:  # noqa: BLE001
+            continue
+        servers = data.get("mcpServers") if isinstance(data, dict) else None
+        entry = servers.get("MCP_Solidworks_Mechdog") if isinstance(servers, dict) else None
+        if not isinstance(entry, dict):
+            continue
+        env = entry.get("env") if isinstance(entry.get("env"), dict) else {}
+        override = (env.get("EXECUTION_EXE_PATH") or "").strip()
+        rec: dict[str, Any] = {
+            "client": client_name,
+            "config_path": cfg_path,
+            "execution_exe_path": override or None,
+            "discovery": env.get("MECHDOG_MCP_DISCOVERY") or "full(default)",
+        }
+        inspected.append(rec)
+        if override:
+            norm_override = os.path.normcase(os.path.abspath(override))
+            if norm_override != expected_exe:
+                rec["exists"] = os.path.isfile(override)
+                rec["size_bytes"] = os.path.getsize(override) if rec["exists"] else None
+                mismatches.append(rec)
+
+    if mismatches:
+        first = mismatches[0]
+        return CheckResult(
+            id="D8",
+            name="Client MCP EXE Override Parity",
+            status=STATUS_WARN,
+            summary=(
+                f"{len(mismatches)} client config(s) override EXECUTION_EXE_PATH away from bin/Release "
+                f"(e.g. {first['client']}: {first['execution_exe_path']})"
+            ),
+            details={"expected_release_exe": expected_exe, "mismatches": mismatches, "inspected": inspected},
+            remediation="Remove stale EXECUTION_EXE_PATH from your client mcp.json or re-run `scripts/register_mcp.ps1` so the Release EXE is used.",
+        )
+
+    return CheckResult(
+        id="D8",
+        name="Client MCP EXE Override Parity",
+        status=STATUS_OK,
+        summary=(
+            f"Inspected {len(inspected)} client config(s); no stale EXECUTION_EXE_PATH overrides detected"
+            if inspected else "No client mcp.json overrides pointing away from bin/Release"
+        ),
+        details={"expected_release_exe": expected_exe, "inspected": inspected},
+    )
+
+
 def run_all_checks(
     *,
     repo_root: str = REPO_ROOT,
     release_dir: Optional[str] = None,
     base_url: Optional[str] = None,
 ) -> dict[str, Any]:
-    """Execute D1..D7 and return a structured report dict."""
+    """Execute D1..D8 and return a structured report dict."""
     rel_dir = release_dir or os.path.join(
         repo_root, "execution", "solidworks", "SolidworksExecution", "bin", "Release"
     )
@@ -580,7 +656,7 @@ def run_all_checks(
         check_solidworks_install(),
     ]
     d6, d7 = check_sldworks_processes_and_uac()
-    results.extend([d6, d7])
+    results.extend([d6, d7, check_client_exe_overrides(rel_dir)])
 
     statuses = {r.status for r in results}
     if STATUS_FAIL in statuses:

@@ -94,12 +94,31 @@ namespace SolidworksExecution.Services
                             stage: "mass_properties");
                     }
 
-                    // GetMassProperties2 layout: [0]=cx, [1]=cy, [2]=cz, [3]=volume, [4]=surface_area
-                    results.Add($"volume={props[3]:G6}");
-                    results.Add($"surface_area={props[4]:G6}");
-                    results.Add($"cx={props[0]:G6}");
-                    results.Add($"cy={props[1]:G6}");
-                    results.Add($"cz={props[2]:G6}");
+                    // GetMassProperties2 layout (SI):
+                    //   [0..2] = cx, cy, cz (m)
+                    //   [3] = volume (m^3), [4] = surface_area (m^2), [5] = mass (kg)
+                    //   [6..11] = Ixx, Iyy, Izz, Ixy, Izx, Iyz (kg*m^2, about center of mass, aligned with output CS)
+                    results.Add($"volume={props[3]:G9}");
+                    results.Add($"surface_area={props[4]:G9}");
+                    results.Add($"cx={props[0]:G9}");
+                    results.Add($"cy={props[1]:G9}");
+                    results.Add($"cz={props[2]:G9}");
+                    if (props.Length >= 6)
+                    {
+                        results.Add($"mass={props[5]:G9}");
+                        double density = props[3] > 0.0 ? props[5] / props[3] : 0.0;
+                        results.Add($"density={density:G9}");
+                    }
+                    if (props.Length >= 12)
+                    {
+                        results.Add($"Ixx={props[6]:G9}");
+                        results.Add($"Iyy={props[7]:G9}");
+                        results.Add($"Izz={props[8]:G9}");
+                        results.Add($"Ixy={props[9]:G9}");
+                        results.Add($"Ixz={props[10]:G9}");
+                        results.Add($"Iyz={props[11]:G9}");
+                        results.Add("inertia_frame=center_of_mass_aligned");
+                    }
                 }
                 else if (analysisType == "geometry")
                 {
@@ -535,7 +554,12 @@ namespace SolidworksExecution.Services
             "EnvFolder", "InkMarkupFolder", "EqnFolder",
             // Sheet-metal cut-list folder ("Sheet<1>" under Solid Bodies) — a UI container, no design
             // intent (it also broke feature_map's baseline: rolling before it no-ops, 4-1 live).
-            "CutListFolder"
+            "CutListFolder",
+            // Table / feature-group / rendering / annotation folders that cannot be rolled back before
+            // (e.g. 'Tables' ConfigTableFolder broke default full-tree feature_map on koleso/disk).
+            "ConfigTableFolder", "TableFolder", "DesignTableFolder", "FtrFolder", "LightsFolder",
+            "AppearanceFolder", "SceneFolder", "CameraFolder", "DimXpertFolder", "LiveSectionFolder",
+            "WeldmentTableFolder", "Folder"
         };
 
         private JObject BuildFeatureTreeAnalysis(IModelDoc2 modelDoc)
@@ -2312,15 +2336,29 @@ namespace SolidworksExecution.Services
                 var prevEdges = new List<EdgeSnap>(); var prevFaces = new List<FaceSnap>(); var prevCounts = new int[3];
                 if (firstStop >= 0)
                 {
-                    rolled = true;
-                    bool okBase = modelDoc.FeatureManager.EditRollback(
-                        (int)swMoveRollbackBarTo_e.swMoveRollbackBarToBeforeFeature, names[firstStop]);
-                    if (!okBase)
+                    // Find the first candidate in [firstStop..endIdx] that SolidWorks actually allows
+                    // rolling back before (guards against unknown/localized UI folder types at tree head).
+                    int baselineIdx = -1;
+                    for (int cand = firstStop; cand <= endIdx; cand++)
+                    {
+                        if (supp[cand] || NonSolidFeatureTypes.Contains(types[cand])) continue;
+                        if (types[cand].EndsWith("Folder", System.StringComparison.OrdinalIgnoreCase)) continue;
+                        bool okBase = modelDoc.FeatureManager.EditRollback(
+                            (int)swMoveRollbackBarTo_e.swMoveRollbackBarToBeforeFeature, names[cand]);
+                        if (okBase)
+                        {
+                            rolled = true;
+                            baselineIdx = cand;
+                            break;
+                        }
+                    }
+                    if (baselineIdx < 0)
                     {
                         errCode = "ROLLBACK_FAILED";
-                        errMsg = $"Could not move the rollback bar before '{names[firstStop]}' (is a sketch being edited?).";
+                        errMsg = $"Could not move the rollback bar before '{names[firstStop]}' (is a sketch being edited? Try passing from_feature explicitly).";
                         return null;
                     }
+                    startIdx = baselineIdx;
                     SnapshotTopology(partDoc, prevEdges, prevFaces, prevCounts);
                 }
 

@@ -203,6 +203,62 @@ CAPABILITY_MATRIX: list[dict[str, Any]] = [
         "evidence": "R04/R05/R12",
     },
     {
+        "capability": "shell_feature",
+        "mcp_surface": "exposed",
+        "mcp_tools": ["shell_feature", "submit_feature_graph"],
+        "stages": {
+            "extract": "verified_sw2024",
+            "normalize": "verified_sw2024",
+            "ir": "verified_sw2024",
+            "compile": "verified_sw2024",
+            "execute": "verified_sw2024",
+            "validate": "verified_sw2024",
+        },
+        "evidence": "R03/R06 + koleso regression",
+    },
+    {
+        "capability": "extrude_up_to_body",
+        "mcp_surface": "exposed",
+        "mcp_tools": ["extrude_feature", "submit_feature_graph"],
+        "stages": {
+            "extract": "verified_sw2024",
+            "normalize": "verified_sw2024",
+            "ir": "verified_sw2024",
+            "compile": "verified_sw2024",
+            "execute": "verified_sw2024",
+            "validate": "verified_sw2024",
+        },
+        "evidence": "R03/R06 + koleso regression",
+    },
+    {
+        "capability": "combine_boolean",
+        "mcp_surface": "exposed",
+        "mcp_tools": ["surface_finish_feature", "submit_feature_graph"],
+        "stages": {
+            "extract": "verified_sw2024",
+            "normalize": "verified_sw2024",
+            "ir": "verified_sw2024",
+            "compile": "verified_sw2024",
+            "execute": "verified_sw2024",
+            "validate": "verified_sw2024",
+        },
+        "evidence": "R19/R21",
+    },
+    {
+        "capability": "thin_revolve",
+        "mcp_surface": "exposed",
+        "mcp_tools": ["extrude_feature", "submit_feature_graph", "save_analysis", "rebuild_from_ir"],
+        "stages": {
+            "extract": "verified_sw2024",
+            "normalize": "verified_sw2024",
+            "ir": "verified_sw2024",
+            "compile": "verified_sw2024",
+            "execute": "verified_sw2024",
+            "validate": "verified_sw2024",
+        },
+        "evidence": "R08/R09/R11 + koleso regression",
+    },
+    {
         "capability": "linear_pattern_second_direction",
         "mcp_surface": "fail_fast_unsupported",
         "mcp_tools": ["create_pattern"],
@@ -257,6 +313,18 @@ def _sha256_file(path: str) -> str | None:
     return h.hexdigest()
 
 
+def _read_repo_version(abs_root: str) -> str:
+    ver_path = os.path.join(abs_root, "VERSION")
+    try:
+        with open(ver_path, "r", encoding="utf-8") as fh:
+            v = fh.read().strip()
+            if v:
+                return v
+    except OSError:
+        pass
+    return "unknown"
+
+
 def build_capability_registry(
     repo_root: str,
     baseline_fingerprints: dict[str, dict[str, str]] | None = None,
@@ -297,6 +365,7 @@ def build_capability_registry(
 
     return {
         "schema_version": "mechdog-capability-registry/1",
+        "mcp_version": _read_repo_version(abs_root),
         "stage_order": list(STAGE_ORDER),
         "drift_status": drift_status,
         "drifted_files": drifted_files,

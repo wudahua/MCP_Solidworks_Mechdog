@@ -66,6 +66,37 @@ class CadDoctorTests(unittest.TestCase):
             self.assertEqual(d3_stale.status, cad_doctor.STATUS_FAIL)
             self.assertIn("SolidWorks.Interop.sldworks.dll", d3_stale.details["stale_dlls"])
 
+    def test_d8_client_exe_override_parity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rel_dir = os.path.join(tmp, "bin", "Release")
+            dbg_dir = os.path.join(tmp, "bin", "Debug")
+            os.makedirs(rel_dir, exist_ok=True)
+            os.makedirs(dbg_dir, exist_ok=True)
+            rel_exe = os.path.join(rel_dir, "MCP_Solidworks_Mechdog.exe")
+            dbg_exe = os.path.join(dbg_dir, "MCP_Solidworks_Mechdog.exe")
+            with open(rel_exe, "wb") as fh:
+                fh.write(b"release")
+            with open(dbg_exe, "wb") as fh:
+                fh.write(b"debug")
+
+            cfg_path = os.path.join(tmp, "mcp.json")
+            with open(cfg_path, "w", encoding="utf-8") as fh:
+                json.dump(
+                    {"mcpServers": {"MCP_Solidworks_Mechdog": {"env": {"EXECUTION_EXE_PATH": dbg_exe}}}},
+                    fh,
+                )
+            warn_res = cad_doctor.check_client_exe_overrides(rel_dir, config_paths=[("workbuddy", cfg_path)])
+            self.assertEqual(warn_res.status, cad_doctor.STATUS_WARN)
+            self.assertEqual(len(warn_res.details["mismatches"]), 1)
+
+            with open(cfg_path, "w", encoding="utf-8") as fh:
+                json.dump(
+                    {"mcpServers": {"MCP_Solidworks_Mechdog": {"env": {"EXECUTION_EXE_PATH": rel_exe}}}},
+                    fh,
+                )
+            ok_res = cad_doctor.check_client_exe_overrides(rel_dir, config_paths=[("workbuddy", cfg_path)])
+            self.assertEqual(ok_res.status, cad_doctor.STATUS_OK)
+
     def test_d4_port_health_states(self):
         idle = cad_doctor.check_port_and_health(
             "http://localhost:5001",
