@@ -645,6 +645,21 @@
   },
   "output": "One-line report: verified_criteria PASS/FAIL | topology A/B (EXACT|DIFFER) | volume A/B + dV% | area A/B + dA% | cg_distance. With detail='faces', a trailing faces: matched/MISSING/EXTRA breakdown."
  },
+ "validate_part_reconstruction": {
+  "description": "ADAPTER-ONLY orchestration — independent dual-mode validation (Stage 1: PASS / FAIL / UNKNOWN). Mode A (source_artifact_path) validates a rebuilt part against a source *.analysis.json artifact (provenance, distinct document, topology, mass, CG, per-axis bbox, feature sequence/params). Mode B (spec_json) validates against an external specification JSON. Never coerces missing readings to 0 or PASS.",
+  "input": {
+   "operation_id": "n/a at this level — each underlying read carries its own operation_id (uuid4)",
+   "state_version": "n/a at this level — underlying reads thread tracked state_version",
+   "params": {
+    "source_artifact_path": "string (optional — Mode A: path to source *.analysis.json; mutually exclusive with spec_json)",
+    "target_doc": "string (optional — target .SLDPRT path or open-doc title; blank = active document)",
+    "spec_json": "string (optional — Mode B: external expected specification JSON; mutually exclusive with source_artifact_path)",
+    "verify_source_file": "boolean (optional, default true — Mode A: re-hash on-disk source CAD file against artifact identity)",
+    "report_path": "string (optional — atomically write full JSON validation report to this path)"
+   }
+  },
+  "output": "Structured summary: COMPLETED | mode=roundtrip|spec | verdict=PASS|FAIL|UNKNOWN | pass/fail/unknown counts and metric names."
+ },
  "open_new_assembly": {
   "description": "Opens a new blank ASSEMBLY document (the twin of open_new_part). Template: explicit template_path, else the user-configured default assembly template, else the first *.asmdot found. Bumps state_version.",
   "input": {

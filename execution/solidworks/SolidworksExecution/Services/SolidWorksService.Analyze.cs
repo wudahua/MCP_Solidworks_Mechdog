@@ -129,6 +129,18 @@ namespace SolidworksExecution.Services
                     results.Add($"faces={totalFaces}");
                     results.Add($"edges={totalEdges}");
                     results.Add($"vertices={totalVerts}");
+                    if (TryReadBoundingBox(bodies, out double[] bbox))
+                    {
+                        results.Add($"bbox_min_x={R6(bbox[0]):G6}");
+                        results.Add($"bbox_min_y={R6(bbox[1]):G6}");
+                        results.Add($"bbox_min_z={R6(bbox[2]):G6}");
+                        results.Add($"bbox_max_x={R6(bbox[3]):G6}");
+                        results.Add($"bbox_max_y={R6(bbox[4]):G6}");
+                        results.Add($"bbox_max_z={R6(bbox[5]):G6}");
+                        results.Add($"bbox_dx={R6(bbox[3] - bbox[0]):G6}");
+                        results.Add($"bbox_dy={R6(bbox[4] - bbox[1]):G6}");
+                        results.Add($"bbox_dz={R6(bbox[5] - bbox[2]):G6}");
+                    }
                 }
                 else if (analysisType == "bodies")
                 {
@@ -1343,9 +1355,55 @@ namespace SolidworksExecution.Services
             return seen.Count;
         }
 
+        private static bool TryReadBoundingBox(object[] bodies, out double[] bbox)
+        {
+            bbox = null;
+            if (bodies == null || bodies.Length == 0)
+                return false;
+
+            double minX = double.PositiveInfinity, minY = double.PositiveInfinity, minZ = double.PositiveInfinity;
+            double maxX = double.NegativeInfinity, maxY = double.NegativeInfinity, maxZ = double.NegativeInfinity;
+            bool found = false;
+
+            foreach (var b in bodies)
+            {
+                var body = b as IBody2;
+                if (body == null) continue;
+                object rawBox = body.GetBodyBox();
+                double[] box = rawBox as double[];
+                if (box == null && rawBox is object[] oa)
+                    box = Array.ConvertAll(oa, o => Convert.ToDouble(o));
+                if (box == null || box.Length < 6)
+                    continue;
+                bool finite = true;
+                for (int i = 0; i < 6; i++)
+                {
+                    if (double.IsNaN(box[i]) || double.IsInfinity(box[i]))
+                    {
+                        finite = false;
+                        break;
+                    }
+                }
+                if (!finite || box[0] > box[3] || box[1] > box[4] || box[2] > box[5])
+                    continue;
+                if (box[0] < minX) minX = box[0];
+                if (box[1] < minY) minY = box[1];
+                if (box[2] < minZ) minZ = box[2];
+                if (box[3] > maxX) maxX = box[3];
+                if (box[4] > maxY) maxY = box[4];
+                if (box[5] > maxZ) maxZ = box[5];
+                found = true;
+            }
+
+            if (!found)
+                return false;
+            bbox = new[] { minX, minY, minZ, maxX, maxY, maxZ };
+            return true;
+        }
+
         // Small post-build body summary for in-band verification (ADR-023 spirit): volume + face/edge
-        // counts, so a caller can confirm an extrude/cut/pattern step from the response itself instead of
-        // a separate analyze_model + manual volume arithmetic. Read-only; not part of state/idempotency.
+        // counts + body_count + per-axis bounding_box, so a caller can confirm an extrude/cut/pattern
+        // step from the response itself instead of a separate analyze_model. Read-only; not part of state/idempotency.
         private JObject BuildBodySummary(IModelDoc2 modelDoc)
         {
             try
@@ -1360,6 +1418,7 @@ namespace SolidworksExecution.Services
                 if (partDoc != null)
                 {
                     object[] bodies = partDoc.GetBodies2((int)swBodyType_e.swSolidBody, true) as object[];
+                    int bodyCount = bodies != null ? bodies.Length : 0;
                     int faces = 0, edges = 0;
                     if (bodies != null)
                         foreach (var b in bodies)
@@ -1369,8 +1428,24 @@ namespace SolidworksExecution.Services
                             faces += body.GetFaceCount();
                             edges += body.GetEdgeCount();
                         }
+                    s["body_count"] = bodyCount;
                     s["faces"] = faces;
                     s["edges"] = edges;
+                    if (TryReadBoundingBox(bodies, out double[] bbox))
+                    {
+                        s["bounding_box"] = new JObject
+                        {
+                            ["min_x"] = R6(bbox[0]),
+                            ["min_y"] = R6(bbox[1]),
+                            ["min_z"] = R6(bbox[2]),
+                            ["max_x"] = R6(bbox[3]),
+                            ["max_y"] = R6(bbox[4]),
+                            ["max_z"] = R6(bbox[5]),
+                            ["dx"] = R6(bbox[3] - bbox[0]),
+                            ["dy"] = R6(bbox[4] - bbox[1]),
+                            ["dz"] = R6(bbox[5] - bbox[2]),
+                        };
+                    }
                 }
                 return s;
             }

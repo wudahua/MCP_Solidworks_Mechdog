@@ -59,6 +59,21 @@ def _run_save_analysis(features, details):
             calls.append((tool, dict(params)))
             if tool == "open_document":
                 return {"status": "COMPLETED"}
+            if tool == "verify_state":
+                return {
+                    "status": "COMPLETED",
+                    "operationId": "op-verify",
+                    "stateVersion": 1,
+                    "server_instance": "test-server-1",
+                    "cadState": {
+                        "activeDocument": "part.SLDPRT",
+                        "activeDocumentPath": str(source),
+                        "activeConfiguration": "Default",
+                        "is_dirty": False,
+                        "solidworks_version": "32.4.0",
+                        "update_stamp": 10,
+                    },
+                }
             if tool != "analyze_model":
                 raise AssertionError("unexpected tool: " + tool)
             kind = params.get("analysis_type")

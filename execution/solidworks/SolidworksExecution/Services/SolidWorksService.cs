@@ -538,6 +538,21 @@ namespace SolidworksExecution.Services
 
                 var activeSketch = modelDoc.SketchManager.ActiveSketch;
 
+                string activeConfig = null;
+                try
+                {
+                    var cfg = modelDoc.ConfigurationManager?.ActiveConfiguration;
+                    if (cfg != null && !string.IsNullOrEmpty(cfg.Name))
+                        activeConfig = cfg.Name;
+                }
+                catch { }
+
+                bool? isDirty = null;
+                try { isDirty = modelDoc.GetSaveFlag(); } catch { }
+
+                string swVersion = null;
+                try { swVersion = _solidWorks?.RevisionNumber(); } catch { }
+
                 // VerifyState does NOT increment StateVersion and does NOT call RegisterCompleted
                 return new ExecutionResponse
                 {
@@ -553,6 +568,9 @@ namespace SolidworksExecution.Services
                         DocumentType = modelDoc is IDrawingDoc ? "DRAWING"
                                      : modelDoc is IAssemblyDoc ? "ASSEMBLY" : "PART",
                         ActiveSketch = activeSketch != null ? (activeSketch as IFeature)?.Name : null,
+                        ActiveConfiguration = activeConfig,
+                        IsDirty = isDirty,
+                        SolidWorksVersion = swVersion,
                         UpdateStamp = modelDoc.GetUpdateStamp(),
                         Features = featureNames,
                         Dimensions = new List<string>()

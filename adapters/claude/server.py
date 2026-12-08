@@ -25,7 +25,7 @@ import thin_ir_mapper
 # so valid selectors are never rejected. Editing this file requires reconnecting the
 # `MCP_Solidworks_Mechdog` MCP server (no hot-reload — KNOWN-LIMITATIONS #4).
 
-# Every tool is registered with `structured_output=False`. All 54 return a `str`, so the
+# Every tool is registered with `structured_output=False`. All 55 return a `str`, so the
 # SDK's structured mirror is `{"result": "<the same string>"}` — the whole payload a second
 # time, for zero added information (measured: exactly 2.00x on both SDKs). Switching it off
 # halves the wire cost of every reader (the 33 KB `schema://feature-graph` read went over at
@@ -51,7 +51,7 @@ import thin_ir_mapper
 _RECIPE_CACHE = CacheHint(ttl_ms=3_600_000, scope="public")  # 1 h
 mcp = MCPServer(
     "MCP_Solidworks_Mechdog",
-    version="0.1.3",
+    version="0.1.4.dev0",
     cache_hints={
         "resources/read": _RECIPE_CACHE,
         "resources/list": _RECIPE_CACHE,
@@ -2383,9 +2383,13 @@ def save_analysis(file_path: str) -> str:
         return _save_assembly_analysis(src, sha)
 
     try:
-        features_items = _analysis_items(_call_raw("analyze_model", {"analysis_type": "features", "name": ""}))
-        mass_kv = _kv_dict(_analysis_items(_call_raw("analyze_model", {"analysis_type": "mass_properties", "name": ""})))
-        geometry = _kv_dict(_analysis_items(_call_raw("analyze_model", {"analysis_type": "geometry", "name": ""})))
+        verify_resp = _call_raw("verify_state", {})
+        features_resp = _call_raw("analyze_model", {"analysis_type": "features", "name": ""})
+        mass_resp = _call_raw("analyze_model", {"analysis_type": "mass_properties", "name": ""})
+        geometry_resp = _call_raw("analyze_model", {"analysis_type": "geometry", "name": ""})
+        features_items = _analysis_items(features_resp)
+        mass_kv = _kv_dict(_analysis_items(mass_resp))
+        geometry = _kv_dict(_analysis_items(geometry_resp))
     except RuntimeError as ex:
         _fail(f"FAILED | ANALYZE_FAILED | {ex}")
 
@@ -2397,6 +2401,12 @@ def save_analysis(file_path: str) -> str:
     except (ValueError, TypeError):
         features = {"raw": features_items}
         notes.append("features payload was not parseable JSON — stored raw (reader refinement pending)")
+
+    bbox_keys = ("min_x", "min_y", "min_z", "max_x", "max_y", "max_z", "dx", "dy", "dz")
+    bbox_dict = None
+    if all(isinstance(geometry.get(f"bbox_{k}"), (int, float)) for k in bbox_keys):
+        bbox_dict = {k: geometry[f"bbox_{k}"] for k in bbox_keys}
+        geometry["bounding_box"] = bbox_dict
 
     mass = {
         "volume_m3": mass_kv.get("volume"),
@@ -2428,6 +2438,68 @@ def save_analysis(file_path: str) -> str:
              or os.path.splitext(f)[0].lower().startswith(stem + " "))
     )
 
+    recipe_obj = {
+        "features": features,
+        "mass_properties": mass,
+        "geometry": geometry,
+        "bbox": bbox_dict,
+        "material": None,
+        "equations": [],
+    }
+    vs_state = (verify_resp.get("cadState") or {}) if isinstance(verify_resp, dict) else {}
+
+    def _op_meta(resp: dict) -> dict:
+        if not isinstance(resp, dict):
+            return {"operation_id": None, "state_version": None, "server_instance": None}
+        return {
+            "operation_id": resp.get("operationId"),
+            "state_version": resp.get("stateVersion"),
+            "server_instance": resp.get("server_instance"),
+        }
+
+    snap_digest = hashlib.sha256(
+        json.dumps(recipe_obj, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+    evidence_obj = {
+        "schema_version": "1.0.0-mechdog",
+        "analyzer_version": "0.1.4.dev0",
+        "server_instance": (
+            (verify_resp or {}).get("server_instance")
+            or (geometry_resp or {}).get("server_instance")
+            or (features_resp or {}).get("server_instance")
+        ),
+        "solidworks_version": vs_state.get("solidworks_version"),
+        "document": {
+            "title": vs_state.get("activeDocument"),
+            "path": vs_state.get("activeDocumentPath"),
+            "configuration": vs_state.get("activeConfiguration"),
+            "is_dirty": vs_state.get("is_dirty"),
+            "update_stamp": vs_state.get("update_stamp"),
+        },
+        "source": {
+            "path": src,
+            "sha256": sha,
+            "bytes": os.path.getsize(src),
+            "mtime_utc": datetime.fromtimestamp(os.path.getmtime(src), timezone.utc).isoformat(),
+        },
+        "operations": {
+            "verify_state": _op_meta(verify_resp),
+            "features": _op_meta(features_resp),
+            "mass_properties": _op_meta(mass_resp),
+            "geometry": _op_meta(geometry_resp),
+        },
+        "field_status": {
+            "features": "EXTRACTED" if isinstance(features, dict) and isinstance(features.get("features"), list) else "FAILED",
+            "mass_properties": "EXTRACTED" if mass.get("volume_m3") is not None and mass.get("surface_area_m2") is not None else "UNKNOWN",
+            "geometry": "EXTRACTED" if geometry.get("bodies") is not None else "UNKNOWN",
+            "bounding_box": "EXTRACTED" if bbox_dict is not None else "NOT_EXTRACTED",
+            "material": "NOT_EXTRACTED",
+            "equations": "NOT_EXTRACTED",
+        },
+        "snapshot_sha256": snap_digest,
+    }
+
     artifact = {
         "identity": {
             "source_path": src,
@@ -2439,18 +2511,12 @@ def save_analysis(file_path: str) -> str:
             "generator": {"kind": "deterministic"},
         },
         "document_type": "part",
-        "recipe": {
-            "features": features,
-            "mass_properties": mass,
-            "geometry": geometry,
-            "bbox": None,
-            "material": None,
-            "equations": [],
-        },
+        "recipe": recipe_obj,
+        "evidence": evidence_obj,
         "parameters": parameters,
         "ir": auto_ir,
         "relationships": {"drawings": drawings, "category": None, "cluster_signals": {}},
-        "notes": notes + ["bbox/material/equations extraction pending refinement (A2 live pass)"],
+        "notes": notes + (["material/equations extraction pending refinement"] if bbox_dict is not None else ["bbox/material/equations extraction pending refinement (A2 live pass)"]),
     }
 
     out_dir = os.path.join(folder, ".solidpilot")
@@ -2968,6 +3034,143 @@ def compare_assemblies(doc_a: str, doc_b: str) -> str:
             f"mates A={len(mates_a)} B={len(mates_b)} types={'MATCH' if types_a == types_b else 'DIFFER'} | "
             f"volume dV={fmt(dv, '.4f')}% area dA={fmt(da, '.4f')}% | reference=A ({doc_a})\n"
             f"documents: {_compare_document_evidence(identity_a, identity_b)}")
+
+
+def _load_validation_engine():
+    planner_dir = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "cad-planner"))
+    if planner_dir not in sys.path:
+        sys.path.insert(0, planner_dir)
+    from validation import engine as validation_engine
+    return validation_engine
+
+
+@mcp.tool(structured_output=False)
+def validate_part_reconstruction(
+    source_artifact_path: str = "",
+    target_doc: str = "",
+    spec_json: str = "",
+    verify_source_file: bool = True,
+    report_path: str = "",
+) -> str:
+    """Run independent dual-mode validation on a live SolidWorks part document (PASS / FAIL / UNKNOWN).
+
+    Mode A (roundtrip): pass `source_artifact_path` (an existing *.analysis.json from save_analysis)
+        and leave `spec_json` empty. Independently reads `target_doc` (or active document if blank)
+        and validates provenance (distinct document, operation IDs, server_instance, snapshot_sha256,
+        source_hash), topology, mass properties, centroid, per-axis bbox, and feature sequence/params.
+    Mode B (external spec): pass `spec_json` (JSON object with `expected` and optional `tolerances` /
+        `policy_version`) and leave `source_artifact_path` empty.
+    Optional `report_path`: atomically saves the full structured JSON validation report to disk.
+    Never coerces missing readings to 0 or PASS; FAIL is never hidden by UNKNOWN."""
+    has_artifact = bool(source_artifact_path and source_artifact_path.strip())
+    has_spec = bool(spec_json and spec_json.strip())
+    if has_artifact == has_spec:
+        _fail("FAILED | INVALID_PARAMETER | provide exactly one of source_artifact_path (Mode A) or spec_json (Mode B)")
+
+    try:
+        vengine = _load_validation_engine()
+    except Exception as ex:
+        _fail(f"FAILED | VALIDATION_ENGINE_UNAVAILABLE | {type(ex).__name__}: {ex}")
+
+    source_artifact = None
+    spec_obj = None
+    if has_artifact:
+        art_path = os.path.abspath(source_artifact_path)
+        if not os.path.isfile(art_path):
+            _fail(f"FAILED | ARTIFACT_NOT_FOUND | {art_path}")
+        try:
+            with open(art_path, "r", encoding="utf-8-sig") as fh:
+                source_artifact = json.load(fh)
+        except (OSError, ValueError) as ex:
+            _fail(f"FAILED | ARTIFACT_UNREADABLE | {ex}")
+    else:
+        try:
+            spec_obj = json.loads(spec_json)
+        except Exception as ex:
+            _fail(f"FAILED | INVALID_JSON | {ex}")
+        if not isinstance(spec_obj, dict):
+            _fail("FAILED | INVALID_SPEC | spec_json root must be a JSON object")
+
+    try:
+        if target_doc and target_doc.strip():
+            ref = _compare_reference(target_doc, "TARGET")
+            _read_compare_identity(ref, "TARGET")
+        verify_resp = _call_raw("verify_state", {})
+        if verify_resp.get("status") != "COMPLETED":
+            err = verify_resp.get("error") or {}
+            raise RuntimeError(f"VERIFY_STATE_FAILED | {err.get('code')}: {err.get('message')}")
+        geo_resp = _call_raw("analyze_model", {"analysis_type": "geometry", "name": ""})
+        mass_resp = _call_raw("analyze_model", {"analysis_type": "mass_properties", "name": ""})
+        feat_resp = _call_raw("analyze_model", {"analysis_type": "features", "name": ""})
+        geo_kv = _kv_dict(_analysis_items(geo_resp))
+        mass_kv = _kv_dict(_analysis_items(mass_resp))
+        feat_items = _analysis_items(feat_resp)
+        features_payload = json.loads(feat_items[0]) if feat_items else None
+    except (RuntimeError, ValueError, TypeError) as ex:
+        _fail(f"FAILED | READBACK_FAILED | {ex}")
+
+    vs_state = verify_resp.get("cadState") or {}
+    bbox_keys = ("min_x", "min_y", "min_z", "max_x", "max_y", "max_z", "dx", "dy", "dz")
+    if all(isinstance(geo_kv.get(f"bbox_{k}"), (int, float)) for k in bbox_keys):
+        geo_kv["bounding_box"] = {k: geo_kv[f"bbox_{k}"] for k in bbox_keys}
+
+    def _op_entry(resp: dict) -> dict:
+        return {
+            "operation_id": resp.get("operationId"),
+            "state_version": resp.get("stateVersion"),
+            "server_instance": resp.get("server_instance"),
+        }
+
+    actual_evidence = {
+        "server_instance": verify_resp.get("server_instance"),
+        "solidworks_version": vs_state.get("solidworks_version"),
+        "document": {
+            "title": vs_state.get("activeDocument"),
+            "path": vs_state.get("activeDocumentPath"),
+            "configuration": vs_state.get("activeConfiguration"),
+            "is_dirty": vs_state.get("is_dirty"),
+            "update_stamp": vs_state.get("update_stamp"),
+        },
+        "operations": {
+            "verify_state": _op_entry(verify_resp),
+            "geometry": _op_entry(geo_resp),
+            "mass_properties": _op_entry(mass_resp),
+            "features": _op_entry(feat_resp),
+        },
+        "geometry": geo_kv,
+        "mass_properties": {
+            "volume_m3": mass_kv.get("volume"),
+            "surface_area_m2": mass_kv.get("surface_area"),
+            "cg": {"x": mass_kv.get("cx"), "y": mass_kv.get("cy"), "z": mass_kv.get("cz")},
+        },
+        "features": features_payload,
+    }
+
+    if has_artifact:
+        report = vengine.validate_roundtrip_evidence(
+            source_artifact, actual_evidence, verify_source_file=verify_source_file,
+        )
+    else:
+        report = vengine.validate_against_spec(spec_obj, actual_evidence)
+
+    saved_note = ""
+    if report_path and report_path.strip():
+        out_path = os.path.abspath(report_path)
+        try:
+            atomic_write_text(out_path, json.dumps(report, ensure_ascii=False, indent=2))
+            saved_note = f" | report={out_path}"
+        except OSError as ex:
+            _fail(f"FAILED | REPORT_WRITE_FAILED | {ex}")
+
+    counts = report["summary"]["counts"]
+    failed_names = [m["metric"] for m in report["metrics"] if m["status"] == "FAIL"]
+    unknown_names = [m["metric"] for m in report["metrics"] if m["status"] == "UNKNOWN"]
+    return (
+        f"COMPLETED | mode={report['mode']} | verdict={report['verdict']} | "
+        f"policy={report['policy_version']} | "
+        f"pass={counts['PASS']} fail={counts['FAIL']} unknown={counts['UNKNOWN']} | "
+        f"failed={failed_names} | unknown_metrics={unknown_names}{saved_note}"
+    )
 
 
 # ---------------------------------------------------------------------------
