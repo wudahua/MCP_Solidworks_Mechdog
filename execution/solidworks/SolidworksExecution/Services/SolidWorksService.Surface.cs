@@ -909,6 +909,7 @@ namespace SolidworksExecution.Services
                 string newSheetName = FindNewBodyName(partDoc, (int)swBodyType_e.swSheetBody, beforeSheets);
                 // If knit(try_to_form_solid=true) produced a closed knitted sheet body without auto-solidifying,
                 // attempt FeatureBossThicken(FillVolume=true) as a deterministic solid-closure pass.
+                bool solidClosureFallback = false;
                 if (operation == "knit" && (p?.Value<bool?>("try_to_form_solid") ?? false)
                     && string.IsNullOrEmpty(newSolidName) && !string.IsNullOrEmpty(newSheetName))
                 {
@@ -921,6 +922,7 @@ namespace SolidworksExecution.Services
                             modelDoc.EditRebuild3();
                             createdFeat = fillFeat;
                             newSolidName = FindNewBodyName(partDoc, (int)swBodyType_e.swSolidBody, beforeSolids);
+                            solidClosureFallback = true;
                         }
                     }
                 }
@@ -933,6 +935,8 @@ namespace SolidworksExecution.Services
                     featList.Add(createdFeat.Name);
                 if (!featList.Contains(createdFeat.Name))
                     featList.Add($"feature={createdFeat.Name}");
+                if (solidClosureFallback)
+                    featList.Add("solid_closure_fallback=true");
 
                 int newVersion = request.StateVersion + 1;
                 var response = new ExecutionResponse

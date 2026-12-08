@@ -98,8 +98,12 @@ namespace SolidworksExecution.Services
                 case 5: return "sphere";
                 case 6: return "set";
                 case 7: return "cone";
+                case 8: return "swept_surface";
+                case 9: return "multiple_surface";
+                case 10: return "gen_surface";
                 case 11: return "ellipse";
                 case 12: return "general_curve";
+                case 13: return "unknown";
                 default: return "unknown_" + rt;
             }
         }

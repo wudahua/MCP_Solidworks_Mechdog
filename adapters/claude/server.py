@@ -48,10 +48,24 @@ import thin_ir_mapper
 # context on every read, so TTL caching can only save a round-trip, never tokens. The whole
 # measured saving of this migration is the per-turn `tools/list` shrinkage. Hints stay declared —
 # spec-correct, free, and a future host may use them.
+def _load_mechdog_version() -> str:
+    ver_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "VERSION"))
+    try:
+        with open(ver_path, "r", encoding="utf-8") as fh:
+            v = fh.read().strip()
+            if v:
+                return v
+    except OSError:
+        pass
+    return "0.2.4"
+
+
+MECHDOG_VERSION: str = _load_mechdog_version()
+
 _RECIPE_CACHE = CacheHint(ttl_ms=3_600_000, scope="public")  # 1 h
 mcp = MCPServer(
     "MCP_Solidworks_Mechdog",
-    version="0.1.8",
+    version=MECHDOG_VERSION,
     cache_hints={
         "resources/read": _RECIPE_CACHE,
         "resources/list": _RECIPE_CACHE,
@@ -524,7 +538,9 @@ def create_helix(
 ) -> str:
     """Create a Helix curve (Stage S1: IModelDoc2.InsertHelix) from the active circle sketch or base_sketch.
 
-    Returns the runtime Helix feature name (pass as path_sketch to extrude_feature(feature_type='sweep'))."""
+    Returns the runtime Helix feature name in `features[0]` (localized by SolidWorks UI language, e.g.
+    'Helix/Spiral1' in EN or '螺旋线/涡状线1' in ZH — always pass the returned runtime name as `path_sketch`
+    to `extrude_feature(feature_type='sweep')` rather than hardcoding a localized guess)."""
     params = {
         "defined_by": defined_by,
         "pitch": pitch,
@@ -2773,7 +2789,7 @@ def save_analysis(file_path: str) -> str:
 
     evidence_obj = {
         "schema_version": "1.0.0-mechdog",
-        "analyzer_version": "0.1.5",
+        "analyzer_version": MECHDOG_VERSION,
         "server_instance": (
             (verify_resp or {}).get("server_instance")
             or (geometry_resp or {}).get("server_instance")
@@ -3601,37 +3617,43 @@ def resolve_durable_reference(
     request_json: str,
     current_evidence_json: str = "",
 ) -> str:
-    """Resolve a planar-face or linear-edge durable reference by audited hard constraints (Stage 2).
+    """Resolve a planar/curved face or linear/circular edge durable reference by audited hard constraints (Stage 2 + Stage S4).
+
+    Supports both `r9-request/1` (default, planar + cylinder + bspline faces + line + circle edges,
+    policy_version=`r9-curved-surface/1`) and legacy `r8-request/1` (planar faces + linear edges,
+    100% backwards-compatible).
 
     Returns JSON with status=RESOLVED | AMBIGUOUS | UNRESOLVED, selected index, candidate reasons,
     and (when RESOLVED) the exact `reference_guard` binding to pass into create_sketch/add_edge_feature.
 
     Workflow:
       1. Save the PART to disk (`save_document`) so `binding.path` and `source_sha256` are non-empty.
-      2. Call `capture_reference_evidence()` to get `r8-evidence/1` JSON.
-      3. Call `build_reference_request(evidence_json, entity_kind, source_index)` to generate `request_json`.
+      2. Call `capture_reference_evidence(include_curved=True)` to get `r9-evidence/1` JSON (or `include_curved=False` for `r8-evidence/1`).
+      3. Call `build_reference_request(evidence_json, entity_kind, source_index)` to generate `r9-request/1` (or `r8-request/1`).
       4. Call `resolve_durable_reference(request_json)` (or pass `current_evidence_json`).
 
-    Minimal `r8-request/1` schema (when constructing manually):
+    Minimal `r9-request/1` schema (prefer `build_reference_request` over manual construction):
       {
-        "schema_version": "r8-request/1",
+        "schema_version": "r9-request/1",
         "entity_kind": "face" | "edge",
-        "role": "sketch_plane",
-        "source": <r8-evidence/1 dict from capture_reference_evidence>,
+        "role": "sketch_plane" | "fillet_edge",
+        "source": <r9-evidence/1 dict from capture_reference_evidence(include_curved=True)>,
         "source_index": 0,
         "source_constraints": {
+          "kind": "plane" | "cylinder" | "bspline" | "line" | "circle",
           "owner": {"name": "...", "type": "..."},
           "direction": [nx, ny, nz],
           "point_ranges": [[xmin, xmax], [ymin, ymax], [zmin, zmax]],
           "measure_range": [min_area_or_len, max_area_or_len],
+          "radius_range": [r_min, r_max],
           "adjacent_normals": [[nx, ny, nz], ...]
         },
-        "constraints": <same shape as source_constraints, with padded point_ranges/measure_range>
+        "constraints": <same shape as source_constraints, with padded tolerances>
       }
 
-    request_json: `r8-request/1` JSON string OR file path to a saved request JSON.
-    current_evidence_json: optional `r8-evidence/1` JSON string OR file path; if blank, captures
-        fresh evidence from the active SolidWorks PART."""
+    request_json: `r9-request/1` (or legacy `r8-request/1`) JSON string OR file path to a saved request JSON.
+    current_evidence_json: optional `r9-evidence/1` (or `r8-evidence/1`) JSON string OR file path; if blank, captures
+        fresh evidence from the active SolidWorks PART (auto-enabling `include_curved=True` for `r9-request/1`)."""
     req = _load_json_or_file(request_json, "request_json")
 
     if current_evidence_json and current_evidence_json.strip():
@@ -3965,7 +3987,7 @@ def build_run_record(
     graph_json: str,
     operations_json: str,
     validation_report_json: str = "",
-    server_version: str = "0.1.7",
+    server_version: str = MECHDOG_VERSION,
     exe_sha256: str = "",
     stop_reason: str = "",
     artifacts_json: str = "{}",

@@ -24,6 +24,7 @@ Runnable two ways:
   - pytest:      pytest tests/test_schema_contract.py
 """
 import asyncio
+import inspect
 import json
 import os
 import re
@@ -166,6 +167,40 @@ def test_drawing_api_in_sync():
     assert not errors, "drawing API drift detected:\n  - " + "\n  - ".join(errors)
 
 
+def find_version_drift():
+    """Ensure VERSION, server.py metadata, and README.md stay in lockstep."""
+    errors = []
+    ver_path = os.path.join(_REPO_ROOT, "VERSION")
+    if not os.path.isfile(ver_path):
+        return ["VERSION file is missing at repository root"]
+    with open(ver_path, encoding="utf-8") as fh:
+        file_ver = fh.read().strip()
+    if not file_ver:
+        errors.append("VERSION file is empty")
+        return errors
+    if getattr(server, "MECHDOG_VERSION", None) != file_ver:
+        errors.append(f"server.MECHDOG_VERSION={getattr(server, 'MECHDOG_VERSION', None)!r} != VERSION={file_ver!r}")
+    mcp_ver = getattr(server.mcp, "version", None)
+    if mcp_ver is not None and mcp_ver != file_ver:
+        errors.append(f"server.mcp.version={mcp_ver!r} != VERSION={file_ver!r}")
+    brr_default = inspect.signature(server.build_run_record).parameters["server_version"].default
+    if brr_default != file_ver:
+        errors.append(f"build_run_record(server_version default)={brr_default!r} != VERSION={file_ver!r}")
+    readme_path = os.path.join(_REPO_ROOT, "README.md")
+    if os.path.isfile(readme_path):
+        with open(readme_path, encoding="utf-8") as fh:
+            readme_txt = fh.read()
+        if f"`v{file_ver}`" not in readme_txt:
+            errors.append(f"README.md does not mention `v{file_ver}` changelog entry")
+    return errors
+
+
+def test_version_metadata_in_sync():
+    """pytest entry point for single-source-of-truth VERSION alignment."""
+    errors = find_version_drift()
+    assert not errors, "version drift detected:\n  - " + "\n  - ".join(errors)
+
+
 def test_resource_surface_in_sync():
     """pytest entry point for the resource surface."""
     errors = find_resource_drift()
@@ -173,7 +208,7 @@ def test_resource_surface_in_sync():
 
 
 if __name__ == "__main__":
-    errs = find_drift() + find_resource_drift() + find_drawing_api_drift()
+    errs = find_drift() + find_resource_drift() + find_drawing_api_drift() + find_version_drift()
     if errs:
         print("CONTRACT DRIFT DETECTED:")
         for e in errs:
@@ -183,6 +218,5 @@ if __name__ == "__main__":
     n_res = len(asyncio.run(server.mcp.list_resources()))
     n_tmpl = len(asyncio.run(server.mcp.list_resource_templates()))
     print(f"OK - {len(counts)} tools in sync (server.py <-> tool-schemas.json); "
-          f"{n_res} resources + {n_tmpl} template in sync (URIs resolve, sections match "
-          f"recipe-usage.md)")
+          f"{n_res} resources + {n_tmpl} template in sync; VERSION={server.MECHDOG_VERSION} in sync")
     sys.exit(0)

@@ -76,11 +76,17 @@
 - `v0.2.2` 真实复杂曲面模型实机压测与 Loft 相切修复（SW2024 SP4 实机回归 R22 2/2 PASS）：
   - **`ILoftFeatureData.ModifyDefinition` 与 `"default"` 相切**：补齐 `swBoundaryBossTangency_Default`（code `6`）全栈支持；新增 `surface-loft-knit` 工艺子技能（`recipe://subskill/surface-loft-knit`）。
   - **复杂实件基准**：无人机桨叶 `P03` 体积误差 **0.008%**（`25,483 mm³` vs `25,481 mm³`）、三轴最大包围盒误差 **3 µm**、`R1.269 mm` 桨尖圆角与 28 个 B-Spline 面上的 `r9` 中心孔引用全通过；护卫舰球鼻艏 13/13 节点闭环缝合为水密实体 `54.8748 m³`（长度误差 `0.0 mm`、宽度误差 `0.025%`）。
-- `v0.2.3` 平面无关旋转特征轴选择与多零件装配压测（SW2024 SP4 实机回归 R23 5 零件装配 E2E PASS）：
+- `v0.2.3` 平面无关旋转特征轴选择与多零件装配压测（SW2024 SP4 实机回归 R23 5 零件装配 E2E PASS + SW2026 34.0.0.5070 双机跨版本验收 PASS）：
   - **平面无关 `revolve` 轴选择**：`SolidWorksService.Features.cs` 改为直接匹配 `ActiveSketch.GetSketchSegments()` 中的 2D 草图线段端点，修复在 `Right`/`Top` 基准面上旋转轴选择失败的问题。
   - **5 零件指甲刀装配基准**：5 个独立零件全部从零建出（`P01` 铆钉 `0.014%` 误差含 2 处 `r9` 圆边倒角、`P03`/`P04` 钳口 `0.282%`/`0.143%`、`P05` 指甲锉 `0.024%` 含 2 处 `r9` 圆边圆角、`P02` 压柄 6/6 节点），5 零件装配体体积完全守恒（`3491.850 == 3491.849 mm³`），整体重心偏差 `0.601 mm`。
+  - **SW2026 跨版本实机复验**：两台独立 SolidWorks 2026（`34.0.0.5070` 中文版，干净目录 0 interop DLL）均通过动态 Interop 连接、`Right`/`Top` Plane `revolve` + `r9` 圆边倒角、3 截面曲面放样封口缝合实体与浮动配合求解验收。
+- `v0.2.4` SW2026 双机验收反馈闭环与 mate 锚点缓存优化：
+  - **修复 `exit_sketch` 后 `extrude_feature(boss/cut)` 失败**：`SolidWorksService.Features.cs` 在 `ActiveSketch == null` 时支持显式 `sketch_name` 或回退选取特征树最后一个顶层 `ProfileFeature`，使「显式退出草图 → 拉伸/切除」与「自动退出草图」两条流程一致可用，并在失败信息中输出实际 `profile_sketch`。
+  - **单一权威版本号 `VERSION` + 防漂移门禁**：新增仓库根 `VERSION` 文件，统一 `MCPServer.version`、`save_analysis` 的 `analyzer_version` 与 `build_run_record` 的 `server_version` 默认值，并在 `test_schema_contract.py` 加入 `VERSION == server.py == README.md` 离线断言。
+  - **契约与诊断细节收口**：`resolve_durable_reference` docstring 同步升级至 `r9-evidence/1` / `r9-request/1`（保留 `r8` 向后兼容说明）；`tool-schemas.json` 与 `feature-graph.schema.json` 补齐 `loft` 切向 `'default'` 描述；`create_helix` docstring 注明中文界面本地化特征名规则；`SurfaceFinishFeature` 触发 `FillVolume` 兜底时显式回传 `solid_closure_fallback=true`；补全 `MateEntityKind` 枚举；修正 `cad_doctor.py` D4 诊断措辞。
+  - **Assembly mate 锚点解析按单次编译期缓存**：`pycompiler` 按 `(component, faces|edges)` 缓存局部几何列表，减少多配合装配体的重复 COM 枚举（R24 实机 1 件固定 + 4 件浮动 + 6 条配合全部 `0.0°` / `0.0 mm` 零残差通过）。
 
-上述修改已通过全量离线测试与 SolidWorks 2024 SP4 实机回归。`v0.2.3`（71 个 MCP 工具）离线适配器 **109/109**、契约 **71 工具 + 14 资源 + 2 模板** 全同步、编译器 **64/64**、IR **25 组／126 tokens** 均通过；在 SolidWorks 2024 SP4 上已完成 R00–R23 连续实机回归（含动态 Interop 启动、`v0.1.4` 可信闭环 R14–R16、Stage S1–S4 与逆向提取 R17–R21、复杂曲面实件 R22 及 5 零件装配 R23）。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产。SW2026 仍需目标环境复测本版能力。
+上述修改已通过全量离线测试，并已在 **SolidWorks 2024 SP4** 与 **SolidWorks 2026（34.0.0.5070 中文版）** 双版本完成实机验证。`v0.2.4`（71 个 MCP 工具）离线适配器 **109/109**、契约 **71 工具 + 14 资源 + 2 模板 + VERSION 同步**、编译器 **65/65**、IR **25 组／126 tokens** 均通过；在 SolidWorks 2024 SP4 上已完成 R00–R25 连续实机回归，在 SolidWorks 2026（34.0.0.5070）双机干净目录（0 interop DLL）上完成 `v0.2.3` 全核心链路复验。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
 
 2026-12-06，`v0.1.0` 已在 SolidWorks 2024 SP4 上通过新零件、文档比较、索引边圆角、装配批量写入、up_to_body、圆形几何阵列、抽壳和 15 实例输送机只读实机回归。
 

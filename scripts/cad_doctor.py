@@ -332,11 +332,12 @@ def check_port_and_health(
     health = res.get("health")
     if res.get("http_status") == 200 and isinstance(health, dict) and "comAttached" in health:
         attached = health.get("comAttached")
-        sw_ver = health.get("solidworksVersion") or "not-attached"
+        sw_ver = health.get("solidworksVersion")
         status = STATUS_OK if attached else STATUS_WARN
-        summary = (
-            f"{raw_url}/health OK (comAttached={attached}, solidworksVersion={sw_ver})"
+        ver_note = f"solidworksVersion={sw_ver}" if sw_ver else (
+            "solidworksVersion=omitted-by-health (use ensure_ready)" if attached else "solidworksVersion=not-attached"
         )
+        summary = f"{raw_url}/health OK (comAttached={attached}, {ver_note})"
         return CheckResult(
             id="D4",
             name="Execution Server Port & Health",

@@ -166,9 +166,16 @@ namespace SolidworksExecution.Services
                 // Default a missing depth to 0 so the API call is safe (e.g. a REST through-cut with no depth).
                 double depthVal = depth ?? 0.0;
 
-                // Capture the active sketch name before exiting — it is the PROFILE for sweep (and is
-                // useful context generally). Re-selected by name after exit (names resolve post-exit).
+                // Capture the active sketch name before exiting — it is the PROFILE for boss/cut/sweep.
+                // If the caller already called exit_sketch before extrude_feature(boss/cut), ActiveSketch is
+                // null; fall back to explicit sketch_name or the last top-level ProfileFeature so both
+                // "auto-exit" and "explicit exit_sketch -> extrude_feature" workflows succeed identically.
                 string activeProfileSketchName = (modelDoc.SketchManager.ActiveSketch as IFeature)?.Name;
+                string requestedSketchName = (p?.Value<string>("sketch_name") ?? "").Trim();
+                if (string.IsNullOrEmpty(activeProfileSketchName) && !string.IsNullOrEmpty(requestedSketchName))
+                    activeProfileSketchName = requestedSketchName;
+                if (string.IsNullOrEmpty(activeProfileSketchName) && (featureType == "boss" || featureType == "cut"))
+                    activeProfileSketchName = FindLastTopLevelSketchName(modelDoc);
 
                 // Exit sketch mode if a sketch is still active. EXCEPTION: revolve selects its axis
                 // line by coordinate, which only works while the sketch is still active (a closed
@@ -568,7 +575,7 @@ namespace SolidworksExecution.Services
                     if (featureType == "cut") modelDoc.EditRebuild3();
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "EXTRUSION_FAILED",
-                        $"Feature creation returned null for feature_type '{featureType}'. Check the profile is valid and direction hits material. " +
+                        $"Feature creation returned null for feature_type '{featureType}' (profile_sketch='{activeProfileSketchName ?? "<none>"}'). Check the profile is valid and direction hits material. " +
                         (upToBody
                             ? $"UpToBody target index={upToBodyIndex}; UseFeatScope=false was used. If the target lies on the opposite sketch-normal side, flip reverse once. Partial geometry may remain."
                             : "For cuts, ensure a solid body exists and the direction hits existing material."),
@@ -2117,6 +2124,24 @@ namespace SolidworksExecution.Services
                 thickness1, thickness2, 0.0, thinType, 0, false, 0.0,
                 useFeatScope, true,
                 (int)swStartConditions_e.swStartSketchPlane, 0, false) as IFeature;
+        }
+
+        private static string FindLastTopLevelSketchName(IModelDoc2 modelDoc)
+        {
+            string lastSketch = null;
+            try
+            {
+                var feat = modelDoc?.FirstFeature() as IFeature;
+                int guard = 0;
+                while (feat != null && guard++ < 5000)
+                {
+                    if ((feat.GetTypeName2() ?? "") == "ProfileFeature")
+                        lastSketch = feat.Name;
+                    feat = feat.GetNextFeature() as IFeature;
+                }
+            }
+            catch { }
+            return lastSketch;
         }
 
         private IFeature FeatureCutOnce(IFeatureManager featureMgr, bool dir, int endCond, double depthVal, bool normalCut)

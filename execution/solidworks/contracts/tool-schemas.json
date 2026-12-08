@@ -203,8 +203,8 @@
     "circular_diameter": "number >= 0 (optional, sweep — native circular-profile diameter in meters; > 0 skips profile sketch)",
     "closed_loft": "boolean (optional, loft — default false)",
     "maintain_tangency": "boolean (optional, loft — default false)",
-    "start_tangency": "string (optional, loft — 'none' | 'normal_to_profile')",
-    "end_tangency": "string (optional, loft — 'none' | 'normal_to_profile')",
+    "start_tangency": "string (optional, loft — 'none' | 'normal_to_profile' | 'default')",
+    "end_tangency": "string (optional, loft — 'none' | 'normal_to_profile' | 'default')",
     "start_tangent_length": "number > 0 (optional, loft — default 1.0)",
     "end_tangent_length": "number > 0 (optional, loft — default 1.0)",
     "reverse_start_tangent": "boolean (optional, loft — default false)",
@@ -1009,8 +1009,8 @@
     "guide_curves": "string (optional JSON array of guide sketch/3D sketch names; loft/sweep)",
     "closed_loft": "boolean (optional, default false; loft)",
     "maintain_tangency": "boolean (optional, default false; loft)",
-    "start_tangency": "string (optional — 'none' | 'normal_to_profile'; loft)",
-    "end_tangency": "string (optional — 'none' | 'normal_to_profile'; loft)"
+    "start_tangency": "string (optional — 'none' | 'normal_to_profile' | 'default'; loft)",
+    "end_tangency": "string (optional — 'none' | 'normal_to_profile' | 'default'; loft)"
    }
   },
   "output": "-> see execution-response.json - cadState.features[0] = new sheet body runtime name"
