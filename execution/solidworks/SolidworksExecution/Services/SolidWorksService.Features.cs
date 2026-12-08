@@ -324,8 +324,11 @@ namespace SolidworksExecution.Services
                     bool maintainTangency = p?.Value<bool?>("maintain_tangency") ?? false;
                     string startTanStr = (p?.Value<string>("start_tangency") ?? "none").Trim().ToLowerInvariant();
                     string endTanStr = (p?.Value<string>("end_tangency") ?? "none").Trim().ToLowerInvariant();
-                    short startTanCode = startTanStr == "normal_to_profile" ? (short)1 : (short)0;
-                    short endTanCode = endTanStr == "normal_to_profile" ? (short)1 : (short)0;
+                    short startDefCode = startTanStr == "normal_to_profile" ? (short)1 : (startTanStr == "default" ? (short)6 : (short)0);
+                    short endDefCode = endTanStr == "normal_to_profile" ? (short)1 : (endTanStr == "default" ? (short)6 : (short)0);
+                    bool useDefModify = (startDefCode == 6 || endDefCode == 6);
+                    short startTanCode = useDefModify ? (short)0 : startDefCode;
+                    short endTanCode = useDefModify ? (short)0 : endDefCode;
                     double startTanLen = p?.Value<double?>("start_tangent_length") ?? 1.0;
                     double endTanLen = p?.Value<double?>("end_tangent_length") ?? 1.0;
                     bool reverseStartTan = p?.Value<bool?>("reverse_start_tangent") ?? false;
@@ -364,9 +367,45 @@ namespace SolidworksExecution.Services
                         startTanCode, endTanCode,
                         startTanCode != 0 ? startTanLen : 0.0,
                         endTanCode != 0 ? endTanLen : 0.0,
-                        reverseStartTan, reverseEndTan,
+                        !useDefModify && reverseStartTan, !useDefModify && reverseEndTan,
                         false, 0.0, 0.0, 0,
                         mergeResult, true, true, 0) as IFeature;
+
+                    if (feature != null && useDefModify)
+                    {
+                        var loftData = feature.GetDefinition() as ILoftFeatureData;
+                        if (loftData != null && loftData.AccessSelections(modelDoc, null))
+                        {
+                            bool modified = false;
+                            try
+                            {
+                                loftData.MaintainTangency = maintainTangency;
+                                loftData.StartTangencyType = startDefCode;
+                                loftData.EndTangencyType = endDefCode;
+                                if (startDefCode != 0)
+                                {
+                                    loftData.StartTangentLength = startTanLen;
+                                    loftData.ReverseStartTangentDirection = reverseStartTan;
+                                }
+                                if (endDefCode != 0)
+                                {
+                                    loftData.EndTangentLength = endTanLen;
+                                    loftData.ReverseEndTangentDirection = reverseEndTan;
+                                }
+                                modified = feature.ModifyDefinition(loftData, modelDoc, null);
+                            }
+                            finally
+                            {
+                                if (!modified)
+                                {
+                                    try { loftData.ReleaseSelectionAccess(); } catch { }
+                                }
+                            }
+                            if (!modified)
+                                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                    "LOFT_TANGENCY_MODIFY_FAILED", "ILoftFeatureData.ModifyDefinition returned false while applying tangency constraints.");
+                        }
+                    }
                 }
                 else if (featureType == "cut")
                 {

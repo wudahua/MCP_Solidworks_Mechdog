@@ -715,6 +715,7 @@ namespace SolidworksExecution.Services
                 case 1: return "normal_to_profile";
                 case 2: return "direction_vector";
                 case 3: return "all_faces";
+                case 6: return "default";
                 default: return "none";
             }
         }

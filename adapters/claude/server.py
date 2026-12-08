@@ -651,8 +651,8 @@ def extrude_feature(
     circular_diameter: Annotated[float, Field(ge=0.0, description="Sweep only: native circular-profile pipe diameter in METERS (0 = disabled; when > 0, no profile sketch is required)")] = 0.0,
     closed_loft: bool = False,
     maintain_tangency: bool = False,
-    start_tangency: Literal["none", "normal_to_profile"] = "none",
-    end_tangency: Literal["none", "normal_to_profile"] = "none",
+    start_tangency: Literal["none", "normal_to_profile", "default"] = "none",
+    end_tangency: Literal["none", "normal_to_profile", "default"] = "none",
     start_tangent_length: Annotated[float, Field(gt=0.0)] = 1.0,
     end_tangent_length: Annotated[float, Field(gt=0.0)] = 1.0,
     reverse_start_tangent: bool = False,
@@ -762,8 +762,8 @@ def surface_feature(
     guide_curves: str = "",
     closed_loft: bool = False,
     maintain_tangency: bool = False,
-    start_tangency: Literal["none", "normal_to_profile"] = "none",
-    end_tangency: Literal["none", "normal_to_profile"] = "none",
+    start_tangency: Literal["none", "normal_to_profile", "default"] = "none",
+    end_tangency: Literal["none", "normal_to_profile", "default"] = "none",
 ) -> str:
     """Create a native SolidWorks surface body (Stage S3).
     feature_type:

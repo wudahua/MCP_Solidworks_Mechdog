@@ -92,7 +92,8 @@
   ],
   "loft_tangency_types": [
    "none",
-   "normal_to_profile"
+   "normal_to_profile",
+   "default"
   ],
   "thicken_sides": [
    "side1",

@@ -45,7 +45,7 @@ NODE_TYPES = frozenset(("box", "sketch", "sketch_3d", "helix", "extrude", "revol
 PROFILE_KINDS = frozenset(("rectangle", "circle", "line", "arc", "ellipse", "spline", "point"))
 SKETCH_3D_PROFILE_KINDS = frozenset(("line", "spline", "arc_3point", "point"))
 HELIX_DEFINED_BY = frozenset(("pitch_and_revolution", "height_and_revolution", "height_and_pitch"))
-LOFT_TANGENCY_TYPES = frozenset(("none", "normal_to_profile"))
+LOFT_TANGENCY_TYPES = frozenset(("none", "normal_to_profile", "default"))
 THICKEN_SIDES = frozenset(("side1", "side2", "both"))
 COMBINE_TYPES = frozenset(("add", "subtract", "common"))
 # Optional boolean flags any profile primitive may carry (mirrors analyze_model's per-segment flag).
