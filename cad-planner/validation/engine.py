@@ -345,6 +345,81 @@ def _compare_feature_params(
                     f"feature[{idx}].revolve.thin_thickness", sr.get("thin_thickness"), ar.get("thin_thickness"),
                     tols["length_m"], "feature_param_numeric", ev, policy_version,
                 ))
+        if isinstance(sf.get("helix"), dict):
+            sh = sf["helix"]
+            ah = af.get("helix") if isinstance(af.get("helix"), dict) else {}
+            if "defined_by" in sh:
+                metrics.append(_eval_exact(
+                    f"feature[{idx}].helix.defined_by", sh.get("defined_by"), ah.get("defined_by"),
+                    "feature_param_exact", ev, policy_version,
+                ))
+            for hk in ("pitch", "height"):
+                if hk in sh:
+                    metrics.append(_eval_numeric(
+                        f"feature[{idx}].helix.{hk}", sh.get(hk), ah.get(hk),
+                        tols["length_m"], "feature_param_numeric", ev, policy_version,
+                    ))
+            if "revolutions" in sh:
+                metrics.append(_eval_numeric(
+                    f"feature[{idx}].helix.revolutions", sh.get("revolutions"), ah.get("revolutions"),
+                    1e-4, "feature_param_numeric", ev, policy_version,
+                ))
+        if isinstance(sf.get("sweep"), dict):
+            ssw = sf["sweep"]
+            asw = af.get("sweep") if isinstance(af.get("sweep"), dict) else {}
+            if ssw.get("circular_profile") is True:
+                metrics.append(_eval_numeric(
+                    f"feature[{idx}].sweep.circular_diameter",
+                    ssw.get("circular_diameter"), asw.get("circular_diameter"),
+                    tols["length_m"], "feature_param_numeric", ev, policy_version,
+                ))
+        if isinstance(sf.get("loft"), dict):
+            slf = sf["loft"]
+            alf = af.get("loft") if isinstance(af.get("loft"), dict) else {}
+            for lk in ("is_surface", "closed", "maintain_tangency", "start_tangency", "end_tangency"):
+                if lk in slf:
+                    metrics.append(_eval_exact(
+                        f"feature[{idx}].loft.{lk}", slf.get(lk), alf.get(lk),
+                        "feature_param_exact", ev, policy_version,
+                    ))
+        if isinstance(sf.get("surface_extrude"), dict):
+            sse = sf["surface_extrude"]
+            ase = af.get("surface_extrude") if isinstance(af.get("surface_extrude"), dict) else {}
+            if "depth" in sse:
+                metrics.append(_eval_numeric(
+                    f"feature[{idx}].surface_extrude.depth", sse.get("depth"), ase.get("depth"),
+                    tols["length_m"], "feature_param_numeric", ev, policy_version,
+                ))
+        if isinstance(sf.get("knit_surface"), dict):
+            skn = sf["knit_surface"]
+            akn = af.get("knit_surface") if isinstance(af.get("knit_surface"), dict) else {}
+            if "try_to_form_solid" in skn:
+                metrics.append(_eval_exact(
+                    f"feature[{idx}].knit_surface.try_to_form_solid",
+                    skn.get("try_to_form_solid"), akn.get("try_to_form_solid"),
+                    "feature_param_exact", ev, policy_version,
+                ))
+        if isinstance(sf.get("thicken"), dict):
+            sth = sf["thicken"]
+            ath = af.get("thicken") if isinstance(af.get("thicken"), dict) else {}
+            if "thickness" in sth:
+                metrics.append(_eval_numeric(
+                    f"feature[{idx}].thicken.thickness", sth.get("thickness"), ath.get("thickness"),
+                    tols["length_m"], "feature_param_numeric", ev, policy_version,
+                ))
+            if "side" in sth:
+                metrics.append(_eval_exact(
+                    f"feature[{idx}].thicken.side", sth.get("side"), ath.get("side"),
+                    "feature_param_exact", ev, policy_version,
+                ))
+        if isinstance(sf.get("combine"), dict):
+            scb = sf["combine"]
+            acb = af.get("combine") if isinstance(af.get("combine"), dict) else {}
+            if "combine_type" in scb:
+                metrics.append(_eval_exact(
+                    f"feature[{idx}].combine.combine_type", scb.get("combine_type"), acb.get("combine_type"),
+                    "feature_param_exact", ev, policy_version,
+                ))
     return metrics
 
 

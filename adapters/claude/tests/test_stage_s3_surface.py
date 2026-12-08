@@ -275,6 +275,48 @@ class StageS3PureSurfaceValidationTests(unittest.TestCase):
         self.assertEqual(by_name["mass.volume_m3"]["status"], "NOT_APPLICABLE")
         self.assertEqual(by_name["mass.cg.z"]["status"], "NOT_APPLICABLE")
 
+    def test_roundtrip_compares_extracted_surface_and_helix_feature_params(self):
+        feats = [
+            {"name": "Helix1", "type": "Helix", "helix": {"defined_by": "pitch_and_revolution", "pitch": 0.008, "revolutions": 2.5}},
+            {"name": "Surface-Extrude1", "type": "RefSurfExtrude", "surface_extrude": {"depth": 0.04}},
+            {"name": "Thicken1", "type": "Thicken", "thicken": {"thickness": 0.003, "side": "side1"}},
+            {"name": "Combine1", "type": "Combine", "combine": {"combine_type": "add"}},
+        ]
+        base_geo = {
+            "bodies": 1, "faces": 6, "edges": 12, "vertices": 8,
+            "bounding_box": {"min_x": 0, "min_y": 0, "min_z": 0, "max_x": 0.1, "max_y": 0.1, "max_z": 0.1, "dx": 0.1, "dy": 0.1, "dz": 0.1},
+        }
+        base_mass = {"volume_m3": 1e-4, "surface_area_m2": 0.02, "cg": {"x": 0.05, "y": 0.05, "z": 0.05}}
+        src = {
+            "identity": {"source_path": "C:/tmp/src_ext.SLDPRT"},
+            "evidence": {"document": {"title": "src_ext.SLDPRT"}},
+            "recipe": {"geometry": base_geo, "mass_properties": base_mass, "features": {"features": feats}},
+        }
+        act = {
+            "document": {"path": "C:/tmp/act_ext.SLDPRT", "title": "act_ext.SLDPRT"},
+            "server_instance": "srv-1",
+            "operations": {
+                k: {"operation_id": f"op-{k}", "server_instance": "srv-1"}
+                for k in ("verify_state", "geometry", "mass_properties", "features")
+            },
+            "geometry": base_geo,
+            "mass_properties": base_mass,
+            "features": {"features": feats},
+        }
+        rep_ok = validate_roundtrip_evidence(src, act)
+        self.assertEqual(rep_ok["verdict"], "PASS", rep_ok)
+        by_name = {m["metric"]: m for m in rep_ok["metrics"]}
+        self.assertEqual(by_name["feature[0].helix.pitch"]["status"], "PASS")
+        self.assertEqual(by_name["feature[1].surface_extrude.depth"]["status"], "PASS")
+        self.assertEqual(by_name["feature[2].thicken.thickness"]["status"], "PASS")
+        self.assertEqual(by_name["feature[3].combine.combine_type"]["status"], "PASS")
+
+        # Mutate thicken thickness -> must FAIL
+        act_bad = json.loads(json.dumps(act))
+        act_bad["features"]["features"][2]["thicken"]["thickness"] = 0.005
+        rep_bad = validate_roundtrip_evidence(src, act_bad)
+        self.assertEqual(rep_bad["verdict"], "FAIL")
+
 
 class StageS3DiscoveryTests(unittest.TestCase):
     def setUp(self) -> None:

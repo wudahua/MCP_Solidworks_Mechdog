@@ -639,7 +639,213 @@ namespace SolidworksExecution.Services
             var revolve = ReadRevolve(feat);
             if (revolve != null) fj["revolve"] = revolve;
 
+            // Stage S1-S3 reverse extraction: Helix, Sweep, Loft, Surface-Extrude, Knit, Thicken, Combine.
+            TryReadHelix(feat, fj);
+            TryReadSweep(feat, type, fj);
+            TryReadLoft(feat, type, fj);
+            TryReadSurfaceExtrude(feat, fj);
+            TryReadSurfaceKnit(feat, modelDoc, fj);
+            TryReadThicken(feat, fj);
+            TryReadCombine(feat, fj);
+
             return fj;
+        }
+
+        private void TryReadHelix(IFeature feat, JObject fj)
+        {
+            try
+            {
+                var def = feat.GetDefinition() as IHelixFeatureData;
+                if (def == null) return;
+                string dby;
+                switch (def.DefinedBy)
+                {
+                    case (int)swHelixDefinedBy_e.swHelixDefinedByHeightAndRevolution: dby = "height_and_revolution"; break;
+                    case (int)swHelixDefinedBy_e.swHelixDefinedByHeightAndPitch:      dby = "height_and_pitch"; break;
+                    default:                                                          dby = "pitch_and_revolution"; break;
+                }
+                var hj = new JObject
+                {
+                    ["defined_by"] = dby,
+                    ["pitch"] = R6(def.Pitch),
+                    ["revolutions"] = R6(def.Revolution),
+                    ["height"] = R6(def.Height),
+                    ["start_angle"] = R6(def.StartingAngle),
+                    ["clockwise"] = def.Clockwise,
+                    ["reverse"] = def.ReverseDirection,
+                };
+                if (def.Taper)
+                {
+                    hj["taper_angle"] = R6(def.TaperAngle);
+                    hj["taper_outward"] = def.TaperOutward;
+                }
+                fj["helix"] = hj;
+            }
+            catch { }
+        }
+
+        private void TryReadSweep(IFeature feat, string type, JObject fj)
+        {
+            try
+            {
+                var def = feat.GetDefinition() as ISweepFeatureData;
+                if (def == null) return;
+                var sj = new JObject
+                {
+                    ["is_surface"] = type.IndexOf("RefSurf", StringComparison.OrdinalIgnoreCase) >= 0,
+                    ["merge_result"] = def.Merge,
+                    ["maintain_tangency"] = def.MaintainTangency,
+                };
+                if (def.CircularProfile)
+                {
+                    sj["circular_profile"] = true;
+                    sj["circular_diameter"] = R6(def.CircularProfileDiameter);
+                }
+                if (def.ThinFeature)
+                    sj["thin"] = true;
+                fj["sweep"] = sj;
+            }
+            catch { }
+        }
+
+        private static string LoftTangencyName(short code)
+        {
+            switch (code)
+            {
+                case 1: return "normal_to_profile";
+                case 2: return "direction_vector";
+                case 3: return "all_faces";
+                default: return "none";
+            }
+        }
+
+        private void TryReadLoft(IFeature feat, string type, JObject fj)
+        {
+            try
+            {
+                bool isSurf = type.IndexOf("RefSurf", StringComparison.OrdinalIgnoreCase) >= 0
+                              || type.IndexOf("NetBlend", StringComparison.OrdinalIgnoreCase) >= 0;
+                var def = feat.GetDefinition() as ILoftFeatureData;
+                if (def == null)
+                {
+                    if (!isSurf) return;
+                    // Surface lofts (NetBlend) created via InsertLoftRefSurface2 may return null from GetDefinition();
+                    // extract consumed profile/guide sketch count from sub-features.
+                    int subSketches = 0;
+                    var sub = feat.GetFirstSubFeature() as IFeature;
+                    int guard = 0;
+                    while (sub != null && guard++ < 200)
+                    {
+                        string st = sub.GetTypeName2() ?? "";
+                        if (st == "ProfileFeature" || st == "3DProfileFeature") subSketches++;
+                        sub = sub.GetNextSubFeature() as IFeature;
+                    }
+                    fj["loft"] = new JObject
+                    {
+                        ["is_surface"] = true,
+                        ["profile_count"] = subSketches,
+                        ["definition_available"] = false,
+                    };
+                    return;
+                }
+                var lj = new JObject { ["is_surface"] = isSurf };
+                try { lj["profile_count"] = def.GetProfileCount(); } catch { }
+                try { lj["guide_curve_count"] = def.GetGuideCurvesCount(); } catch { }
+                try { lj["closed"] = def.Close; } catch { }
+                try { lj["maintain_tangency"] = def.MaintainTangency; } catch { }
+                try { lj["start_tangency"] = LoftTangencyName(def.StartTangencyType); } catch { }
+                try { lj["end_tangency"] = LoftTangencyName(def.EndTangencyType); } catch { }
+                try { lj["start_tangent_length"] = R6(def.StartTangentLength); } catch { }
+                try { lj["end_tangent_length"] = R6(def.EndTangentLength); } catch { }
+                try { lj["reverse_start_tangent"] = def.ReverseStartTangentDirection; } catch { }
+                try { lj["reverse_end_tangent"] = def.ReverseEndTangentDirection; } catch { }
+                if (!isSurf) { try { lj["merge_result"] = def.Merge; } catch { } }
+                fj["loft"] = lj;
+            }
+            catch { }
+        }
+
+        private void TryReadSurfaceExtrude(IFeature feat, JObject fj)
+        {
+            try
+            {
+                var def = feat.GetDefinition() as ISurfExtrudeFeatureData;
+                if (def == null) return;
+                var sj = new JObject
+                {
+                    ["depth"] = R6(def.GetDepth(true)),
+                    ["mid_plane"] = def.GetEndCondition(true) == (int)swEndConditions_e.swEndCondMidPlane,
+                    ["reverse"] = def.ReverseDirection,
+                    ["cap_ends"] = def.D1CapEnd || def.D2CapEnd,
+                };
+                fj["surface_extrude"] = sj;
+            }
+            catch { }
+        }
+
+        private void TryReadSurfaceKnit(IFeature feat, IModelDoc2 modelDoc, JObject fj)
+        {
+            try
+            {
+                var def = feat.GetDefinition() as ISurfaceKnitFeatureData;
+                if (def == null) return;
+                bool acc = false;
+                try { acc = def.AccessSelections(modelDoc, null); } catch { }
+                try
+                {
+                    var kj = new JObject
+                    {
+                        ["try_to_form_solid"] = def.UseTryToFormSolid,
+                        ["merge_entities"] = def.UseMergeEntities,
+                        ["gap_control"] = def.UseGapFilters,
+                        ["knit_tolerance"] = R6(def.KnitTolerance),
+                    };
+                    try { kj["entity_count"] = def.GetEntitiesCount(); } catch { }
+                    fj["knit_surface"] = kj;
+                }
+                finally
+                {
+                    if (acc) { try { def.ReleaseSelectionAccess(); } catch { } }
+                }
+            }
+            catch { }
+        }
+
+        private void TryReadThicken(IFeature feat, JObject fj)
+        {
+            try
+            {
+                var def = feat.GetDefinition() as IThickenFeatureData;
+                if (def == null) return;
+                string side = def.ThicknessSide == 1 ? "side2" : (def.ThicknessSide == 2 ? "both" : "side1");
+                var tj = new JObject
+                {
+                    ["thickness"] = R6(def.Thickness),
+                    ["side"] = side,
+                    ["fill_volume"] = def.FillVolume,
+                    ["merge_result"] = def.Merge,
+                };
+                fj["thicken"] = tj;
+            }
+            catch { }
+        }
+
+        private void TryReadCombine(IFeature feat, JObject fj)
+        {
+            try
+            {
+                var def = feat.GetDefinition() as ICombineBodiesFeatureData;
+                if (def == null) return;
+                string ctype;
+                switch (def.OperationType)
+                {
+                    case (int)swBodyOperationType_e.SWBODYCUT:       ctype = "subtract"; break;
+                    case (int)swBodyOperationType_e.SWBODYINTERSECT: ctype = "common"; break;
+                    default:                                         ctype = "add"; break;
+                }
+                fj["combine"] = new JObject { ["combine_type"] = ctype };
+            }
+            catch { }
         }
 
         // EdgeFlange — angle/radius/position/gap are plain properties; the ATTACH edge(s) sit
@@ -1126,8 +1332,12 @@ namespace SolidworksExecution.Services
         private JObject ReadSketch(ISketch sketch, bool full)
         {
             var sj = new JObject();
+            bool is3d = false;
+            try { is3d = sketch.Is3D(); } catch { }
+            if (is3d) sj["is_3d"] = true;
+
             var segArr = new JArray();
-            int lines = 0, arcs = 0, splines = 0, ellipses = 0, other = 0, construction = 0;
+            int lines = 0, arcs = 0, splines = 0, ellipses = 0, points = 0, other = 0, construction = 0;
             int realCount = 0; JObject lastReal = null;
 
             object[] segs = sketch.GetSketchSegments() as object[];
@@ -1137,7 +1347,7 @@ namespace SolidworksExecution.Services
                 {
                     var seg = s as ISketchSegment;
                     if (seg == null) continue;
-                    var ej = ReadSegment(seg);
+                    var ej = ReadSegment(seg, is3d);
                     if (ej == null) continue;
                     if (ej.Value<bool?>("construction") == true) construction++;
                     else { realCount++; lastReal = ej; }
@@ -1152,6 +1362,26 @@ namespace SolidworksExecution.Services
                     if (full) segArr.Add(ej);
                 }
             }
+            else
+            {
+                // Point-only profile sketches (e.g., loft convergence point Sketch69) have 0 segments.
+                object[] pts = sketch.GetSketchPoints2() as object[];
+                if (pts != null)
+                {
+                    foreach (var o in pts)
+                    {
+                        var sp = o as ISketchPoint;
+                        if (sp == null) continue;
+                        points++;
+                        if (full)
+                        {
+                            var pj = new JObject { ["kind"] = "point", ["x"] = R6(sp.X), ["y"] = R6(sp.Y) };
+                            if (is3d) pj["z"] = R6(sp.Z);
+                            segArr.Add(pj);
+                        }
+                    }
+                }
+            }
 
             // Compact counts — omit the zero buckets that bloated the old payload.
             var counts = new JObject();
@@ -1159,6 +1389,7 @@ namespace SolidworksExecution.Services
             if (arcs > 0) counts["arc_circle"] = arcs;
             if (splines > 0) counts["spline"] = splines;
             if (ellipses > 0) counts["ellipse"] = ellipses;
+            if (points > 0) counts["point"] = points;
             if (other > 0) counts["other"] = other;
             if (construction > 0) counts["construction"] = construction;
             sj["counts"] = counts;
@@ -1187,7 +1418,7 @@ namespace SolidworksExecution.Services
         // the create-tool in-band echo (AddSketchEntity result_geometry) so analyze's output and a
         // create's reported geometry are byte-for-byte the same shape — the round-trip invariant
         // ("analyze ⊆ create") is enforced by construction, not by two parallel readers.
-        private JObject ReadSegment(ISketchSegment seg)
+        private JObject ReadSegment(ISketchSegment seg, bool is3d = false)
         {
             if (seg == null) return null;
             var ej = new JObject();
@@ -1209,14 +1440,14 @@ namespace SolidworksExecution.Services
                         var ln = seg as ISketchLine;
                         var a = ln.IGetStartPoint2();
                         var b = ln.IGetEndPoint2();
-                        if (a != null) { ej["x1"] = R6(a.X); ej["y1"] = R6(a.Y); }
-                        if (b != null) { ej["x2"] = R6(b.X); ej["y2"] = R6(b.Y); }
+                        if (a != null) { ej["x1"] = R6(a.X); ej["y1"] = R6(a.Y); if (is3d) ej["z1"] = R6(a.Z); }
+                        if (b != null) { ej["x2"] = R6(b.X); ej["y2"] = R6(b.Y); if (is3d) ej["z2"] = R6(b.Z); }
                         break;
                     case 1:
                         ej["kind"] = "arc/circle";
                         var ar = seg as ISketchArc;
                         var c = ar.IGetCenterPoint2();
-                        if (c != null) { ej["cx"] = R6(c.X); ej["cy"] = R6(c.Y); }
+                        if (c != null) { ej["cx"] = R6(c.X); ej["cy"] = R6(c.Y); if (is3d) ej["cz"] = R6(c.Z); }
                         ej["radius"] = R6(ar.GetRadius());
                         // Start/end points let a rebuild recreate a PARTIAL arc via
                         // add_sketch_entity(arc/arc_center). For a FULL circle start==end, so they're
@@ -1224,11 +1455,12 @@ namespace SolidworksExecution.Services
                         var asp = ar.IGetStartPoint2();
                         var aep = ar.IGetEndPoint2();
                         bool fullCircle = asp != null && aep != null
-                            && Math.Abs(asp.X - aep.X) < 1e-9 && Math.Abs(asp.Y - aep.Y) < 1e-9;
+                            && Math.Abs(asp.X - aep.X) < 1e-9 && Math.Abs(asp.Y - aep.Y) < 1e-9
+                            && (!is3d || Math.Abs(asp.Z - aep.Z) < 1e-9);
                         if (!fullCircle)
                         {
-                            if (asp != null) { ej["x1"] = R6(asp.X); ej["y1"] = R6(asp.Y); }
-                            if (aep != null) { ej["x2"] = R6(aep.X); ej["y2"] = R6(aep.Y); }
+                            if (asp != null) { ej["x1"] = R6(asp.X); ej["y1"] = R6(asp.Y); if (is3d) ej["z1"] = R6(asp.Z); }
+                            if (aep != null) { ej["x2"] = R6(aep.X); ej["y2"] = R6(aep.Y); if (is3d) ej["z2"] = R6(aep.Z); }
                             // Sweep sense (+1 CCW / -1 CW w.r.t. the sketch-plane normal): without it,
                             // center+start+end describe TWO arcs (minor/major), so a deterministic
                             // rebuild via add_sketch_entity(arc_center, direction=dir) needs the sign.
@@ -1248,16 +1480,13 @@ namespace SolidworksExecution.Services
                         if (emin != null) { ej["x2"] = R6(emin.X); ej["y2"] = R6(emin.Y); }
                         break;
                     case 3:
-                        // Spline: best-effort through-points (x,y per point). NOTE: recreating a spline
-                        // from through-points yields a VISUALLY-equivalent but not bit-identical curve
-                        // (SW stores control points + tangency/curvature, not just interpolation points)
-                        // — see KNOWN-LIMITATIONS. Enough for a faithful rebuild, not a lossless one.
+                        // Spline: best-effort through-points (x,y or x,y,z for 3D sketches).
                         ej["kind"] = "spline";
                         var sp = seg as ISketchSpline;
                         try
                         {
                             // GetPoints2 returns an array of ISketchPoint COM objects (the spline's
-                            // through/interpolation points), NOT a flat double[] — read X,Y from each.
+                            // through/interpolation points), NOT a flat double[] — read X,Y[,Z] from each.
                             var rawArr = sp.GetPoints2() as Array;
                             if (rawArr != null && rawArr.Length > 0)
                             {
@@ -1268,6 +1497,7 @@ namespace SolidworksExecution.Services
                                     if (skPt == null) continue;
                                     pts.Add(R6(skPt.X));
                                     pts.Add(R6(skPt.Y));
+                                    if (is3d) pts.Add(R6(skPt.Z));
                                 }
                                 if (pts.Count > 0) ej["points"] = pts;
                             }
