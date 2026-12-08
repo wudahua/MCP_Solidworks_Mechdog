@@ -39,7 +39,9 @@ namespace SolidworksExecution.Services
             try
             {
                 IModelDoc2 document = _solidWorks.IActiveDoc2 as IModelDoc2;
-                JObject evidence = ReadReferenceEvidence(document);
+                JObject p = request.Params as JObject;
+                bool includeCurved = p?.Value<bool?>("include_curved") ?? false;
+                JObject evidence = ReadReferenceEvidence(document, includeCurved);
                 return new ExecutionResponse
                 {
                     OperationId = request.OperationId,
@@ -108,7 +110,95 @@ namespace SolidworksExecution.Services
             return new JObject { ["name"] = feature.Name, ["type"] = feature.GetTypeName2() };
         }
 
-        private JObject ReadReferenceEvidence(IModelDoc2 document)
+        private static double[] NormalizeVector(double[] v)
+        {
+            if (v == null || v.Length < 3)
+                throw new InvalidOperationException("3-axis vector missing for normalization.");
+            double mag = Math.Sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+            if (double.IsNaN(mag) || double.IsInfinity(mag) || mag < 1e-12)
+                throw new InvalidOperationException("Zero or non-finite vector cannot be normalized.");
+            return new[] { v[0] / mag, v[1] / mag, v[2] / mag };
+        }
+
+        private static string ClassifyFaceKind(ISurface surface, bool includeCurved)
+        {
+            if (surface == null) return "unsupported";
+            if (surface.IsPlane()) return "plane";
+            if (!includeCurved) return "unsupported";
+            if (surface.IsCylinder()) return "cylinder";
+            try
+            {
+                int id = surface.Identity();
+                if (id == (int)swSurfaceTypes_e.BSURF_TYPE || surface.IsParametric()
+                    || surface.IsCone() || surface.IsSphere() || surface.IsTorus()
+                    || surface.IsSwept() || surface.IsRevolved() || surface.IsBlending() || surface.IsOffset())
+                    return "bspline";
+            }
+            catch { }
+            return "unsupported";
+        }
+
+        private static JObject BuildBSplineSamples(IFace2 face, ISurface surface)
+        {
+            double[] bounds = face.GetUVBounds() as double[];
+            if (bounds == null || bounds.Length < 4)
+                throw new InvalidOperationException("B-Spline face UV bounds missing.");
+            double uMin = bounds[0], uMax = bounds[1], vMin = bounds[2], vMax = bounds[3];
+            bool flipSense = false;
+            try { flipSense = face.FaceInSurfaceSense(); } catch { }
+
+            double[] grid = { 0.25, 0.50, 0.75 };
+            var samples = new JArray();
+            double minX = double.PositiveInfinity, minY = double.PositiveInfinity, minZ = double.PositiveInfinity;
+            double maxX = double.NegativeInfinity, maxY = double.NegativeInfinity, maxZ = double.NegativeInfinity;
+            double sumX = 0, sumY = 0, sumZ = 0;
+
+            foreach (double fu in grid)
+            {
+                double u = uMin + (uMax - uMin) * fu;
+                foreach (double fv in grid)
+                {
+                    double v = vMin + (vMax - vMin) * fv;
+                    double[] eval = surface.Evaluate(u, v, 0, 0) as double[];
+                    if (eval == null || eval.Length < 6) continue;
+                    bool finite = true;
+                    for (int k = 0; k < 6; k++)
+                    {
+                        if (double.IsNaN(eval[k]) || double.IsInfinity(eval[k])) { finite = false; break; }
+                    }
+                    if (!finite) continue;
+
+                    double nx = eval[3], ny = eval[4], nz = eval[5];
+                    double nmag = Math.Sqrt(nx * nx + ny * ny + nz * nz);
+                    if (nmag < 1e-12) continue;
+                    double sign = flipSense ? -1.0 : 1.0;
+                    var pt = new JArray(eval[0], eval[1], eval[2]);
+                    var nrm = new JArray(sign * nx / nmag, sign * ny / nmag, sign * nz / nmag);
+                    samples.Add(new JObject { ["point"] = pt, ["normal"] = nrm });
+
+                    if (eval[0] < minX) minX = eval[0];
+                    if (eval[1] < minY) minY = eval[1];
+                    if (eval[2] < minZ) minZ = eval[2];
+                    if (eval[0] > maxX) maxX = eval[0];
+                    if (eval[1] > maxY) maxY = eval[1];
+                    if (eval[2] > maxZ) maxZ = eval[2];
+                    sumX += eval[0]; sumY += eval[1]; sumZ += eval[2];
+                }
+            }
+
+            if (samples.Count == 0)
+                throw new InvalidOperationException("No valid UV samples evaluated on B-Spline face.");
+
+            int count = samples.Count;
+            return new JObject
+            {
+                ["uv_samples"] = samples,
+                ["sample_bbox"] = new JArray(minX, minY, minZ, maxX, maxY, maxZ),
+                ["point"] = new JArray(sumX / count, sumY / count, sumZ / count)
+            };
+        }
+
+        private JObject ReadReferenceEvidence(IModelDoc2 document, bool includeCurved = false)
         {
             if (document == null || document.GetType() != (int)swDocumentTypes_e.swDocPART)
                 throw new InvalidOperationException("Stage 2 durable reference requires an active PART document.");
@@ -158,6 +248,14 @@ namespace SolidworksExecution.Services
             var originalFaces = new JArray();
             var originalEdges = new JArray();
 
+            var faceKinds = new List<string>(faces.Count);
+            for (int i = 0; i < faces.Count; i++)
+            {
+                ISurface sf = null;
+                try { sf = faces[i].IGetSurface(); } catch { }
+                faceKinds.Add(ClassifyFaceKind(sf, includeCurved));
+            }
+
             for (int i = 0; i < faces.Count; i++)
             {
                 IFace2 face = faces[i];
@@ -168,20 +266,53 @@ namespace SolidworksExecution.Services
                 {
                     ISurface surface = face.IGetSurface();
                     if (surface == null) throw new InvalidOperationException("Face surface missing.");
-                    record["kind"] = surface.IsPlane() ? "plane" : "unsupported";
-                    if (surface.IsPlane())
+                    string fkind = faceKinds[i];
+                    record["kind"] = fkind;
+                    if (fkind != "unsupported")
                     {
-                        record["normal"] = ReferenceVector(face.Normal as double[]);
                         record["area"] = face.GetArea();
-                        double[] bounds = face.GetUVBounds() as double[];
-                        if (bounds == null || bounds.Length < 4)
-                            throw new InvalidOperationException("Face UV bounds missing.");
-                        record["point"] = ReferenceVector(
-                            surface.Evaluate((bounds[0] + bounds[1]) / 2, (bounds[2] + bounds[3]) / 2, 0, 0) as double[]);
                         record["owner"] = ReferenceOwner(face);
+                        if (includeCurved)
+                            record["loop_count"] = face.GetLoopCount();
+
+                        if (fkind == "plane")
+                        {
+                            record["normal"] = ReferenceVector(face.Normal as double[]);
+                            double[] bounds = face.GetUVBounds() as double[];
+                            if (bounds == null || bounds.Length < 4)
+                                throw new InvalidOperationException("Face UV bounds missing.");
+                            record["point"] = ReferenceVector(
+                                surface.Evaluate((bounds[0] + bounds[1]) / 2, (bounds[2] + bounds[3]) / 2, 0, 0) as double[]);
+                        }
+                        else if (fkind == "cylinder")
+                        {
+                            double[] cp = surface.CylinderParams as double[];
+                            if (cp == null || cp.Length < 7 || cp[6] <= 0)
+                                throw new InvalidOperationException("CylinderParams missing or invalid.");
+                            record["axis_origin"] = ReferenceVector(new[] { cp[0], cp[1], cp[2] });
+                            record["axis_direction"] = ReferenceVector(NormalizeVector(new[] { cp[3], cp[4], cp[5] }));
+                            record["radius"] = cp[6];
+                            double[] bounds = face.GetUVBounds() as double[];
+                            if (bounds == null || bounds.Length < 4)
+                                throw new InvalidOperationException("Cylinder face UV bounds missing.");
+                            record["point"] = ReferenceVector(
+                                surface.Evaluate((bounds[0] + bounds[1]) / 2, (bounds[2] + bounds[3]) / 2, 0, 0) as double[]);
+                            double[] box = face.GetBox() as double[];
+                            if (box != null && box.Length >= 6)
+                                record["face_bbox"] = new JArray(box[0], box[1], box[2], box[3], box[4], box[5]);
+                        }
+                        else if (fkind == "bspline")
+                        {
+                            JObject bs = BuildBSplineSamples(face, surface);
+                            record["uv_samples"] = bs["uv_samples"];
+                            record["sample_bbox"] = bs["sample_bbox"];
+                            record["point"] = bs["point"];
+                        }
 
                         var normals = new JArray();
                         var indices = new JArray();
+                        var adjKinds = new JArray();
+                        var adjOwners = new JArray();
                         object[] adjacentEdges = face.GetEdges() as object[];
                         if (adjacentEdges == null) throw new InvalidOperationException("Face adjacent edges missing.");
                         foreach (object adjacent in adjacentEdges)
@@ -195,12 +326,30 @@ namespace SolidworksExecution.Services
                                 long identity = ReferenceIdentity(other);
                                 if (identity == ReferenceIdentity(face)) continue;
                                 IFace2 neighbor = (IFace2)other;
-                                normals.Add(ReferenceVector(neighbor.Normal as double[]));
-                                indices.Add(faceIndices[identity]);
+                                int nIdx = faceIndices[identity];
+                                indices.Add(nIdx);
+                                if (!includeCurved)
+                                {
+                                    normals.Add(ReferenceVector(neighbor.Normal as double[]));
+                                }
+                                else
+                                {
+                                    string nKind = faceKinds[nIdx];
+                                    adjKinds.Add(nKind);
+                                    adjOwners.Add(ReferenceOwner(neighbor));
+                                    if (nKind == "plane")
+                                        normals.Add(ReferenceVector(neighbor.Normal as double[]));
+                                }
                             }
                         }
-                        record["adjacent_normals"] = normals;
+                        if (!includeCurved || fkind == "plane")
+                            record["adjacent_normals"] = normals;
                         record["adjacent_indices"] = indices;
+                        if (includeCurved)
+                        {
+                            record["adjacent_kinds"] = adjKinds;
+                            record["adjacent_owners"] = adjOwners;
+                        }
                     }
                 }
                 catch (Exception error)
@@ -221,32 +370,47 @@ namespace SolidworksExecution.Services
                 {
                     ICurve curve = edge.IGetCurve();
                     if (curve == null) throw new InvalidOperationException("Edge curve missing.");
-                    record["kind"] = curve.IsLine() ? "line" : "unsupported";
-                    if (curve.IsLine())
+                    string ekind = curve.IsLine() ? "line" : (includeCurved && curve.IsCircle() ? "circle" : "unsupported");
+                    record["kind"] = ekind;
+                    if (ekind == "line" || ekind == "circle")
                     {
                         double[] parameters = edge.GetCurveParams2() as double[];
                         if (parameters == null || parameters.Length < 8)
-                            throw new InvalidOperationException("Linear edge curve parameters missing.");
-                        double[] start = { parameters[0], parameters[1], parameters[2] };
-                        double[] end = { parameters[3], parameters[4], parameters[5] };
+                            throw new InvalidOperationException("Edge curve parameters missing.");
                         double length = curve.GetLength3(parameters[6], parameters[7]);
-                        if (length <= 0) throw new InvalidOperationException("Linear edge length is non-positive.");
-
-                        var direction = new double[3];
-                        var point = new double[3];
-                        for (int axis = 0; axis < 3; axis++)
-                        {
-                            direction[axis] = (end[axis] - start[axis]) / length;
-                            point[axis] = (start[axis] + end[axis]) / 2;
-                        }
-                        record["start"] = ReferenceVector(start);
-                        record["end"] = ReferenceVector(end);
-                        record["direction"] = ReferenceVector(direction);
-                        record["point"] = ReferenceVector(point);
+                        if (length <= 0) throw new InvalidOperationException("Edge length is non-positive.");
                         record["length"] = length;
+
+                        if (ekind == "line")
+                        {
+                            double[] start = { parameters[0], parameters[1], parameters[2] };
+                            double[] end = { parameters[3], parameters[4], parameters[5] };
+                            var direction = new double[3];
+                            var point = new double[3];
+                            for (int axis = 0; axis < 3; axis++)
+                            {
+                                direction[axis] = (end[axis] - start[axis]) / length;
+                                point[axis] = (start[axis] + end[axis]) / 2;
+                            }
+                            record["start"] = ReferenceVector(start);
+                            record["end"] = ReferenceVector(end);
+                            record["direction"] = ReferenceVector(direction);
+                            record["point"] = ReferenceVector(point);
+                        }
+                        else // circle (seam-angle invariant)
+                        {
+                            double[] cp = curve.CircleParams as double[];
+                            if (cp == null || cp.Length < 7 || cp[6] <= 0)
+                                throw new InvalidOperationException("CircleParams missing or invalid.");
+                            record["center"] = ReferenceVector(new[] { cp[0], cp[1], cp[2] });
+                            record["axis"] = ReferenceVector(NormalizeVector(new[] { cp[3], cp[4], cp[5] }));
+                            record["radius"] = cp[6];
+                            record["point"] = ReferenceVector(new[] { cp[0], cp[1], cp[2] });
+                        }
 
                         var normals = new JArray();
                         var indices = new JArray();
+                        var adjKinds = new JArray();
                         var owners = new JArray();
                         var names = new List<string>();
                         var types = new List<string>();
@@ -257,8 +421,19 @@ namespace SolidworksExecution.Services
                         {
                             IFace2 face = adjacent as IFace2;
                             if (face == null) throw new InvalidOperationException("Edge adjacent face is null.");
-                            normals.Add(ReferenceVector(face.Normal as double[]));
-                            indices.Add(faceIndices[ReferenceIdentity(face)]);
+                            int fIdx = faceIndices[ReferenceIdentity(face)];
+                            indices.Add(fIdx);
+                            if (!includeCurved)
+                            {
+                                normals.Add(ReferenceVector(face.Normal as double[]));
+                            }
+                            else
+                            {
+                                string fk = faceKinds[fIdx];
+                                adjKinds.Add(fk);
+                                if (fk == "plane")
+                                    normals.Add(ReferenceVector(face.Normal as double[]));
+                            }
                             JObject owner = ReferenceOwner(face);
                             owners.Add(owner);
                             names.Add(owner.Value<string>("name"));
@@ -272,8 +447,11 @@ namespace SolidworksExecution.Services
                             ["type"] = string.Join("|", types)
                         };
                         record["adjacent_owners"] = owners;
-                        record["adjacent_normals"] = normals;
+                        if (!includeCurved || ekind == "line")
+                            record["adjacent_normals"] = normals;
                         record["adjacent_indices"] = indices;
+                        if (includeCurved)
+                            record["adjacent_kinds"] = adjKinds;
                     }
                 }
                 catch (Exception error)
@@ -311,13 +489,15 @@ namespace SolidworksExecution.Services
                 ["snapshot_sha256"] = ReferenceHash(Encoding.UTF8.GetBytes(snapshotPayload)),
                 ["source_sha256"] = sourceSha
             };
+            if (includeCurved)
+                binding["evidence_schema"] = "r9-evidence/1";
 
             if (document.GetUpdateStamp() != stamp)
                 complete = false;
 
             return new JObject
             {
-                ["schema_version"] = "r8-evidence/1",
+                ["schema_version"] = includeCurved ? "r9-evidence/1" : "r8-evidence/1",
                 ["binding"] = binding,
                 ["complete"] = complete,
                 ["face_count"] = faces.Count,
@@ -357,7 +537,8 @@ namespace SolidworksExecution.Services
 
             try
             {
-                JObject evidence = ReadReferenceEvidence(document);
+                bool guardCurved = string.Equals(expected.Value<string>("evidence_schema"), "r9-evidence/1", StringComparison.Ordinal);
+                JObject evidence = ReadReferenceEvidence(document, guardCurved);
                 if (evidence.Value<bool>("complete") != true || !JToken.DeepEquals(expected, evidence["binding"]))
                     return "Document, configuration, server_instance, state_version, update_stamp, or topology snapshot drifted; refusing guarded write.";
                 return null;

@@ -730,29 +730,33 @@
   "output": "Structured summary: COMPLETED | mode=roundtrip|spec | verdict=PASS|FAIL|UNKNOWN | pass/fail/unknown counts and metric names."
  },
  "capture_reference_evidence": {
-  "description": "Read-only full-coverage planar-face and linear-edge durable reference capture for single-body PART documents (Stage 2). Returns clean r8-evidence/1 JSON directly and optionally writes it atomically to evidence_path.",
+  "description": "Read-only full-coverage face/edge durable reference capture for single-body PART documents (Stage 2 r8-evidence/1; Stage S4 include_curved=true -> r9-evidence/1 with cylinder/bspline faces and circle edges).",
   "input": {
    "operation_id": "string (required, unique idempotency key)",
    "state_version": "integer (required, must match current execution state)",
    "params": {
-    "evidence_path": "string (optional — file path to atomically save captured r8-evidence/1 JSON)"
+    "evidence_path": "string (optional — file path to atomically save captured evidence JSON)",
+    "include_curved": "boolean (optional, default false — true emits r9-evidence/1 with cylinder/bspline faces & circle edges)"
    }
   },
-  "output": "clean r8-evidence/1 JSON string (does not bump state_version)"
+  "output": "clean r8-evidence/1 or r9-evidence/1 JSON string (does not bump state_version)"
  },
  "build_reference_request": {
-  "description": "ADAPTER-ONLY — builds a valid r8-request/1 payload directly from capture_reference_evidence output for resolve_durable_reference.",
+  "description": "ADAPTER-ONLY — builds a valid r8-request/1 or r9-request/1 payload directly from capture_reference_evidence output for resolve_durable_reference.",
   "input": {
    "params": {
-    "evidence_json": "string (required — r8-evidence/1 JSON string or file path)",
+    "evidence_json": "string (required — r8-evidence/1 or r9-evidence/1 JSON string or file path)",
     "entity_kind": "string (required — 'face' | 'edge')",
     "source_index": "integer >= 0 (required — entity index i from evidence faces/edges)",
     "role": "string (optional, default 'sketch_plane')",
     "point_padding_m": "number >= 0 (optional, default 0.001)",
-    "measure_rel_padding": "number in [0, 1) (optional, default 0.05)"
+    "measure_rel_padding": "number in [0, 1) (optional, default 0.05)",
+    "radius_rel_padding": "number in [0, 1) (optional, default 0.02; r9 cylinder/circle)",
+    "surface_point_tol_m": "number >= 0 (optional, default 0.001; r9 bspline)",
+    "normal_angle_tol_deg": "number in [0, 90] (optional, default 5.0; r9 bspline)"
    }
   },
-  "output": "JSON r8-request/1 payload ready for resolve_durable_reference"
+  "output": "JSON r8-request/1 or r9-request/1 payload ready for resolve_durable_reference"
  },
  "resolve_durable_reference": {
   "description": "ADAPTER-ONLY orchestration — resolves a planar-face or linear-edge durable reference against captured evidence by audited hard constraints (Stage 2). Returns RESOLVED (+ reference_guard binding), AMBIGUOUS, or UNRESOLVED.",

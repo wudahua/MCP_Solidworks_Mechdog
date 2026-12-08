@@ -3501,19 +3501,24 @@ def _load_json_or_file(raw_or_path: str, param_name: str):
 
 
 @mcp.tool(structured_output=False)
-def capture_reference_evidence(evidence_path: str = "") -> str:
-    """Capture complete planar-face / linear-edge durable reference evidence from the active PART.
+def capture_reference_evidence(evidence_path: str = "", include_curved: bool = False) -> str:
+    """Capture complete face/edge durable reference evidence from the active PART.
 
     Read-only (does not bump state_version). Verifies single-body scope including hidden bodies,
     collects owner features, adjacency pairs, raw coverage, and full state/snapshot binding for
     build_reference_request / resolve_durable_reference and reference_guard_json pre-write checks.
 
-    Returns a directly `json.loads`-parseable `r8-evidence/1` JSON string (no Python repr wrapper).
+    Returns a directly `json.loads`-parseable JSON string:
+      - `include_curved=False` (default): `r8-evidence/1` (planar faces & linear edges).
+      - `include_curved=True` (Stage S4): `r9-evidence/1` (adds cylinder faces, B-Spline/freeform
+        faces with 3x3 UV point/normal samples, and seam-angle-invariant circle edges).
     Note: the active SolidWorks PART must be saved to disk so `binding.path` and `source_sha256`
     are populated before passing evidence to build_reference_request / resolve_durable_reference.
 
-    evidence_path: optional file path to atomically save the captured JSON evidence for reuse."""
-    resp = _call_raw("capture_reference_evidence", {})
+    evidence_path: optional file path to atomically save the captured JSON evidence for reuse.
+    include_curved: set True for Stage S4 `r9-evidence/1` curved face/edge fingerprints."""
+    params = {"include_curved": True} if include_curved else {}
+    resp = _call_raw("capture_reference_evidence", params)
     if resp.get("status") != "COMPLETED":
         err = resp.get("error") or {}
         _fail(f"FAILED | REFERENCE_READ_FAILED | {err.get('code')}: {err.get('message')}")
@@ -3554,18 +3559,24 @@ def build_reference_request(
     role: str = "sketch_plane",
     point_padding_m: Annotated[float, Field(ge=0.0)] = 0.001,
     measure_rel_padding: Annotated[float, Field(ge=0.0, lt=1.0)] = 0.05,
+    radius_rel_padding: Annotated[float, Field(ge=0.0, lt=1.0)] = 0.02,
+    surface_point_tol_m: Annotated[float, Field(ge=0.0)] = 0.001,
+    normal_angle_tol_deg: Annotated[float, Field(ge=0.0, le=90.0)] = 5.0,
 ) -> str:
-    """Build a valid `r8-request/1` JSON payload directly from `capture_reference_evidence` output.
+    """Build a valid `r8-request/1` or `r9-request/1` JSON payload directly from `capture_reference_evidence`.
 
-    Eliminates manual construction of `source_constraints` / `constraints` for
-    `resolve_durable_reference`.
+    Automatically detects `r8-evidence/1` (plane/line) vs `r9-evidence/1` (plane/cylinder/bspline/line/circle)
+    and emits `source_constraints` + padded target `constraints` ready for `resolve_durable_reference`.
 
-    evidence_json: `r8-evidence/1` JSON string OR file path written by `capture_reference_evidence`.
-    entity_kind: 'face' (planar face) or 'edge' (linear edge).
+    evidence_json: `r8-evidence/1` or `r9-evidence/1` JSON string OR file path.
+    entity_kind: 'face' or 'edge'.
     source_index: entity index `i` from `evidence['faces']` or `evidence['edges']`.
-    role: semantic role label (e.g. 'sketch_plane', 'fillet_edge', 'chamfer_edge').
-    point_padding_m: symmetric XYZ range padding in meters for target `constraints.point_ranges`.
-    measure_rel_padding: relative area/length tolerance in [0, 1) for `constraints.measure_range`."""
+    role: semantic role label (e.g. 'sketch_plane', 'fillet_edge', 'chamfer_edge', 'curved_face').
+    point_padding_m: symmetric XYZ range padding in meters for target spatial ranges.
+    measure_rel_padding: relative area/length tolerance in [0, 1).
+    radius_rel_padding: relative radius tolerance in [0, 1) (r9 cylinder/circle only).
+    surface_point_tol_m: UV sample point distance tolerance in meters (r9 bspline only).
+    normal_angle_tol_deg: UV sample unit-normal angle tolerance in degrees (r9 bspline only)."""
     evidence = _load_json_or_file(evidence_json, "evidence_json")
     try:
         dr = _load_durable_reference()
@@ -3576,6 +3587,9 @@ def build_reference_request(
             role=role,
             point_padding_m=point_padding_m,
             measure_rel_padding=measure_rel_padding,
+            radius_rel_padding=radius_rel_padding,
+            surface_point_tol_m=surface_point_tol_m,
+            normal_angle_tol_deg=normal_angle_tol_deg,
         )
     except Exception as ex:  # noqa: BLE001
         _fail(f"FAILED | INVALID_REFERENCE_REQUEST | {ex}")
@@ -3623,7 +3637,8 @@ def resolve_durable_reference(
     if current_evidence_json and current_evidence_json.strip():
         current = _load_json_or_file(current_evidence_json, "current_evidence_json")
     else:
-        resp = _call_raw("capture_reference_evidence", {})
+        cap_params = {"include_curved": True} if isinstance(req, dict) and req.get("schema_version") == "r9-request/1" else {}
+        resp = _call_raw("capture_reference_evidence", cap_params)
         if resp.get("status") != "COMPLETED":
             err = resp.get("error") or {}
             _fail(f"FAILED | REFERENCE_READ_FAILED | {err.get('code')}: {err.get('message')}")
