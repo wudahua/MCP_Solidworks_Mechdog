@@ -147,6 +147,20 @@ CAPABILITY_MATRIX: list[dict[str, Any]] = [
         "evidence": "R17/R18 4/4 PASS on SW2024 SP4 (32.4.0)",
     },
     {
+        "capability": "surface_s3_native_surface_knit_thicken",
+        "mcp_surface": "exposed",
+        "mcp_tools": ["surface_feature", "surface_finish_feature", "submit_feature_graph"],
+        "stages": {
+            "extract": "planned",
+            "normalize": "verified_sw2024",
+            "ir": "verified_sw2024",
+            "compile": "verified_sw2024",
+            "execute": "verified_sw2024",
+            "validate": "verified_sw2024",
+        },
+        "evidence": "R19 4/4 PASS on SW2024 SP4 (32.4.0)",
+    },
+    {
         "capability": "deterministic_edge_selection",
         "mcp_surface": "exposed",
         "mcp_tools": ["add_edge_feature", "submit_feature_graph"],

@@ -982,5 +982,61 @@
    }
   },
   "output": "JSON replay comparison report"
+ },
+ "surface_feature": {
+  "description": "Stage S3 native SolidWorks surface creation: extrude (FeatureExtruRefSurface3), revolve (FeatureRevolve2 surface), loft (InsertLoftRefSurface2), sweep (InsertSweepSurface2), planar (InsertPlanarRefSurface). Records new sheet body name in cadState.features[0].",
+  "input": {
+   "operation_id": "string (required)",
+   "state_version": "integer (required)",
+   "params": {
+    "feature_type": "string (required — 'extrude' | 'revolve' | 'loft' | 'sweep' | 'planar')",
+    "depth": "number >= 0 (meters; extrude)",
+    "reverse": "boolean (optional, default false; extrude)",
+    "mid_plane": "boolean (optional, default false; extrude)",
+    "cap_ends": "boolean (optional, default false; extrude)",
+    "sketch_name": "string (optional — active sketch used if omitted)",
+    "angle": "number (0, 360] degrees (optional, default 360; revolve)",
+    "axis_x1": "number (optional, default 0; revolve)",
+    "axis_y1": "number (optional, default 0; revolve)",
+    "axis_x2": "number (optional, default 0; revolve)",
+    "axis_y2": "number (optional, default 0.001; revolve)",
+    "profiles": "string (JSON array of >= 2 sketch names; loft)",
+    "path_sketch": "string (path sketch/3D sketch/helix name; sweep)",
+    "guide_curves": "string (optional JSON array of guide sketch/3D sketch names; loft/sweep)",
+    "closed_loft": "boolean (optional, default false; loft)",
+    "maintain_tangency": "boolean (optional, default false; loft)",
+    "start_tangency": "string (optional — 'none' | 'normal_to_profile'; loft)",
+    "end_tangency": "string (optional — 'none' | 'normal_to_profile'; loft)"
+   }
+  },
+  "output": "-> see execution-response.json - cadState.features[0] = new sheet body runtime name"
+ },
+ "surface_finish_feature": {
+  "description": "Stage S3 surface-to-solid finish & body boolean/mirror: knit (InsertSewRefSurface), thicken (FeatureBossThicken), mirror_body (InsertMirrorFeature2 BMirrorBody=true), combine (InsertCombineFeature).",
+  "input": {
+   "operation_id": "string (required)",
+   "state_version": "integer (required)",
+   "params": {
+    "operation": "string (required — 'knit' | 'thicken' | 'mirror_body' | 'combine')",
+    "surface_bodies": "string (JSON array of surface body names; knit)",
+    "try_to_form_solid": "boolean (optional, default false; knit)",
+    "merge_entities": "boolean (optional, default true; knit)",
+    "gap_control": "boolean (optional, default false; knit)",
+    "knit_tolerance": "number > 0 meters (optional, default 0.0001; knit)",
+    "surface_body": "string (surface body name; thicken)",
+    "thickness": "number >= 0 meters (thicken)",
+    "side": "string (optional — 'side1' | 'side2' | 'both', default 'side1'; thicken)",
+    "fill_volume": "boolean (optional, default false; thicken)",
+    "merge_result": "boolean (optional, default true; thicken)",
+    "plane": "string (canonical datum or reference plane name; mirror_body)",
+    "bodies": "string (JSON array of solid/surface body names; mirror_body)",
+    "merge_solids": "boolean (optional, default false; mirror_body)",
+    "knit_surfaces": "boolean (optional, default false; mirror_body)",
+    "combine_type": "string (optional — 'add' | 'subtract' | 'common', default 'add'; combine)",
+    "main_body": "string (main solid body name; combine)",
+    "tool_bodies": "string (JSON array of tool solid body names; combine)"
+   }
+  },
+  "output": "-> see execution-response.json - cadState.features[0] = new solid/sheet body runtime name"
  }
 }

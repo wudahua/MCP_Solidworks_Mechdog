@@ -742,6 +742,138 @@ def extrude_feature(
 
 
 # ---------------------------------------------------------------------------
+# Tool: surface_feature (Stage S3)
+# ---------------------------------------------------------------------------
+@mcp.tool(structured_output=False)
+def surface_feature(
+    feature_type: Literal["extrude", "revolve", "loft", "sweep", "planar"],
+    depth: Annotated[float, Field(ge=0, description="Surface extrude depth in METERS")] = 0.0,
+    reverse: bool = False,
+    mid_plane: bool = False,
+    cap_ends: bool = False,
+    sketch_name: str = "",
+    angle: Annotated[float, Field(gt=0, le=360, description="Surface revolve angle in DEGREES")] = 360.0,
+    axis_x1: float = 0.0,
+    axis_y1: float = 0.0,
+    axis_x2: float = 0.0,
+    axis_y2: float = 0.001,
+    profiles: str = "",
+    path_sketch: str = "",
+    guide_curves: str = "",
+    closed_loft: bool = False,
+    maintain_tangency: bool = False,
+    start_tangency: Literal["none", "normal_to_profile"] = "none",
+    end_tangency: Literal["none", "normal_to_profile"] = "none",
+) -> str:
+    """Create a native SolidWorks surface body (Stage S3).
+    feature_type:
+      - 'extrude': FeatureExtruRefSurface3 from active sketch or sketch_name (depth > 0 m; optional reverse/mid_plane/cap_ends).
+      - 'revolve': surface revolve around axis (axis_x1,axis_y1)-(axis_x2,axis_y2) by angle degrees.
+      - 'loft': InsertLoftRefSurface2 across >=2 profiles JSON array (optional guide_curves JSON array at Mark=2, closed_loft, tangency).
+      - 'sweep': InsertSweepSurface2 of profile (active or sketch_name) along path_sketch (optional guide_curves).
+      - 'planar': InsertPlanarRefSurface from a closed planar sketch (active or sketch_name).
+    Returns the new sheet body's runtime name in cadState.features[0] for downstream knit/thicken/mirror_body."""
+    params: dict = {"feature_type": feature_type}
+    if sketch_name and sketch_name.strip():
+        params["sketch_name"] = sketch_name.strip()
+    if feature_type == "extrude":
+        params.update({
+            "depth": depth,
+            "reverse": reverse,
+            "mid_plane": mid_plane,
+            "cap_ends": cap_ends,
+        })
+    elif feature_type == "revolve":
+        params.update({
+            "angle": angle,
+            "axis_x1": axis_x1,
+            "axis_y1": axis_y1,
+            "axis_x2": axis_x2,
+            "axis_y2": axis_y2,
+        })
+    elif feature_type == "loft":
+        params["profiles"] = profiles
+        if guide_curves and guide_curves.strip():
+            params["guide_curves"] = guide_curves.strip()
+        if closed_loft:
+            params["closed_loft"] = True
+        if maintain_tangency:
+            params["maintain_tangency"] = True
+        if start_tangency != "none":
+            params["start_tangency"] = start_tangency
+        if end_tangency != "none":
+            params["end_tangency"] = end_tangency
+    elif feature_type == "sweep":
+        params["path_sketch"] = path_sketch
+        if guide_curves and guide_curves.strip():
+            params["guide_curves"] = guide_curves.strip()
+    return _call("surface_feature", params)
+
+
+# ---------------------------------------------------------------------------
+# Tool: surface_finish_feature (Stage S3)
+# ---------------------------------------------------------------------------
+@mcp.tool(structured_output=False)
+def surface_finish_feature(
+    operation: Literal["knit", "thicken", "mirror_body", "combine"],
+    surface_bodies: str = "",
+    try_to_form_solid: bool = False,
+    merge_entities: bool = True,
+    gap_control: bool = False,
+    knit_tolerance: Annotated[float, Field(gt=0, description="Knit tolerance in METERS (default 0.0001 = 0.1mm)")] = 0.0001,
+    surface_body: str = "",
+    thickness: Annotated[float, Field(ge=0, description="Thicken wall thickness in METERS")] = 0.0,
+    side: Literal["side1", "side2", "both"] = "side1",
+    fill_volume: bool = False,
+    merge_result: bool = True,
+    plane: str = "",
+    bodies: str = "",
+    merge_solids: bool = False,
+    knit_surfaces: bool = False,
+    combine_type: Literal["add", "subtract", "common"] = "add",
+    main_body: str = "",
+    tool_bodies: str = "",
+) -> str:
+    """Finish surfaces into solids or perform body-level mirror/combine (Stage S3).
+    operation:
+      - 'knit': InsertSewRefSurface over surface_bodies JSON array; set try_to_form_solid=True to close into a solid.
+      - 'thicken': FeatureBossThicken on surface_body with thickness > 0 m and side ('side1'|'side2'|'both').
+      - 'mirror_body': InsertMirrorFeature2 (BMirrorBody=true) mirroring bodies JSON array across plane (canonical datum or ref plane).
+      - 'combine': InsertCombineFeature (add|subtract|common) combining main_body with tool_bodies JSON array."""
+    params: dict = {"operation": operation}
+    if operation == "knit":
+        params.update({
+            "surface_bodies": surface_bodies,
+            "try_to_form_solid": try_to_form_solid,
+            "merge_entities": merge_entities,
+            "gap_control": gap_control,
+            "knit_tolerance": knit_tolerance,
+        })
+    elif operation == "thicken":
+        params.update({
+            "surface_body": surface_body,
+            "thickness": thickness,
+            "side": side,
+            "fill_volume": fill_volume,
+            "merge_result": merge_result,
+        })
+    elif operation == "mirror_body":
+        params.update({
+            "plane": plane,
+            "bodies": bodies,
+            "merge_solids": merge_solids,
+            "knit_surfaces": knit_surfaces,
+        })
+    elif operation == "combine":
+        params.update({
+            "combine_type": combine_type,
+            "main_body": main_body,
+            "tool_bodies": tool_bodies,
+        })
+    return _call("surface_finish_feature", params)
+
+
+# ---------------------------------------------------------------------------
 # Tool: create_rib
 # ---------------------------------------------------------------------------
 @mcp.tool(structured_output=False)

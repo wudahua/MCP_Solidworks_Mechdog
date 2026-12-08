@@ -59,6 +59,8 @@ _PAIRS = {
     "sketch_3d_profile_kinds": ir_schema.SKETCH_3D_PROFILE_KINDS,
     "helix_defined_by":      ir_schema.HELIX_DEFINED_BY,
     "loft_tangency_types":   ir_schema.LOFT_TANGENCY_TYPES,
+    "thicken_sides":         ir_schema.THICKEN_SIDES,
+    "combine_types":         ir_schema.COMBINE_TYPES,
     "profile_flags":         ir_schema.PROFILE_FLAGS,
     "datums":                ir_schema.DATUMS,
     "face_selectors":        ir_schema.FACE_SELECTORS,
@@ -74,6 +76,7 @@ _PAIRS = {
     "anchor_kinds_face":     ir_schema.ANCHOR_KINDS_FACE,
     "anchor_kinds_edge":     ir_schema.ANCHOR_KINDS_EDGE,
     "body_producers":        ir_schema.BODY_PRODUCERS,
+    "surface_producers":     ir_schema.SURFACE_PRODUCERS,
     "feature_producers":     ir_schema.FEATURE_PRODUCERS,
 }
 

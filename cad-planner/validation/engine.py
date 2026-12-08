@@ -461,10 +461,25 @@ def validate_roundtrip_evidence(
     src_mass = recipe.get("mass_properties") or {}
     act_mass = actual_evidence.get("mass_properties") or {}
     mass_ev = {"operation_id": op_ids.get("mass_properties"), "units": "SI"}
-    metrics.append(_eval_numeric(
-        "mass.volume_m3", src_mass.get("volume_m3"), act_mass.get("volume_m3", act_mass.get("volume")),
-        tols["volume_abs_m3"], "mass_properties", mass_ev, policy_version, rel_tol=tols["volume_rel"],
-    ))
+    pure_surface_roundtrip = (
+        src_geo.get("bodies") == 0
+        and act_geo.get("bodies") == 0
+        and (
+            (_is_finite_number(src_geo.get("surface_body_count")) and src_geo["surface_body_count"] > 0)
+            or (_is_finite_number(act_geo.get("surface_body_count")) and act_geo["surface_body_count"] > 0)
+        )
+    )
+    if pure_surface_roundtrip:
+        metrics.append(_make_metric(
+            "mass.volume_m3", src_mass.get("volume_m3"), act_mass.get("volume_m3", act_mass.get("volume")),
+            tols["volume_abs_m3"], "mass_properties", "NOT_APPLICABLE", mass_ev, policy_version,
+            reason="pure surface part (0 solid bodies; volume not applicable)", required=False,
+        ))
+    else:
+        metrics.append(_eval_numeric(
+            "mass.volume_m3", src_mass.get("volume_m3"), act_mass.get("volume_m3", act_mass.get("volume")),
+            tols["volume_abs_m3"], "mass_properties", mass_ev, policy_version, rel_tol=tols["volume_rel"],
+        ))
     metrics.append(_eval_numeric(
         "mass.surface_area_m2", src_mass.get("surface_area_m2"), act_mass.get("surface_area_m2", act_mass.get("surface_area")),
         tols["area_abs_m2"], "mass_properties", mass_ev, policy_version, rel_tol=tols["area_rel"],
@@ -474,10 +489,17 @@ def validate_roundtrip_evidence(
         "x": act_mass.get("cx"), "y": act_mass.get("cy"), "z": act_mass.get("cz"),
     }
     for axis in ("x", "y", "z"):
-        metrics.append(_eval_numeric(
-            f"mass.cg.{axis}", src_cg.get(axis), act_cg.get(axis),
-            tols["cg_m"], "centroid_axis", mass_ev, policy_version,
-        ))
+        if pure_surface_roundtrip:
+            metrics.append(_make_metric(
+                f"mass.cg.{axis}", src_cg.get(axis), act_cg.get(axis),
+                tols["cg_m"], "centroid_axis", "NOT_APPLICABLE", mass_ev, policy_version,
+                reason="pure surface part (0 solid bodies; volume centroid not applicable)", required=False,
+            ))
+        else:
+            metrics.append(_eval_numeric(
+                f"mass.cg.{axis}", src_cg.get(axis), act_cg.get(axis),
+                tols["cg_m"], "centroid_axis", mass_ev, policy_version,
+            ))
 
     # 4. Per-axis bounding box (position + orientation + extents)
     src_bbox = _extract_bbox_dict(src_geo)
@@ -555,11 +577,26 @@ def validate_against_spec(
             metrics.append(_eval_exact(f"topology.{key}", expected[key], act_val, "topology_count", geo_ev, pv))
 
     mass_ev = {"operation_id": (act_ops.get("mass_properties") or {}).get("operation_id"), "units": "SI"}
+    pure_surface_spec = (
+        expected.get("bodies") == 0
+        and act_geo.get("bodies") == 0
+        and (
+            (_is_finite_number(expected.get("surface_body_count")) and expected["surface_body_count"] > 0)
+            or (_is_finite_number(act_geo.get("surface_body_count")) and act_geo["surface_body_count"] > 0)
+        )
+    )
     if "volume_m3" in expected:
-        metrics.append(_eval_numeric(
-            "mass.volume_m3", expected["volume_m3"], act_mass.get("volume_m3", act_mass.get("volume")),
-            tols["volume_abs_m3"], "mass_properties", mass_ev, pv, rel_tol=tols["volume_rel"],
-        ))
+        if pure_surface_spec:
+            metrics.append(_make_metric(
+                "mass.volume_m3", expected["volume_m3"], act_mass.get("volume_m3", act_mass.get("volume")),
+                tols["volume_abs_m3"], "mass_properties", "NOT_APPLICABLE", mass_ev, pv,
+                reason="pure surface part (0 solid bodies; volume not applicable)", required=False,
+            ))
+        else:
+            metrics.append(_eval_numeric(
+                "mass.volume_m3", expected["volume_m3"], act_mass.get("volume_m3", act_mass.get("volume")),
+                tols["volume_abs_m3"], "mass_properties", mass_ev, pv, rel_tol=tols["volume_rel"],
+            ))
     if "surface_area_m2" in expected:
         metrics.append(_eval_numeric(
             "mass.surface_area_m2", expected["surface_area_m2"],
@@ -572,10 +609,17 @@ def validate_against_spec(
         }
         for axis in ("x", "y", "z"):
             if axis in expected["cg"]:
-                metrics.append(_eval_numeric(
-                    f"mass.cg.{axis}", expected["cg"][axis], act_cg.get(axis),
-                    tols["cg_m"], "centroid_axis", mass_ev, pv,
-                ))
+                if pure_surface_spec:
+                    metrics.append(_make_metric(
+                        f"mass.cg.{axis}", expected["cg"][axis], act_cg.get(axis),
+                        tols["cg_m"], "centroid_axis", "NOT_APPLICABLE", mass_ev, pv,
+                        reason="pure surface part (0 solid bodies; volume centroid not applicable)", required=False,
+                    ))
+                else:
+                    metrics.append(_eval_numeric(
+                        f"mass.cg.{axis}", expected["cg"][axis], act_cg.get(axis),
+                        tols["cg_m"], "centroid_axis", mass_ev, pv,
+                    ))
 
     if isinstance(expected.get("bounding_box"), dict):
         bbox_ev = {"operation_id": geo_ev.get("operation_id"), "units": "m"}

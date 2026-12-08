@@ -57,7 +57,14 @@
    "sheet_metal",
    "sketched_bend",
    "mirror",
-   "edge_flange"
+   "edge_flange",
+   "surface_extrude",
+   "surface_loft",
+   "surface_planar",
+   "knit_surface",
+   "thicken",
+   "mirror_body",
+   "combine"
   ],
   "assembly_node_types": [
    "component",
@@ -86,6 +93,16 @@
   "loft_tangency_types": [
    "none",
    "normal_to_profile"
+  ],
+  "thicken_sides": [
+   "side1",
+   "side2",
+   "both"
+  ],
+  "combine_types": [
+   "add",
+   "subtract",
+   "common"
   ],
   "profile_flags": [
    "construction"
@@ -165,6 +182,13 @@
    "revolve",
    "sweep"
   ],
+  "surface_producers": [
+   "surface_extrude",
+   "surface_loft",
+   "surface_planar",
+   "knit_surface",
+   "mirror_body"
+  ],
   "feature_producers": [
    "box",
    "extrude",
@@ -181,7 +205,14 @@
    "sheet_metal",
    "sketched_bend",
    "mirror",
-   "edge_flange"
+   "edge_flange",
+   "surface_extrude",
+   "surface_loft",
+   "surface_planar",
+   "knit_surface",
+   "thicken",
+   "mirror_body",
+   "combine"
   ],
   "_grammar_note": "body_producers = node types whose body a 'hole' may reference (ref.node_face.node). feature_producers = node types that CREATE a named feature, so they are valid seeds for linear_pattern/circular_pattern/mirror (the compiler substitutes the seed's runtime feature name). Patterns are producers themselves — that is what lets a grid compose as a pattern OF a pattern.",
   "assumptions": "box centred on the datum origin ('center' -> sketch (0,0)); 'top' bound to global +Y; single body. Path-profile sketches carry EXACT 2D coordinates (from analyze_model(sketch)) — the sketch plane's 2D frame is assumed identical between original and rebuild (same datum/offset => same frame). General 3D-point->sketch-2D resolution for arbitrary faces remains P1.5 option B."
@@ -398,6 +429,56 @@
    "flip": "boolean (optional, MODE A only, default false — InsertSketchForEdgeFlange's FlipDir; at 90° the flange plane is flip-invariant and the frame transform absorbs the orientation, but replay it when read)",
    "frame": "{ origin, xdir, ydir } — the ORIGINAL profile sketch's frame (REQUIRED in mode A, ABSENT in mode B)",
    "profile": "array of profile primitives — the ORIGINAL profile sketch's segments, original 2D coords (line/arc/circle + construction flags, same grammar as sketch.profile; REQUIRED in mode A, ABSENT in mode B)"
+  },
+  "surface_extrude": {
+   "description": "Surface extrusion (Stage S3: FeatureExtruRefSurface3). Supports open or closed profiles; records the runtime sheet body name in node_features for downstream knit_surface/thicken/mirror_body.",
+   "sketch": "string — id of the immediately preceding sketch node",
+   "depth": "number > 0 — meters",
+   "reversed": "boolean (optional, default false)",
+   "mid_plane": "boolean (optional, default false)",
+   "cap_ends": "boolean (optional, default false)"
+  },
+  "surface_loft": {
+   "description": "Multi-profile surface loft (Stage S3: InsertLoftRefSurface2). Supports open/closed profiles, guide_curves (Mark=2), and tangency controls; records the runtime sheet body name in node_features.",
+   "profiles": "array of >= 2 earlier sketch node ids, in loft order",
+   "guide_curves": "array of earlier sketch / sketch_3d node ids (optional, Mark=2)",
+   "closed": "boolean (optional, default false)",
+   "maintain_tangency": "boolean (optional, default false)",
+   "start_tangency": "string (optional, default 'none') — 'none' | 'normal_to_profile'",
+   "end_tangency": "string (optional, default 'none') — 'none' | 'normal_to_profile'"
+  },
+  "surface_planar": {
+   "description": "Planar surface patch (Stage S3: InsertPlanarRefSurface) from any earlier closed planar sketch node; records the runtime sheet body name in node_features.",
+   "sketch": "string — id of an earlier closed planar sketch node"
+  },
+  "knit_surface": {
+   "description": "Knit multiple surface bodies (Stage S3: InsertSewRefSurface) with optional try_to_form_solid=true to close an enclosed shell into a solid body.",
+   "surfaces": "array of >= 1 earlier surface-producing node ids",
+   "try_to_form_solid": "boolean (optional, default false)",
+   "merge_entities": "boolean (optional, default true)",
+   "gap_control": "boolean (optional, default false)",
+   "knit_tolerance": "number > 0 meters (optional, default 0.0001)"
+  },
+  "thicken": {
+   "description": "Thicken a surface body into a solid body (Stage S3: FeatureBossThicken).",
+   "surface": "string — id of an earlier surface-producing node",
+   "thickness": "number > 0 — meters",
+   "side": "string (optional, default 'side1') — 'side1' | 'side2' | 'both'",
+   "fill_volume": "boolean (optional, default false)",
+   "merge_result": "boolean (optional, default true)"
+  },
+  "mirror_body": {
+   "description": "Body-level mirror about a canonical datum plane (Stage S3: InsertMirrorFeature2 with BMirrorBody=true). Supports solid and surface bodies.",
+   "plane": "{ datum: 'front' | 'top' | 'right' }",
+   "bodies": "array of >= 1 earlier body-producing node ids",
+   "merge_solids": "boolean (optional, default false)",
+   "knit_surfaces": "boolean (optional, default false)"
+  },
+  "combine": {
+   "description": "Multi-body solid boolean combine (Stage S3: InsertCombineFeature).",
+   "combine_type": "string (optional, default 'add') — 'add' | 'subtract' | 'common'",
+   "main_body": "string — id of an earlier body-producing node",
+   "tool_bodies": "array of >= 1 earlier body-producing node ids (distinct from main_body)"
   }
  },
  "validation_split": {

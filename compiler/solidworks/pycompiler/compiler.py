@@ -328,6 +328,72 @@ def _plan_node(port, node, state_version, node_features, rec=None):
                                        code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
                 guide_names.append(nm)
         return lowering.lower_loft(node, names, guide_names=guide_names)
+    if ntype == "surface_extrude":
+        return lowering.lower_surface_extrude(node)
+    if ntype == "surface_loft":
+        names = []
+        for pid in node["profiles"]:
+            nm = node_features.get(pid)
+            if not nm:
+                raise FeatureError("surface_loft profile '%s' has no recorded runtime sketch name" % pid,
+                                   code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
+            names.append(nm)
+        guide_names = None
+        if node.get("guide_curves"):
+            guide_names = []
+            for gid in node["guide_curves"]:
+                nm = node_features.get(gid)
+                if not nm:
+                    raise FeatureError("surface_loft guide curve '%s' has no recorded runtime sketch name" % gid,
+                                       code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
+                guide_names.append(nm)
+        return lowering.lower_surface_loft(node, names, guide_names=guide_names)
+    if ntype == "surface_planar":
+        sk = node["sketch"]
+        nm = node_features.get(sk)
+        if not nm:
+            raise FeatureError("surface_planar sketch '%s' has no recorded runtime sketch name" % sk,
+                               code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
+        return lowering.lower_surface_planar(node, nm)
+    if ntype == "knit_surface":
+        body_names = []
+        for sid in node["surfaces"]:
+            nm = node_features.get(sid)
+            if not nm:
+                raise FeatureError("knit_surface target '%s' has no recorded runtime body name" % sid,
+                                   code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
+            body_names.append(nm)
+        return lowering.lower_knit_surface(node, body_names)
+    if ntype == "thicken":
+        sid = node["surface"]
+        nm = node_features.get(sid)
+        if not nm:
+            raise FeatureError("thicken target '%s' has no recorded runtime surface body name" % sid,
+                               code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
+        return lowering.lower_thicken(node, nm)
+    if ntype == "mirror_body":
+        body_names = []
+        for bid in node["bodies"]:
+            nm = node_features.get(bid)
+            if not nm:
+                raise FeatureError("mirror_body target '%s' has no recorded runtime body name" % bid,
+                                   code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
+            body_names.append(nm)
+        return lowering.lower_mirror_body(node, body_names)
+    if ntype == "combine":
+        mid = node["main_body"]
+        main_nm = node_features.get(mid)
+        if not main_nm:
+            raise FeatureError("combine main_body '%s' has no recorded runtime body name" % mid,
+                               code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
+        tool_names = []
+        for tid in node["tool_bodies"]:
+            nm = node_features.get(tid)
+            if not nm:
+                raise FeatureError("combine tool_body '%s' has no recorded runtime body name" % tid,
+                                   code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
+            tool_names.append(nm)
+        return lowering.lower_combine(node, main_nm, tool_names)
     raise FeatureError("unknown node type '%s'" % ntype, code="UNKNOWN_NODE_TYPE", node_id=node.get("id"))
 
 

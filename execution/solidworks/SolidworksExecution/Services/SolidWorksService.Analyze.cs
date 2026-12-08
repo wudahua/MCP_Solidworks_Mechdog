@@ -125,11 +125,19 @@ namespace SolidworksExecution.Services
                         }
                     }
 
+                    object[] sheetBodies = partDoc != null
+                        ? partDoc.GetBodies2((int)swBodyType_e.swSheetBody, true) as object[]
+                        : null;
+                    int sheetCount = sheetBodies?.Length ?? 0;
+
                     results.Add($"bodies={bodyCount}");
+                    if (sheetCount > 0)
+                        results.Add($"surface_bodies={sheetCount}");
                     results.Add($"faces={totalFaces}");
                     results.Add($"edges={totalEdges}");
                     results.Add($"vertices={totalVerts}");
-                    if (TryReadBoundingBox(bodies, out double[] bbox))
+                    object[] bboxBodies = bodyCount > 0 ? bodies : sheetBodies;
+                    if (TryReadBoundingBox(bboxBodies, out double[] bbox))
                     {
                         results.Add($"bbox_min_x={R6(bbox[0]):G6}");
                         results.Add($"bbox_min_y={R6(bbox[1]):G6}");
@@ -1355,6 +1363,34 @@ namespace SolidworksExecution.Services
             return seen.Count;
         }
 
+        private static bool TryReadExtremePointBox(IBody2 body, out double[] box)
+        {
+            box = null;
+            if (body == null) return false;
+            try
+            {
+                double xMin, yMin, zMin, xMax, yMax, zMax, d1, d2;
+                if (!body.GetExtremePoint(-1, 0, 0, out xMin, out d1, out d2)) return false;
+                if (!body.GetExtremePoint(1, 0, 0, out xMax, out d1, out d2)) return false;
+                if (!body.GetExtremePoint(0, -1, 0, out d1, out yMin, out d2)) return false;
+                if (!body.GetExtremePoint(0, 1, 0, out d1, out yMax, out d2)) return false;
+                if (!body.GetExtremePoint(0, 0, -1, out d1, out d2, out zMin)) return false;
+                if (!body.GetExtremePoint(0, 0, 1, out d1, out d2, out zMax)) return false;
+                double[] candidate = new[] { xMin, yMin, zMin, xMax, yMax, zMax };
+                for (int i = 0; i < 6; i++)
+                    if (double.IsNaN(candidate[i]) || double.IsInfinity(candidate[i]))
+                        return false;
+                if (xMin > xMax || yMin > yMax || zMin > zMax)
+                    return false;
+                box = candidate;
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         private static bool TryReadBoundingBox(object[] bodies, out double[] bbox)
         {
             bbox = null;
@@ -1369,10 +1405,18 @@ namespace SolidworksExecution.Services
             {
                 var body = b as IBody2;
                 if (body == null) continue;
-                object rawBox = body.GetBodyBox();
-                double[] box = rawBox as double[];
-                if (box == null && rawBox is object[] oa)
-                    box = Array.ConvertAll(oa, o => Convert.ToDouble(o));
+
+                // Stage S3: prefer 6-direction IBody2.GetExtremePoint (true geometric extrema,
+                // immune to NURBS control-point convex-hull inflation on B-Spline bodies),
+                // falling back cleanly to GetBodyBox() if GetExtremePoint is unavailable.
+                double[] box;
+                if (!TryReadExtremePointBox(body, out box))
+                {
+                    object rawBox = body.GetBodyBox();
+                    box = rawBox as double[];
+                    if (box == null && rawBox is object[] oa)
+                        box = Array.ConvertAll(oa, o => Convert.ToDouble(o));
+                }
                 if (box == null || box.Length < 6)
                     continue;
                 bool finite = true;
@@ -1402,8 +1446,8 @@ namespace SolidworksExecution.Services
         }
 
         // Small post-build body summary for in-band verification (ADR-023 spirit): volume + face/edge
-        // counts + body_count + per-axis bounding_box, so a caller can confirm an extrude/cut/pattern
-        // step from the response itself instead of a separate analyze_model. Read-only; not part of state/idempotency.
+        // counts + body_count + surface_body_count + per-axis bounding_box, so a caller can confirm
+        // solid or surface steps from the response itself. Read-only; not part of state/idempotency.
         private JObject BuildBodySummary(IModelDoc2 modelDoc)
         {
             try
@@ -1418,7 +1462,9 @@ namespace SolidworksExecution.Services
                 if (partDoc != null)
                 {
                     object[] bodies = partDoc.GetBodies2((int)swBodyType_e.swSolidBody, true) as object[];
+                    object[] sheetBodies = partDoc.GetBodies2((int)swBodyType_e.swSheetBody, true) as object[];
                     int bodyCount = bodies != null ? bodies.Length : 0;
+                    int surfaceBodyCount = sheetBodies != null ? sheetBodies.Length : 0;
                     int faces = 0, edges = 0;
                     if (bodies != null)
                         foreach (var b in bodies)
@@ -1429,9 +1475,11 @@ namespace SolidworksExecution.Services
                             edges += body.GetEdgeCount();
                         }
                     s["body_count"] = bodyCount;
+                    s["surface_body_count"] = surfaceBodyCount;
                     s["faces"] = faces;
                     s["edges"] = edges;
-                    if (TryReadBoundingBox(bodies, out double[] bbox))
+                    object[] bboxSource = bodyCount > 0 ? bodies : sheetBodies;
+                    if (TryReadBoundingBox(bboxSource, out double[] bbox))
                     {
                         s["bounding_box"] = new JObject
                         {

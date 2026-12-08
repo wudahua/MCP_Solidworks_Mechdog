@@ -619,3 +619,103 @@ def lower_chamfer(node, edge_indices):
         params["angle"] = round(math.degrees(angle_rad), 6)
         note = "chamfer d=%g @ %.6g rad on edges %s" % (float(node["distance"]), angle_rad, idx)
     return [Op("add_edge_feature", params, note)]
+
+
+def lower_surface_extrude(node):
+    """surface_extrude -> surface_feature(feature_type='extrude')."""
+    params = {
+        "feature_type": "extrude",
+        "depth": float(node["depth"]),
+    }
+    if node.get("reversed") is True:
+        params["reverse"] = True
+    if node.get("mid_plane") is True:
+        params["mid_plane"] = True
+    if node.get("cap_ends") is True:
+        params["cap_ends"] = True
+    return [Op("surface_feature", params, "surface_extrude d=%g" % float(node["depth"]))]
+
+
+def lower_surface_loft(node, profile_names, guide_names=None):
+    """surface_loft -> surface_feature(feature_type='loft')."""
+    params = {
+        "feature_type": "loft",
+        "profiles": json.dumps(list(profile_names)),
+    }
+    if guide_names:
+        params["guide_curves"] = json.dumps(list(guide_names))
+    if node.get("closed") is True:
+        params["closed_loft"] = True
+    if node.get("maintain_tangency") is True:
+        params["maintain_tangency"] = True
+    if node.get("start_tangency") is not None:
+        params["start_tangency"] = node["start_tangency"]
+    if node.get("end_tangency") is not None:
+        params["end_tangency"] = node["end_tangency"]
+    return [Op("surface_feature", params, "surface_loft profiles=%s" % list(profile_names))]
+
+
+def lower_surface_planar(node, sketch_name):
+    """surface_planar -> surface_feature(feature_type='planar')."""
+    params = {
+        "feature_type": "planar",
+        "sketch_name": sketch_name,
+    }
+    return [Op("surface_feature", params, "surface_planar sketch=%s" % sketch_name)]
+
+
+def lower_knit_surface(node, surface_body_names):
+    """knit_surface -> surface_finish_feature(operation='knit')."""
+    params = {
+        "operation": "knit",
+        "surface_bodies": json.dumps(list(surface_body_names)),
+        "try_to_form_solid": node.get("try_to_form_solid", False) is True,
+        "merge_entities": node.get("merge_entities", True) is True,
+        "gap_control": node.get("gap_control", False) is True,
+    }
+    if node.get("knit_tolerance") is not None:
+        params["knit_tolerance"] = float(node["knit_tolerance"])
+    return [Op("surface_finish_feature", params,
+               "knit_surface %s solid=%s" % (list(surface_body_names), params["try_to_form_solid"]))]
+
+
+def lower_thicken(node, surface_body_name):
+    """thicken -> surface_finish_feature(operation='thicken')."""
+    params = {
+        "operation": "thicken",
+        "surface_body": surface_body_name,
+        "thickness": float(node["thickness"]),
+        "side": node.get("side", "side1"),
+        "fill_volume": node.get("fill_volume", False) is True,
+        "merge_result": node.get("merge_result", True) is True,
+    }
+    return [Op("surface_finish_feature", params,
+               "thicken %s t=%g side=%s" % (surface_body_name, float(node["thickness"]), params["side"]))]
+
+
+def lower_mirror_body(node, body_names):
+    """mirror_body -> surface_finish_feature(operation='mirror_body')."""
+    datum = node["plane"]["datum"]
+    plane_name = _PLANE[datum]
+    params = {
+        "operation": "mirror_body",
+        "plane": plane_name,
+        "bodies": json.dumps(list(body_names)),
+        "merge_solids": node.get("merge_solids", False) is True,
+        "knit_surfaces": node.get("knit_surfaces", False) is True,
+    }
+    return [Op("surface_finish_feature", params,
+               "mirror_body %s about %s" % (list(body_names), plane_name))]
+
+
+def lower_combine(node, main_body_name, tool_body_names):
+    """combine -> surface_finish_feature(operation='combine')."""
+    ctype = node.get("combine_type", "add")
+    params = {
+        "operation": "combine",
+        "combine_type": ctype,
+        "main_body": main_body_name,
+        "tool_bodies": json.dumps(list(tool_body_names)),
+    }
+    return [Op("surface_finish_feature", params,
+               "combine(%s) main=%s tools=%s" % (ctype, main_body_name, list(tool_body_names)))]

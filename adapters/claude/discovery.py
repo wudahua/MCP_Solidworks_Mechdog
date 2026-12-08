@@ -67,8 +67,10 @@ TOOL_CATEGORIES: dict[str, str] = {
     "add_sketch_constraint": "sketch",
     "add_dimension": "sketch",
     "modify_dimension": "sketch",
-    # surface & 3D curves (1)
+    # surface & 3D curves (3)
     "create_helix": "surface",
+    "surface_feature": "surface",
+    "surface_finish_feature": "surface",
     # part features (9)
     "extrude_feature": "part_feature",
     "add_edge_feature": "part_feature",
@@ -151,10 +153,16 @@ _SYNONYM_MAP: dict[str, tuple[str, ...]] = {
     "导出": ("export", "export_document", "batch_export"),
     "能力": ("capability", "get_capability_registry"),
     "证据": ("evidence", "compile_evidence_context", "capture_reference_evidence"),
-    "曲面": ("surface", "loft", "sweep", "helix", "3d"),
+    "曲面": ("surface", "surface_feature", "surface_finish_feature", "loft", "sweep", "helix", "3d"),
     "螺旋": ("helix", "create_helix", "sweep"),
-    "引导线": ("guide", "loft", "sweep", "extrude_feature"),
+    "引导线": ("guide", "loft", "sweep", "extrude_feature", "surface_feature"),
     "3d草图": ("3d_sketch", "create_3d_sketch", "add_3d_sketch_entity"),
+    "缝合": ("knit", "surface_finish_feature", "surface"),
+    "加厚": ("thicken", "surface_finish_feature", "surface"),
+    "平面曲面": ("planar", "surface_feature", "surface"),
+    "体镜像": ("mirror_body", "surface_finish_feature", "mirror"),
+    "布尔": ("combine", "surface_finish_feature", "add", "subtract", "common"),
+    "组合": ("combine", "surface_finish_feature"),
 }
 
 

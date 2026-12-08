@@ -38,12 +38,16 @@ ANCHOR_KINDS_EDGE = frozenset(("line", "circle"))
 ANCHOR_KINDS = ANCHOR_KINDS_FACE | ANCHOR_KINDS_EDGE
 NODE_TYPES = frozenset(("box", "sketch", "sketch_3d", "helix", "extrude", "revolve", "sweep", "rib", "hole", "fillet",
                         "chamfer", "shell", "loft", "linear_pattern", "circular_pattern", "sheet_metal",
-                        "sketched_bend", "mirror", "edge_flange")) \
+                        "sketched_bend", "mirror", "edge_flange",
+                        "surface_extrude", "surface_loft", "surface_planar",
+                        "knit_surface", "thicken", "mirror_body", "combine")) \
     | ASSEMBLY_NODE_TYPES
 PROFILE_KINDS = frozenset(("rectangle", "circle", "line", "arc", "ellipse", "spline", "point"))
 SKETCH_3D_PROFILE_KINDS = frozenset(("line", "spline", "arc_3point", "point"))
 HELIX_DEFINED_BY = frozenset(("pitch_and_revolution", "height_and_revolution", "height_and_pitch"))
 LOFT_TANGENCY_TYPES = frozenset(("none", "normal_to_profile"))
+THICKEN_SIDES = frozenset(("side1", "side2", "both"))
+COMBINE_TYPES = frozenset(("add", "subtract", "common"))
 # Optional boolean flags any profile primitive may carry (mirrors analyze_model's per-segment flag).
 PROFILE_FLAGS = frozenset(("construction",))
 FACE_SELECTORS = frozenset(("top",))          # v0.5: only 'top'
@@ -55,12 +59,15 @@ THIN_TYPES = frozenset(("one_direction", "opposite_direction", "mid_plane", "two
 # normal is that axis; 'flip' patterns toward the negative axis).
 PATTERN_DIRECTIONS = frozenset(("x", "y", "z"))
 BODY_PRODUCERS = frozenset(("box", "extrude", "revolve", "sweep"))  # node types whose body a 'hole' may reference
+SURFACE_PRODUCERS = frozenset(("surface_extrude", "surface_loft", "surface_planar", "knit_surface", "mirror_body"))
 # Node types that CREATE a named feature — valid seeds for a linear/circular pattern / mirror
 # (the compiler substitutes the seed's runtime-created feature name). Patterns themselves are
 # producers too: a grid composes as a pattern OF a pattern (the D2-less linear tool).
 FEATURE_PRODUCERS = frozenset(("box", "extrude", "revolve", "sweep", "rib", "hole", "fillet", "chamfer",
                                "shell", "loft", "linear_pattern", "circular_pattern", "sheet_metal",
-                               "sketched_bend", "mirror", "edge_flange"))
+                               "sketched_bend", "mirror", "edge_flange",
+                               "surface_extrude", "surface_loft", "surface_planar",
+                               "knit_surface", "thicken", "mirror_body", "combine"))
 CHAMFER_TYPES = frozenset(("distance_angle", "distance_distance"))
 BEND_POSITIONS = frozenset(("centerline", "material_inside", "material_outside", "bend_outside"))
 # Edge flange adds 'bend_sharp' (swFlangePositionTypes_e 5) to the shared position set.
@@ -681,6 +688,117 @@ def validate(graph):
             for bk in ("closed", "maintain_tangency", "reverse_start_tangent", "reverse_end_tangent", "merge_result"):
                 if node.get(bk) is not None and not isinstance(node.get(bk), bool):
                     errors.append("%s: '%s' must be a boolean." % (label, bk))
+
+        elif ntype == "surface_extrude":
+            sk = node.get("sketch")
+            prev = nodes[pos - 1] if pos > 0 else None
+            if not isinstance(sk, str) or not sk:
+                errors.append("%s: 'sketch' (id of the immediately preceding sketch node) is required." % label)
+            elif seen.get(sk) != "sketch":
+                errors.append("%s: 'sketch' must reference an earlier sketch node (got '%s')." % (label, sk))
+            elif not (isinstance(prev, dict) and prev.get("id") == sk):
+                errors.append("%s: a surface_extrude must immediately follow its sketch node '%s'." % (label, sk))
+            if not _is_pos_number(node.get("depth")):
+                errors.append("%s: 'depth' must be a positive number (meters)." % label)
+            for bk in ("reversed", "mid_plane", "cap_ends"):
+                if node.get(bk) is not None and not isinstance(node.get(bk), bool):
+                    errors.append("%s: '%s' must be a boolean." % (label, bk))
+
+        elif ntype == "surface_loft":
+            profiles = node.get("profiles")
+            if not isinstance(profiles, list) or len(profiles) < 2:
+                errors.append("%s: 'profiles' must be an array of >= 2 sketch node ids." % label)
+            else:
+                for pid in profiles:
+                    if not isinstance(pid, str) or not pid:
+                        errors.append("%s: each profile must be a sketch node id (non-empty string)." % label)
+                    elif seen.get(pid) != "sketch":
+                        errors.append("%s: profile '%s' must reference an earlier sketch node." % (label, pid))
+            guides = node.get("guide_curves")
+            if guides is not None:
+                if not isinstance(guides, list) or len(guides) == 0:
+                    errors.append("%s: 'guide_curves' must be a non-empty array of earlier sketch/sketch_3d node ids." % label)
+                else:
+                    for gid in guides:
+                        if not isinstance(gid, str) or seen.get(gid) not in ("sketch", "sketch_3d"):
+                            errors.append("%s: guide curve '%s' must reference an earlier sketch or sketch_3d node." % (label, gid))
+            for tk in ("start_tangency", "end_tangency"):
+                if node.get(tk) is not None and node.get(tk) not in LOFT_TANGENCY_TYPES:
+                    errors.append("%s: '%s' must be one of %s." % (label, tk, sorted(LOFT_TANGENCY_TYPES)))
+            for bk in ("closed", "maintain_tangency"):
+                if node.get(bk) is not None and not isinstance(node.get(bk), bool):
+                    errors.append("%s: '%s' must be a boolean." % (label, bk))
+
+        elif ntype == "surface_planar":
+            sk = node.get("sketch")
+            if not isinstance(sk, str) or not sk:
+                errors.append("%s: 'sketch' (id of an earlier closed planar sketch node) is required." % label)
+            elif seen.get(sk) != "sketch":
+                errors.append("%s: 'sketch' must reference an earlier sketch node (got '%s')." % (label, sk))
+
+        elif ntype == "knit_surface":
+            surfs = node.get("surfaces")
+            if not isinstance(surfs, list) or len(surfs) == 0:
+                errors.append("%s: 'surfaces' must be a non-empty array of earlier surface-producing node ids." % label)
+            else:
+                for sid in surfs:
+                    if not isinstance(sid, str) or not sid or seen.get(sid) not in SURFACE_PRODUCERS:
+                        errors.append("%s: surface '%s' must reference an earlier surface-producing node (%s)."
+                                      % (label, sid, "/".join(sorted(SURFACE_PRODUCERS))))
+            for bk in ("try_to_form_solid", "merge_entities", "gap_control"):
+                if node.get(bk) is not None and not isinstance(node.get(bk), bool):
+                    errors.append("%s: '%s' must be a boolean." % (label, bk))
+            if node.get("knit_tolerance") is not None and not _is_pos_number(node.get("knit_tolerance")):
+                errors.append("%s: 'knit_tolerance' must be a positive number (meters)." % label)
+
+        elif ntype == "thicken":
+            surf = node.get("surface")
+            if not isinstance(surf, str) or not surf or seen.get(surf) not in SURFACE_PRODUCERS:
+                errors.append("%s: 'surface' must reference an earlier surface-producing node (%s)."
+                              % (label, "/".join(sorted(SURFACE_PRODUCERS))))
+            if not _is_pos_number(node.get("thickness")):
+                errors.append("%s: 'thickness' must be a positive number (meters)." % label)
+            side = node.get("side")
+            if side is not None and side not in THICKEN_SIDES:
+                errors.append("%s: 'side' must be one of %s (got %r)." % (label, sorted(THICKEN_SIDES), side))
+            for bk in ("fill_volume", "merge_result"):
+                if node.get(bk) is not None and not isinstance(node.get(bk), bool):
+                    errors.append("%s: '%s' must be a boolean." % (label, bk))
+
+        elif ntype == "mirror_body":
+            plane = node.get("plane")
+            datum = plane.get("datum") if isinstance(plane, dict) else None
+            if datum not in DATUMS:
+                errors.append("%s: plane.datum must be one of %s (got %r)." % (label, sorted(DATUMS), datum))
+            bodies = node.get("bodies")
+            valid_body_nodes = BODY_PRODUCERS | SURFACE_PRODUCERS | frozenset(("loft", "thicken", "combine"))
+            if not isinstance(bodies, list) or len(bodies) == 0:
+                errors.append("%s: 'bodies' must be a non-empty array of earlier body-producing node ids." % label)
+            else:
+                for bid in bodies:
+                    if not isinstance(bid, str) or not bid or seen.get(bid) not in valid_body_nodes:
+                        errors.append("%s: body '%s' must reference an earlier solid/surface body-producing node." % (label, bid))
+            for bk in ("merge_solids", "knit_surfaces"):
+                if node.get(bk) is not None and not isinstance(node.get(bk), bool):
+                    errors.append("%s: '%s' must be a boolean." % (label, bk))
+
+        elif ntype == "combine":
+            ctype = node.get("combine_type", "add")
+            if ctype not in COMBINE_TYPES:
+                errors.append("%s: 'combine_type' must be one of %s (got %r)." % (label, sorted(COMBINE_TYPES), ctype))
+            valid_body_nodes = BODY_PRODUCERS | SURFACE_PRODUCERS | frozenset(("loft", "thicken", "combine"))
+            main_b = node.get("main_body")
+            if not isinstance(main_b, str) or not main_b or seen.get(main_b) not in valid_body_nodes:
+                errors.append("%s: 'main_body' must reference an earlier body-producing node." % label)
+            tools = node.get("tool_bodies")
+            if not isinstance(tools, list) or len(tools) == 0:
+                errors.append("%s: 'tool_bodies' must be a non-empty array of earlier body-producing node ids." % label)
+            else:
+                for tid in tools:
+                    if not isinstance(tid, str) or not tid or seen.get(tid) not in valid_body_nodes:
+                        errors.append("%s: tool body '%s' must reference an earlier body-producing node." % (label, tid))
+                    elif tid == main_b:
+                        errors.append("%s: tool_bodies cannot include main_body '%s'." % (label, main_b))
 
         if nid:
             seen[nid] = ntype
