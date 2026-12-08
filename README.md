@@ -62,6 +62,10 @@
   - **第四阶段剩余 3 项能力全面暴露为 MCP 工具**：新增 `compute_cost_report`、`build_drawing_evidence`、`validate_drawing_evidence`、`build_run_record`、`compare_replay_runs`；`get_capability_registry` 每个能力条目新增 `mcp_surface` 与 `mcp_tools`，并在 docstring 明确说明 `UNBOUND`（无基线，非漂移）/ `CLEAN` / `DRIFT` 语义。
   - **持久引用工作流大幅降门槛**：新增 `build_reference_request`（直接从 `capture_reference_evidence` 输出生成合法 `r8-request/1`）；`capture_reference_evidence` 升级为直接返回可一步 `json.loads` 的纯净 JSON（去除外层 Python repr 包装）并支持可选 `evidence_path` 原子落盘；`resolve_durable_reference` 在 docstring 内附最小可复制 `r8-request/1` 示例并支持直接传文件路径。
   - **错误与文档口径同步**：`analyze_drawing` 硬性失败统一抛 `ToolError`（`NOT_DIRECT` 保持正常结果）；明确说明 `analyze_drawing` 当前直接构建仅适用于带 `UP/DOWN` 标注的钣金展开图。
+- `v0.1.8` 原生曲面路线 Stage S1 + S2（C# STA 执行层 + IR + `pycompiler` 全栈打通，69 个 MCP 工具，SolidWorks 2024 SP4 实机回归 R17/R18 4/4 PASS）：
+  - **Stage S1（3D 草图 + 点图元 + 螺旋线）**：新增 `SolidWorksService.Surface.cs`（`create_3d_sketch`、`add_3d_sketch_entity` 支持 3D `line`/`spline`/`arc_3point`/`point`、`create_helix`），2D `add_sketch_entity` 补齐 `point` 收敛点；IR 新增 `sketch_3d`、`helix` 节点与 2D `point` 图元，运行时特征名自动传递。
+  - **Stage S2（引导线 + 完整相切控制 Sweep / Loft + 圆管扫掠）**：`extrude_feature` 的 `sweep` 支持 `circular_diameter`（免截面圆管扫掠）、Mark=2 `guide_curves`、2D/3D 草图及 Helix 路径与 `merge_result`；`loft` 支持 Mark=2 `guide_curves`、`closed_loft`、`maintain_tangency`、起止相切类型/权重/反向与 `merge_result`。
+  - **零常驻 Token 增长**：`MECHDOG_MCP_DISCOVERY=search` 仍维持 5 工具置顶，新增 `"surface"` 分类与中英文检索词。
 
 上述修改已通过全量离线测试。`v0.1.5`（60 个 MCP 工具）离线适配器 73/73、契约 60 工具 + 13 资源 + 1 模板全同步、编译器 64/64、IR 19 组／88 tokens 均通过；执行层沿用 `v0.1.4` 在 SolidWorks 2024 SP4 上通过 R14（6/6 PASS）、R15（6/6 PASS）及 R16（4/4 PASS）的同一 Release EXE。`v0.1.3` 已验证干净目录动态 Interop 启动与 C1–C4（R13 6/6 PASS），`v0.1.2` 已在同一基线通过 R00–R12（12 份报告 PASS）。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产。SW2026 仍需目标环境复测本版能力。
 

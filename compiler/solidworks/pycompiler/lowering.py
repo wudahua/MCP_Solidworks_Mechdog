@@ -157,6 +157,9 @@ def _profile_op(prim):
         if construction:
             params["construction"] = True
         return Op("add_sketch_entity", params, "construction spline" if construction else "spline")
+    if kind == "point":
+        params = {"entity_type": "point", "x": float(prim["x"]), "y": float(prim["y"])}
+        return Op("add_sketch_entity", params, "point")
     raise ValueError("unsupported profile kind %r (ir_schema should have rejected it)" % kind)
 
 
@@ -230,16 +233,75 @@ def lower_rib(node):
     return [Op("create_rib", params, "rib t=%g" % float(node["thickness"]))]
 
 
-def lower_sweep(node):
-    """sweep -> ONE extrude_feature(sweep). The PROFILE is the ACTIVE sketch (the immediately
-    preceding sketch node — the tool captures its name and exits it, like extrude); the PATH
-    sketch is selected BY NAME, so `path_sketch` carries the node_feature sentinel and the
-    compiler substitutes the path node's RUNTIME sketch name (recorded from create_sketch's
-    activeSketch — localization/numbering-proof, same principle as loft's profiles).
-    Boss-only: the execution surface has no sweep cut."""
-    return [Op("extrude_feature",
-               {"feature_type": "sweep", "path_sketch": node_feature(node["path"])},
-               "sweep along path node %s" % node["path"])]
+def lower_sketch_3d(node):
+    """sketch_3d -> create_3d_sketch + add_3d_sketch_entity* + exit_sketch."""
+    ops = [Op("create_3d_sketch", {}, "3D sketch")]
+    for prim in node.get("profile", []):
+        kind = prim["kind"]
+        construction = prim.get("construction") is True
+        if kind == "line":
+            params = {
+                "entity_type": "line",
+                "x1": float(prim["x1"]), "y1": float(prim["y1"]), "z1": float(prim["z1"]),
+                "x2": float(prim["x2"]), "y2": float(prim["y2"]), "z2": float(prim["z2"]),
+            }
+        elif kind == "spline":
+            params = {"entity_type": "spline", "points": [float(v) for v in prim["points"]]}
+        elif kind == "arc_3point":
+            params = {
+                "entity_type": "arc_3point",
+                "x1": float(prim["x1"]), "y1": float(prim["y1"]), "z1": float(prim["z1"]),
+                "x2": float(prim["x2"]), "y2": float(prim["y2"]), "z2": float(prim["z2"]),
+                "xm": float(prim["xm"]), "ym": float(prim["ym"]), "zm": float(prim["zm"]),
+            }
+        elif kind == "point":
+            params = {
+                "entity_type": "point",
+                "x": float(prim["x"]), "y": float(prim["y"]), "z": float(prim["z"]),
+            }
+        else:
+            raise ValueError("unsupported 3D profile kind: %r" % (kind,))
+        if construction and kind != "point":
+            params["construction"] = True
+        ops.append(Op("add_3d_sketch_entity", params, "3D " + kind))
+    ops.append(Op("exit_sketch", {}, "exit 3D sketch"))
+    return ops
+
+
+def lower_helix(node):
+    """helix -> create_helix consuming the immediately preceding circle sketch."""
+    dby = node.get("defined_by", "pitch_and_revolution")
+    params = {"defined_by": dby}
+    if node.get("pitch") is not None:
+        params["pitch"] = float(node["pitch"])
+    if node.get("revolutions") is not None:
+        params["revolutions"] = float(node["revolutions"])
+    if node.get("height") is not None:
+        params["height"] = float(node["height"])
+    if node.get("start_angle") is not None:
+        params["start_angle_deg"] = round(math.degrees(float(node["start_angle"])), 6)
+    if node.get("clockwise") is True:
+        params["clockwise"] = True
+    if node.get("reverse") is True:
+        params["reverse"] = True
+    if node.get("taper_angle") is not None and float(node["taper_angle"]) > 0:
+        params["taper_angle_deg"] = round(math.degrees(float(node["taper_angle"])), 6)
+    if node.get("taper_outward") is True:
+        params["taper_outward"] = True
+    return [Op("create_helix", params, "helix (%s)" % dby)]
+
+
+def lower_sweep(node, guide_names=None):
+    """sweep -> ONE extrude_feature(sweep). Supports standard profile+path, native circular_diameter,
+    3D sketch / helix paths, optional guide_curves (Mark=2), and merge_result."""
+    params = {"feature_type": "sweep", "path_sketch": node_feature(node["path"])}
+    if node.get("circular_diameter") is not None:
+        params["circular_diameter"] = float(node["circular_diameter"])
+    if guide_names:
+        params["guide_curves"] = json.dumps(guide_names)
+    if node.get("merge_result") is False:
+        params["merge_result"] = False
+    return [Op("extrude_feature", params, "sweep along path node %s" % node["path"])]
 
 
 def lower_linear_pattern(node):
@@ -324,16 +386,31 @@ def lower_circular_pattern(node, feature_names=None):
     ]
 
 
-def lower_loft(node, profile_names):
-    """loft -> ONE extrude_feature(loft) over 2+ profile sketches (COVERED since v0.5.4 — grown for
-    level-2-2's Loft2 frustum). The profiles are referenced by their RUNTIME sketch names, which the
-    compiler resolves from node_features (localization/numbering-proof, same principle as
-    circular_pattern's seed) and passes here. They are serialized as a JSON-array STRING — the tool's
-    contract. The profile sketches are ordinary earlier sketch nodes; the loft selects them by name,
-    so they need not immediately precede it (grammar relaxation vs extrude/revolve/rib)."""
-    return [Op("extrude_feature",
-               {"feature_type": "loft", "profiles": json.dumps(profile_names)},
-               "loft over %d profiles %s" % (len(profile_names), profile_names))]
+def lower_loft(node, profile_names, guide_names=None):
+    """loft -> ONE extrude_feature(loft) over 2+ profile sketches with optional guide_curves,
+    closed_loft, tangency controls, and merge_result."""
+    params = {"feature_type": "loft", "profiles": json.dumps(profile_names)}
+    if guide_names:
+        params["guide_curves"] = json.dumps(guide_names)
+    if node.get("closed") is True:
+        params["closed_loft"] = True
+    if node.get("maintain_tangency") is True:
+        params["maintain_tangency"] = True
+    if node.get("start_tangency") not in (None, "none"):
+        params["start_tangency"] = node["start_tangency"]
+    if node.get("end_tangency") not in (None, "none"):
+        params["end_tangency"] = node["end_tangency"]
+    if node.get("start_tangent_length") is not None:
+        params["start_tangent_length"] = float(node["start_tangent_length"])
+    if node.get("end_tangent_length") is not None:
+        params["end_tangent_length"] = float(node["end_tangent_length"])
+    if node.get("reverse_start_tangent") is True:
+        params["reverse_start_tangent"] = True
+    if node.get("reverse_end_tangent") is True:
+        params["reverse_end_tangent"] = True
+    if node.get("merge_result") is False:
+        params["merge_result"] = False
+    return [Op("extrude_feature", params, "loft over %d profiles %s" % (len(profile_names), profile_names))]
 
 
 def lower_sheet_metal(node):

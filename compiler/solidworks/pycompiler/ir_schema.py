@@ -36,11 +36,14 @@ MATE_ALIGNMENTS = frozenset(("aligned", "anti_aligned", "closest"))
 ANCHOR_KINDS_FACE = frozenset(("plane", "cylinder", "cone", "sphere"))
 ANCHOR_KINDS_EDGE = frozenset(("line", "circle"))
 ANCHOR_KINDS = ANCHOR_KINDS_FACE | ANCHOR_KINDS_EDGE
-NODE_TYPES = frozenset(("box", "sketch", "extrude", "revolve", "sweep", "rib", "hole", "fillet",
+NODE_TYPES = frozenset(("box", "sketch", "sketch_3d", "helix", "extrude", "revolve", "sweep", "rib", "hole", "fillet",
                         "chamfer", "shell", "loft", "linear_pattern", "circular_pattern", "sheet_metal",
                         "sketched_bend", "mirror", "edge_flange")) \
     | ASSEMBLY_NODE_TYPES
-PROFILE_KINDS = frozenset(("rectangle", "circle", "line", "arc", "ellipse", "spline"))
+PROFILE_KINDS = frozenset(("rectangle", "circle", "line", "arc", "ellipse", "spline", "point"))
+SKETCH_3D_PROFILE_KINDS = frozenset(("line", "spline", "arc_3point", "point"))
+HELIX_DEFINED_BY = frozenset(("pitch_and_revolution", "height_and_revolution", "height_and_pitch"))
+LOFT_TANGENCY_TYPES = frozenset(("none", "normal_to_profile"))
 # Optional boolean flags any profile primitive may carry (mirrors analyze_model's per-segment flag).
 PROFILE_FLAGS = frozenset(("construction",))
 FACE_SELECTORS = frozenset(("top",))          # v0.5: only 'top'
@@ -247,26 +250,103 @@ def validate(graph):
                 if node.get(k) is not None and not isinstance(node.get(k), bool):
                     errors.append("%s: '%s' must be a boolean." % (label, k))
 
-        elif ntype == "sweep":
-            # Swept boss (v0.7.0): the PROFILE sketch is consumed as the ACTIVE sketch (extrude's
-            # grammar — must immediately precede); the PATH is an EARLIER sketch node selected by
-            # its runtime NAME (node_feature substitution, like loft's profiles).
+        elif ntype == "sketch_3d":
+            profile = node.get("profile")
+            if not isinstance(profile, list) or len(profile) == 0:
+                errors.append("%s: 'profile' must be a non-empty array of 3D primitives." % label)
+            else:
+                for pi, prim in enumerate(profile):
+                    plab = "%s.profile[%d]" % (label, pi)
+                    if not isinstance(prim, dict):
+                        errors.append("%s: must be an object." % plab)
+                        continue
+                    pkind = prim.get("kind")
+                    if pkind not in SKETCH_3D_PROFILE_KINDS:
+                        errors.append("%s: unsupported 3D primitive kind %r (supported: %s)."
+                                      % (plab, pkind, sorted(SKETCH_3D_PROFILE_KINDS)))
+                        continue
+                    if prim.get("construction") is not None and not isinstance(prim.get("construction"), bool):
+                        errors.append("%s: 'construction' must be a boolean." % plab)
+                    if pkind == "line":
+                        for k in ("x1", "y1", "z1", "x2", "y2", "z2"):
+                            if not _is_number(prim.get(k)):
+                                errors.append("%s: line '%s' must be a number." % (plab, k))
+                    elif pkind == "spline":
+                        pts = prim.get("points")
+                        if not isinstance(pts, list) or len(pts) < 6 or len(pts) % 3 != 0 or not all(_is_number(v) for v in pts):
+                            errors.append("%s: 3D spline 'points' must be a flat list [x1,y1,z1,...] of >= 2 3D points (multiple of 3)." % plab)
+                    elif pkind == "arc_3point":
+                        for k in ("x1", "y1", "z1", "x2", "y2", "z2", "xm", "ym", "zm"):
+                            if not _is_number(prim.get(k)):
+                                errors.append("%s: arc_3point '%s' must be a number." % (plab, k))
+                    elif pkind == "point":
+                        for k in ("x", "y", "z"):
+                            if not _is_number(prim.get(k)):
+                                errors.append("%s: point '%s' must be a number." % (plab, k))
+
+        elif ntype == "helix":
             sk = node.get("sketch")
             prev = nodes[pos - 1] if pos > 0 else None
             if not isinstance(sk, str) or not sk:
-                errors.append("%s: 'sketch' (id of the PROFILE sketch node) is required." % label)
+                errors.append("%s: 'sketch' (id of the immediately preceding circle sketch node) is required." % label)
             elif seen.get(sk) != "sketch":
                 errors.append("%s: 'sketch' must reference an earlier sketch node (got '%s')." % (label, sk))
             elif not (isinstance(prev, dict) and prev.get("id") == sk):
-                errors.append("%s: a sweep must immediately follow its PROFILE sketch node '%s'." % (label, sk))
+                errors.append("%s: a helix must immediately follow its base circle sketch node '%s'." % (label, sk))
+            dby = node.get("defined_by", "pitch_and_revolution")
+            if dby not in HELIX_DEFINED_BY:
+                errors.append("%s: unsupported defined_by %r (supported: %s)." % (label, dby, sorted(HELIX_DEFINED_BY)))
+            else:
+                if dby in ("pitch_and_revolution", "height_and_pitch") and not _is_pos_number(node.get("pitch")):
+                    errors.append("%s: 'pitch' must be a positive number (meters) for %s." % (label, dby))
+                if dby in ("pitch_and_revolution", "height_and_revolution") and not _is_pos_number(node.get("revolutions")):
+                    errors.append("%s: 'revolutions' must be a positive number for %s." % (label, dby))
+                if dby in ("height_and_revolution", "height_and_pitch") and not _is_pos_number(node.get("height")):
+                    errors.append("%s: 'height' must be a positive number (meters) for %s." % (label, dby))
+            if node.get("start_angle") is not None and not _is_number(node.get("start_angle")):
+                errors.append("%s: 'start_angle' must be a number (radians)." % label)
+            if node.get("taper_angle") is not None and (not _is_number(node.get("taper_angle")) or node.get("taper_angle") < 0):
+                errors.append("%s: 'taper_angle' must be a non-negative number (radians)." % label)
+            for k in ("clockwise", "reverse", "taper_outward"):
+                if node.get(k) is not None and not isinstance(node.get(k), bool):
+                    errors.append("%s: '%s' must be a boolean." % (label, k))
+
+        elif ntype == "sweep":
+            # Swept boss (v0.7.0 + Stage S2): either standard PROFILE sketch (immediately preceding)
+            # OR native circular_diameter > 0 (no profile sketch). Path may be an earlier sketch,
+            # sketch_3d, or helix node; optional guide_curves reference earlier sketch / sketch_3d.
+            sk = node.get("sketch")
+            circ_d = node.get("circular_diameter")
+            prev = nodes[pos - 1] if pos > 0 else None
+            if circ_d is not None:
+                if not _is_pos_number(circ_d):
+                    errors.append("%s: 'circular_diameter' must be a positive number (meters)." % label)
+                if sk is not None:
+                    errors.append("%s: 'sketch' and 'circular_diameter' are mutually exclusive." % label)
+            else:
+                if not isinstance(sk, str) or not sk:
+                    errors.append("%s: 'sketch' (id of the PROFILE sketch node) is required when circular_diameter is omitted." % label)
+                elif seen.get(sk) != "sketch":
+                    errors.append("%s: 'sketch' must reference an earlier sketch node (got '%s')." % (label, sk))
+                elif not (isinstance(prev, dict) and prev.get("id") == sk):
+                    errors.append("%s: a sweep must immediately follow its PROFILE sketch node '%s'." % (label, sk))
             path = node.get("path")
             if not isinstance(path, str) or not path:
-                errors.append("%s: 'path' (id of an EARLIER sketch node holding the sweep path) "
-                              "is required." % label)
-            elif seen.get(path) != "sketch":
-                errors.append("%s: 'path' must reference an earlier sketch node (got '%s')." % (label, path))
-            elif path == sk:
-                errors.append("%s: 'path' and 'sketch' (profile) must be two DIFFERENT sketch nodes." % label)
+                errors.append("%s: 'path' (id of an EARLIER sketch, sketch_3d, or helix node) is required." % label)
+            elif seen.get(path) not in ("sketch", "sketch_3d", "helix"):
+                errors.append("%s: 'path' must reference an earlier sketch, sketch_3d, or helix node (got '%s')." % (label, path))
+            elif sk is not None and path == sk:
+                errors.append("%s: 'path' and 'sketch' (profile) must be two DIFFERENT nodes." % label)
+            guides = node.get("guide_curves")
+            if guides is not None:
+                if not isinstance(guides, list) or len(guides) == 0:
+                    errors.append("%s: 'guide_curves' must be a non-empty array of earlier sketch/sketch_3d node ids." % label)
+                else:
+                    for gid in guides:
+                        if not isinstance(gid, str) or seen.get(gid) not in ("sketch", "sketch_3d"):
+                            errors.append("%s: guide curve '%s' must reference an earlier sketch or sketch_3d node." % (label, gid))
+            if node.get("merge_result") is not None and not isinstance(node.get("merge_result"), bool):
+                errors.append("%s: 'merge_result' must be a boolean." % label)
 
         elif ntype == "linear_pattern":
             # Linear pattern (v0.7.0): canonical axis direction + flip; SINGLE direction by
@@ -573,10 +653,7 @@ def validate(graph):
                             errors.append("%s: anchor.radius must be a positive number when present." % swhere)
 
         elif ntype == "loft":
-            # Multi-profile boss loft. Unlike extrude/revolve/rib, the profile sketches are
-            # selected BY NAME (not the active sketch), so they need NOT immediately precede the
-            # loft — they only need to be EARLIER sketch nodes (the compiler threads each one's
-            # runtime name). >= 2 profiles, in loft order.
+            # Multi-profile boss loft (v0.5.4 + Stage S2 guide curves & tangency controls).
             profiles = node.get("profiles")
             if not isinstance(profiles, list) or len(profiles) < 2:
                 errors.append("%s: 'profiles' must be an array of >= 2 sketch node ids "
@@ -587,6 +664,23 @@ def validate(graph):
                         errors.append("%s: each profile must be a sketch node id (non-empty string)." % label)
                     elif seen.get(pid) != "sketch":
                         errors.append("%s: profile '%s' must reference an earlier sketch node." % (label, pid))
+            guides = node.get("guide_curves")
+            if guides is not None:
+                if not isinstance(guides, list) or len(guides) == 0:
+                    errors.append("%s: 'guide_curves' must be a non-empty array of earlier sketch/sketch_3d node ids." % label)
+                else:
+                    for gid in guides:
+                        if not isinstance(gid, str) or seen.get(gid) not in ("sketch", "sketch_3d"):
+                            errors.append("%s: guide curve '%s' must reference an earlier sketch or sketch_3d node." % (label, gid))
+            for tk in ("start_tangency", "end_tangency"):
+                if node.get(tk) is not None and node.get(tk) not in LOFT_TANGENCY_TYPES:
+                    errors.append("%s: '%s' must be one of %s." % (label, tk, sorted(LOFT_TANGENCY_TYPES)))
+            for lk in ("start_tangent_length", "end_tangent_length"):
+                if node.get(lk) is not None and not _is_pos_number(node.get(lk)):
+                    errors.append("%s: '%s' must be a positive number." % (label, lk))
+            for bk in ("closed", "maintain_tangency", "reverse_start_tangent", "reverse_end_tangent", "merge_result"):
+                if node.get(bk) is not None and not isinstance(node.get(bk), bool):
+                    errors.append("%s: '%s' must be a boolean." % (label, bk))
 
         if nid:
             seen[nid] = ntype
@@ -732,3 +826,7 @@ def _check_profile_prim(prim, label, errors):
                 or not all(_is_number(v) for v in pts)):
             errors.append("%s: spline 'points' must be a FLAT number list [x1, y1, x2, y2, ...] "
                           "with >= 2 points (even count)." % label)
+    elif kind == "point":
+        for k in ("x", "y"):
+            if not _is_number(prim.get(k)):
+                errors.append("%s: point '%s' must be a number (exact 2D sketch coords, meters)." % (label, k))

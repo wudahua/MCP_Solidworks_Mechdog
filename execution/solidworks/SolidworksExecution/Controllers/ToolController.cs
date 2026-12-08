@@ -165,9 +165,12 @@ namespace SolidworksExecution.Controllers
                 case "open_new_part":          return _service.OpenNewPart(request);
                 case "open_document":          return _service.OpenDocument(request);
                 case "create_sketch":          return _service.CreateSketch(request);
+                case "create_3d_sketch":       return _service.Create3DSketch(request);
                 case "exit_sketch":            return _service.ExitSketch(request);
                 case "add_sketch_entity":      return _service.AddSketchEntity(request);
+                case "add_3d_sketch_entity":   return _service.Add3DSketchEntity(request);
                 case "add_sketch_entities":    return _service.AddSketchEntities(request);
+                case "create_helix":           return _service.CreateHelix(request);
                 case "add_dimension":          return _service.AddDimension(request);
                 case "add_sketch_constraint":  return _service.AddSketchConstraint(request);
                 case "add_edge_feature":       return _service.AddEdgeFeature(request);

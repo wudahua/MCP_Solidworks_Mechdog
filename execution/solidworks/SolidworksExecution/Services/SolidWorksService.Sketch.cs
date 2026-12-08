@@ -411,6 +411,18 @@ namespace SolidworksExecution.Services
                     created = spl != null;
                     break;
                 }
+                case "point":
+                {
+                    // Standalone 2D sketch point (e.g., loft convergence point such as Frigate Sketch69).
+                    double? x = p?.Value<double?>("x");
+                    double? y = p?.Value<double?>("y");
+                    if (x == null || y == null)
+                        return "MISSING_PARAMETER|point requires x and y (meters).";
+                    var pt = modelDoc.SketchManager.CreatePoint(x.Value, y.Value, 0.0);
+                    createdSeg = null;
+                    created = pt != null;
+                    break;
+                }
                 case "fillet":
                 {
                     // Sketch fillet: rounds the corner between two segments meeting at vertex (vx, vy).

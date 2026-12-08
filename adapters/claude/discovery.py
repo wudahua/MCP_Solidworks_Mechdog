@@ -56,15 +56,19 @@ TOOL_CATEGORIES: dict[str, str] = {
     "build_run_record": "ir_primary",
     "compare_replay_runs": "ir_primary",
     "get_recipe": "ir_primary",
-    # sketch (8)
+    # sketch (10)
     "create_sketch": "sketch",
+    "create_3d_sketch": "sketch",
     "edit_sketch": "sketch",
     "exit_sketch": "sketch",
     "add_sketch_entity": "sketch",
+    "add_3d_sketch_entity": "sketch",
     "add_sketch_entities": "sketch",
     "add_sketch_constraint": "sketch",
     "add_dimension": "sketch",
     "modify_dimension": "sketch",
+    # surface & 3D curves (1)
+    "create_helix": "surface",
     # part features (9)
     "extrude_feature": "part_feature",
     "add_edge_feature": "part_feature",
@@ -113,6 +117,7 @@ VALID_CATEGORIES = (
     "ir_primary",
     "sketch",
     "part_feature",
+    "surface",
     "sheet_metal",
     "assembly",
     "drawing",
@@ -146,6 +151,10 @@ _SYNONYM_MAP: dict[str, tuple[str, ...]] = {
     "导出": ("export", "export_document", "batch_export"),
     "能力": ("capability", "get_capability_registry"),
     "证据": ("evidence", "compile_evidence_context", "capture_reference_evidence"),
+    "曲面": ("surface", "loft", "sweep", "helix", "3d"),
+    "螺旋": ("helix", "create_helix", "sweep"),
+    "引导线": ("guide", "loft", "sweep", "extrude_feature"),
+    "3d草图": ("3d_sketch", "create_3d_sketch", "add_3d_sketch_entity"),
 }
 
 
@@ -291,6 +300,7 @@ def apply_discovery_mode(
                 "ir_primary",
                 "sketch",
                 "part_feature",
+                "surface",
                 "sheet_metal",
                 "assembly",
                 "drawing",

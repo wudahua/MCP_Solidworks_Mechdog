@@ -51,7 +51,7 @@ import thin_ir_mapper
 _RECIPE_CACHE = CacheHint(ttl_ms=3_600_000, scope="public")  # 1 h
 mcp = MCPServer(
     "MCP_Solidworks_Mechdog",
-    version="0.1.7",
+    version="0.1.8",
     cache_hints={
         "resources/read": _RECIPE_CACHE,
         "resources/list": _RECIPE_CACHE,
@@ -391,7 +391,9 @@ def exit_sketch() -> str:
 # ---------------------------------------------------------------------------
 @mcp.tool(structured_output=False)
 def add_sketch_entity(
-    entity_type: Literal["rectangle", "circle", "line", "arc", "arc_center", "ellipse", "spline", "fillet", "chamfer"],
+    entity_type: Literal["rectangle", "circle", "line", "arc", "arc_center", "ellipse", "spline", "point", "fillet", "chamfer"],
+    x: float = 0.0,
+    y: float = 0.0,
     x1: float = 0.0,
     y1: float = 0.0,
     x2: float = 0.0,
@@ -442,6 +444,7 @@ def add_sketch_entity(
         "add_sketch_entity",
         {
             "entity_type": entity_type,
+            "x": x, "y": y,
             "x1": x1, "y1": y1, "x2": x2, "y2": y2,
             "xm": xm, "ym": ym,
             "cx": cx, "cy": cy, "radius": radius,
@@ -452,6 +455,90 @@ def add_sketch_entity(
             "construction": construction,
         },
     )
+
+
+@mcp.tool(structured_output=False)
+def create_3d_sketch() -> str:
+    """Open a new 3D sketch (Stage S1: Insert3DSketch) in the active PART.
+
+    Exits any active 2D sketch first. Returns the runtime 3D sketch name in activeSketch (e.g.
+    3DSketch1 / 3D草图1). Add 3D lines, splines, 3-point arcs, or points via add_3d_sketch_entity,
+    then close with exit_sketch."""
+    return _call("create_3d_sketch", {})
+
+
+@mcp.tool(structured_output=False)
+def add_3d_sketch_entity(
+    entity_type: Literal["line", "spline", "arc_3point", "point"],
+    x: float = 0.0,
+    y: float = 0.0,
+    z: float = 0.0,
+    x1: float = 0.0,
+    y1: float = 0.0,
+    z1: float = 0.0,
+    x2: float = 0.0,
+    y2: float = 0.0,
+    z2: float = 0.0,
+    xm: float = 0.0,
+    ym: float = 0.0,
+    zm: float = 0.0,
+    points: str = "[]",
+    construction: bool = False,
+) -> str:
+    """Add a 3D entity to the active 3D sketch (all coordinates in METERS).
+
+    entity_type='line':       uses x1,y1,z1 to x2,y2,z2.
+    entity_type='spline':     uses points — JSON array string '[x1,y1,z1,x2,y2,z2,...]' (>= 2 pts, multiple of 3).
+    entity_type='arc_3point': uses x1,y1,z1 (start), x2,y2,z2 (end), xm,ym,zm (mid point).
+    entity_type='point':      uses x,y,z."""
+    try:
+        parsed_points = json.loads(points) if points else []
+    except Exception as ex:  # noqa: BLE001
+        _fail(f"FAILED | INVALID_JSON | points: {ex}")
+    return _call(
+        "add_3d_sketch_entity",
+        {
+            "entity_type": entity_type,
+            "x": x, "y": y, "z": z,
+            "x1": x1, "y1": y1, "z1": z1,
+            "x2": x2, "y2": y2, "z2": z2,
+            "xm": xm, "ym": ym, "zm": zm,
+            "points": parsed_points,
+            "construction": construction,
+        },
+    )
+
+
+@mcp.tool(structured_output=False)
+def create_helix(
+    defined_by: Literal["pitch_and_revolution", "height_and_revolution", "height_and_pitch"] = "pitch_and_revolution",
+    pitch: Annotated[float, Field(ge=0.0, description="Pitch in METERS (required > 0 for pitch_and_revolution / height_and_pitch)")] = 0.0,
+    revolutions: Annotated[float, Field(ge=0.0, description="Number of turns (required > 0 for pitch_and_revolution / height_and_revolution)")] = 0.0,
+    height: Annotated[float, Field(ge=0.0, description="Total height in METERS (required > 0 for height_and_revolution / height_and_pitch)")] = 0.0,
+    start_angle_deg: float = 0.0,
+    clockwise: bool = False,
+    reverse: bool = False,
+    taper_angle_deg: Annotated[float, Field(ge=0.0, lt=90.0)] = 0.0,
+    taper_outward: bool = False,
+    base_sketch: str = "",
+) -> str:
+    """Create a Helix curve (Stage S1: IModelDoc2.InsertHelix) from the active circle sketch or base_sketch.
+
+    Returns the runtime Helix feature name (pass as path_sketch to extrude_feature(feature_type='sweep'))."""
+    params = {
+        "defined_by": defined_by,
+        "pitch": pitch,
+        "revolutions": revolutions,
+        "height": height,
+        "start_angle_deg": start_angle_deg,
+        "clockwise": clockwise,
+        "reverse": reverse,
+        "taper_angle_deg": taper_angle_deg,
+        "taper_outward": taper_outward,
+    }
+    if base_sketch and base_sketch.strip():
+        params["base_sketch"] = base_sketch.strip()
+    return _call("create_helix", params)
 
 
 # ---------------------------------------------------------------------------
@@ -560,6 +647,17 @@ def extrude_feature(
     thin_type: Literal["one_direction", "opposite_direction", "mid_plane", "two_direction"] = "one_direction",
     thin_thickness: Annotated[float, Field(ge=0, description="Thin-wall thickness in METERS; required > 0 when thin=True. For thin_type='mid_plane' this is the TOTAL thickness")] = 0.0,
     thin_thickness2: Annotated[float, Field(ge=0, description="Second-direction thickness in METERS; required > 0 only for thin_type='two_direction'")] = 0.0,
+    guide_curves: str = "",
+    circular_diameter: Annotated[float, Field(ge=0.0, description="Sweep only: native circular-profile pipe diameter in METERS (0 = disabled; when > 0, no profile sketch is required)")] = 0.0,
+    closed_loft: bool = False,
+    maintain_tangency: bool = False,
+    start_tangency: Literal["none", "normal_to_profile"] = "none",
+    end_tangency: Literal["none", "normal_to_profile"] = "none",
+    start_tangent_length: Annotated[float, Field(gt=0.0)] = 1.0,
+    end_tangent_length: Annotated[float, Field(gt=0.0)] = 1.0,
+    reverse_start_tangent: bool = False,
+    reverse_end_tangent: bool = False,
+    merge_result: bool = True,
 ) -> str:
     """Extrude/feature the active sketch profile.
     feature_type='boss' (default): solid extrusion, requires depth.
@@ -618,6 +716,28 @@ def extrude_feature(
         })
         if thin_type == "two_direction":
             params["thin_thickness2"] = thin_thickness2
+    if feature_type in ("sweep", "loft"):
+        if guide_curves and guide_curves.strip():
+            params["guide_curves"] = guide_curves.strip()
+        if not merge_result:
+            params["merge_result"] = False
+    if feature_type == "sweep" and circular_diameter > 0:
+        params["circular_diameter"] = circular_diameter
+    if feature_type == "loft":
+        if closed_loft:
+            params["closed_loft"] = True
+        if maintain_tangency:
+            params["maintain_tangency"] = True
+        if start_tangency != "none":
+            params["start_tangency"] = start_tangency
+            params["start_tangent_length"] = start_tangent_length
+            if reverse_start_tangent:
+                params["reverse_start_tangent"] = True
+        if end_tangency != "none":
+            params["end_tangency"] = end_tangency
+            params["end_tangent_length"] = end_tangent_length
+            if reverse_end_tangent:
+                params["reverse_end_tangent"] = True
     return _call("extrude_feature", params)
 
 

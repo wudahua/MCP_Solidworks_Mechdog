@@ -54,7 +54,9 @@
    "operation_id": "string (required, unique idempotency key)",
    "state_version": "integer (required, must match current execution state)",
    "params": {
-    "entity_type": "string (required: 'rectangle', 'circle', 'line', 'arc', 'arc_center', 'ellipse', 'spline', 'fillet', 'chamfer')",
+    "entity_type": "string (required: 'rectangle', 'circle', 'line', 'arc', 'arc_center', 'ellipse', 'spline', 'point', 'fillet', 'chamfer')",
+    "x": "number (point: X coordinate in meters)",
+    "y": "number (point: Y coordinate in meters)",
     "x1": "number (rectangle/line/arc/arc_center: X of first/start point; ellipse: X of major-axis point)",
     "y1": "number (rectangle/line/arc/arc_center: Y of first/start point; ellipse: Y of major-axis point)",
     "x2": "number (rectangle/line/arc/arc_center: X of second/end point; ellipse: X of minor-axis point)",
@@ -73,6 +75,60 @@
    }
   },
   "output": "→ see execution-response.json (add_sketch_entity additionally returns result_geometry: the real created segment geometry, read-only — does NOT affect state_version)"
+ },
+ "create_3d_sketch": {
+  "description": "Opens a new 3D sketch (Stage S1: Insert3DSketch) in the active PART and returns its runtime activeSketch name.",
+  "input": {
+   "operation_id": "string (required, unique idempotency key)",
+   "state_version": "integer (required, must match current execution state)",
+   "params": {}
+  },
+  "output": "→ see execution-response.json (cadState.activeSketch carries runtime 3D sketch name)"
+ },
+ "add_3d_sketch_entity": {
+  "description": "Adds a 3D entity (line, spline, arc_3point, point) to the active 3D sketch (all coordinates in meters).",
+  "input": {
+   "operation_id": "string (required, unique idempotency key)",
+   "state_version": "integer (required, must match current execution state)",
+   "params": {
+    "entity_type": "string (required: 'line' | 'spline' | 'arc_3point' | 'point')",
+    "x": "number (point X)",
+    "y": "number (point Y)",
+    "z": "number (point Z)",
+    "x1": "number (line/arc_3point start X)",
+    "y1": "number (line/arc_3point start Y)",
+    "z1": "number (line/arc_3point start Z)",
+    "x2": "number (line/arc_3point end X)",
+    "y2": "number (line/arc_3point end Y)",
+    "z2": "number (line/arc_3point end Z)",
+    "xm": "number (arc_3point mid X)",
+    "ym": "number (arc_3point mid Y)",
+    "zm": "number (arc_3point mid Z)",
+    "points": "string (3D spline JSON array '[x1,y1,z1,x2,y2,z2,...]', >= 2 pts)",
+    "construction": "boolean (optional, default false)"
+   }
+  },
+  "output": "→ see execution-response.json"
+ },
+ "create_helix": {
+  "description": "Creates a Helix curve (Stage S1: IModelDoc2.InsertHelix) from the active circle sketch or base_sketch.",
+  "input": {
+   "operation_id": "string (required, unique idempotency key)",
+   "state_version": "integer (required, must match current execution state)",
+   "params": {
+    "defined_by": "string (default 'pitch_and_revolution': 'pitch_and_revolution' | 'height_and_revolution' | 'height_and_pitch')",
+    "pitch": "number >= 0 (meters)",
+    "revolutions": "number >= 0",
+    "height": "number >= 0 (meters)",
+    "start_angle_deg": "number (degrees, default 0)",
+    "clockwise": "boolean (default false)",
+    "reverse": "boolean (default false)",
+    "taper_angle_deg": "number >= 0 (degrees, default 0)",
+    "taper_outward": "boolean (default false)",
+    "base_sketch": "string (optional — circle sketch name if not currently active)"
+   }
+  },
+  "output": "→ see execution-response.json (cadState.features[0] carries runtime Helix name)"
  },
  "add_sketch_entities": {
   "description": "Batch form of add_sketch_entity: creates MANY sketch entities in the active sketch in ONE call. 'segments' is an array of entity records, each record = add_sketch_entity's params for one entity (entity_type + its coordinates; per-record 'construction' supported; a spline record's 'points' is a plain number array). Records are created in array order under ONE AddToDB bracket. NOT transactional: on the first failing record the call returns FAILED naming segments[i] and how many earlier records were created (they remain in the sketch); state_version bumps only on COMPLETED. result_geometry echoes a compact {segment_count, counts per entity_type} — no per-segment geometry (use analyze_model sketch mode for exact readback).",
@@ -142,7 +198,18 @@
     "thin": "boolean (optional, default false; boss/cut extrude and boss/cut revolve only)",
     "thin_type": "string (optional, default one_direction: one_direction | opposite_direction | mid_plane | two_direction; maps to swThinWallType_e 0/1/2/3; mid_plane thickness is TOTAL)",
     "thin_thickness": "number (required > 0 meters when thin=true; thin-only parameter)",
-    "thin_thickness2": "number (required > 0 meters only for two_direction; forbidden otherwise)"
+    "thin_thickness2": "number (required > 0 meters only for two_direction; forbidden otherwise)",
+    "guide_curves": "string (optional, sweep/loft — JSON array of 2D/3D guide sketch names selected at mark=2)",
+    "circular_diameter": "number >= 0 (optional, sweep — native circular-profile diameter in meters; > 0 skips profile sketch)",
+    "closed_loft": "boolean (optional, loft — default false)",
+    "maintain_tangency": "boolean (optional, loft — default false)",
+    "start_tangency": "string (optional, loft — 'none' | 'normal_to_profile')",
+    "end_tangency": "string (optional, loft — 'none' | 'normal_to_profile')",
+    "start_tangent_length": "number > 0 (optional, loft — default 1.0)",
+    "end_tangent_length": "number > 0 (optional, loft — default 1.0)",
+    "reverse_start_tangent": "boolean (optional, loft — default false)",
+    "reverse_end_tangent": "boolean (optional, loft — default false)",
+    "merge_result": "boolean (optional, sweep/loft — default true)"
    }
   },
   "output": "→ see execution-response.json"

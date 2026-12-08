@@ -103,13 +103,12 @@ def compile_and_run(port, graph):
                 sv = _advance(resp, sv, nid, ntype, op)
                 last_resp = resp
                 feats = ((resp.get("cadState") or {}).get("features")) or []
-                if nid and feats and feats[0]:
+                if nid and feats and feats[0] and op.tool not in ("add_sketch_entity", "add_3d_sketch_entity"):
                     node_features[nid] = feats[0]
-                if op.tool == "create_sketch":
+                if op.tool in ("create_sketch", "create_3d_sketch"):
                     # A sketch's runtime NAME (renumbered/localized on the rebuild) lives in
-                    # cadState.activeSketch, not features — record it so a later loft can reference
-                    # this sketch node BY NAME (like circular_pattern's seed). Harmless for sketches
-                    # consumed by an immediately-following extrude/revolve/rib (nothing reads it).
+                    # cadState.activeSketch, not features — record it so a later loft/sweep can
+                    # reference this sketch node BY NAME (like circular_pattern's seed).
                     ask = (resp.get("cadState") or {}).get("activeSketch")
                     if nid and ask:
                         node_features[nid] = ask
@@ -211,6 +210,10 @@ def _plan_node(port, node, state_version, node_features, rec=None):
                                                ref.get("datum", "top"), offset,
                                                node_id=node.get("id"))
         return lowering.lower_sketch(node, face_index=face_index)
+    if ntype == "sketch_3d":
+        return lowering.lower_sketch_3d(node)
+    if ntype == "helix":
+        return lowering.lower_helix(node)
     if ntype == "extrude":
         if node.get("end") == "up_to_surface":
             face_anchor = ((node.get("up_to") or {}).get("face") or {})
@@ -223,9 +226,16 @@ def _plan_node(port, node, state_version, node_features, rec=None):
     if ntype == "revolve":
         return lowering.lower_revolve(node)
     if ntype == "sweep":
-        # The PROFILE is the active sketch (immediately preceding node); the PATH sketch's
-        # runtime name flows via the node_feature sentinel (filled at execute time).
-        return lowering.lower_sweep(node)
+        guide_names = None
+        if node.get("guide_curves"):
+            guide_names = []
+            for gid in node["guide_curves"]:
+                nm = node_features.get(gid)
+                if not nm:
+                    raise FeatureError("sweep guide curve '%s' has no recorded runtime sketch name" % gid,
+                                       code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
+                guide_names.append(nm)
+        return lowering.lower_sweep(node, guide_names=guide_names)
     if ntype == "rib":
         return lowering.lower_rib(node)
     if ntype == "linear_pattern":
@@ -298,9 +308,8 @@ def _plan_node(port, node, state_version, node_features, rec=None):
             sides.append((comp_name, kind, index))
         return lowering.lower_mate(node, sides)
     if ntype == "loft":
-        # The profile sketches ran earlier (loft comes after them in tree order), so each one's
-        # runtime name is already recorded in node_features. Resolve them now; the loft selects
-        # by name (localization/numbering-proof).
+        # The profile sketches (and optional guide curves) ran earlier, so their runtime names
+        # are already recorded in node_features.
         names = []
         for pid in node["profiles"]:
             nm = node_features.get(pid)
@@ -309,7 +318,16 @@ def _plan_node(port, node, state_version, node_features, rec=None):
                                    "(it must be an earlier sketch node)" % pid,
                                    code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
             names.append(nm)
-        return lowering.lower_loft(node, names)
+        guide_names = None
+        if node.get("guide_curves"):
+            guide_names = []
+            for gid in node["guide_curves"]:
+                nm = node_features.get(gid)
+                if not nm:
+                    raise FeatureError("loft guide curve '%s' has no recorded runtime sketch name" % gid,
+                                       code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
+                guide_names.append(nm)
+        return lowering.lower_loft(node, names, guide_names=guide_names)
     raise FeatureError("unknown node type '%s'" % ntype, code="UNKNOWN_NODE_TYPE", node_id=node.get("id"))
 
 

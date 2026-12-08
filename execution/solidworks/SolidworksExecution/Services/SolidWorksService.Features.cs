@@ -237,31 +237,61 @@ namespace SolidworksExecution.Services
                     string pathSketch = p?.Value<string>("path_sketch");
                     if (string.IsNullOrEmpty(pathSketch))
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                            "MISSING_PARAMETER", "sweep requires path_sketch (name of the sketch containing the sweep path).");
+                            "MISSING_PARAMETER", "sweep requires path_sketch (name of 2D sketch, 3D sketch, or Helix curve).");
 
-                    // The profile sketch was already exited by the generic exit above. A sweep needs BOTH
-                    // selected: the profile (selection mark 1) and the path (mark 4). Selecting only the
-                    // path left InsertProtrusionSwept4 with no profile → null.
-                    if (string.IsNullOrEmpty(activeProfileSketchName))
+                    double? circularDiam = p?.Value<double?>("circular_diameter");
+                    bool useCircular = circularDiam.HasValue && circularDiam.Value > 0;
+                    bool mergeResult = p?.Value<bool?>("merge_result") ?? true;
+                    string guidesJson = p?.Value<string>("guide_curves");
+                    JArray guideArray = null;
+                    if (!string.IsNullOrWhiteSpace(guidesJson))
+                    {
+                        try { guideArray = JArray.Parse(guidesJson); }
+                        catch
+                        {
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "INVALID_PARAMETER", "guide_curves must be a valid JSON array of sketch name strings.");
+                        }
+                    }
+
+                    // Standard sweep needs profile (mark 1) + path (mark 4); circular-profile sweep needs only path (mark 4).
+                    if (!useCircular && string.IsNullOrEmpty(activeProfileSketchName))
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                            "PROFILE_NOT_FOUND", "sweep needs an active profile sketch when called. Create the profile sketch last (it stays active) and pass the path sketch name.");
+                            "PROFILE_NOT_FOUND", "sweep needs an active profile sketch (or circular_diameter > 0). Create the profile sketch last and pass path_sketch.");
 
                     modelDoc.ClearSelection2(true);
-                    bool profSel = modelDoc.Extension.SelectByID2(activeProfileSketchName, "SKETCH", 0, 0, 0, false, 1, null, 0);
-                    if (!profSel)
-                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                            "PROFILE_NOT_FOUND", $"Profile sketch '{activeProfileSketchName}' not found.");
-                    bool pathSel = modelDoc.Extension.SelectByID2(pathSketch, "SKETCH", 0, 0, 0, true, 4, null, 0);
+                    bool appendNext = false;
+                    if (!useCircular)
+                    {
+                        bool profSel = SelectFeatureOrSketchByName(modelDoc, activeProfileSketchName, false, 1);
+                        if (!profSel)
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "PROFILE_NOT_FOUND", $"Profile sketch '{activeProfileSketchName}' not found.");
+                        appendNext = true;
+                    }
+
+                    bool pathSel = SelectFeatureOrSketchByName(modelDoc, pathSketch, appendNext, 4);
                     if (!pathSel)
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                            "SKETCH_NOT_FOUND", $"Path sketch '{pathSketch}' not found. Ensure the sketch is named exactly as provided.");
+                            "SKETCH_NOT_FOUND", $"Path feature/sketch '{pathSketch}' not found.");
+
+                    if (guideArray != null)
+                    {
+                        for (int i = 0; i < guideArray.Count; i++)
+                        {
+                            string gName = guideArray[i].Value<string>();
+                            if (!SelectFeatureOrSketchByName(modelDoc, gName, true, 2))
+                                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                    "GUIDE_CURVE_SELECTION_FAILED", $"Guide curve '{gName}' not found or failed to select at mark=2.");
+                        }
+                    }
 
                     feature = featureMgr.InsertProtrusionSwept4(
                         false, false, 0, false, false,
                         0, 0,
                         false, 0.0, 0.0, 0, 0,
-                        true, true, true,
-                        0.0, false, false, 0.0, 0) as IFeature;
+                        mergeResult, true, true,
+                        0.0, false, useCircular, useCircular ? circularDiam.Value : 0.0, 0) as IFeature;
                 }
                 else if (featureType == "loft")
                 {
@@ -278,25 +308,65 @@ namespace SolidworksExecution.Services
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                             "INVALID_PARAMETER", "loft requires at least 2 profiles.");
 
+                    string guidesJson = p?.Value<string>("guide_curves");
+                    JArray guideArray = null;
+                    if (!string.IsNullOrWhiteSpace(guidesJson))
+                    {
+                        try { guideArray = JArray.Parse(guidesJson); }
+                        catch
+                        {
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "INVALID_PARAMETER", "guide_curves must be a valid JSON array of sketch name strings.");
+                        }
+                    }
+
+                    bool closedLoft = p?.Value<bool?>("closed_loft") ?? false;
+                    bool maintainTangency = p?.Value<bool?>("maintain_tangency") ?? false;
+                    string startTanStr = (p?.Value<string>("start_tangency") ?? "none").Trim().ToLowerInvariant();
+                    string endTanStr = (p?.Value<string>("end_tangency") ?? "none").Trim().ToLowerInvariant();
+                    short startTanCode = startTanStr == "normal_to_profile" ? (short)1 : (short)0;
+                    short endTanCode = endTanStr == "normal_to_profile" ? (short)1 : (short)0;
+                    double startTanLen = p?.Value<double?>("start_tangent_length") ?? 1.0;
+                    double endTanLen = p?.Value<double?>("end_tangent_length") ?? 1.0;
+                    bool reverseStartTan = p?.Value<bool?>("reverse_start_tangent") ?? false;
+                    bool reverseEndTan = p?.Value<bool?>("reverse_end_tangent") ?? false;
+                    bool mergeResult = p?.Value<bool?>("merge_result") ?? true;
+
                     if (modelDoc.SketchManager.ActiveSketch != null)
                         modelDoc.SketchManager.InsertSketch(true);
+
+                    bool hasGuides = guideArray != null && guideArray.Count > 0;
+                    int profileMark = hasGuides ? 1 : 0;
 
                     modelDoc.ClearSelection2(true);
                     for (int i = 0; i < profileArray.Count; i++)
                     {
                         string skName = profileArray[i].Value<string>();
-                        bool sel = modelDoc.Extension.SelectByID2(skName, "SKETCH", 0, 0, 0, i > 0, 0, null, 0);
+                        bool sel = SelectFeatureOrSketchByName(modelDoc, skName, i > 0, profileMark);
                         if (!sel)
                             return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                                 "SKETCH_NOT_FOUND", $"Profile sketch '{skName}' not found.");
                     }
 
+                    if (hasGuides)
+                    {
+                        for (int i = 0; i < guideArray.Count; i++)
+                        {
+                            string gName = guideArray[i].Value<string>();
+                            if (!SelectFeatureOrSketchByName(modelDoc, gName, true, 2))
+                                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                    "GUIDE_CURVE_SELECTION_FAILED", $"Guide curve '{gName}' not found or failed to select at mark=2.");
+                        }
+                    }
+
                     feature = featureMgr.InsertProtrusionBlend2(
-                        false, false, false, 0.1,
-                        0, 0,
-                        0.0, 0.0, false, false,
+                        closedLoft, maintainTangency, false, 0.1,
+                        startTanCode, endTanCode,
+                        startTanCode != 0 ? startTanLen : 0.0,
+                        endTanCode != 0 ? endTanLen : 0.0,
+                        reverseStartTan, reverseEndTan,
                         false, 0.0, 0.0, 0,
-                        true, true, true, 0) as IFeature;
+                        mergeResult, true, true, 0) as IFeature;
                 }
                 else if (featureType == "cut")
                 {

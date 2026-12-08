@@ -41,6 +41,8 @@
   "node_types": [
    "box",
    "sketch",
+   "sketch_3d",
+   "helix",
    "extrude",
    "revolve",
    "sweep",
@@ -67,7 +69,23 @@
    "line",
    "arc",
    "ellipse",
-   "spline"
+   "spline",
+   "point"
+  ],
+  "sketch_3d_profile_kinds": [
+   "line",
+   "spline",
+   "arc_3point",
+   "point"
+  ],
+  "helix_defined_by": [
+   "pitch_and_revolution",
+   "height_and_revolution",
+   "height_and_pitch"
+  ],
+  "loft_tangency_types": [
+   "none",
+   "normal_to_profile"
   ],
   "profile_flags": [
    "construction"
@@ -256,9 +274,29 @@
    "thin_thickness2": "number > 0 meters — required only for two_direction; forbidden for every other thin_type"
   },
   "sweep": {
-   "description": "Swept solid (boss) along a path sketch (COVERED since v0.7.0 — forward-vocabulary session, IR-ADR-017). Lowers to extrude_feature(sweep). GRAMMAR: the PROFILE sketch node must IMMEDIATELY precede the sweep (the tool consumes the ACTIVE sketch as the profile, like extrude); the PATH is an EARLIER sketch node referenced by id — the compiler substitutes its RUNTIME sketch name (node_feature mechanism, localization/numbering-proof, same as loft's profiles). So the node order is: path sketch, ..., profile sketch, sweep. Boss-only (the execution surface has no sweep cut).",
-   "sketch": "string — id of the PROFILE sketch node (must be the immediately preceding node)",
-   "path": "string — id of an EARLIER sketch node holding the sweep path (an open line/arc chain; must not be the profile sketch)"
+   "description": "Swept solid (boss) along a path (2D sketch, 3D sketch, or helix). Stage S2 adds optional guide_curves (Mark=2), circular_diameter (native CircularProfile pipe sweep without a separate profile sketch), and merge_result. Boss-only.",
+   "sketch": "string (required unless circular_diameter > 0) — id of the immediately preceding PROFILE sketch node",
+   "path": "string — id of an EARLIER sketch, sketch_3d, or helix node holding the sweep path",
+   "guide_curves": "array of earlier sketch / sketch_3d node ids (optional, Mark=2)",
+   "circular_diameter": "number > 0 meters (optional) — native circular pipe sweep diameter; when set, 'sketch' must be omitted",
+   "merge_result": "boolean (optional, default true)"
+  },
+  "sketch_3d": {
+   "description": "3D spatial curve sketch (Stage S1: Insert3DSketch). Emits create_3d_sketch -> add_3d_sketch_entity* -> exit_sketch and records its runtime name in node_features for downstream sweep/loft paths and guide curves.",
+   "profile": "array of 3D primitives: line (x1,y1,z1,x2,y2,z2), spline (flat [x1,y1,z1,...] >= 2 pts), arc_3point (x1,y1,z1,x2,y2,z2,xm,ym,zm), point (x,y,z), each with optional construction: true"
+  },
+  "helix": {
+   "description": "Helix curve (Stage S1: IModelDoc2.InsertHelix) built from the immediately preceding circle sketch node. Records its runtime name in node_features so downstream sweep nodes can reference it as path.",
+   "sketch": "string — id of the immediately preceding circle sketch node",
+   "defined_by": "string — 'pitch_and_revolution' | 'height_and_revolution' | 'height_and_pitch'",
+   "pitch": "number > 0 meters (required for pitch_and_revolution / height_and_pitch)",
+   "revolutions": "number > 0 (required for pitch_and_revolution / height_and_revolution)",
+   "height": "number > 0 meters (required for height_and_revolution / height_and_pitch)",
+   "start_angle": "number radians (optional, default 0; compiler converts to degrees)",
+   "clockwise": "boolean (optional, default false)",
+   "reverse": "boolean (optional, default false)",
+   "taper_angle": "number radians >= 0 (optional, default 0)",
+   "taper_outward": "boolean (optional, default false)"
   },
   "rib": {
    "description": "Rib feature from an OPEN profile sketch (COVERED since v0.5.2 — grown for the 2-1 angle bracket; required the NEW create_rib execution tool). The profile is typically a single line whose extensions hit existing walls (e.g. the diagonal between an L-bracket's legs); SolidWorks extends and thickens it.",
@@ -314,8 +352,18 @@
    "edges": "array of edge_anchor objects (>= 1): [{ near: [x,y,z], hint?: string }] — one per chamfered edge, midpoints from the PRE-chamfer state's analyze_model(edges)"
   },
   "loft": {
-   "description": "Multi-profile boss loft / blend (COVERED since v0.5.4 — grown for level-2-2's Loft2 frustum). Lowers to extrude_feature(loft, profiles=[...]). UNLIKE extrude/revolve/rib, the loft selects its profile sketches BY NAME (not the active sketch), so the profile sketch nodes need NOT immediately precede the loft — they are ordinary earlier sketch nodes (each on its own plane/offset) that the loft references by id. The compiler threads each referenced sketch's RUNTIME name (recorded from create_sketch's activeSketch — localization/numbering-proof, same principle as circular_pattern's seed). v0.5.4 = a simple boss blend (no guide curves / start-end tangency); those are future growth.",
-   "profiles": "array of >= 2 sketch node ids, IN LOFT ORDER — the profiles the loft blends through (e.g. [\"n10\",\"n11\"] for a two-circle frustum). Each must reference an EARLIER sketch node."
+   "description": "Multi-profile boss loft / blend. Stage S2 extends loft with optional guide_curves (Mark=2), closed, maintain_tangency, start/end tangency type/length/reverse (e.g., Drone Blade P03), and merge_result.",
+   "profiles": "array of >= 2 earlier sketch node ids, IN LOFT ORDER (may include point-profile sketches at start/end)",
+   "guide_curves": "array of earlier sketch / sketch_3d node ids (optional, Mark=2)",
+   "closed": "boolean (optional, default false)",
+   "maintain_tangency": "boolean (optional, default false)",
+   "start_tangency": "string (optional, default 'none') — 'none' | 'normal_to_profile'",
+   "end_tangency": "string (optional, default 'none') — 'none' | 'normal_to_profile'",
+   "start_tangent_length": "number > 0 (optional, default 1.0)",
+   "end_tangent_length": "number > 0 (optional, default 1.0)",
+   "reverse_start_tangent": "boolean (optional, default false)",
+   "reverse_end_tangent": "boolean (optional, default false)",
+   "merge_result": "boolean (optional, default true)"
   },
   "sheet_metal": {
    "description": "Sheet-metal BASE FLANGE (COVERED since v0.5.5 — grown for 4-1). Converts the referenced sketch profile into the sheet blank and establishes the sheet definition (thickness / default bend radius / K-factor). Lowers to sheet_metal_feature(base_flange). The tree's SheetMetal definition feature and Flat-Pattern are byproducts — they are NOT separate IR nodes.",
