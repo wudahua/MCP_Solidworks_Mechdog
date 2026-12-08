@@ -1398,11 +1398,11 @@ def analyze_drawing(file_path: str, save_analysis: bool = True,
         overwrites. You never need to read it back: this answer already carries everything in it."""
     src = os.path.abspath(file_path)
     if not os.path.exists(src):
-        return f"FAILED | FILE_NOT_FOUND | {src}"
+        _fail(f"FAILED | FILE_NOT_FOUND | {src}")
     ext = os.path.splitext(src)[1].lower()
     if ext not in (".dxf", ".dwg"):
-        return ("FAILED | UNSUPPORTED_TYPE | analyze_drawing reads .DXF or .DWG. "
-                "A native .SLDDRW is a test-only path (analyze_slddrw_test).")
+        _fail("FAILED | UNSUPPORTED_TYPE | analyze_drawing reads .DXF or .DWG. "
+              "A native .SLDDRW is a test-only path (analyze_slddrw_test).")
     # DWG is binary; the reader parses DXF only. SolidWorks opens the DWG as a drawing and exports
     # DXF — measured lossless for geometry, dimensions, DIMLFAC, linetypes and notes.
     dxf_path = src if ext == ".dxf" else os.path.splitext(src)[0] + ".dwg2dxf.dxf"
@@ -1443,7 +1443,7 @@ def analyze_drawing(file_path: str, save_analysis: bool = True,
 
     art, cfg, err = _load()
     if err:
-        return err
+        _fail(err)
     full = _wire_json(_draw.wire_encode(art))
 
     # The GATE decides the result shape. The model must never be asked to choose between "give me
@@ -1456,8 +1456,8 @@ def analyze_drawing(file_path: str, save_analysis: bool = True,
 
     if not verdict["direct"]:
         if mode in ("ir", "build"):
-            return (f"FAILED | NOT_DIRECTLY_BUILDABLE | {verdict['reason']} | {verdict['detail']} — "
-                    f"call analyze_drawing(mode='auto') and build with submit_feature_graph.")
+            _fail(f"FAILED | NOT_DIRECTLY_BUILDABLE | {verdict['reason']} | {verdict['detail']} — "
+                  f"call analyze_drawing(mode='auto') and build with submit_feature_graph.")
         # ONE SHAPE, the whole analysis (payload phase 1, 2026-09-07). This used to be a SUMMARY
         # with the geometry pulled back per view, and the split was retired on its own measurement:
         # once the wire form landed, the complete artifact came out smaller on all 10 samples than

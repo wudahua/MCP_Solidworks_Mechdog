@@ -47,6 +47,10 @@ class Stage0HardeningTests(unittest.TestCase):
             server.submit_feature_graph("{not-valid-json")
         self.assertIn("FAILED | INVALID_JSON", str(ctx.exception))
 
+        with self.assertRaises(ToolError) as ctx:
+            server.analyze_drawing(r"C:\nonexistent_path_stage0_test\missing.dxf")
+        self.assertIn("FAILED | FILE_NOT_FOUND", str(ctx.exception))
+
         invalid_result = server.validate_ir("{}")
         self.assertTrue(invalid_result.startswith("INVALID |"))
 

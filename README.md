@@ -83,6 +83,26 @@ WorkBuddy / MCP Host
 
 ## 安装与构建
 
+### 方式 A（推荐，免 VS2022 构建）：直接使用自包含 Release 执行层 ZIP
+
+1. 获取源码（`git clone` 受限时可用 tarball 备选）：
+   ```powershell
+   git clone https://github.com/wudahua/MCP_Solidworks_Mechdog.git
+   # 网络受限时备选 tarball 下载：
+   # Invoke-WebRequest https://codeload.github.com/wudahua/MCP_Solidworks_Mechdog/tar.gz/refs/heads/main -OutFile mechdog.tar.gz
+   # tar -xzf mechdog.tar.gz
+   ```
+2. 创建 Python 虚拟环境并安装依赖：
+   ```powershell
+   python -m venv .venv
+   & .\.venv\Scripts\python.exe -m pip install -r .\adapters\claude\requirements.txt
+   ```
+3. 从 GitHub Releases 下载对应版本的 `MCP_Solidworks_Mechdog-vX.Y.Z-execution.zip`（自 `v0.1.3` 起已随附全部 8 个 NuGet 运行时 DLL，**不含** `SolidWorks.Interop.*.dll`，启动时自动动态解析本机 SW2024 / SW2026 等版本的 interop）。
+   - 将 ZIP 内 `execution/` 目录中的全部文件解压到 `execution\solidworks\SolidworksExecution\bin\Release\`。
+   - **升级注意**：若该目录中存在旧版本残留的 `SolidWorks.Interop.*.dll`，请先删除，以免 .NET 优先加载旧副本触发 `HRESULT 0x80131040` 并跳过动态解析器。
+
+### 方式 B：从源码自行构建
+
 在仓库根目录执行：
 
 ```powershell
@@ -128,17 +148,14 @@ if (-not $msbuild) { throw "MSBuild not found; install Visual Studio 2022 Build 
 ## 离线验证
 
 ```powershell
+# 一键运行全部适配器单元与契约测试（含 Stage 0–4，共 73 项）：
+& .\.venv\Scripts\python.exe -m unittest discover -s .\adapters\claude\tests -v
+
+# 编译器、IR 与 MCP/图纸契约同步检查：
 & .\.venv\Scripts\python.exe .\compiler\solidworks\pycompiler\tests\test_compiler.py
 & .\.venv\Scripts\python.exe .\compiler\solidworks\pycompiler\tests\test_ir_schema_contract.py
 & .\.venv\Scripts\python.exe .\cad-planner\drawing\tests\test_draw_contract.py
 & .\.venv\Scripts\python.exe .\adapters\claude\tests\test_schema_contract.py
-& .\.venv\Scripts\python.exe .\adapters\claude\tests\test_execution_client_http.py
-& .\.venv\Scripts\python.exe .\adapters\claude\tests\test_compare_guards.py
-& .\.venv\Scripts\python.exe .\adapters\claude\tests\test_assembly_reader_source.py
-& .\.venv\Scripts\python.exe .\adapters\claude\tests\test_execution_diagnostics.py
-& .\.venv\Scripts\python.exe .\adapters\claude\tests\test_assembly_write_contract.py
-& .\.venv\Scripts\python.exe .\adapters\claude\tests\test_geometry_fidelity_contract.py
-& .\.venv\Scripts\python.exe .\adapters\claude\tests\test_ir_tools.py
 ```
 
 离线测试通过不代表 SolidWorks COM 行为已验证；真实几何操作仍必须在目标 SolidWorks 版本上回归。
