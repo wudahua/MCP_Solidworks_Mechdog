@@ -1,0 +1,15 @@
+{
+  "id": "fillet-chamfer-cnc",
+  "version": "1.0.0",
+  "title": "CNC Pocket Fillets & Edge Chamfers",
+  "domain": "part_machining",
+  "ir_first": true,
+  "ir_nodes": ["box", "sketch", "extrude", "fillet", "chamfer"],
+  "capability_boundaries": [
+    "Feature Graph IR supports constant-radius 3D edge fillets (`fillet`) and `distance_angle` / `distance_distance` edge chamfers (`chamfer`) via deterministic `edge_anchor` midpoints.",
+    "Variable-radius fillets and face-blend/full-round fillets are NOT IR nodes; check get_capability_registry before attempting."
+  ],
+  "examples": [
+    "examples/cnc_pocket_fillet_chamfer.ir.json"
+  ]
+}

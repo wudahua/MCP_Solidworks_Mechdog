@@ -1,0 +1,15 @@
+{
+  "id": "threaded-holes",
+  "version": "1.0.0",
+  "title": "Metric Threaded Holes & Counterbores (M3-M20)",
+  "domain": "part_machining",
+  "ir_first": true,
+  "ir_nodes": ["box", "sketch", "extrude", "hole", "linear_pattern", "circular_pattern"],
+  "capability_boundaries": [
+    "Feature Graph IR models tap-drill bores, clearance bores, counterbores, and hole arrays deterministically via sketch + cut extrude / hole / pattern nodes.",
+    "Helical solid thread geometry and cosmetic thread annotations are NOT IR nodes; check get_capability_registry before claiming thread-callout support."
+  ],
+  "examples": [
+    "examples/m6_blind_hole_plate.ir.json"
+  ]
+}

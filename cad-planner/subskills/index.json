@@ -1,0 +1,28 @@
+{
+  "schema_version": "1.0",
+  "description": "Structured part-machining domain subskills aligned with Mechdog's deterministic Feature Graph IR mainline and Stage 4 Capability Registry. Engineering drawing workflows are intentionally excluded (maintained separately in Solidworks_AssetMate_MechDog).",
+  "subskills": [
+    {
+      "id": "threaded-holes",
+      "title": "Metric Threaded Holes & Counterbores (M3-M20)",
+      "keywords": ["thread", "threaded hole", "tap drill", "counterbore", "clearance hole", "M3", "M4", "M5", "M6", "M8", "M10", "M12", "螺纹", "螺纹孔", "底孔", "沉头孔"],
+      "ir_nodes": ["box", "sketch", "extrude", "hole", "linear_pattern", "circular_pattern"],
+      "recipe_path": "threaded-holes/recipe.md",
+      "manifest_path": "threaded-holes/manifest.json",
+      "examples": [
+        "threaded-holes/examples/m6_blind_hole_plate.ir.json"
+      ]
+    },
+    {
+      "id": "fillet-chamfer-cnc",
+      "title": "CNC Pocket Fillets & Edge Chamfers",
+      "keywords": ["fillet", "chamfer", "cnc", "pocket", "deburr", "edge anchor", "圆角", "倒角", "清角", "去毛刺"],
+      "ir_nodes": ["sketch", "extrude", "fillet", "chamfer"],
+      "recipe_path": "fillet-chamfer-cnc/recipe.md",
+      "manifest_path": "fillet-chamfer-cnc/manifest.json",
+      "examples": [
+        "fillet-chamfer-cnc/examples/cnc_pocket_fillet_chamfer.ir.json"
+      ]
+    }
+  ]
+}

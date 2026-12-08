@@ -54,6 +54,10 @@
   - **Capability Registry**（`cad-planner/capability/registry.py` + `get_capability_registry`）：6 阶段能力矩阵与权威源文件 SHA-256 指纹，支持 `CLEAN / DRIFT / UNBOUND` 漂移检测。
   - **Evidence-aware Context**（`cad-planner/context/engine.py` + `compile_evidence_context`）：`L0 / L1 / L2 / L3` 分层上下文，硬约束保留单位、方向/`reversed`、哈希与 `field_status`。
   - **成本统计 / 图纸 Evidence / 可重放记录**：新增 `cad-planner/cost/engine.py`（失败计入分子、缺失保留 `UNKNOWN`）、`cad-planner/drawing/evidence.py`（不替换现有 DXF reader，新增来源固定与独立验证）与 `cad-planner/replay/record.py`（区分 `replay_consistent` 与 `engineering_verified`）。
+- `v0.1.6` 工程易用性与 Token 优化（纯 Python / 脚本增量，零 C# 改动）：
+  - **可选 MCP `search` 发现模式（IR 主线置顶，5 工具）**：通过环境变量 `MECHDOG_MCP_DISCOVERY=search` 启用（默认 `full` 保持 60 工具向后兼容），常驻暴露 `ensure_ready` + `submit_feature_graph` + 3 个元工具（`mechdog_search_tools` / `mechdog_describe_tool` / `mechdog_call_tool`），`tools/list` 序列化体积由 95.6 KB 降至 4.9 KB（节省约 **94.9%**），同时保留完整 Pydantic 校验、`additionalProperties: false` 与 `ToolError` 语义。
+  - **只读体检与一键注册**：新增 `scripts/cad_doctor.py`（7 项只读诊断：venv/MCP SDK、Release EXE + 8 NuGet DLL、残留 `SolidWorks.Interop.*.dll`、`localhost:5001/health`、SW 安装探测、僵尸进程与 UAC 权限一致性）及 `scripts/register_mcp.py` / `scripts/register_mcp.ps1`（自动合并 WorkBuddy / Claude / Cursor / Codex 配置，默认写入 `MECHDOG_MCP_DISCOVERY=search`，写入前强制 `.bak-*` 备份与原子落盘）。
+  - **零件工艺知识包（Subskill / Recipe）**：新增 `cad-planner/subskills/`（`threaded-holes`、`fillet-chamfer-cnc`），通过 `recipe://subskill/index` 与 `recipe://subskill/{name}` 按需加载，示例 `.ir.json` 全部受 `pycompiler.ir_schema.validate` 离线门禁校验（工程图能力由独立专项项目 `Solidworks_AssetMate_MechDog` 承接）。
 
 上述修改已通过全量离线测试。`v0.1.5`（60 个 MCP 工具）离线适配器 73/73、契约 60 工具 + 13 资源 + 1 模板全同步、编译器 64/64、IR 19 组／88 tokens 均通过；执行层沿用 `v0.1.4` 在 SolidWorks 2024 SP4 上通过 R14（6/6 PASS）、R15（6/6 PASS）及 R16（4/4 PASS）的同一 Release EXE。`v0.1.3` 已验证干净目录动态 Interop 启动与 C1–C4（R13 6/6 PASS），`v0.1.2` 已在同一基线通过 R00–R12（12 份报告 PASS）。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产。SW2026 仍需目标环境复测本版能力。
 
@@ -123,9 +127,24 @@ if (-not $msbuild) { throw "MSBuild not found; install Visual Studio 2022 Build 
 
 若 SolidWorks 不在默认目录，构建前设置 `$env:SOLIDWORKS_INSTALL_DIR`，例如 `D:\Program Files\SOLIDWORKS Corp\SOLIDWORKS`。若所用 PyPI 镜像尚未同步 MCP SDK 2.x，可在确认网络与组织策略允许后，对上述 pip 安装命令追加 `--index-url https://pypi.org/simple`；这不是对所有镜像可用性的预设。默认运行 Release EXE，`EXECUTION_EXE_PATH` 只用于显式覆盖。
 
-## WorkBuddy 注册
+## 环境体检与一键注册（推荐）
 
-在 `~/.workbuddy/mcp.json` 的 `mcpServers` 中合并以下条目，不要覆盖其他服务：
+安装完成后，可直接运行只读体检脚本和一键注册脚本（默认写入 `MECHDOG_MCP_DISCOVERY=search`，保留原有其他 MCP 服务并自动生成 `.bak-*` 备份）：
+
+```powershell
+# 1. 只读环境体检（支持 --json）
+.\.venv\Scripts\python.exe .\scripts\cad_doctor.py
+
+# 2. 预览将写入的 MCP 客户端配置（不写盘）
+.\scripts\register_mcp.ps1 -DryRun
+
+# 3. 正式注册到 WorkBuddy / Cursor / Claude / Codex（默认 search 5 工具模式；可改 -Discovery full）
+.\scripts\register_mcp.ps1 -RunDoctor
+```
+
+## WorkBuddy 手动注册
+
+如需手工配置，可在 `~/.workbuddy/mcp.json` 的 `mcpServers` 中合并以下条目，不要覆盖其他服务：
 
 ```json
 "MCP_Solidworks_Mechdog": {

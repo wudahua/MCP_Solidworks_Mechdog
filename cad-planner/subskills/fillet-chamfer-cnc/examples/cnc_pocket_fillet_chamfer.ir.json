@@ -1,0 +1,64 @@
+{
+  "schema_version": "0.8.0-mechdog-draft",
+  "units": "meters",
+  "nodes": [
+    {
+      "id": "n1",
+      "type": "box",
+      "ref": {
+        "datum": "top"
+      },
+      "width": 0.08,
+      "depth": 0.06,
+      "height": 0.02
+    },
+    {
+      "id": "n2",
+      "type": "sketch",
+      "ref": {
+        "datum": "top",
+        "offset": 0.02
+      },
+      "profile": [
+        {
+          "kind": "rectangle",
+          "width": 0.05,
+          "height": 0.03
+        }
+      ]
+    },
+    {
+      "id": "n3",
+      "type": "extrude",
+      "sketch": "n2",
+      "operation": "cut",
+      "end": "blind",
+      "depth": 0.01,
+      "reversed": true
+    },
+    {
+      "id": "n4",
+      "type": "fillet",
+      "radius": 0.004,
+      "edges": [
+        { "near": [0.025, 0.015, 0.015], "hint": "pocket vertical corner +X/+Z" },
+        { "near": [-0.025, 0.015, 0.015], "hint": "pocket vertical corner -X/+Z" },
+        { "near": [0.025, 0.015, -0.015], "hint": "pocket vertical corner +X/-Z" },
+        { "near": [-0.025, 0.015, -0.015], "hint": "pocket vertical corner -X/-Z" }
+      ]
+    },
+    {
+      "id": "n5",
+      "type": "chamfer",
+      "chamfer_type": "distance_angle",
+      "distance": 0.001,
+      "angle": 0.785398,
+      "edges": [
+        { "near": [0.0, 0.02, 0.03], "hint": "top outer edge +Z" },
+        { "near": [0.0, 0.02, -0.03], "hint": "top outer edge -Z" },
+        { "near": [0.04, 0.02, 0.0], "hint": "top outer edge +X" },
+        { "near": [-0.04, 0.02, 0.0], "hint": "top outer edge -X" }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,57 @@
+{
+  "schema_version": "0.8.0-mechdog-draft",
+  "units": "meters",
+  "nodes": [
+    {
+      "id": "n1",
+      "type": "box",
+      "ref": {
+        "datum": "top"
+      },
+      "width": 0.08,
+      "depth": 0.06,
+      "height": 0.02
+    },
+    {
+      "id": "n2",
+      "type": "sketch",
+      "ref": {
+        "datum": "top",
+        "offset": 0.02
+      },
+      "profile": [
+        {
+          "kind": "circle",
+          "diameter": 0.005,
+          "cx": -0.025,
+          "cy": -0.015
+        }
+      ]
+    },
+    {
+      "id": "n3",
+      "type": "extrude",
+      "sketch": "n2",
+      "operation": "cut",
+      "end": "blind",
+      "depth": 0.013,
+      "reversed": true
+    },
+    {
+      "id": "n4",
+      "type": "linear_pattern",
+      "feature": "n3",
+      "direction": "x",
+      "spacing": 0.05,
+      "count": 2
+    },
+    {
+      "id": "n5",
+      "type": "linear_pattern",
+      "feature": "n4",
+      "direction": "z",
+      "spacing": 0.03,
+      "count": 2
+    }
+  ]
+}

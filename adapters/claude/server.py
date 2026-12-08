@@ -51,7 +51,7 @@ import thin_ir_mapper
 _RECIPE_CACHE = CacheHint(ttl_ms=3_600_000, scope="public")  # 1 h
 mcp = MCPServer(
     "MCP_Solidworks_Mechdog",
-    version="0.1.5",
+    version="0.1.6",
     cache_hints={
         "resources/read": _RECIPE_CACHE,
         "resources/list": _RECIPE_CACHE,
@@ -2143,6 +2143,44 @@ def _recipe_section_alias(section: str) -> str:
     return _recipe_section_text(section)
 
 
+_SUBSKILLS_DIR = os.path.normpath(
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "cad-planner", "subskills")
+)
+
+
+def _subskill_index_data() -> dict:
+    index_path = os.path.join(_SUBSKILLS_DIR, "index.json")
+    if not os.path.isfile(index_path):
+        raise ResourceError(f"Subskill index not found at {index_path}")
+    with open(index_path, "r", encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+@mcp.resource("recipe://subskill/index", name="subskill_index", mime_type="application/json",
+              description="Index of structured part-machining domain subskills (e.g. threaded-holes, "
+                          "fillet-chamfer-cnc) aligned with Feature Graph IR. Read before requesting "
+                          "recipe://subskill/{name}.")
+def _subskill_index_resource() -> str:
+    return json.dumps(_subskill_index_data(), ensure_ascii=False, indent=2)
+
+
+@mcp.resource("recipe://subskill/{name}", name="subskill_recipe", mime_type="text/markdown",
+              description="Read a domain subskill recipe.md fresh from disk by id (see "
+                          "recipe://subskill/index for valid ids).")
+def _subskill_recipe_resource(name: str) -> str:
+    data = _subskill_index_data()
+    by_id = {item["id"]: item for item in data.get("subskills", []) if isinstance(item, dict) and "id" in item}
+    if name not in by_id:
+        valid = ", ".join(sorted(by_id))
+        raise ResourceError(f"Unknown subskill '{name}'. Valid ids: {valid}. Read recipe://subskill/index.")
+    recipe_rel = by_id[name]["recipe_path"]
+    recipe_abs = os.path.normpath(os.path.join(_SUBSKILLS_DIR, recipe_rel))
+    if not os.path.isfile(recipe_abs):
+        raise ResourceError(f"Subskill recipe file missing: {recipe_abs}")
+    with open(recipe_abs, "r", encoding="utf-8") as fh:
+        return fh.read()
+
+
 @mcp.resource("schema://feature-graph", name="feature_graph_schema",
               mime_type="application/json",
               description="The CAD-neutral Feature Graph IR schema AND capability registry — the "
@@ -3592,6 +3630,9 @@ def _normalize_tool_surface() -> None:
 
 
 _normalize_tool_surface()
+
+import discovery as _discovery  # noqa: E402
+_DISCOVERY_CATALOG = _discovery.apply_discovery_mode(mcp, normalize_fn=_normalize_tool_surface)
 
 
 # ---------------------------------------------------------------------------
