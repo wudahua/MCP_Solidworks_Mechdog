@@ -138,6 +138,14 @@ def _profile_op(prim):
         if construction:
             params["construction"] = True
         return Op("add_sketch_entity", params, "construction arc" if construction else "arc")
+    if kind == "arc_3point":
+        params = {"entity_type": "arc_3point",
+                  "x1": float(prim["x1"]), "y1": float(prim["y1"]),
+                  "xm": float(prim["xm"]), "ym": float(prim["ym"]),
+                  "x2": float(prim["x2"]), "y2": float(prim["y2"])}
+        if construction:
+            params["construction"] = True
+        return Op("add_sketch_entity", params, "construction arc_3point" if construction else "arc_3point")
     if kind == "ellipse":
         # Centre + major-axis point + minor-axis point — the reader's exact shape, verbatim.
         params = {"entity_type": "ellipse",
@@ -188,6 +196,14 @@ def lower_extrude(node, up_to_face_index=None):
     # silently flip a false/true source value and report the opposite geometry as success.
     if op == "cut" and "reversed" in node:
         extra["allow_direction_recovery"] = False
+    if node.get("flip_side_to_cut") is True:
+        extra["flip_side_to_cut"] = True
+    if node.get("draft_angle") is not None and float(node["draft_angle"]) > 0:
+        extra["draft_angle_deg"] = round(math.degrees(float(node["draft_angle"])), 6)
+    if node.get("draft_outward") is True:
+        extra["draft_outward"] = True
+    if node.get("depth2") is not None:
+        extra["depth2"] = float(node["depth2"])
     extra.update(_thin_params(node))
     if end == "up_to_surface":
         if up_to_face_index is None:
@@ -431,6 +447,10 @@ def lower_sheet_metal(node):
         # thickness-direction flags also define the intrinsic sheet orientation that downstream
         # bend directions are measured against (the 4-1 Bend1 mirror-fold lesson).
         params["symmetric_thickness"] = True
+    if node.get("width") is not None:
+        params["width"] = float(node["width"])
+    if node.get("mid_plane") is True:
+        params["mid_plane"] = True
     return [Op("sheet_metal_feature", params,
                "base flange t=%g" % float(node["thickness"]))]
 

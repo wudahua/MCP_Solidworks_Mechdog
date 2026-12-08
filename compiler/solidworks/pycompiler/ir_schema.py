@@ -23,6 +23,8 @@ Anything outside the covered set is rejected here with an explicit 'unsupported'
 never silently ignored (recipe.md C5).
 """
 
+import math
+
 DATUMS = frozenset(("front", "top", "right"))
 # Assembly sub-vocabulary (v0.6.0 — Phase B, ADR-047): component + mate. An assembly graph is
 # components first (tree order) then mates (creation order); part and assembly node types never
@@ -42,7 +44,7 @@ NODE_TYPES = frozenset(("box", "sketch", "sketch_3d", "helix", "extrude", "revol
                         "surface_extrude", "surface_loft", "surface_planar",
                         "knit_surface", "thicken", "mirror_body", "combine")) \
     | ASSEMBLY_NODE_TYPES
-PROFILE_KINDS = frozenset(("rectangle", "circle", "line", "arc", "ellipse", "spline", "point"))
+PROFILE_KINDS = frozenset(("rectangle", "circle", "line", "arc", "arc_3point", "ellipse", "spline", "point"))
 SKETCH_3D_PROFILE_KINDS = frozenset(("line", "spline", "arc_3point", "point"))
 HELIX_DEFINED_BY = frozenset(("pitch_and_revolution", "height_and_revolution", "height_and_pitch"))
 LOFT_TANGENCY_TYPES = frozenset(("none", "normal_to_profile", "default"))
@@ -194,6 +196,26 @@ def validate(graph):
                 errors.append("%s: 'operation' must be 'boss' or 'cut' (got %r)." % (label, op))
             if node.get("reversed") is not None and not isinstance(node.get("reversed"), bool):
                 errors.append("%s: 'reversed' must be a boolean (the recipe's flipped-direction flag)." % label)
+            if node.get("flip_side_to_cut") is not None:
+                if not isinstance(node.get("flip_side_to_cut"), bool):
+                    errors.append("%s: 'flip_side_to_cut' must be a boolean." % label)
+                elif node.get("flip_side_to_cut") is True and op != "cut":
+                    errors.append("%s: 'flip_side_to_cut' is only valid when operation='cut'." % label)
+            draft_angle = node.get("draft_angle")
+            if draft_angle is not None:
+                if not (_is_number(draft_angle) and 0.0 <= draft_angle < (math.pi / 2.0)):
+                    errors.append("%s: 'draft_angle' must be in [0, pi/2) radians." % label)
+            if node.get("draft_outward") is not None:
+                if not isinstance(node.get("draft_outward"), bool):
+                    errors.append("%s: 'draft_outward' must be a boolean." % label)
+                elif node.get("draft_outward") is True and not (_is_number(draft_angle) and draft_angle > 0.0):
+                    errors.append("%s: 'draft_outward=true' requires 'draft_angle' > 0." % label)
+            depth2 = node.get("depth2")
+            if depth2 is not None:
+                if not _is_pos_number(depth2):
+                    errors.append("%s: 'depth2' must be a positive number (meters)." % label)
+                elif node.get("end") == "mid_plane":
+                    errors.append("%s: 'depth2' conflicts with end='mid_plane'." % label)
             _check_extrude_end(node, op, label, errors)
             _check_thin(node, label, errors)
 
@@ -491,6 +513,13 @@ def validate(graph):
                 errors.append("%s: 'reverse_thickness' must be a boolean." % label)
             if node.get("symmetric_thickness") is not None and not isinstance(node.get("symmetric_thickness"), bool):
                 errors.append("%s: 'symmetric_thickness' must be a boolean." % label)
+            if node.get("width") is not None and not _is_pos_number(node.get("width")):
+                errors.append("%s: 'width' must be a positive number (meters) when present." % label)
+            if node.get("mid_plane") is not None:
+                if not isinstance(node.get("mid_plane"), bool):
+                    errors.append("%s: 'mid_plane' must be a boolean." % label)
+                elif node.get("mid_plane") is True and not _is_pos_number(node.get("width")):
+                    errors.append("%s: 'mid_plane=true' requires 'width' > 0." % label)
 
         elif ntype == "sketched_bend":
             # Bend line(s) come from the ACTIVE sketch — must immediately follow its sketch.
@@ -930,6 +959,10 @@ def _check_profile_prim(prim, label, errors):
         if prim.get("dir") not in (1, -1):
             errors.append("%s: arc 'dir' must be 1 (CCW) or -1 (CW) — centre+start+end alone "
                           "describe two arcs." % label)
+    elif kind == "arc_3point":
+        for k in ("x1", "y1", "xm", "ym", "x2", "y2"):
+            if not _is_number(prim.get(k)):
+                errors.append("%s: arc_3point '%s' must be a number (exact 2D sketch coords, meters)." % (label, k))
     elif kind == "ellipse":
         # Centre + a point on the MAJOR axis + a point on the MINOR axis — exactly the reader's
         # shape and add_sketch_entity(ellipse)'s inputs (round-trips verbatim).

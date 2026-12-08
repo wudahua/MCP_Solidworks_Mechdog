@@ -405,7 +405,7 @@ def exit_sketch() -> str:
 # ---------------------------------------------------------------------------
 @mcp.tool(structured_output=False)
 def add_sketch_entity(
-    entity_type: Literal["rectangle", "circle", "line", "arc", "arc_center", "ellipse", "spline", "point", "fillet", "chamfer"],
+    entity_type: Literal["rectangle", "circle", "line", "arc", "arc_3point", "arc_center", "ellipse", "spline", "point", "fillet", "chamfer"],
     x: float = 0.0,
     y: float = 0.0,
     x1: float = 0.0,
@@ -428,7 +428,11 @@ def add_sketch_entity(
     entity_type='rectangle':  uses x1,y1 (first corner) and x2,y2 (opposite corner).
     entity_type='circle':     uses cx,cy (center) and radius.
     entity_type='line':       uses x1,y1 (start) and x2,y2 (end).
-    entity_type='arc':        uses x1,y1 (start), x2,y2 (end), xm,ym (mid-arc point) — a 3-point arc.
+    entity_type='arc'/'arc_3point': uses x1,y1 (start), x2,y2 (end), xm,ym (mid-arc point) — a 3-point
+                              arc (Create3PointArc). Unambiguous for exact 180° semicircles and >180°
+                              major arcs because (xm,ym) lies ON the arc itself. All sketch drawing runs
+                              inside AddToDB=True + DisplayWhenAdded=False so SW auto-inference never
+                              silently snaps exact coordinates.
     entity_type='arc_center': uses cx,cy (exact center), x1,y1 (start), x2,y2 (end) and optional
                               direction. PREFER this over 'arc' whenever the exact centre/radius are
                               known: it guarantees the radius, and the 3-point fit is unreliable on
@@ -657,6 +661,10 @@ def extrude_feature(
     up_to_face_index: int = -1,
     up_to_body_index: Annotated[int, Field(ge=-1, description="Boss only: terminate at the WHOLE solid body with this analyze_model(bodies) index; -1 = off")] = -1,
     mid_plane: bool = False,
+    flip_side_to_cut: bool = False,
+    draft_angle_deg: Annotated[float, Field(ge=0.0, lt=90.0, description="Draft angle in DEGREES (boss/cut only; 0 = off)")] = 0.0,
+    draft_outward: bool = False,
+    depth2: Annotated[float, Field(ge=0.0, description="Second-direction blind extrusion depth in METERS (boss/cut only; 0 = single direction; conflicts with mid_plane)")] = 0.0,
     allow_direction_recovery: bool = True,
     operation: Literal["boss", "cut"] = "boss",
     thin: bool = False,
@@ -701,6 +709,10 @@ def extrude_feature(
         material on the opposite side from the default. DIRECTION IS THE SILENT ONE: a feature built
         on the wrong side leaves volume, area and topology identical (recipe R6b/R14), so bind the
         sketch plane to a face explicitly and read one coordinate back afterwards.
+    flip_side_to_cut (cut only): True removes material OUTSIDE the sketch contour (FeatureCut4 Flip).
+    draft_angle_deg + draft_outward (boss/cut): native taper angle in DEGREES (0 = off; < 90°).
+    depth2 (boss/cut): asymmetric second-direction blind depth in METERS (> 0 enables two-direction
+        extrude with D1=depth and D2=depth2; conflicts with mid_plane).
     Sheet metal: a 'cut' on a sheet-metal body (holes after a bend included) is handled
         automatically — Normal Cut, inserted before the Flat-Pattern; no special params.
     On COMPLETED the result carries result_geometry {volume, faces, edges} after the feature — verify
@@ -720,6 +732,14 @@ def extrude_feature(
         "up_to_body_index": up_to_body_index,
         "mid_plane": mid_plane,
     }
+    if flip_side_to_cut:
+        params["flip_side_to_cut"] = True
+    if draft_angle_deg > 0:
+        params["draft_angle_deg"] = draft_angle_deg
+    if draft_outward:
+        params["draft_outward"] = True
+    if depth2 > 0:
+        params["depth2"] = depth2
     if feature_type == "cut" and not allow_direction_recovery:
         params["allow_direction_recovery"] = False
     if feature_type == "revolve" and operation == "cut":
@@ -1319,7 +1339,9 @@ def analyze_model(
     analysis_type='mass_properties': returns volume, surface_area, center of gravity (cx, cy, cz).
         Works for the active ASSEMBLY too (compare_assemblies uses this same path); the other modes
         require a PART as stated below. Values are SI readback, not display-unit strings.
-    analysis_type='geometry': returns bodies, faces, edges, vertices counts of all solid bodies.
+    analysis_type='geometry': returns bodies, faces, edges, vertices counts, bounding box, and
+        face_type_census (JSON grouped by surface kind: plane/cylinder/cone/torus/sphere/bspline/other
+        with {count, area}) of all solid bodies (or surface bodies when solid bodies == 0).
     analysis_type='bodies': PER-BODY fingerprints for multibody parts (e.g. a flattened assembly
         STEP import): volume, area, centroid, edge/vertex counts, and the body's face-index RANGE
         in the same enumeration 'faces' walks — segment the faces list per body with it.
@@ -2020,6 +2042,8 @@ def sheet_metal_feature(
     fixed_z: float = 0.0,
     reverse_thickness: bool = False,
     symmetric_thickness: bool = False,
+    width: Annotated[float, Field(ge=0.0, description="base_flange open-profile extrusion width in METERS (0 = closed-profile tab / SW default)")] = 0.0,
+    mid_plane: bool = False,
     clear_profile: bool = True,
     edge_index: int = -1,
 ) -> str:
@@ -2027,6 +2051,8 @@ def sheet_metal_feature(
 
     'base_flange' — a sheet metal base from the ACTIVE sketch profile; exits sketch mode.
         thickness · bend_radius (default = thickness) · k_factor (0.5).
+        For OPEN-profile sketches (e.g. an L-bend or U-channel contour), pass width (> 0 meters;
+        optional mid_plane=True) to set the extrusion width directly instead of SolidWorks's 1 mm default.
         THICKENING SIDE IS A BUILD DECISION, and it is silent when wrong: `reverse_thickness`
         thickens to the OPPOSITE side of the sketch plane, `symmetric_thickness` splits ±t/2.
         Rebuilding an analyzed part, replay the original's own flags (analyze_model(features)
@@ -2072,6 +2098,10 @@ def sheet_metal_feature(
         "symmetric_thickness": symmetric_thickness,
         "clear_profile": clear_profile,
     }
+    if width > 0:
+        params["width"] = width
+    if mid_plane:
+        params["mid_plane"] = True
     if fixed_face_index >= 0:
         params["fixed_face_index"] = fixed_face_index
     if edge_index >= 0:

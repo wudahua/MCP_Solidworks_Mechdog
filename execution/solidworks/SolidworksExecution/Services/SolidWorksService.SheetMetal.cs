@@ -55,6 +55,14 @@ namespace SolidworksExecution.Services
                     double thickness = p?.Value<double?>("thickness") ?? 0.001;
                     double bendRadius = p?.Value<double?>("bend_radius") ?? thickness;
                     double kFactor = p?.Value<double?>("k_factor") ?? 0.5;
+                    double width = p?.Value<double?>("width") ?? 0.0;
+                    bool midPlane = p?.Value<bool?>("mid_plane") ?? false;
+                    if (width < 0.0)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "INVALID_PARAMETER", "base_flange width must be >= 0 meters.");
+                    if (midPlane && width <= 0.0)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "INVALID_PARAMETER", "base_flange mid_plane=true requires width > 0 (open-profile extrusion width).");
 
                     // Base flange needs the profile sketch SELECTED. After exiting a sketch nothing is
                     // selected, so InsertSheetMetalBaseFlange2 had no profile and returned null. Capture the
@@ -108,6 +116,19 @@ namespace SolidworksExecution.Services
                     bfData.BendRadius = bendRadius;
                     bfData.OverrideKFactor = true;
                     bfData.KFactor = kFactor;
+                    // v0.2.6 (#4): explicit open-profile extrusion width (meters), avoiding SW's 1 mm default.
+                    // Note: D1OffsetType uses swFlangeOffsetTypes_e (Blind=1, MidPlane=5), NOT swEndConditions_e!
+                    if (width > 0.0)
+                    {
+                        bfData.D1EndConditionType = (int)(midPlane
+                            ? swEndConditions_e.swEndCondMidPlane
+                            : swEndConditions_e.swEndCondBlind);
+                        bfData.D1OffsetType = (int)(midPlane
+                            ? swFlangeOffsetTypes_e.swFlangeOffsetMidPlane
+                            : swFlangeOffsetTypes_e.swFlangeOffsetBlind);
+                        bfData.D1EndConditionDistance = width;
+                        bfData.D1OffsetDistance = width;
+                    }
 
                     feature = featureMgr.CreateFeature(bfData) as IFeature;
                 }

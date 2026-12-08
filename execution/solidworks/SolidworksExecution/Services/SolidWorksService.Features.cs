@@ -150,6 +150,39 @@ namespace SolidworksExecution.Services
                 // (needed e.g. for a cut sketched on a part FACE, where "into the body" is the opposite
                 // side from a cut sketched on a boundary plane). through = through-all (depth ignored).
                 bool reverse = p?.Value<bool?>("reverse") ?? false;
+                // v0.2.6 (#1): native flip_side_to_cut (cut outside contour), draft_angle_deg + draft_outward,
+                // and depth2 (asymmetric two-direction extrude) backed by FeatureExtrusion3 / FeatureCut4.
+                bool flipSideToCut = p?.Value<bool?>("flip_side_to_cut") ?? false;
+                double draftAngleDeg = p?.Value<double?>("draft_angle_deg") ?? 0.0;
+                bool draftOutward = p?.Value<bool?>("draft_outward") ?? false;
+                double depth2 = p?.Value<double?>("depth2") ?? 0.0;
+                if (flipSideToCut && featureType != "cut")
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "INVALID_PARAMETER", "flip_side_to_cut is only valid for feature_type='cut'.");
+                if ((draftAngleDeg != 0.0 || draftOutward) && featureType != "boss" && featureType != "cut")
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "INVALID_PARAMETER", "draft_angle_deg/draft_outward are only valid for feature_type 'boss' or 'cut'.");
+                if (draftAngleDeg < 0.0 || draftAngleDeg >= 90.0)
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "INVALID_PARAMETER", "draft_angle_deg must be in [0, 90) degrees.");
+                if (draftOutward && draftAngleDeg <= 0.0)
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "INVALID_PARAMETER", "draft_outward=true requires draft_angle_deg > 0.");
+                if (depth2 < 0.0)
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "INVALID_PARAMETER", "depth2 must be >= 0 meters.");
+                if (depth2 > 0.0 && featureType != "boss" && featureType != "cut")
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "INVALID_PARAMETER", "depth2 is only valid for feature_type 'boss' or 'cut'.");
+                if (depth2 > 0.0 && midPlane)
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "INVALID_PARAMETER", "depth2 conflicts with mid_plane — mid_plane is already two-sided symmetric.");
+                bool draftEnable = draftAngleDeg > 0.0;
+                double draftRad = draftEnable ? draftAngleDeg * Math.PI / 180.0 : 0.0;
+                bool singleDir = depth2 <= 0.0;
+                int endCond2 = singleDir ? 0 : (int)swEndConditions_e.swEndCondBlind;
+                double depth2Val = singleDir ? 0.0 : depth2;
+
                 // IR replay sets this false whenever the source explicitly recorded `reversed`.
                 // Low-level callers retain the historical null-cut recovery unless they opt out.
                 bool allowDirectionRecovery = p?.Value<bool?>("allow_direction_recovery") ?? true;
@@ -496,8 +529,11 @@ namespace SolidworksExecution.Services
                     bool normalCut = isSheetMetal;
                     bool dir = isSheetMetal ? reverse : !reverse;
                     feature = thin
-                        ? FeatureCutThinOnce(featureMgr, dir, endCond, depthVal, thinThickness, thinThickness2, thinTypeValue, useFeatScope: true)
-                        : FeatureCutOnce(featureMgr, dir, endCond, depthVal, normalCut);
+                        ? FeatureCutThinOnce(featureMgr, dir, singleDir, flipSideToCut, endCond, endCond2,
+                            depthVal, depth2Val, draftEnable, draftOutward, draftRad,
+                            thinThickness, thinThickness2, thinTypeValue, useFeatScope: true)
+                        : FeatureCutOnce(featureMgr, dir, singleDir, flipSideToCut, endCond, endCond2,
+                            depthVal, depth2Val, draftEnable, draftOutward, draftRad, normalCut);
                     if (feature == null && allowDirectionRecovery)
                     {
                         // A null cut is most often the WRONG direction: the default Dir sent the cut AWAY
@@ -517,8 +553,11 @@ namespace SolidworksExecution.Services
                                 "FACE_NOT_FOUND",
                                 $"up_to_face_index {upToFaceIndex} could not be re-selected for the flipped-direction retry.");
                         feature = thin
-                            ? FeatureCutThinOnce(featureMgr, !dir, endCond, depthVal, thinThickness, thinThickness2, thinTypeValue, useFeatScope: true)
-                            : FeatureCutOnce(featureMgr, !dir, endCond, depthVal, normalCut);
+                            ? FeatureCutThinOnce(featureMgr, !dir, singleDir, flipSideToCut, endCond, endCond2,
+                                depthVal, depth2Val, draftEnable, draftOutward, draftRad,
+                                thinThickness, thinThickness2, thinTypeValue, useFeatScope: true)
+                            : FeatureCutOnce(featureMgr, !dir, singleDir, flipSideToCut, endCond, endCond2,
+                                depthVal, depth2Val, draftEnable, draftOutward, draftRad, normalCut);
                         ExecLog.Write($"cut: flipped-direction retry (sheetMetal={isSheetMetal}, thin={thin}) → feature={(feature != null)}");
                     }
 
@@ -553,14 +592,16 @@ namespace SolidworksExecution.Services
                     bool useFeatScope = upToBody ? false : true;
                     bool useAutoSelect = true;
                     feature = thin
-                        ? FeatureExtrusionThinOnce(featureMgr, reverse, endCond, depthVal,
+                        ? FeatureExtrusionThinOnce(featureMgr, singleDir, reverse, endCond, endCond2,
+                            depthVal, depth2Val, draftEnable, draftOutward, draftRad,
                             thinThickness, thinThickness2, thinTypeValue, merge, useFeatScope, useAutoSelect)
                         : featureMgr.FeatureExtrusion3(
-                            true, false, reverse,
-                            endCond, 0,
-                            depthVal, 0,
-                            false, false, false, false,
-                            0, 0,
+                            singleDir, false, reverse,
+                            endCond, endCond2,
+                            depthVal, depth2Val,
+                            draftEnable, !singleDir && draftEnable,
+                            draftOutward, draftOutward,
+                            draftRad, (!singleDir && draftEnable) ? draftRad : 0.0,
                             false, false, false, false,
                             merge, useFeatScope, useAutoSelect,
                             (int)swStartConditions_e.swStartSketchPlane, 0,
@@ -2094,15 +2135,19 @@ namespace SolidworksExecution.Services
             }
         }
 
-        private IFeature FeatureExtrusionThinOnce(IFeatureManager featureMgr, bool reverse, int endCond,
-            double depthVal, double thickness1, double thickness2, int thinType,
+        private IFeature FeatureExtrusionThinOnce(IFeatureManager featureMgr, bool singleDir, bool reverse,
+            int endCond, int endCond2, double depthVal, double depth2Val,
+            bool draftEnable, bool draftOutward, double draftRad,
+            double thickness1, double thickness2, int thinType,
             bool merge, bool useFeatScope, bool useAutoSelect)
         {
             return featureMgr.FeatureExtrusionThin2(
-                true, false, reverse,
-                endCond, 0,
-                depthVal, 0,
-                false, false, false, false, 0, 0,
+                singleDir, false, reverse,
+                endCond, endCond2,
+                depthVal, depth2Val,
+                draftEnable, !singleDir && draftEnable,
+                draftOutward, draftOutward,
+                draftRad, (!singleDir && draftEnable) ? draftRad : 0.0,
                 false, false, false, false,
                 merge,
                 thickness1, thickness2, 0.0, thinType, 0, false, 0.0,
@@ -2110,16 +2155,20 @@ namespace SolidworksExecution.Services
                 (int)swStartConditions_e.swStartSketchPlane, 0, false) as IFeature;
         }
 
-        private IFeature FeatureCutThinOnce(IFeatureManager featureMgr, bool dir, int endCond,
-            double depthVal, double thickness1, double thickness2, int thinType, bool useFeatScope)
+        private IFeature FeatureCutThinOnce(IFeatureManager featureMgr, bool dir, bool singleDir, bool flipSideToCut,
+            int endCond, int endCond2, double depthVal, double depth2Val,
+            bool draftEnable, bool draftOutward, double draftRad,
+            double thickness1, double thickness2, int thinType, bool useFeatScope)
         {
             // FeatureCutThin2 has the FeatureExtrusionThin2 shape minus Merge. It has no
             // Normal Cut switch; sheet-metal requests are rejected before entering this path.
             return featureMgr.FeatureCutThin2(
-                true, false, dir,
-                endCond, 0,
-                depthVal, 0,
-                false, false, false, false, 0, 0,
+                singleDir, flipSideToCut, dir,
+                endCond, endCond2,
+                depthVal, depth2Val,
+                draftEnable, !singleDir && draftEnable,
+                draftOutward, draftOutward,
+                draftRad, (!singleDir && draftEnable) ? draftRad : 0.0,
                 false, false, false, false,
                 thickness1, thickness2, 0.0, thinType, 0, false, 0.0,
                 useFeatScope, true,
@@ -2144,14 +2193,17 @@ namespace SolidworksExecution.Services
             return lastSketch;
         }
 
-        private IFeature FeatureCutOnce(IFeatureManager featureMgr, bool dir, int endCond, double depthVal, bool normalCut)
+        private IFeature FeatureCutOnce(IFeatureManager featureMgr, bool dir, bool singleDir, bool flipSideToCut,
+            int endCond, int endCond2, double depthVal, double depth2Val,
+            bool draftEnable, bool draftOutward, double draftRad, bool normalCut)
         {
             return featureMgr.FeatureCut4(
-                true, false, dir,
-                endCond, 0,
-                depthVal, 0,
-                false, false, false, false,
-                0, 0,
+                singleDir, flipSideToCut, dir,
+                endCond, endCond2,
+                depthVal, depth2Val,
+                draftEnable, !singleDir && draftEnable,
+                draftOutward, draftOutward,
+                draftRad, (!singleDir && draftEnable) ? draftRad : 0.0,
                 false, false, false, false,
                 normalCut, true, true,
                 false, false, false,

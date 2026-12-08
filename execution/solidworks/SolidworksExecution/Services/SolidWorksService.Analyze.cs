@@ -168,6 +168,9 @@ namespace SolidworksExecution.Services
                         results.Add($"bbox_dy={R6(bbox[4] - bbox[1]):G6}");
                         results.Add($"bbox_dz={R6(bbox[5] - bbox[2]):G6}");
                     }
+                    // v0.2.6 (#3): face_type_census grouped by surface kind (plane/cylinder/cone/torus/sphere/bspline/other)
+                    // with count and total area (m^2), so one geometry call catches topology/surface-type errors.
+                    results.Add($"face_type_census={BuildFaceTypeCensusJson(bboxBodies)}");
                 }
                 else if (analysisType == "bodies")
                 {
@@ -1644,6 +1647,64 @@ namespace SolidworksExecution.Services
             {
                 return false;
             }
+        }
+
+        private static string BuildFaceTypeCensusJson(object[] bodies)
+        {
+            var counts = new Dictionary<string, int>();
+            var areas = new Dictionary<string, double>();
+            if (bodies != null)
+            {
+                foreach (var b in bodies)
+                {
+                    var body = b as IBody2;
+                    if (body == null) continue;
+                    object[] faces = body.GetFaces() as object[];
+                    if (faces == null) continue;
+                    foreach (var fo in faces)
+                    {
+                        var face = fo as IFace2;
+                        if (face == null) continue;
+                        string kind = "other";
+                        try
+                        {
+                            var surf = face.IGetSurface();
+                            if (surf != null)
+                            {
+                                switch (surf.Identity())
+                                {
+                                    case (int)swSurfaceTypes_e.PLANE_TYPE:    kind = "plane"; break;
+                                    case (int)swSurfaceTypes_e.CYLINDER_TYPE: kind = "cylinder"; break;
+                                    case (int)swSurfaceTypes_e.CONE_TYPE:     kind = "cone"; break;
+                                    case (int)swSurfaceTypes_e.TORUS_TYPE:    kind = "torus"; break;
+                                    case (int)swSurfaceTypes_e.SPHERE_TYPE:   kind = "sphere"; break;
+                                    case (int)swSurfaceTypes_e.BSURF_TYPE:    kind = "bspline"; break;
+                                    default:                                  kind = "other"; break;
+                                }
+                            }
+                        }
+                        catch { kind = "other"; }
+                        double area = 0.0;
+                        try { area = face.GetArea(); } catch { }
+                        counts[kind] = counts.TryGetValue(kind, out int c) ? c + 1 : 1;
+                        areas[kind] = areas.TryGetValue(kind, out double a) ? a + area : area;
+                    }
+                }
+            }
+            var root = new JObject();
+            string[] order = { "plane", "cylinder", "cone", "torus", "sphere", "bspline", "other" };
+            foreach (string k in order)
+            {
+                if (counts.TryGetValue(k, out int c) && c > 0)
+                {
+                    root[k] = new JObject
+                    {
+                        ["count"] = c,
+                        ["area"] = Math.Round(areas[k], 9)
+                    };
+                }
+            }
+            return root.ToString(Newtonsoft.Json.Formatting.None);
         }
 
         private static bool TryReadBoundingBox(object[] bodies, out double[] bbox)

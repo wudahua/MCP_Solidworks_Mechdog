@@ -1727,6 +1727,80 @@ def test_face_index_anchor_has_auditable_resolution_and_validates_exclusivity():
     assert port.calls == []
 
 
+def test_v026_extrude_flip_draft_depth2_and_arc_3point_and_sheet_metal_width():
+    # 1. Valid boss with draft_angle (rad -> deg), draft_outward, depth2, plus 2D arc_3point
+    import math as _m
+    graph = {
+        "schema_version": "0.0.1-draft-ir-exp", "units": "meters",
+        "nodes": [
+            {"id": "s1", "type": "sketch", "ref": {"datum": "front"},
+             "profile": [
+                 {"kind": "line", "x1": 0.0, "y1": 0.0, "x2": 0.02, "y2": 0.0},
+                 {"kind": "arc_3point", "x1": 0.02, "y1": 0.0, "xm": 0.01, "ym": 0.015, "x2": 0.0, "y2": 0.0},
+             ]},
+            {"id": "e1", "type": "extrude", "sketch": "s1", "operation": "boss",
+             "depth": 0.01, "depth2": 0.005, "draft_angle": _m.radians(11.0), "draft_outward": True},
+            {"id": "s2", "type": "sketch", "ref": {"datum": "front"},
+             "profile": [{"kind": "circle", "diameter": 0.01}]},
+            {"id": "c1", "type": "extrude", "sketch": "s2", "operation": "cut",
+             "depth": 0.02, "flip_side_to_cut": True},
+        ],
+    }
+    port = FakePort()
+    result = compile_and_run(port, graph)
+    assert result.status == "COMPLETED", result.to_dict()
+    arc_call = next(c for c in port.calls if c[0] == "add_sketch_entity" and c[1].get("entity_type") == "arc_3point")
+    assert arc_call[1]["xm"] == 0.01 and arc_call[1]["ym"] == 0.015
+    extrudes = [c[1] for c in port.calls if c[0] == "extrude_feature"]
+    assert len(extrudes) == 2
+    assert extrudes[0]["depth2"] == 0.005
+    assert abs(extrudes[0]["draft_angle_deg"] - 11.0) < 1e-4
+    assert extrudes[0]["draft_outward"] is True
+    assert extrudes[1]["flip_side_to_cut"] is True
+
+    # 2. Validation rejections: flip_side_to_cut on boss, depth2 with mid_plane, draft_outward without draft_angle
+    bad_flip = {
+        "schema_version": "0.0.1-draft-ir-exp", "units": "meters",
+        "nodes": [
+            {"id": "s1", "type": "sketch", "ref": {"datum": "front"},
+             "profile": [{"kind": "circle", "diameter": 0.01}]},
+            {"id": "e1", "type": "extrude", "sketch": "s1", "operation": "boss",
+             "depth": 0.01, "flip_side_to_cut": True},
+        ],
+    }
+    assert compile_and_run(FakePort(), bad_flip).error["code"] == "VALIDATION_FAILED"
+
+    bad_mid = {
+        "schema_version": "0.0.1-draft-ir-exp", "units": "meters",
+        "nodes": [
+            {"id": "s1", "type": "sketch", "ref": {"datum": "front"},
+             "profile": [{"kind": "circle", "diameter": 0.01}]},
+            {"id": "e1", "type": "extrude", "sketch": "s1", "operation": "boss",
+             "end": "mid_plane", "depth": 0.01, "depth2": 0.005},
+        ],
+    }
+    assert compile_and_run(FakePort(), bad_mid).error["code"] == "VALIDATION_FAILED"
+
+    # 3. sheet_metal base_flange explicit width + mid_plane
+    sm_graph = {
+        "schema_version": "0.0.1-draft-ir-exp", "units": "meters",
+        "nodes": [
+            {"id": "s1", "type": "sketch", "ref": {"datum": "front"},
+             "profile": [
+                 {"kind": "line", "x1": 0.0, "y1": 0.0, "x2": 0.03, "y2": 0.0},
+                 {"kind": "line", "x1": 0.03, "y1": 0.0, "x2": 0.03, "y2": 0.02},
+             ]},
+            {"id": "sm1", "type": "sheet_metal", "sketch": "s1",
+             "thickness": 0.002, "bend_radius": 0.002, "width": 0.025, "mid_plane": True},
+        ],
+    }
+    sm_port = FakePort()
+    sm_res = compile_and_run(sm_port, sm_graph)
+    assert sm_res.status == "COMPLETED", sm_res.to_dict()
+    sm_call = next(c for c in sm_port.calls if c[0] == "sheet_metal_feature")
+    assert sm_call[1]["width"] == 0.025 and sm_call[1]["mid_plane"] is True
+
+
 _TESTS = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
 
 

@@ -75,6 +75,7 @@
    "circle",
    "line",
    "arc",
+   "arc_3point",
    "ellipse",
    "spline",
    "point"
@@ -262,6 +263,16 @@
      "y2": "number (end Y)",
      "dir": "1 (CCW) | -1 (CW) — sweep sense, REQUIRED (centre+start+end alone describe two arcs); mirrors analyze_model(sketch)'s 'dir' and add_sketch_entity(arc_center)'s 'direction'"
     },
+    "arc_3point": {
+     "kind": "arc_3point",
+     "x1": "number (start X)",
+     "y1": "number (start Y)",
+     "xm": "number (mid-arc point X, lies ON the arc)",
+     "ym": "number (mid-arc point Y, lies ON the arc)",
+     "x2": "number (end X)",
+     "y2": "number (end Y)",
+     "_note": "2D 3-point arc (Create3PointArc); unambiguous for exact 180° semicircles and >180° major arcs."
+    },
     "ellipse": {
      "kind": "ellipse",
      "cx": "number (centre X)",
@@ -292,7 +303,11 @@
    "thin": "boolean (optional, default false) — enable thin-wall extrusion; thin-only fields require thin=true",
    "thin_type": "one_direction | opposite_direction | mid_plane | two_direction (optional, default one_direction); mid_plane thickness is TOTAL",
    "thin_thickness": "number > 0 meters — required when thin=true",
-   "thin_thickness2": "number > 0 meters — required only for two_direction; forbidden for every other thin_type"
+   "thin_thickness2": "number > 0 meters — required only for two_direction; forbidden for every other thin_type",
+   "flip_side_to_cut": "boolean (optional, default false — cut only: remove material OUTSIDE the sketch contour)",
+   "draft_angle": "number in [0, pi/2) RADIANS (optional, default 0 — lowered to draft_angle_deg in degrees)",
+   "draft_outward": "boolean (optional, default false — draft outward; requires draft_angle > 0)",
+   "depth2": "number > 0 meters (optional — second-direction blind depth; conflicts with end='mid_plane')"
   },
   "revolve": {
    "description": "Boss or cut, solid or thin-wall revolution of the referenced sketch node. MechDog 0.8.0 adds operation=boss|cut through FeatureRevolve2.IsCut. Thin-wall creation/lowering passed R08; R09 verifies normalized thin-parameter readback and IR validation/lowering. R10 verifies save_analysis's deterministic mapping and fresh rebuild for the covered thin-feature slice. R11 extends that closed loop to ordinary non-reversed one-direction revolves, including full/partial angles and boss/cut chains. Mid-plane/two-direction/reversed revolves fail closed; general complete-tree automatic mapping remains outside it. The profile sketch should contain the axis segment (typically the construction centerline).",
@@ -303,7 +318,11 @@
    "thin": "boolean (optional, default false) — enable thin-wall revolution through FeatureRevolve2.IsThin",
    "thin_type": "one_direction | opposite_direction | mid_plane | two_direction (optional, default one_direction); mid_plane thickness is TOTAL",
    "thin_thickness": "number > 0 meters — required when thin=true",
-   "thin_thickness2": "number > 0 meters — required only for two_direction; forbidden for every other thin_type"
+   "thin_thickness2": "number > 0 meters — required only for two_direction; forbidden for every other thin_type",
+   "flip_side_to_cut": "boolean (optional, default false — cut only: remove material OUTSIDE the sketch contour)",
+   "draft_angle": "number in [0, pi/2) RADIANS (optional, default 0 — lowered to draft_angle_deg in degrees)",
+   "draft_outward": "boolean (optional, default false — draft outward; requires draft_angle > 0)",
+   "depth2": "number > 0 meters (optional — second-direction blind depth; conflicts with end='mid_plane')"
   },
   "sweep": {
    "description": "Swept solid (boss) along a path (2D sketch, 3D sketch, or helix). Stage S2 adds optional guide_curves (Mark=2), circular_diameter (native CircularProfile pipe sweep without a separate profile sketch), and merge_result. Boss-only.",
@@ -404,7 +423,9 @@
    "bend_radius": "number (optional — default bend radius in meters; omitted = thickness)",
    "k_factor": "number (optional, 0..1 — neutral-axis factor, default 0.5)",
    "reverse_thickness": "boolean (optional, default false — thicken to the OPPOSITE side of the sketch plane. A wrong side puts every downstream bend-sketch plane off the sheet. PREFER reproducing the original's own flag (analyze_model(features) reports it on the SMBaseFlange) over deriving from face positions — see symmetric_thickness for why)",
-   "symmetric_thickness": "boolean (optional, default false — thicken BOTH ways off the sketch plane, ±t/2 mid-plane style. Reproduce the ORIGINAL's own flag (analyze_model(features) reports it on the SMBaseFlange): the thickness-direction flags also define the intrinsic sheet orientation that downstream bend directions fold against — an identical blank B-rep built via reverse flags folded 4-1's Bend1 the MIRRORED way)"
+   "symmetric_thickness": "boolean (optional, default false — thicken BOTH ways off the sketch plane, ±t/2 mid-plane style. Reproduce the ORIGINAL's own flag (analyze_model(features) reports it on the SMBaseFlange): the thickness-direction flags also define the intrinsic sheet orientation that downstream bend directions fold against — an identical blank B-rep built via reverse flags folded 4-1's Bend1 the MIRRORED way)",
+   "width": "number > 0 meters (optional — open-profile base flange extrusion width; avoids SW's 1 mm default)",
+   "mid_plane": "boolean (optional, default false — symmetric open-profile extrusion about the sketch plane; requires width > 0)"
   },
   "sketched_bend": {
    "description": "Sketched bend (SM3dBend; COVERED since v0.5.5 — grown for 4-1's five bends). Bends the sheet about the bend LINE(S) in the referenced sketch — a sketch with N bend lines yields ONE feature with N bends (4-1's Sketch6). Lowers to sheet_metal_feature(sketched_bend). The FIXED side is a 3D pick point: SolidWorks derives which half stays put from the POINT, so this anchor carries side semantics, not just face identity.",

@@ -313,8 +313,10 @@ namespace SolidworksExecution.Services
                     break;
                 }
                 case "arc":
+                case "arc_3point":
                 {
-                    // 3-point arc: start (x1,y1), end (x2,y2), mid-arc point (xm,ym)
+                    // 3-point arc: start (x1,y1), end (x2,y2), mid-arc point (xm,ym) — unambiguous for
+                    // exact 180° semicircles and >180° major arcs because (xm,ym) lies ON the arc.
                     double? x1 = p?.Value<double?>("x1");
                     double? y1 = p?.Value<double?>("y1");
                     double? x2 = p?.Value<double?>("x2");
@@ -322,7 +324,7 @@ namespace SolidworksExecution.Services
                     double? xm = p?.Value<double?>("xm");
                     double? ym = p?.Value<double?>("ym");
                     if (x1 == null || y1 == null || x2 == null || y2 == null || xm == null || ym == null)
-                        return "MISSING_PARAMETER|arc requires x1, y1 (start), x2, y2 (end), xm, ym (mid-arc point).";
+                        return $"MISSING_PARAMETER|{entityType} requires x1, y1 (start), x2, y2 (end), xm, ym (mid-arc point).";
                     var arc = modelDoc.SketchManager.Create3PointArc(
                         x1.Value, y1.Value, 0,
                         x2.Value, y2.Value, 0,
@@ -465,7 +467,7 @@ namespace SolidworksExecution.Services
                     break;
                 }
                 default:
-                    return $"UNSUPPORTED_ENTITY_TYPE|entity_type '{entityType}' is not supported. Supported: rectangle, circle, line, arc, arc_center, ellipse, spline, fillet, chamfer.";
+                    return $"UNSUPPORTED_ENTITY_TYPE|entity_type '{entityType}' is not supported. Supported: rectangle, circle, line, arc, arc_3point, arc_center, ellipse, spline, point, fillet, chamfer.";
             }
 
             if (!created)
@@ -539,10 +541,13 @@ namespace SolidworksExecution.Services
 
                 int done = 0;
                 var counts = new Dictionary<string, int>();
-                // ONE AddToDB bracket around the whole batch (ADR-042 — frozen-exact coordinates, no
-                // pixel-tolerance snapping) and ONE redraw at the end, instead of per segment.
+                // ONE AddToDB + DisplayWhenAdded=false bracket around the whole batch (ADR-042 —
+                // frozen-exact coordinates, no pixel-tolerance snapping or per-segment redraws)
+                // and ONE GraphicsRedraw2 at the end.
                 bool prevAddToDb = modelDoc.SketchManager.AddToDB;
+                bool prevDisplayWhenAdded = modelDoc.SketchManager.DisplayWhenAdded;
                 modelDoc.SketchManager.AddToDB = true;
+                modelDoc.SketchManager.DisplayWhenAdded = false;
                 try
                 {
                     for (int i = 0; i < segsTok.Count; i++)
@@ -572,6 +577,7 @@ namespace SolidworksExecution.Services
                 }
                 finally
                 {
+                    modelDoc.SketchManager.DisplayWhenAdded = prevDisplayWhenAdded;
                     modelDoc.SketchManager.AddToDB = prevAddToDb;
                 }
                 modelDoc.GraphicsRedraw2();
@@ -664,7 +670,9 @@ namespace SolidworksExecution.Services
                 object[] createdSegs;
                 string coreErr;
                 bool prevAddToDbAll = modelDoc.SketchManager.AddToDB;
+                bool prevDisplayWhenAddedAll = modelDoc.SketchManager.DisplayWhenAdded;
                 modelDoc.SketchManager.AddToDB = true;
+                modelDoc.SketchManager.DisplayWhenAdded = false;
                 try
                 {
                     coreErr = CreateSketchEntityCore(modelDoc, p, entityType,
@@ -672,6 +680,7 @@ namespace SolidworksExecution.Services
                 }
                 finally
                 {
+                    modelDoc.SketchManager.DisplayWhenAdded = prevDisplayWhenAddedAll;
                     modelDoc.SketchManager.AddToDB = prevAddToDbAll;
                 }
                 if (coreErr != null)

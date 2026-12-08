@@ -54,7 +54,7 @@
    "operation_id": "string (required, unique idempotency key)",
    "state_version": "integer (required, must match current execution state)",
    "params": {
-    "entity_type": "string (required: 'rectangle', 'circle', 'line', 'arc', 'arc_center', 'ellipse', 'spline', 'point', 'fillet', 'chamfer')",
+    "entity_type": "string (required: 'rectangle', 'circle', 'line', 'arc', 'arc_3point', 'arc_center', 'ellipse', 'spline', 'point', 'fillet', 'chamfer')",
     "x": "number (point: X coordinate in meters)",
     "y": "number (point: Y coordinate in meters)",
     "x1": "number (rectangle/line/arc/arc_center: X of first/start point; ellipse: X of major-axis point)",
@@ -194,6 +194,10 @@
     "up_to_face_index": "integer (optional, default -1 = off; boss/cut — >= 0 selects the UP-TO-SURFACE end condition terminating exactly on that model face; index from analyze_model(faces), same enumeration as create_sketch face_index; depth ignored. The face is append-selected with Mark=1, the FeatureExtrusion3/FeatureCut4 end-condition reference mark)",
     "up_to_body_index": "integer (optional, default -1 = off; BOSS only — >= 0 selects swEndCondUpToBody against the WHOLE body from analyze_model(bodies); SOLIDBODY append-selected with mark=1 and UseFeatScope=false; conflicts with through/up_to_face_index/mid_plane; depth ignored)",
     "mid_plane": "boolean (optional, default false; boss/cut — swEndCondMidPlane: extrudes SYMMETRICALLY about the sketch plane, depth = TOTAL width; conflicts with through/up_to_face_index)",
+    "flip_side_to_cut": "boolean (optional, default false; cut only — FeatureCut4 Flip: remove material OUTSIDE the sketch contour)",
+    "draft_angle_deg": "number (optional, default 0; boss/cut only — draft angle in DEGREES, in [0, 90); 0 = off)",
+    "draft_outward": "boolean (optional, default false; boss/cut only — draft outward; requires draft_angle_deg > 0)",
+    "depth2": "number (optional, default 0; boss/cut only — second-direction blind depth in meters; > 0 enables two-direction extrude; conflicts with mid_plane)",
     "allow_direction_recovery": "boolean (optional, default true; cut only — false disables the flipped-direction retry so an explicitly requested direction can never be silently reversed)",
     "thin": "boolean (optional, default false; boss/cut extrude and boss/cut revolve only)",
     "thin_type": "string (optional, default one_direction: one_direction | opposite_direction | mid_plane | two_direction; maps to swThinWallType_e 0/1/2/3; mid_plane thickness is TOTAL)",
@@ -591,6 +595,8 @@
     "fixed_z": "number (sketched_bend — Z of a 3D point ON the fixed face, meters)",
     "reverse_thickness": "boolean (base_flange only, default false — thicken to the OPPOSITE side of the sketch plane; derive from which side the original blank's faces sit, e.g. feature_map's SMBaseFlange created faces)",
     "symmetric_thickness": "boolean (base_flange only, default false — thicken BOTH ways off the sketch plane (±t/2, mid-plane style); reproduce the original's own flag — it also sets the intrinsic sheet orientation downstream bend directions fold against)",
+    "width": "number (base_flange only, optional, default 0 — open-profile extrusion width in meters; avoids SW's 1 mm default)",
+    "mid_plane": "boolean (base_flange only, optional, default false — symmetric open-profile extrusion about the sketch plane; requires width > 0)",
     "clear_profile": "boolean (edge_flange_sketch only, default true — wipe the generated default rectangle so the caller redraws the ORIGINAL's custom profile via add_sketch_entity; the op leaves the generated sketch ACTIVE and echoes its MEASURED frame in result_geometry, then edge_flange_finish creates the flange from it — SW's documented custom-profile flow; the flange API accepts only a sketch IT generated)",
     "edge_index": "integer (edge_flange/edge_flange_sketch/edge_flange_finish, optional — the attach edge's stable index from analyze_model(edges); PREFERRED over ex/ey/ez, whose coordinate pick can miss a real edge (KNOWN-LIMITATIONS #6). Since v0.7.0 the simple edge_flange accepts it too (shared SelectFlangeEdge). For the two-call custom-profile flow pass the SAME index to both calls — the sketch step adds no solid geometry, so edge enumeration is stable)"
    }
