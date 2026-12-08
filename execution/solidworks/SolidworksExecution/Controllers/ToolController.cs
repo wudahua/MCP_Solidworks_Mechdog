@@ -188,6 +188,7 @@ namespace SolidworksExecution.Controllers
                 case "verify_state":           return _service.VerifyState(request);
                 case "close_document":         return _service.CloseDocument(request);
                 case "analyze_model":          return _service.AnalyzeModel(request);
+                case "capture_reference_evidence": return _service.CaptureReferenceEvidence(request);
                 case "analyze_slddrw_test":    return _service.AnalyzeDrawing(request);
                 case "get_selection":          return _service.GetSelection(request);
                 case "edit_sketch":            return _service.EditSketch(request);

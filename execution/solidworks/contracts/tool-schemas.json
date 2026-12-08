@@ -33,7 +33,8 @@
     "face_index": "integer (on_face, PREFERRED — index of the target face from analyze_model(faces); bypasses coordinate picking. Takes priority over face_x/y/z)",
     "face_x": "number (on_face — X of a point ON the target planar face, meters)",
     "face_y": "number (on_face — Y of a point ON the target planar face, meters)",
-    "face_z": "number (on_face — Z of a point ON the target planar face, meters)"
+    "face_z": "number (on_face — Z of a point ON the target planar face, meters)",
+    "reference_guard_json": "string (optional JSON object from capture_reference_evidence.binding — STA pre-write guard verifying no document/config/state/snapshot drift before sketching)"
    }
   },
   "output": "→ see execution-response.json"
@@ -179,7 +180,8 @@
     "distance2": "number (chamfer distance_distance only: second-face setback D2 in meters, required > 0 there)",
     "chamfer_flip": "boolean (chamfer only: swap which face gets D1 vs D2 / flip direction, default false)",
     "select_all_edges": "boolean (optional, default false — select EVERY solid-body edge; mutually exclusive with edge_conditions_json/edge_indices/edges_json)",
-    "edge_conditions_json": "string (optional JSON OBJECT — ANDed conditions: kind=line|circle|other; axis=[x,y,z] for unsigned parallel LINE edges; min_length/max_length meters; near=[x,y,z]+max_distance meters from actual curve midpoint. Zero matches fail before feature creation)"
+    "edge_conditions_json": "string (optional JSON OBJECT — ANDed conditions: kind=line|circle|other; axis=[x,y,z] for unsigned parallel LINE edges; min_length/max_length meters; near=[x,y,z]+max_distance meters from actual curve midpoint. Zero matches fail before feature creation)",
+    "reference_guard_json": "string (optional JSON object from capture_reference_evidence.binding — STA pre-write guard verifying no document/config/state/snapshot drift before adding edge feature)"
    }
   },
   "output": "→ see execution-response.json"
@@ -659,6 +661,27 @@
    }
   },
   "output": "Structured summary: COMPLETED | mode=roundtrip|spec | verdict=PASS|FAIL|UNKNOWN | pass/fail/unknown counts and metric names."
+ },
+ "capture_reference_evidence": {
+  "description": "Read-only full-coverage planar-face and linear-edge durable reference capture for single-body PART documents (Stage 2). Verifies hidden bodies cannot bypass single-body scope, collects owner features, adjacency pairs, raw coverage, and full state/snapshot binding.",
+  "input": {
+   "operation_id": "string (required, unique idempotency key)",
+   "state_version": "integer (required, must match current execution state)",
+   "params": {}
+  },
+  "output": "→ see execution-response.json — CadState.Features[0] carries r8-evidence/1 JSON; does not bump state_version"
+ },
+ "resolve_durable_reference": {
+  "description": "ADAPTER-ONLY orchestration — resolves a planar-face or linear-edge durable reference against captured evidence by audited hard constraints (Stage 2). Returns RESOLVED (+ reference_guard binding), AMBIGUOUS, or UNRESOLVED.",
+  "input": {
+   "operation_id": "n/a at this level",
+   "state_version": "n/a at this level",
+   "params": {
+    "request_json": "string (required — r8-request/1 JSON with source evidence, source_index, entity_kind, role, source_constraints, constraints)",
+    "current_evidence_json": "string (optional — r8-evidence/1 JSON; blank = capture live from active PART)"
+   }
+  },
+  "output": "JSON object with status=RESOLVED|AMBIGUOUS|UNRESOLVED, selected, reason, candidate_count, and reference_guard (when RESOLVED)."
  },
  "open_new_assembly": {
   "description": "Opens a new blank ASSEMBLY document (the twin of open_new_part). Template: explicit template_path, else the user-configured default assembly template, else the first *.asmdot found. Bumps state_version.",

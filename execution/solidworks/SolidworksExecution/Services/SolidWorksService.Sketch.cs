@@ -38,6 +38,11 @@ namespace SolidworksExecution.Services
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "NO_ACTIVE_DOCUMENT", "No active document found in SolidWorks.");
 
+                string guardError = CheckReferenceGuard(p, modelDoc);
+                if (guardError != null)
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "REFERENCE_GUARD_REJECTED", guardError, stage: "reference_guard");
+
                 // Auto-exit any active sketch so multi-sketch workflows (sweep needs a path + a profile,
                 // loft needs multiple profiles) work without a dedicated exit-sketch tool. Previously this
                 // returned SKETCH_ALREADY_ACTIVE; finishing the open sketch before starting a new one is the

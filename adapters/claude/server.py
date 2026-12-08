@@ -25,7 +25,7 @@ import thin_ir_mapper
 # so valid selectors are never rejected. Editing this file requires reconnecting the
 # `MCP_Solidworks_Mechdog` MCP server (no hot-reload — KNOWN-LIMITATIONS #4).
 
-# Every tool is registered with `structured_output=False`. All 55 return a `str`, so the
+# Every tool is registered with `structured_output=False`. All 57 return a `str`, so the
 # SDK's structured mirror is `{"result": "<the same string>"}` — the whole payload a second
 # time, for zero added information (measured: exactly 2.00x on both SDKs). Switching it off
 # halves the wire cost of every reader (the 33 KB `schema://feature-graph` read went over at
@@ -345,6 +345,7 @@ def create_sketch(
     face_x: float = 0.0,
     face_y: float = 0.0,
     face_z: float = 0.0,
+    reference_guard_json: str = "",
 ) -> str:
     """Create a new sketch on a plane OR on an existing model face.
     Default (on_face=False): provide plane (e.g. 'Front Plane', 'Top Plane', or a named ref plane like 'Plane1').
@@ -354,11 +355,21 @@ def create_sketch(
         pick is ambiguous (the flat circular face's centre lies on the revolve axis → FACE_NOT_FOUND).
       • face_x/face_y/face_z — a point in METERS lying ON the target planar face (interior, NOT on an edge).
     Use on_face for features on existing geometry (recess/hub/keyway on a part face, a bore on a shaft end);
-    plane names cannot reach model faces. face_index takes priority over face_x/y/z when >= 0."""
+    plane names cannot reach model faces. face_index takes priority over face_x/y/z when >= 0.
+    Optional reference_guard_json: JSON object string from capture_reference_evidence.binding — when supplied,
+    the C# STA thread re-verifies full document/configuration/state/snapshot identity before writing."""
     params = {"plane": plane, "on_face": on_face,
               "face_x": face_x, "face_y": face_y, "face_z": face_z}
     if face_index >= 0:
         params["face_index"] = face_index
+    if reference_guard_json:
+        try:
+            guard_obj = json.loads(reference_guard_json)
+        except Exception as ex:
+            _fail(f"FAILED | INVALID_PARAMETER | reference_guard_json is not valid JSON: {ex}")
+        if not isinstance(guard_obj, dict):
+            _fail("FAILED | INVALID_PARAMETER | reference_guard_json must be a JSON object")
+        params["reference_guard"] = guard_obj
     return _call("create_sketch", params)
 
 
@@ -665,6 +676,7 @@ def add_edge_feature(
     chamfer_flip: bool = False,
     select_all_edges: bool = False,
     edge_conditions_json: str = "",
+    reference_guard_json: str = "",
 ) -> str:
     """Apply a 3D edge modifier to solid body edges (post-extrusion). Distinct from sketch fillet/chamfer.
     feature_type='fillet': rounds selected edge(s) with given radius_or_distance.
@@ -700,6 +712,14 @@ def add_edge_feature(
         params["select_all_edges"] = True
     if edge_conditions_json:
         params["edge_conditions_json"] = edge_conditions_json
+    if reference_guard_json:
+        try:
+            guard_obj = json.loads(reference_guard_json)
+        except Exception as ex:
+            _fail(f"FAILED | INVALID_PARAMETER | reference_guard_json is not valid JSON: {ex}")
+        if not isinstance(guard_obj, dict):
+            _fail("FAILED | INVALID_PARAMETER | reference_guard_json must be a JSON object")
+        params["reference_guard"] = guard_obj
     if feature_type == "chamfer":
         params["chamfer_type"] = chamfer_type
         params["angle"] = angle
@@ -3171,6 +3191,73 @@ def validate_part_reconstruction(
         f"pass={counts['PASS']} fail={counts['FAIL']} unknown={counts['UNKNOWN']} | "
         f"failed={failed_names} | unknown_metrics={unknown_names}{saved_note}"
     )
+
+
+@mcp.tool(structured_output=False)
+def capture_reference_evidence() -> str:
+    """Capture complete planar-face / linear-edge durable reference evidence from the active PART.
+    Read-only (does not bump state_version). Verifies single-body scope including hidden bodies,
+    collects owner features, adjacency pairs, raw coverage, and full state/snapshot binding for
+    resolve_durable_reference and reference_guard_json pre-write checks."""
+    return _call("capture_reference_evidence", {})
+
+
+def _load_durable_reference():
+    compiler_dir = os.path.normpath(
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "compiler", "solidworks")
+    )
+    if compiler_dir not in sys.path:
+        sys.path.insert(0, compiler_dir)
+    from pycompiler import durable_reference
+    return durable_reference
+
+
+@mcp.tool(structured_output=False)
+def resolve_durable_reference(
+    request_json: str,
+    current_evidence_json: str = "",
+) -> str:
+    """Resolve a planar-face or linear-edge durable reference by audited hard constraints (Stage 2).
+    Returns JSON with status=RESOLVED | AMBIGUOUS | UNRESOLVED, selected index, candidate reasons,
+    and (when RESOLVED) the exact `reference_guard` binding to pass into create_sketch/add_edge_feature.
+    If current_evidence_json is blank, captures fresh evidence from the active SolidWorks PART."""
+    try:
+        req = json.loads(request_json)
+    except Exception as ex:
+        _fail(f"FAILED | INVALID_JSON | request_json: {ex}")
+
+    if current_evidence_json and current_evidence_json.strip():
+        try:
+            current = json.loads(current_evidence_json)
+        except Exception as ex:
+            _fail(f"FAILED | INVALID_JSON | current_evidence_json: {ex}")
+    else:
+        resp = _call_raw("capture_reference_evidence", {})
+        if resp.get("status") != "COMPLETED":
+            err = resp.get("error") or {}
+            _fail(f"FAILED | REFERENCE_READ_FAILED | {err.get('code')}: {err.get('message')}")
+        items = _analysis_items(resp)
+        try:
+            current = json.loads(items[0]) if items else None
+        except Exception as ex:
+            _fail(f"FAILED | PAYLOAD_UNPARSEABLE | {ex}")
+
+    try:
+        dr = _load_durable_reference()
+    except Exception as ex:
+        _fail(f"FAILED | DURABLE_REFERENCE_UNAVAILABLE | {type(ex).__name__}: {ex}")
+
+    resolution = dr.resolve_reference(req, current)
+    out = {
+        "status": resolution["status"],
+        "policy_version": resolution["policy_version"],
+        "selected": resolution["selected"],
+        "score": resolution["score"],
+        "reason": resolution["reason"],
+        "candidate_count": len(resolution["candidates"]),
+        "reference_guard": current.get("binding") if resolution["status"] == "RESOLVED" and isinstance(current, dict) else None,
+    }
+    return json.dumps(out, ensure_ascii=False)
 
 
 # ---------------------------------------------------------------------------

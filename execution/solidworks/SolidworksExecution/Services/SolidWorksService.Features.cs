@@ -771,6 +771,11 @@ namespace SolidworksExecution.Services
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "NO_ACTIVE_DOCUMENT", "No active document found in SolidWorks.");
 
+                string guardError = CheckReferenceGuard(p, modelDoc);
+                if (guardError != null)
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "REFERENCE_GUARD_REJECTED", guardError, stage: "reference_guard");
+
                 // Ensure we are NOT in sketch mode (edge features work on solid body)
                 if (modelDoc.SketchManager.ActiveSketch != null)
                     modelDoc.SketchManager.InsertSketch(true);

@@ -90,6 +90,7 @@
     <Compile Include="Infrastructure\ExecLog.cs" />
     <Compile Include="Infrastructure\IOperationGuard.cs" />
     <Compile Include="Infrastructure\OperationGuard.cs" />
+    <Compile Include="Infrastructure\ReferenceDocumentIdentity.cs" />
     <Compile Include="Infrastructure\SolidWorksInteropResolver.cs" />
     <Compile Include="Infrastructure\StaExecutor.cs" />
     <Compile Include="Models\CadState.cs" />
@@ -102,6 +103,7 @@
     <Compile Include="Services\SolidWorksService.SheetMetal.cs" />
     <Compile Include="Services\SolidWorksService.Drawing.cs" />
     <Compile Include="Services\SolidWorksService.Analyze.cs" />
+    <Compile Include="Services\SolidWorksService.Reference.cs" />
     <Compile Include="Services\SolidWorksService.Assembly.cs" />
     <Compile Include="Services\SolidWorksService.AssemblyWrite.cs" />
     <Compile Include="Startup.cs" />
