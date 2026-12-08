@@ -57,7 +57,7 @@
 - `v0.1.6` 工程易用性与 Token 优化（纯 Python / 脚本增量，零 C# 改动）：
   - **可选 MCP `search` 发现模式（IR 主线置顶，5 工具）**：通过环境变量 `MECHDOG_MCP_DISCOVERY=search` 启用（默认 `full` 保持 60 工具向后兼容），常驻暴露 `ensure_ready` + `submit_feature_graph` + 3 个元工具（`mechdog_search_tools` / `mechdog_describe_tool` / `mechdog_call_tool`），`tools/list` 序列化体积由 95.6 KB 降至 4.9 KB（节省约 **94.9%**），同时保留完整 Pydantic 校验、`additionalProperties: false` 与 `ToolError` 语义。
   - **只读体检与一键注册**：新增 `scripts/cad_doctor.py`（7 项只读诊断：venv/MCP SDK、Release EXE + 8 NuGet DLL、残留 `SolidWorks.Interop.*.dll`、`localhost:5001/health`、SW 安装探测、僵尸进程与 UAC 权限一致性）及 `scripts/register_mcp.py` / `scripts/register_mcp.ps1`（自动合并 WorkBuddy / Claude / Cursor / Codex 配置，默认写入 `MECHDOG_MCP_DISCOVERY=search`，写入前强制 `.bak-*` 备份与原子落盘）。
-  - **零件工艺知识包（Subskill / Recipe）**：新增 `cad-planner/subskills/`（`threaded-holes`、`fillet-chamfer-cnc`），通过 `recipe://subskill/index` 与 `recipe://subskill/{name}` 按需加载，示例 `.ir.json` 全部受 `pycompiler.ir_schema.validate` 离线门禁校验（工程图能力由独立专项项目 `Solidworks_AssetMate_MechDog` 承接）。
+  - **零件工艺知识包（Subskill / Recipe）**：新增 `cad-planner/subskills/`（`threaded-holes`、`fillet-chamfer-cnc`，`v0.2.2+` 新增 `surface-loft-knit`），通过 `recipe://subskill/index` 与 `recipe://subskill/{name}` 按需加载，示例 `.ir.json` 全部受 `pycompiler.ir_schema.validate` 离线门禁校验（工程图能力由独立专项项目 `Solidworks_AssetMate_MechDog` 承接）。
 - `v0.1.7` SW2026 验收反馈闭环（纯 Python / 契约 / 文档增量，零 C# 改动，66 个 MCP 工具）：
   - **第四阶段剩余 3 项能力全面暴露为 MCP 工具**：新增 `compute_cost_report`、`build_drawing_evidence`、`validate_drawing_evidence`、`build_run_record`、`compare_replay_runs`；`get_capability_registry` 每个能力条目新增 `mcp_surface` 与 `mcp_tools`，并在 docstring 明确说明 `UNBOUND`（无基线，非漂移）/ `CLEAN` / `DRIFT` 语义。
   - **持久引用工作流大幅降门槛**：新增 `build_reference_request`（直接从 `capture_reference_evidence` 输出生成合法 `r8-request/1`）；`capture_reference_evidence` 升级为直接返回可一步 `json.loads` 的纯净 JSON（去除外层 Python repr 包装）并支持可选 `evidence_path` 原子落盘；`resolve_durable_reference` 在 docstring 内附最小可复制 `r8-request/1` 示例并支持直接传文件路径。
@@ -66,8 +66,21 @@
   - **Stage S1（3D 草图 + 点图元 + 螺旋线）**：新增 `SolidWorksService.Surface.cs`（`create_3d_sketch`、`add_3d_sketch_entity` 支持 3D `line`/`spline`/`arc_3point`/`point`、`create_helix`），2D `add_sketch_entity` 补齐 `point` 收敛点；IR 新增 `sketch_3d`、`helix` 节点与 2D `point` 图元，运行时特征名自动传递。
   - **Stage S2（引导线 + 完整相切控制 Sweep / Loft + 圆管扫掠）**：`extrude_feature` 的 `sweep` 支持 `circular_diameter`（免截面圆管扫掠）、Mark=2 `guide_curves`、2D/3D 草图及 Helix 路径与 `merge_result`；`loft` 支持 Mark=2 `guide_curves`、`closed_loft`、`maintain_tangency`、起止相切类型/权重/反向与 `merge_result`。
   - **零常驻 Token 增长**：`MECHDOG_MCP_DISCOVERY=search` 仍维持 5 工具置顶，新增 `"surface"` 分类与中英文检索词。
+- `v0.1.9` 原生曲面路线 Stage S3（71 个 MCP 工具，SW2024 SP4 实机回归 R19 4/4 PASS）：
+  - **原生曲面建模与加厚/缝合/组合**：新增 `surface_feature`（`extrude`/`revolve`/`sweep`/`loft`/`planar`/`fill`/`offset`）与 `surface_finish_feature`（`knit`/`thicken`/`trim`/`extend`/`combine`）及 7 种 IR 节点；补齐纯曲面零件 `NOT_APPLICABLE` 校验语义。
+  - **真几何包围盒**：`IBody2.GetExtremePoint` 六向极值替代粗略 tessellation bbox，显著提升自由曲面件包围盒精度。
+- `v0.2.0` 原生曲面路线 Stage S4（SW2024 SP4 实机回归 R20 2/2 PASS）：
+  - **曲面持久引用（`r9-evidence/1` & `r9-request/1`）**：扩展稳定引用至圆柱面（`cylinder`）、3×3 UV 采样自由曲面（`bspline`）与接缝角无关圆边（`circle`）；`CheckReferenceGuard` 自动分发 `r8`/`r9`，100% 向后兼容 `r8`。
+- `v0.2.1` Stage S1–S3 逆向特征树提取与闭环升级（SW2024 SP4 实机回归 R21 8/8 提取器 PASS）：
+  - **逆向特征提取**：`SolidWorksService.Analyze.cs` 补齐 3D 草图、点图元、`Helix`、`Sweep`、`Loft`/`NetBlend`、`Surface-Extrude`、`Knit`、`Thicken`、`Combine` 提取及参数回环验证；Capability Registry 中 S1–S4 全部晋升为 `verified_sw2024`。
+- `v0.2.2` 真实复杂曲面模型实机压测与 Loft 相切修复（SW2024 SP4 实机回归 R22 2/2 PASS）：
+  - **`ILoftFeatureData.ModifyDefinition` 与 `"default"` 相切**：补齐 `swBoundaryBossTangency_Default`（code `6`）全栈支持；新增 `surface-loft-knit` 工艺子技能（`recipe://subskill/surface-loft-knit`）。
+  - **复杂实件基准**：无人机桨叶 `P03` 体积误差 **0.008%**（`25,483 mm³` vs `25,481 mm³`）、三轴最大包围盒误差 **3 µm**、`R1.269 mm` 桨尖圆角与 28 个 B-Spline 面上的 `r9` 中心孔引用全通过；护卫舰球鼻艏 13/13 节点闭环缝合为水密实体 `54.8748 m³`（长度误差 `0.0 mm`、宽度误差 `0.025%`）。
+- `v0.2.3` 平面无关旋转特征轴选择与多零件装配压测（SW2024 SP4 实机回归 R23 5 零件装配 E2E PASS）：
+  - **平面无关 `revolve` 轴选择**：`SolidWorksService.Features.cs` 改为直接匹配 `ActiveSketch.GetSketchSegments()` 中的 2D 草图线段端点，修复在 `Right`/`Top` 基准面上旋转轴选择失败的问题。
+  - **5 零件指甲刀装配基准**：5 个独立零件全部从零建出（`P01` 铆钉 `0.014%` 误差含 2 处 `r9` 圆边倒角、`P03`/`P04` 钳口 `0.282%`/`0.143%`、`P05` 指甲锉 `0.024%` 含 2 处 `r9` 圆边圆角、`P02` 压柄 6/6 节点），5 零件装配体体积完全守恒（`3491.850 == 3491.849 mm³`），整体重心偏差 `0.601 mm`。
 
-上述修改已通过全量离线测试。`v0.1.5`（60 个 MCP 工具）离线适配器 73/73、契约 60 工具 + 13 资源 + 1 模板全同步、编译器 64/64、IR 19 组／88 tokens 均通过；执行层沿用 `v0.1.4` 在 SolidWorks 2024 SP4 上通过 R14（6/6 PASS）、R15（6/6 PASS）及 R16（4/4 PASS）的同一 Release EXE。`v0.1.3` 已验证干净目录动态 Interop 启动与 C1–C4（R13 6/6 PASS），`v0.1.2` 已在同一基线通过 R00–R12（12 份报告 PASS）。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产。SW2026 仍需目标环境复测本版能力。
+上述修改已通过全量离线测试与 SolidWorks 2024 SP4 实机回归。`v0.2.3`（71 个 MCP 工具）离线适配器 **109/109**、契约 **71 工具 + 14 资源 + 2 模板** 全同步、编译器 **64/64**、IR **25 组／126 tokens** 均通过；在 SolidWorks 2024 SP4 上已完成 R00–R23 连续实机回归（含动态 Interop 启动、`v0.1.4` 可信闭环 R14–R16、Stage S1–S4 与逆向提取 R17–R21、复杂曲面实件 R22 及 5 零件装配 R23）。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产。SW2026 仍需目标环境复测本版能力。
 
 2026-12-06，`v0.1.0` 已在 SolidWorks 2024 SP4 上通过新零件、文档比较、索引边圆角、装配批量写入、up_to_body、圆形几何阵列、抽壳和 15 实例输送机只读实机回归。
 
@@ -175,7 +188,7 @@ if (-not $msbuild) { throw "MSBuild not found; install Visual Studio 2022 Build 
 ## 离线验证
 
 ```powershell
-# 一键运行全部适配器单元与契约测试（含 Stage 0–4，共 73 项）：
+# 一键运行全部适配器单元与契约测试（含 Stage 0–4 与 S1–S4，共 109 项）：
 & .\.venv\Scripts\python.exe -m unittest discover -s .\adapters\claude\tests -v
 
 # 编译器、IR 与 MCP/图纸契约同步检查：
