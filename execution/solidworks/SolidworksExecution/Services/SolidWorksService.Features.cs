@@ -202,17 +202,53 @@ namespace SolidworksExecution.Services
                             "SKETCH_NOT_ACTIVE", "revolve needs the profile+axis sketch active. Call create_sketch and draw the profile + axis line first.");
 
                     modelDoc.ClearSelection2(true);
-                    bool axSel = modelDoc.Extension.SelectByID2("", "SKETCHSEGMENT", (ax1 + ax2) / 2.0, (ay1 + ay2) / 2.0, 0, false, 0, null, 0);
+                    // Plane-independent axis selection: match the ISketchLine directly in sketch 2D coords
+                    // (works identically on Front, Top, Right, offset, and angled-face sketches — avoids
+                    // SelectByID2's 3D-coordinate mismatch on non-Front planes).
+                    ISketchSegment axisSeg = null;
+                    var activeSkObj = modelDoc.SketchManager.ActiveSketch as ISketch;
+                    object[] skSegs = activeSkObj?.GetSketchSegments() as object[];
+                    if (skSegs != null)
+                    {
+                        double bestDist = 1e-3; // 1 mm tolerance
+                        foreach (var obj in skSegs)
+                        {
+                            var ln = obj as ISketchLine;
+                            if (ln == null) continue;
+                            var p1 = ln.IGetStartPoint2();
+                            var p2 = ln.IGetEndPoint2();
+                            if (p1 == null || p2 == null) continue;
+                            double dFwd = Math.Sqrt(Math.Pow(p1.X - ax1, 2) + Math.Pow(p1.Y - ay1, 2))
+                                        + Math.Sqrt(Math.Pow(p2.X - ax2, 2) + Math.Pow(p2.Y - ay2, 2));
+                            double dRev = Math.Sqrt(Math.Pow(p1.X - ax2, 2) + Math.Pow(p1.Y - ay2, 2))
+                                        + Math.Sqrt(Math.Pow(p2.X - ax1, 2) + Math.Pow(p2.Y - ay1, 2));
+                            double dMin = Math.Min(dFwd, dRev);
+                            if (dMin < bestDist)
+                            {
+                                bestDist = dMin;
+                                axisSeg = obj as ISketchSegment;
+                            }
+                        }
+                    }
+                    bool axSel = false;
+                    if (axisSeg != null)
+                    {
+                        axisSeg.ConstructionGeometry = true;
+                        axSel = axisSeg.Select4(false, null);
+                    }
+                    else
+                    {
+                        axSel = modelDoc.Extension.SelectByID2("", "SKETCHSEGMENT", (ax1 + ax2) / 2.0, (ay1 + ay2) / 2.0, 0, false, 0, null, 0);
+                        if (axSel)
+                        {
+                            var revSelMgr = modelDoc.SelectionManager as ISelectionMgr;
+                            axisSeg = revSelMgr?.GetSelectedObject6(1, -1) as ISketchSegment;
+                            if (axisSeg != null) axisSeg.ConstructionGeometry = true;
+                        }
+                    }
                     if (!axSel)
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                            "AXIS_NOT_FOUND", $"No sketch segment found at midpoint of provided axis coords. Provide axis_x1/y1/x2/y2 as two endpoints of the centerline.");
-
-                    // Convert the selected axis line to construction geometry (a centerline) so SolidWorks
-                    // treats it as the axis of revolution and the remaining closed loop as the sole profile
-                    // — mirrors the manual flow (axis-of-revolution = line, selected-contour = sketch region).
-                    var revSelMgr = modelDoc.SelectionManager as ISelectionMgr;
-                    var axisSeg = revSelMgr?.GetSelectedObject6(1, -1) as ISketchSegment;
-                    if (axisSeg != null) axisSeg.ConstructionGeometry = true;
+                            "AXIS_NOT_FOUND", $"No sketch segment found at provided axis coords ({ax1},{ay1})-({ax2},{ay2}).");
 
                     // Remember the profile sketch, then exit it (post-exit, re-select it by name — names
                     // resolve after exit even though coordinates do not).
