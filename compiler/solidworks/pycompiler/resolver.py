@@ -233,8 +233,17 @@ def resolve_face_on_plane(port, state_version, datum, offset, node_id=None):
     return best[1] if best else None
 
 
-def _analyze_assembly_payload(port, state_version, analysis_type, component, node_id, step):
-    """Run read-only analyze_assembly(analysis_type, component) and parse its JSON payload."""
+def _analyze_assembly_payload(port, state_version, analysis_type, component, node_id, step, cache=None):
+    """Run read-only analyze_assembly(analysis_type, component) and parse its JSON payload.
+
+    When `cache` (a per-run dict scoped to one compile_and_execute call) is provided,
+    results are memoized by (component, analysis_type): mates never mutate component-local
+    B-Rep topology or local coordinates, so repeated mate sides on the same component
+    avoid redundant SolidWorks COM face/edge enumerations.
+    """
+    cache_key = (component, analysis_type)
+    if cache is not None and cache_key in cache:
+        return cache[cache_key]
     resp = port.execute("analyze_assembly",
                         {"analysis_type": analysis_type, "component": component}, state_version)
     if resp.get("status") != "COMPLETED":
@@ -247,10 +256,13 @@ def _analyze_assembly_payload(port, state_version, analysis_type, component, nod
         raise FeatureError("analyze_assembly(%s, %s) returned no data" % (analysis_type, component),
                            code="REFERENCE_UNRESOLVED", node_id=node_id, step=step)
     try:
-        return json.loads(feats[0])
+        payload = json.loads(feats[0])
     except Exception as ex:
         raise FeatureError("could not parse analyze_assembly(%s) payload: %s" % (analysis_type, ex),
                            code="REFERENCE_UNRESOLVED", node_id=node_id, step=step)
+    if cache is not None:
+        cache[cache_key] = payload
+    return payload
 
 
 _FACE_ANCHOR_KINDS = frozenset(("plane", "cylinder", "cone", "sphere"))
@@ -265,7 +277,7 @@ def _point_axis_distance(p, origin, axis):
     return _dist3(p, proj)
 
 
-def resolve_component_entity_by_anchor(port, state_version, component_name, anchor, node_id=None):
+def resolve_component_entity_by_anchor(port, state_version, component_name, anchor, node_id=None, cache=None):
     """A mate side's COMPONENT-LOCAL anchor {kind, near} -> ('face'|'edge', index) on that
     component — index-first selection for add_mate (KNOWN-LIMITATIONS #6).
 
@@ -287,7 +299,7 @@ def resolve_component_entity_by_anchor(port, state_version, component_name, anch
     near = anchor["near"]
 
     if kind in _EDGE_ANCHOR_KINDS:
-        data = _analyze_assembly_payload(port, state_version, "edges", component_name, node_id, step)
+        data = _analyze_assembly_payload(port, state_version, "edges", component_name, node_id, step, cache=cache)
         in_ball = []
         nearest = None
         for e in data.get("edges") or []:
@@ -323,7 +335,7 @@ def resolve_component_entity_by_anchor(port, state_version, component_name, anch
     a_dir = anchor.get("dir")
     a_radius = anchor.get("radius")
 
-    data = _analyze_assembly_payload(port, state_version, "faces", component_name, node_id, step)
+    data = _analyze_assembly_payload(port, state_version, "faces", component_name, node_id, step, cache=cache)
     matches = []  # (tie_break_dist, face_index, group_key)
     for f in data.get("faces") or []:
         idx = int(f.get("i", -1))

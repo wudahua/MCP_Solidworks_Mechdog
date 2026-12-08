@@ -1051,6 +1051,44 @@ def test_assembly_plane_edge_anchors_and_values():
     assert (m2["b_kind"], m2["b_index"]) == ("edge", 0)  # the circle anchor searched EDGES
 
 
+def test_assembly_mate_anchor_cache_per_run():
+    # Multiple mates referencing the same components should only call analyze_assembly once per
+    # (component, analysis_type) within a single compile_and_run, while a second compile_and_run
+    # starts with a fresh cache (no cross-run leakage).
+    g = _asm_graph([
+        {"id": "m1", "type": "mate", "mate_type": "concentric", "alignment": "anti_aligned",
+         "sides": [
+             {"component": "c1", "anchor": {"kind": "cylinder", "near": [0.0, 0.01, 0.008]}},
+             {"component": "c2", "anchor": {"kind": "cylinder", "near": [-0.008, 0.02, 0.0]}},
+         ]},
+        {"id": "m2", "type": "mate", "mate_type": "distance", "value": 0.012,
+         "sides": [
+             {"component": "c1", "anchor": {"kind": "plane", "near": [0.005, 0.02, 0.003]}},
+             {"component": "c2", "anchor": {"kind": "plane", "near": [-0.002, 0.06, 0.001]}},
+         ]},
+        {"id": "m3", "type": "mate", "mate_type": "angle", "value": 1.570796,
+         "sides": [
+             {"component": "c1", "anchor": {"kind": "plane", "near": [0.0, 0.02, 0.0]}},
+             {"component": "c2", "anchor": {"kind": "circle", "near": [-0.008, 0.06, 0.0]}},
+         ]},
+    ])
+    port1 = FakePort(asm_faces={"Body-1": _BODY_FACES, "Shaft-1": _SHAFT_FACES},
+                     asm_edges={"Shaft-1": _SHAFT_EDGES})
+    r1 = compile_and_run(port1, g)
+    assert r1.status == "COMPLETED", r1.to_dict()
+    aa1 = [(p["component"], p["analysis_type"]) for (t, p) in port1.calls if t == "analyze_assembly"]
+    # 6 mate sides across 2 components -> only 3 unique (component, kind) queries instead of 6!
+    assert aa1 == [("Body-1", "faces"), ("Shaft-1", "faces"), ("Shaft-1", "edges")], aa1
+
+    # Second independent run must query fresh (cache is strictly per-run).
+    port2 = FakePort(asm_faces={"Body-1": _BODY_FACES, "Shaft-1": _SHAFT_FACES},
+                     asm_edges={"Shaft-1": _SHAFT_EDGES})
+    r2 = compile_and_run(port2, g)
+    assert r2.status == "COMPLETED", r2.to_dict()
+    aa2 = [(p["component"], p["analysis_type"]) for (t, p) in port2.calls if t == "analyze_assembly"]
+    assert aa2 == [("Body-1", "faces"), ("Shaft-1", "faces"), ("Shaft-1", "edges")], aa2
+
+
 def test_assembly_cylinder_anchor_ambiguous():
     # The anchor is equidistant-compatible with BOTH distinct bores' surfaces? No — make it match
     # two DISTINCT axes by putting it exactly between two same-radius cylinders' surfaces is

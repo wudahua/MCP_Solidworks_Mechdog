@@ -81,12 +81,14 @@ def compile_and_run(port, graph):
     # non-empty cadState.features[0] among its ops) so later nodes can reference it by node id
     # (lowering.node_feature — e.g. a circular_pattern's seed), localization-proof.
     node_features = {}
+    component_entity_cache = {}
     for node in nodes:
         nid = node.get("id")
         ntype = node.get("type")
         rec = {"id": nid, "type": ntype, "status": "PENDING", "ops": []}
         try:
-            ops = _plan_node(port, node, sv, node_features, rec)  # may do a live (read-only) resolve
+            ops = _plan_node(port, node, sv, node_features, rec,
+                             component_entity_cache=component_entity_cache)  # may do a live (read-only) resolve
             if node is nodes[-1] and ntype == "sketch":
                 # Only a TRAILING standalone sketch needs an explicit close. Intermediate sketches
                 # stay active for their consuming feature, and loft profiles retain historical behavior.
@@ -185,7 +187,7 @@ def compile_and_run(port, graph):
     return result
 
 
-def _plan_node(port, node, state_version, node_features, rec=None):
+def _plan_node(port, node, state_version, node_features, rec=None, component_entity_cache=None):
     ntype = node["type"]
     if ntype == "box":
         return lowering.lower_box(node)
@@ -304,7 +306,8 @@ def _plan_node(port, node, state_version, node_features, rec=None):
                                    "runtime component name" % cid,
                                    code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
             kind, index = resolve_component_entity_by_anchor(port, state_version, comp_name,
-                                                             side["anchor"], node_id=node.get("id"))
+                                                             side["anchor"], node_id=node.get("id"),
+                                                             cache=component_entity_cache)
             sides.append((comp_name, kind, index))
         return lowering.lower_mate(node, sides)
     if ntype == "loft":
