@@ -49,11 +49,18 @@ class CompileResult(object):
             return "FAILED | VALIDATION_FAILED | %s | no execution performed" % err.get("message")
         node = err.get("node_id")
         step = err.get("step")
-        return ("FAILED | %s | node %s (%s)%s: %s | completed %d/%d nodes before failure "
+        last_done = ""
+        for rec in reversed(self.node_log):
+            if rec.get("status") == "COMPLETED":
+                last_feat = rec.get("feature_name") or ""
+                last_done = " | last_completed=%s%s" % (
+                    rec.get("id"), (" (%s)" % last_feat) if last_feat else "")
+                break
+        return ("FAILED | %s | node %s (%s)%s: %s | completed %d/%d nodes before failure%s "
                 "(partial geometry may remain — CAD ops are not transactional)"
                 % (err.get("code"), node, err.get("node_type"),
                    (" step=%s" % step) if step else "", err.get("message"),
-                   self.nodes_completed, self.nodes_total))
+                   self.nodes_completed, self.nodes_total, last_done))
 
 
 def compile_and_run(port, graph):
@@ -114,7 +121,10 @@ def compile_and_run(port, graph):
                     ask = (resp.get("cadState") or {}).get("activeSketch")
                     if nid and ask:
                         node_features[nid] = ask
-                if _echoes_frame(op) and node.get("frame"):
+                src_frame = node.get("frame") or (
+                    node["ref"].get("frame") if isinstance(node.get("ref"), dict) else None
+                )
+                if _echoes_frame(op) and src_frame:
                     # The node records the ORIGINAL sketch's frame; the response carries the
                     # frame the op just MEASURED (create_sketch — or edge_flange_sketch, whose
                     # generated profile sketch has an UNPREDICTABLE frame). Coordinates are
@@ -129,8 +139,10 @@ def compile_and_run(port, graph):
                             "echoed none (execution layer too old?)",
                             code="FRAME_UNAVAILABLE", node_id=nid, node_type=ntype,
                             step=op.tool)
-                    frame_fn, frame_mirror = _sketch_frame_transform(node["frame"], measured)
+                    frame_fn, frame_mirror = _sketch_frame_transform(src_frame, measured)
                 rec["ops"].append({"tool": op.tool, "note": op.note, "state_version": sv})
+            if nid and nid in node_features:
+                rec["feature_name"] = node_features[nid]
             rec["status"] = "COMPLETED"
             result.node_log.append(rec)
             result.nodes_completed += 1

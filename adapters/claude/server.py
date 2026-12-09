@@ -713,6 +713,7 @@ def extrude_feature(
     reverse_start_tangent: bool = False,
     reverse_end_tangent: bool = False,
     merge_result: bool = True,
+    region_indices: str = "",
 ) -> str:
     """Extrude/feature the active sketch profile.
     feature_type='boss' (default): solid extrusion, requires depth.
@@ -786,6 +787,8 @@ def extrude_feature(
     if feature_type in ("sweep", "loft"):
         if guide_curves and guide_curves.strip():
             params["guide_curves"] = guide_curves.strip()
+    if feature_type in ("boss", "cut") and region_indices and region_indices.strip():
+        params["region_indices"] = region_indices.strip()
     if feature_type in ("boss", "sweep", "loft") and not merge_result:
         params["merge_result"] = False
     if feature_type == "sweep" and circular_diameter > 0:
@@ -2816,7 +2819,7 @@ def _kv_dict(items: list) -> dict:
 def _read_thin_ir_sketch(name: str) -> dict:
     """Read one exact source sketch through the existing execution API for automatic IR."""
     items = _analysis_items(_call_raw(
-        "analyze_model", {"analysis_type": "sketch", "name": name, "precision": 6}))
+        "analyze_model", {"analysis_type": "sketch", "name": name, "precision": 9}))
     if len(items) != 1:
         raise RuntimeError(f"analyze_model(sketch) returned {len(items)} payloads for {name!r}")
     payload = json.loads(items[0])
@@ -3032,6 +3035,12 @@ def save_analysis(file_path: str) -> str:
     os.makedirs(out_dir, exist_ok=True)
     out_path = os.path.join(out_dir, os.path.basename(src) + ".analysis.json")
     try:
+        if os.path.isfile(out_path):
+            try:
+                import shutil
+                shutil.copy2(out_path, out_path + ".bak_prev")
+            except OSError:
+                pass
         atomic_write_text(out_path, json.dumps(artifact, ensure_ascii=False, indent=2))
     except OSError as ex:
         _fail(f"FAILED | ARTIFACT_WRITE_FAILED | {ex}")

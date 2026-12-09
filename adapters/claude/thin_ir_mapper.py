@@ -28,11 +28,12 @@ _THIN_FIELDS = ("thin", "thin_type", "thin_thickness", "thin_thickness2")
 
 
 class ThinIrMappingError(ValueError):
-    """An expected source-to-IR gap; never carry a partial graph past this error."""
+    """An expected source-to-IR gap; fail-closed (graph=None) with optional partial_nodes diagnostic."""
 
-    def __init__(self, reason: str, message: str):
+    def __init__(self, reason: str, message: str, partial_nodes=None):
         super().__init__(message)
         self.reason = reason
+        self.partial_nodes = partial_nodes
 
 
 def has_auto_features(features: dict) -> bool:
@@ -66,7 +67,7 @@ def build_auto_ir(features: dict, read_sketch, validate) -> Optional[dict]:
                 "RESOLVER_GAP", "generated graph failed IR validation: " + "; ".join(errors))
         return _ir_block(graph, "unverified", "rebuild_from_ir + compare_parts")
     except ThinIrMappingError as exc:
-        return _failed_ir(exc.reason, str(exc))
+        return _failed_ir(exc.reason, str(exc), partial_nodes=exc.partial_nodes)
     except (RuntimeError, TypeError, ValueError, KeyError, IndexError) as exc:
         return _failed_ir("RESOLVER_GAP", f"automatic IR source read failed: {exc}")
 
@@ -83,56 +84,61 @@ def map_thin_graph(features: dict, read_sketch) -> dict:
 
     nodes = []
     pending_sketch = None
-    for feature in source_features:
-        if not isinstance(feature, dict):
-            raise ThinIrMappingError("RESOLVER_GAP", "feature entry is not an object")
-        feature_name = feature.get("name") or "<unnamed>"
-        feature_type = feature.get("type") or "<missing>"
-        if feature_type in _IGNORED_TYPES:
-            continue
-        if feature.get("suppressed") is True:
-            raise ThinIrMappingError(
-                "VOCABULARY_GAP",
-                f"{feature_name} ({feature_type}): suppressed features are outside automatic mapping")
-
-        if feature_type == "ProfileFeature":
-            if not isinstance(feature.get("sketch"), dict):
-                raise ThinIrMappingError(
-                    "RESOLVER_GAP", f"{feature_name}: ProfileFeature has no sketch payload")
-            if pending_sketch is not None:
+    try:
+        for feature in source_features:
+            if not isinstance(feature, dict):
+                raise ThinIrMappingError("RESOLVER_GAP", "feature entry is not an object")
+            feature_name = feature.get("name") or "<unnamed>"
+            feature_type = feature.get("type") or "<missing>"
+            if feature_type in _IGNORED_TYPES:
+                continue
+            if feature.get("suppressed") is True:
                 raise ThinIrMappingError(
                     "VOCABULARY_GAP",
-                    f"{pending_sketch.get('name')}: unconsumed sketch before {feature_name}")
-            pending_sketch = feature
-            continue
+                    f"{feature_name} ({feature_type}): suppressed features are outside automatic mapping")
 
-        extrude = feature.get("extrude")
-        revolve = feature.get("revolve")
-        if isinstance(extrude, dict):
-            consumer = _extrude_node(feature, extrude)
-        elif isinstance(revolve, dict):
-            consumer = _revolve_node(feature, revolve)
-        else:
+            if feature_type == "ProfileFeature":
+                if not isinstance(feature.get("sketch"), dict):
+                    raise ThinIrMappingError(
+                        "RESOLVER_GAP", f"{feature_name}: ProfileFeature has no sketch payload")
+                if pending_sketch is not None:
+                    raise ThinIrMappingError(
+                        "VOCABULARY_GAP",
+                        f"{pending_sketch.get('name')}: unconsumed sketch before {feature_name}")
+                pending_sketch = feature
+                continue
+
+            extrude = feature.get("extrude")
+            revolve = feature.get("revolve")
+            if isinstance(extrude, dict):
+                consumer = _extrude_node(feature, extrude)
+            elif isinstance(revolve, dict):
+                consumer = _revolve_node(feature, revolve)
+            else:
+                raise ThinIrMappingError(
+                    "VOCABULARY_GAP",
+                    f"{feature_name} ({feature_type}): unsupported feature in automatic mapping")
+
+            if pending_sketch is None:
+                raise ThinIrMappingError(
+                    "RESOLVER_GAP", f"{feature_name}: no immediately preceding unconsumed profile sketch")
+            sketch_id = "n%d" % (len(nodes) + 1)
+            sketch_node = _sketch_node(pending_sketch, sketch_id, read_sketch)
+            nodes.append(sketch_node)
+            consumer["id"] = "n%d" % (len(nodes) + 1)
+            consumer["sketch"] = sketch_id
+            if consumer["type"] == "revolve":
+                consumer["axis"] = _revolve_axis(sketch_node, feature_name)
+            nodes.append(consumer)
+            pending_sketch = None
+
+        if pending_sketch is not None:
             raise ThinIrMappingError(
-                "VOCABULARY_GAP",
-                f"{feature_name} ({feature_type}): unsupported feature in automatic mapping")
-
-        if pending_sketch is None:
-            raise ThinIrMappingError(
-                "RESOLVER_GAP", f"{feature_name}: no immediately preceding unconsumed profile sketch")
-        sketch_id = "n%d" % (len(nodes) + 1)
-        sketch_node = _sketch_node(pending_sketch, sketch_id, read_sketch)
-        nodes.append(sketch_node)
-        consumer["id"] = "n%d" % (len(nodes) + 1)
-        consumer["sketch"] = sketch_id
-        if consumer["type"] == "revolve":
-            consumer["axis"] = _revolve_axis(sketch_node, feature_name)
-        nodes.append(consumer)
-        pending_sketch = None
-
-    if pending_sketch is not None:
-        raise ThinIrMappingError(
-            "VOCABULARY_GAP", f"{pending_sketch.get('name')}: unconsumed sketch at end of tree")
+                "VOCABULARY_GAP", f"{pending_sketch.get('name')}: unconsumed sketch at end of tree")
+    except ThinIrMappingError as exc:
+        if nodes and exc.partial_nodes is None:
+            exc.partial_nodes = list(nodes)
+        raise
     if not nodes:
         raise ThinIrMappingError("VOCABULARY_GAP", "no mappable extrude/revolve feature nodes")
     return {"schema_version": IR_SCHEMA_VERSION, "units": "meters", "nodes": nodes}
@@ -279,6 +285,8 @@ def _ir_block(graph, status: str, method: str, detail=None) -> dict:
     }
 
 
-def _failed_ir(reason: str, message: str) -> dict:
-    return _ir_block(None, "failed", "deterministic extrude/revolve mapping",
-                     {"reason": reason, "missing": [message]})
+def _failed_ir(reason: str, message: str, partial_nodes=None) -> dict:
+    detail = {"reason": reason, "missing": [message]}
+    if partial_nodes:
+        detail["partial_nodes"] = partial_nodes
+    return _ir_block(None, "failed", "deterministic extrude/revolve mapping", detail)

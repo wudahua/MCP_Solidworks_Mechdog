@@ -223,6 +223,12 @@ def lower_extrude(node, up_to_face_index=None):
         extra["depth2"] = float(node["depth2"])
     if node.get("merge_result") is False:
         extra["merge_result"] = False
+    reg_idx = node.get("region_indices")
+    if reg_idx is not None:
+        if isinstance(reg_idx, list):
+            extra["region_indices"] = json.dumps([int(i) for i in reg_idx])
+        elif isinstance(reg_idx, str) and reg_idx.strip():
+            extra["region_indices"] = reg_idx.strip()
     extra.update(_thin_params(node))
     if end == "up_to_surface":
         if up_to_face_index is None:

@@ -15,6 +15,87 @@ namespace SolidworksExecution.Services
     public partial class SolidWorksService
     {
 
+        // v0.3.2: Explicit or fallback ISketchRegion selection for multi-contour / self-tangent sketches
+        // (e.g. 4-way tangent-point profiles where selecting the sketch as a whole makes FeatureExtrusion3
+        // return null, while ISketchRegion::Select2 selects every closed region cleanly).
+        // regionSpec: "all" or JSON array of 0-based region indices like "[0,1,2]".
+        private bool SelectSketchRegions(IModelDoc2 modelDoc, string sketchName, string regionSpec,
+            out int selectedCount, out string error)
+        {
+            selectedCount = 0;
+            error = null;
+            if (string.IsNullOrEmpty(sketchName))
+            {
+                error = "No profile sketch name available for region selection.";
+                return false;
+            }
+            var partDoc = modelDoc as IPartDoc;
+            var skFeat = partDoc?.FeatureByName(sketchName) as IFeature;
+            var skObj = skFeat?.GetSpecificFeature2() as ISketch;
+            object[] regions = skObj?.GetSketchRegions() as object[];
+            if (regions == null || regions.Length == 0)
+            {
+                error = $"Sketch '{sketchName}' has no closed sketch regions.";
+                return false;
+            }
+            var wanted = new List<int>();
+            string spec = (regionSpec ?? "all").Trim();
+            if (spec.Equals("all", StringComparison.OrdinalIgnoreCase) || spec == "")
+            {
+                for (int i = 0; i < regions.Length; i++) wanted.Add(i);
+            }
+            else
+            {
+                try
+                {
+                    var arr = JArray.Parse(spec);
+                    foreach (var tok in arr)
+                    {
+                        int idx = tok.Value<int>();
+                        if (idx < 0 || idx >= regions.Length)
+                        {
+                            error = $"region_indices contains {idx}, out of range for sketch '{sketchName}' ({regions.Length} regions).";
+                            return false;
+                        }
+                        if (!wanted.Contains(idx)) wanted.Add(idx);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    error = $"Invalid region_indices '{spec}': {ex.Message}";
+                    return false;
+                }
+            }
+            if (wanted.Count == 0)
+            {
+                error = "region_indices resolved to an empty list.";
+                return false;
+            }
+            modelDoc.ClearSelection2(true);
+            var selMgr = modelDoc.SelectionManager as ISelectionMgr;
+            var selData = selMgr?.CreateSelectData();
+            if (selData != null) selData.Mark = 0;
+            bool first = true;
+            foreach (int idx in wanted)
+            {
+                var reg = regions[idx] as ISketchRegion;
+                if (reg == null) continue;
+                bool ok = reg.Select2(!first, selData);
+                if (ok)
+                {
+                    selectedCount++;
+                    first = false;
+                }
+            }
+            if (selectedCount == 0)
+            {
+                error = $"ISketchRegion.Select2 failed for all requested regions in '{sketchName}'.";
+                return false;
+            }
+            ExecLog.Write($"SelectSketchRegions('{sketchName}', '{spec}'): selected {selectedCount}/{regions.Length} region(s)");
+            return true;
+        }
+
         private bool SelectBodyByIndex(IModelDoc2 modelDoc, int bodyIndex, out string error)
         {
             error = null;
@@ -526,8 +607,16 @@ namespace SolidworksExecution.Services
                     // FACE remains the selection after exit, so FeatureCut4 found no profile → null.
                     // (Same post-exit re-select trick revolve uses.) Also required after a rollback, which
                     // clears the selection.
+                    string regionSpec = (p?.Value<string>("region_indices") ?? "").Trim();
                     modelDoc.ClearSelection2(true);
-                    if (!string.IsNullOrEmpty(activeProfileSketchName))
+                    if (!string.IsNullOrEmpty(regionSpec))
+                    {
+                        int selRegs; string regErr;
+                        if (!SelectSketchRegions(modelDoc, activeProfileSketchName, regionSpec, out selRegs, out regErr))
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "REGION_SELECTION_FAILED", regErr);
+                    }
+                    else if (!string.IsNullOrEmpty(activeProfileSketchName))
                         modelDoc.Extension.SelectByID2(activeProfileSketchName, "SKETCH", 0, 0, 0, false, 0, null, 0);
                     if (upToSurface && !SelectFaceByIndexAppend(modelDoc, upToFaceIndex, 1))
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
@@ -552,6 +641,24 @@ namespace SolidworksExecution.Services
                             thinThickness, thinThickness2, thinTypeValue, useFeatScope: true)
                         : FeatureCutOnce(featureMgr, dir, singleDir, flipSideToCut, endCond, endCond2,
                             depthVal, depth2Val, draftEnable, draftOutward, draftRad, normalCut);
+                    if (feature == null && string.IsNullOrEmpty(regionSpec) && !string.IsNullOrEmpty(activeProfileSketchName))
+                    {
+                        // v0.3.2: Self-tangent / multi-region sketch recovery via ISketchRegion::Select2("all").
+                        int selRegs; string regErr;
+                        if (SelectSketchRegions(modelDoc, activeProfileSketchName, "all", out selRegs, out regErr) && selRegs > 0)
+                        {
+                            if (!upToSurface || SelectFaceByIndexAppend(modelDoc, upToFaceIndex, 1))
+                            {
+                                feature = thin
+                                    ? FeatureCutThinOnce(featureMgr, dir, singleDir, flipSideToCut, endCond, endCond2,
+                                        depthVal, depth2Val, draftEnable, draftOutward, draftRad,
+                                        thinThickness, thinThickness2, thinTypeValue, useFeatScope: true)
+                                    : FeatureCutOnce(featureMgr, dir, singleDir, flipSideToCut, endCond, endCond2,
+                                        depthVal, depth2Val, draftEnable, draftOutward, draftRad, normalCut);
+                                ExecLog.Write($"cut: ISketchRegion('all', {selRegs} regions) retry -> feature={(feature != null)}");
+                            }
+                        }
+                    }
                     if (feature == null && allowDirectionRecovery)
                     {
                         // A null cut is most often the WRONG direction: the default Dir sent the cut AWAY
@@ -589,9 +696,18 @@ namespace SolidworksExecution.Services
                 else
                 {
                     // Re-select the profile sketch by name (see cut branch — needed for FACE sketches,
-                    // harmless for plane sketches).
+                    // harmless for plane sketches). v0.3.2: supports explicit region_indices and automatic
+                    // ISketchRegion::Select2("all") recovery for self-tangent / multi-region sketches.
+                    string regionSpecBoss = (p?.Value<string>("region_indices") ?? "").Trim();
                     modelDoc.ClearSelection2(true);
-                    if (!string.IsNullOrEmpty(activeProfileSketchName))
+                    if (!string.IsNullOrEmpty(regionSpecBoss))
+                    {
+                        int selRegs; string regErr;
+                        if (!SelectSketchRegions(modelDoc, activeProfileSketchName, regionSpecBoss, out selRegs, out regErr))
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "REGION_SELECTION_FAILED", regErr);
+                    }
+                    else if (!string.IsNullOrEmpty(activeProfileSketchName))
                         modelDoc.Extension.SelectByID2(activeProfileSketchName, "SKETCH", 0, 0, 0, false, 0, null, 0);
                     if (upToSurface && !SelectFaceByIndexAppend(modelDoc, upToFaceIndex, 1))
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
@@ -624,6 +740,35 @@ namespace SolidworksExecution.Services
                             merge, useFeatScope, useAutoSelect,
                             (int)swStartConditions_e.swStartSketchPlane, 0,
                             false) as IFeature;
+                    if (feature == null && string.IsNullOrEmpty(regionSpecBoss) && !string.IsNullOrEmpty(activeProfileSketchName))
+                    {
+                        int selRegs; string regErr;
+                        if (SelectSketchRegions(modelDoc, activeProfileSketchName, "all", out selRegs, out regErr) && selRegs > 0)
+                        {
+                            bool refOk = true;
+                            if (upToSurface) refOk = SelectFaceByIndexAppend(modelDoc, upToFaceIndex, 1);
+                            else if (upToBody) refOk = SelectBodyByIndex(modelDoc, upToBodyIndex, out bodyError);
+                            if (refOk)
+                            {
+                                feature = thin
+                                    ? FeatureExtrusionThinOnce(featureMgr, singleDir, reverse, endCond, endCond2,
+                                        depthVal, depth2Val, draftEnable, draftOutward, draftRad,
+                                        thinThickness, thinThickness2, thinTypeValue, merge, useFeatScope, useAutoSelect)
+                                    : featureMgr.FeatureExtrusion3(
+                                        singleDir, false, reverse,
+                                        endCond, endCond2,
+                                        depthVal, depth2Val,
+                                        draftEnable, !singleDir && draftEnable,
+                                        draftOutward, draftOutward,
+                                        draftRad, (!singleDir && draftEnable) ? draftRad : 0.0,
+                                        false, false, false, false,
+                                        merge, useFeatScope, useAutoSelect,
+                                        (int)swStartConditions_e.swStartSketchPlane, 0,
+                                        false) as IFeature;
+                                ExecLog.Write($"boss: ISketchRegion('all', {selRegs} regions) retry -> feature={(feature != null)}");
+                            }
+                        }
+                    }
                 }
 
                 if (feature == null)
@@ -1225,6 +1370,50 @@ namespace SolidworksExecution.Services
                 resultGeometry["selection_mode"] = selectionMode;
                 resultGeometry["selected_count"] = selectionSetCount;
                 resultGeometry["selected_edge_indices"] = new JArray(selectedEdgeIndices);
+                // v0.3.2: Echo newly created chamfer/fillet faces (normal, area, bbox) so asymmetric chamfers
+                // (e.g. 0.5mm x 88deg) immediately reveal which face absorbed D1 without a separate faces read.
+                try
+                {
+                    var createdFaces = feature.GetFaces() as object[];
+                    if (createdFaces != null && createdFaces.Length > 0)
+                    {
+                        var cfArr = new JArray();
+                        foreach (var fo in createdFaces)
+                        {
+                            var f = fo as IFace2;
+                            if (f == null) continue;
+                            var fj = new JObject();
+                            try { fj["area"] = Math.Round(f.GetArea(), 9); } catch { }
+                            try
+                            {
+                                var surf = f.IGetSurface();
+                                bool planar = surf != null && surf.IsPlane();
+                                fj["planar"] = planar;
+                                if (planar)
+                                {
+                                    var n = f.Normal as double[];
+                                    if (n != null && n.Length >= 3)
+                                        fj["normal"] = new JArray { Math.Round(n[0], 6), Math.Round(n[1], 6), Math.Round(n[2], 6) };
+                                }
+                            }
+                            catch { }
+                            try
+                            {
+                                var box = f.GetBox() as double[];
+                                if (box != null && box.Length >= 6)
+                                    fj["bbox"] = new JArray
+                                    {
+                                        Math.Round(box[0], 6), Math.Round(box[1], 6), Math.Round(box[2], 6),
+                                        Math.Round(box[3], 6), Math.Round(box[4], 6), Math.Round(box[5], 6)
+                                    };
+                            }
+                            catch { }
+                            cfArr.Add(fj);
+                        }
+                        resultGeometry["created_faces"] = cfArr;
+                    }
+                }
+                catch { }
                 var response = new ExecutionResponse
                 {
                     OperationId = request.OperationId,
