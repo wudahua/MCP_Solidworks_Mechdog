@@ -635,7 +635,8 @@
         "miter_gap": "number (hem only, optional, default 0.0002 -- miter gap between adjacent edges in meters)",
         "relief_type": "string (edge_flange/hem, optional -- 'rectangular', 'tear', 'obround', or 'none')",
         "relief_ratio": "number (edge_flange/hem, optional, default 0 -- custom bend relief ratio; 0 uses default 0.5)",
-        "use_default_relief": "boolean (edge_flange/hem, optional, default true -- set false to apply custom relief_type/relief_ratio)"
+        "use_default_relief": "boolean (edge_flange/hem, optional, default true -- set false to apply custom relief_type/relief_ratio)",
+        "length_type": "string (edge_flange only, optional -- 'outer_virtual_sharp' (default), 'inner_virtual_sharp', or 'tangent_bend'; maps to IEdgeFlangeFeatureData.OffsetDimType)"
       }
     },
     "output": "→ see execution-response.json"
@@ -1072,7 +1073,7 @@
       "operation_id": "string (required)",
       "state_version": "integer (required)",
       "params": {
-        "operation": "string (required — 'knit' | 'thicken' | 'mirror_body' | 'combine')",
+        "operation": "string (required: 'knit', 'thicken', 'mirror_body', 'combine', 'trim', or 'move_copy_body')",
         "surface_bodies": "string (JSON array of surface body names; knit)",
         "try_to_form_solid": "boolean (optional, default false; knit)",
         "merge_entities": "boolean (optional, default true; knit)",
@@ -1089,7 +1090,24 @@
         "knit_surfaces": "boolean (optional, default false; mirror_body)",
         "combine_type": "string (optional — 'add' | 'subtract' | 'common', default 'add'; combine)",
         "main_body": "string (main solid body name; combine)",
-        "tool_bodies": "string (JSON array of tool solid body names; combine)"
+        "tool_bodies": "string (JSON array of tool solid body names; combine)",
+        "trim_tool": "string (trim with mutual=false -- surface body, sketch, or plane name)",
+        "mutual": "boolean (trim only, default false -- true for mutual trim across surface_bodies)",
+        "keep_or_remove": "string (trim only, default 'keep' -- 'keep' or 'remove' picked regions)",
+        "pick_points": "string (trim only, default '[]' -- JSON array of [x,y,z] 3D points in meters on surface regions to keep/remove)",
+        "face_indices": "string (trim only, default '[]' -- JSON array of face indices to keep/remove)",
+        "sew_surface": "boolean (trim only, default false -- sew trimmed surfaces)",
+        "translate_x": "number (move_copy_body only, default 0 -- X translation in meters)",
+        "translate_y": "number (move_copy_body only, default 0 -- Y translation in meters)",
+        "translate_z": "number (move_copy_body only, default 0 -- Z translation in meters)",
+        "rot_origin_x": "number (move_copy_body only, default 0 -- rotation origin X in meters)",
+        "rot_origin_y": "number (move_copy_body only, default 0 -- rotation origin Y in meters)",
+        "rot_origin_z": "number (move_copy_body only, default 0 -- rotation origin Z in meters)",
+        "rot_x_deg": "number (move_copy_body only, default 0 -- X rotation in degrees)",
+        "rot_y_deg": "number (move_copy_body only, default 0 -- Y rotation in degrees)",
+        "rot_z_deg": "number (move_copy_body only, default 0 -- Z rotation in degrees)",
+        "copy": "boolean (move_copy_body only, default false -- true to copy instead of move)",
+        "num_copies": "integer (move_copy_body only, default 1 -- number of copies when copy=true)"
       }
     },
     "output": "-> see execution-response.json - cadState.features[0] = new solid/sheet body runtime name"

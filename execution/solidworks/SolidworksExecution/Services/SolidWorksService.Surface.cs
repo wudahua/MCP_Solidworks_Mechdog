@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using Newtonsoft.Json.Linq;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
+using SolidworksExecution.Infrastructure;
 using SolidworksExecution.Models;
 
 namespace SolidworksExecution.Services
@@ -894,10 +895,324 @@ namespace SolidworksExecution.Services
 
                     createdFeat = featureMgr.InsertCombineFeature(opCode, null, null) as IFeature;
                 }
+                else if (operation == "trim")
+                {
+                    // v0.2.9: Native Surface Trim via IFeatureManager.PreTrimSurface + PostTrimSurface.
+                    // Standard trim (mutual=false): trim_tool at mark=1 (surface body / sketch / plane),
+                    //   target face(s) to keep or remove at mark=2 (pick_points JSON [[x,y,z],...] or face_indices).
+                    // Mutual trim (mutual=true): surface_bodies JSON array at mark=1, pick_points at mark=2.
+                    bool mutual = p?.Value<bool?>("mutual") ?? false;
+                    string keepOrRemove = (p?.Value<string>("keep_or_remove") ?? "keep").Trim().ToLowerInvariant();
+                    // Empirical SW API quirk (verified live on SW2024): PreTrimSurface's 4th boolean
+                    // behaves as KEEP picked when true and REMOVE picked when false.
+                    bool keepPicked = keepOrRemove != "remove";
+                    bool sewSurface = p?.Value<bool?>("sew_surface") ?? false;
+                    string trimTool = (p?.Value<string>("trim_tool") ?? "").Trim();
+                    string bodiesJson = p?.Value<string>("surface_bodies");
+                    string pickPtsJson = p?.Value<string>("pick_points");
+                    string faceIdxJson = p?.Value<string>("face_indices");
+
+                    modelDoc.ClearSelection2(true);
+                    if (mutual)
+                    {
+                        if (string.IsNullOrWhiteSpace(bodiesJson))
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "MISSING_PARAMETER", "trim(mutual=true) requires surface_bodies (JSON array of >= 2 surface body names).");
+                        JArray bArr;
+                        try { bArr = JArray.Parse(bodiesJson); }
+                        catch
+                        {
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "INVALID_PARAMETER", "surface_bodies must be a valid JSON array of surface body names.");
+                        }
+                        if (bArr.Count < 2)
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "INVALID_PARAMETER", "trim(mutual=true) requires at least 2 surface bodies.");
+                        for (int i = 0; i < bArr.Count; i++)
+                        {
+                            string bn = bArr[i].Value<string>();
+                            if (!SelectBodyByName(modelDoc, bn, i > 0, 1, (int)swBodyType_e.swSheetBody))
+                                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                    "BODY_NOT_FOUND", $"Surface body '{bn}' not found for mutual trim.");
+                        }
+                    }
+                    else
+                    {
+                        if (string.IsNullOrWhiteSpace(trimTool))
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "MISSING_PARAMETER", "trim(mutual=false) requires trim_tool (surface body, sketch, or plane name).");
+                        bool toolSel = SelectBodyByName(modelDoc, trimTool, false, 1, (int)swBodyType_e.swSheetBody);
+                        if (!toolSel)
+                            toolSel = modelDoc.Extension.SelectByID2(trimTool, "SKETCH", 0, 0, 0, false, 1, null, 0);
+                        if (!toolSel)
+                            toolSel = SelectPlaneFlexible(modelDoc, trimTool, false, 1);
+                        if (!toolSel)
+                        {
+                            var tf = FindFeatureByName(modelDoc, trimTool, null);
+                            toolSel = tf != null && tf.Select2(false, 1);
+                        }
+                        if (!toolSel)
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "TOOL_NOT_FOUND", $"Trim tool '{trimTool}' not found (tried surface body, sketch, plane, feature).");
+                    }
+
+                    // Official SolidWorks 3-step TrimSurface workflow:
+                    // 1. Select trim tool(s) at mark=1 -> call PreTrimSurface (splits into temp pre-trimmed bodies).
+                    // 2. Enumerate split pieces via featureMgr.GetPreTrimmedBodies(targetBody), match each
+                    //    pick_point (px,py,pz) to the closest pre-trimmed piece, and select its face/body at mark=2.
+                    // 3. Call PostTrimSurface(sewSurface) to commit the trimmed surface feature.
+                    bool hasPickPts = !string.IsNullOrWhiteSpace(pickPtsJson) && pickPtsJson.Trim() != "[]";
+                    bool hasFaceIdx = !string.IsNullOrWhiteSpace(faceIdxJson) && faceIdxJson.Trim() != "[]";
+                    if (!hasPickPts && !hasFaceIdx)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "MISSING_PARAMETER", "trim requires pick_points (JSON array of [x,y,z] points on surface regions to keep/remove) or face_indices.");
+
+                    var preSheetBodies = partDoc?.GetBodies2((int)swBodyType_e.swSheetBody, true) as object[];
+                    bool preOk = featureMgr.PreTrimSurface(mutual, false, false, keepPicked);
+                    ExecLog.Write($"trim: PreTrimSurface(mutual={mutual}, keep={keepPicked}) -> {preOk}");
+                    if (!preOk)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "SURFACE_FINISH_FAILED", "PreTrimSurface returned false. Verify trim_tool intersects the target surface.");
+
+                    // Collect all temporary pre-trimmed piece bodies produced by PreTrimSurface.
+                    var prePieces = new List<IBody2>();
+                    if (preSheetBodies != null)
+                    {
+                        foreach (var sbObj in preSheetBodies)
+                        {
+                            var sb = sbObj as Body2;
+                            if (sb == null) continue;
+                            if (!mutual && string.Equals(sb.Name, trimTool, StringComparison.OrdinalIgnoreCase))
+                                continue;
+                            try
+                            {
+                                var arr = featureMgr.GetPreTrimmedBodies(sb) as object[];
+                                if (arr != null)
+                                    foreach (var pieceObj in arr)
+                                        if (pieceObj is IBody2 pb) prePieces.Add(pb);
+                            }
+                            catch { }
+                        }
+                    }
+                    ExecLog.Write($"trim: GetPreTrimmedBodies collected {prePieces.Count} piece(s)");
+
+                    int pickedCount = 0;
+                    var trimSelMgr = modelDoc.SelectionManager as ISelectionMgr;
+                    var trimSd = trimSelMgr?.CreateSelectData();
+                    if (trimSd != null) trimSd.Mark = 2;
+
+                    if (hasPickPts)
+                    {
+                        JArray ptsArr;
+                        try { ptsArr = JArray.Parse(pickPtsJson); }
+                        catch
+                        {
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "INVALID_PARAMETER", "pick_points must be a JSON array of [x, y, z] coordinates in meters.");
+                        }
+                        var selectedBodies = new List<IBody2>();
+                        foreach (var tok in ptsArr)
+                        {
+                            var pt = tok as JArray;
+                            if (pt == null || pt.Count < 3)
+                                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                    "INVALID_PARAMETER", "Each entry in pick_points must be [x, y, z].");
+                            double px = pt[0].Value<double>();
+                            double py = pt[1].Value<double>();
+                            double pz = pt[2].Value<double>();
+
+                            bool selPiece = false;
+                            if (prePieces.Count > 0)
+                            {
+                                double bestDist = double.MaxValue;
+                                IBody2 bestBody = null;
+                                foreach (var pb in prePieces)
+                                {
+                                    var pFaces = pb.GetFaces() as object[];
+                                    if (pFaces == null) continue;
+                                    foreach (var fObj in pFaces)
+                                    {
+                                        var pf = fObj as IFace2;
+                                        if (pf == null) continue;
+                                        try
+                                        {
+                                            var fBox = pf.GetBox() as double[];
+                                            double bdist = 0.0;
+                                            if (fBox != null && fBox.Length >= 6)
+                                            {
+                                                double cx = Math.Max(fBox[0], Math.Min(px, fBox[3]));
+                                                double cy = Math.Max(fBox[1], Math.Min(py, fBox[4]));
+                                                double cz = Math.Max(fBox[2], Math.Min(pz, fBox[5]));
+                                                bdist = Math.Sqrt((cx - px) * (cx - px) + (cy - py) * (cy - py) + (cz - pz) * (cz - pz));
+                                            }
+                                            if (bdist < bestDist)
+                                            {
+                                                bestDist = bdist;
+                                                bestBody = pb;
+                                            }
+                                        }
+                                        catch { }
+                                    }
+                                }
+                                if (bestBody != null)
+                                {
+                                    // Keep mark=1 trim tool selected and append the pre-trimmed IBody2 at mark=2.
+                                    selPiece = bestBody.Select2(true, trimSd);
+                                    if (selPiece) selectedBodies.Add(bestBody);
+                                }
+                            }
+                            if (!selPiece)
+                                selPiece = SelectSurfaceFaceByPointRay(modelDoc, partDoc, px, py, pz, 2);
+                            if (!selPiece)
+                                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                    "FACE_NOT_FOUND", $"No pre-trimmed surface piece found at pick_point ({px}, {py}, {pz}).");
+                            pickedCount++;
+                        }
+                        createdFeat = featureMgr.PostTrimSurface(sewSurface) as IFeature;
+                        // Fallback: some SW versions expect ONLY the pre-trimmed bodies selected (mark=0) for PostTrimSurface.
+                        if (createdFeat == null && selectedBodies.Count > 0)
+                        {
+                            modelDoc.ClearSelection2(true);
+                            for (int bi = 0; bi < selectedBodies.Count; bi++)
+                                selectedBodies[bi].Select2(bi > 0, null);
+                            createdFeat = featureMgr.PostTrimSurface(sewSurface) as IFeature;
+                            ExecLog.Write($"trim: PostTrimSurface fallback (mark=0 bodies only) -> {(createdFeat == null ? "NULL" : createdFeat.Name)}");
+                        }
+                    }
+                    else if (hasFaceIdx)
+                    {
+                        JArray idxArr;
+                        try { idxArr = JArray.Parse(faceIdxJson); }
+                        catch
+                        {
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "INVALID_PARAMETER", "face_indices must be a JSON array of integers.");
+                        }
+                        var allFaces = FlattenFaces(partDoc);
+                        foreach (var tok in idxArr)
+                        {
+                            int fi = tok.Value<int>();
+                            if (fi < 0 || fi >= allFaces.Count)
+                                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                    "FACE_NOT_FOUND", $"face_indices element {fi} out of range (part has {allFaces.Count} faces).");
+                            var ent = allFaces[fi] as IEntity;
+                            if (ent == null || !ent.Select4(true, trimSd))
+                                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                    "FACE_NOT_FOUND", $"Failed to select face index {fi} for trim.");
+                            pickedCount++;
+                        }
+                        createdFeat = featureMgr.PostTrimSurface(sewSurface) as IFeature;
+                    }
+                    ExecLog.Write($"trim: PostTrimSurface(sew={sewSurface}, picked={pickedCount}) -> {(createdFeat == null ? "NULL" : createdFeat.Name)}");
+                }
+                else if (operation == "move_copy_body")
+                {
+                    // v0.2.9: Move / Copy Body via IFeatureManager.InsertMoveCopyBody2.
+                    // Bodies (solid or surface) selected at mark=1; translation in meters, rotation in degrees -> radians.
+                    string bodiesJson = p?.Value<string>("bodies");
+                    if (string.IsNullOrWhiteSpace(bodiesJson))
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "MISSING_PARAMETER", "move_copy_body requires bodies (JSON array of solid or surface body names).");
+                    JArray bArr;
+                    try { bArr = JArray.Parse(bodiesJson); }
+                    catch
+                    {
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "INVALID_PARAMETER", "bodies must be a valid JSON array of body names.");
+                    }
+                    if (bArr.Count < 1)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "INVALID_PARAMETER", "move_copy_body requires at least 1 body.");
+
+                    double tx = p?.Value<double?>("translate_x") ?? 0.0;
+                    double ty = p?.Value<double?>("translate_y") ?? 0.0;
+                    double tz = p?.Value<double?>("translate_z") ?? 0.0;
+                    double rx0 = p?.Value<double?>("rot_origin_x") ?? 0.0;
+                    double ry0 = p?.Value<double?>("rot_origin_y") ?? 0.0;
+                    double rz0 = p?.Value<double?>("rot_origin_z") ?? 0.0;
+                    double rax = (p?.Value<double?>("rot_x_deg") ?? 0.0) * Math.PI / 180.0;
+                    double ray = (p?.Value<double?>("rot_y_deg") ?? 0.0) * Math.PI / 180.0;
+                    double raz = (p?.Value<double?>("rot_z_deg") ?? 0.0) * Math.PI / 180.0;
+                    bool copy = p?.Value<bool?>("copy") ?? false;
+                    int numCopies = p?.Value<int?>("num_copies") ?? 1;
+                    if (numCopies < 1) numCopies = 1;
+
+                    modelDoc.ClearSelection2(true);
+                    for (int i = 0; i < bArr.Count; i++)
+                    {
+                        string bn = bArr[i].Value<string>();
+                        bool sel = SelectBodyByName(modelDoc, bn, i > 0, 1, (int)swBodyType_e.swSolidBody);
+                        if (!sel)
+                            sel = SelectBodyByName(modelDoc, bn, i > 0, 1, (int)swBodyType_e.swSheetBody);
+                        if (!sel)
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "BODY_NOT_FOUND", $"Body '{bn}' not found (neither solid nor surface body).");
+                    }
+
+                    // Empirical SW API quirk (verified live on SW2024):
+                    // InsertMoveCopyBody2 parameters [7..9] are ordered (RotZ, RotY, RotX) despite
+                    // the type-library names (RotAngleX, RotAngleY, RotAngleZ), and SW ignores
+                    // translation whenever any rotation angle is non-zero.
+                    bool hasTrans = Math.Abs(tx) > 1e-12 || Math.Abs(ty) > 1e-12 || Math.Abs(tz) > 1e-12;
+                    bool hasRot = Math.Abs(rax) > 1e-12 || Math.Abs(ray) > 1e-12 || Math.Abs(raz) > 1e-12;
+
+                    if (hasTrans && hasRot && !copy)
+                    {
+                        var moveFeat = featureMgr.InsertMoveCopyBody2(
+                            tx, ty, tz, 0.0,
+                            0.0, 0.0, 0.0,
+                            0.0, 0.0, 0.0,
+                            false, 1) as IFeature;
+                        if (moveFeat != null)
+                        {
+                            modelDoc.EditRebuild3();
+                            modelDoc.ClearSelection2(true);
+                            // InsertMoveCopyBody2 renames moved bodies to the move feature's name;
+                            // collect unique moved IBody2 instances from moveFeat.GetFaces() (or fallback to name).
+                            var selMgr = modelDoc.SelectionManager as ISelectionMgr;
+                            var sd = selMgr?.CreateSelectData();
+                            if (sd != null) sd.Mark = 1;
+                            var seenBodyNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                            var mFaces = moveFeat.GetFaces() as object[];
+                            int reSelCount = 0;
+                            if (mFaces != null)
+                            {
+                                foreach (var fObj in mFaces)
+                                {
+                                    var mb = (fObj as IFace2)?.GetBody() as IBody2;
+                                    if (mb != null && seenBodyNames.Add(mb.Name ?? ""))
+                                    {
+                                        if (mb.Select2(reSelCount > 0, sd))
+                                            reSelCount++;
+                                    }
+                                }
+                            }
+                            if (reSelCount == 0)
+                            {
+                                SelectBodyByName(modelDoc, moveFeat.Name, false, 1, (int)swBodyType_e.swSolidBody);
+                                SelectBodyByName(modelDoc, moveFeat.Name, true, 1, (int)swBodyType_e.swSheetBody);
+                            }
+                            createdFeat = featureMgr.InsertMoveCopyBody2(
+                                0.0, 0.0, 0.0, 0.0,
+                                rx0, ry0, rz0,
+                                raz, ray, rax,
+                                false, 1) as IFeature;
+                        }
+                    }
+                    else
+                    {
+                        createdFeat = featureMgr.InsertMoveCopyBody2(
+                            tx, ty, tz, 0.0,
+                            rx0, ry0, rz0,
+                            raz, ray, rax,
+                            copy, numCopies) as IFeature;
+                    }
+                    ExecLog.Write($"move_copy_body: bodies={bArr.Count} t=({tx},{ty},{tz}) rdeg=({p?.Value<double?>("rot_x_deg") ?? 0},{p?.Value<double?>("rot_y_deg") ?? 0},{p?.Value<double?>("rot_z_deg") ?? 0}) copy={copy} n={numCopies} -> {(createdFeat == null ? "NULL" : createdFeat.Name)}");
+                }
                 else
                 {
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                        "INVALID_PARAMETER", $"Unsupported surface finish operation '{operation}'. Expected: knit, thicken, mirror_body, combine.");
+                        "INVALID_PARAMETER", $"Unsupported surface finish operation '{operation}'. Expected: knit, thicken, mirror_body, combine, trim, move_copy_body.");
                 }
 
                 if (createdFeat == null)
@@ -965,6 +1280,78 @@ namespace SolidworksExecution.Services
                 return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                     "COM_ERROR", $"SurfaceFinishFeature failed: {ex.Message}");
             }
+        }
+
+        // Viewport-independent face pick at (px, py, pz) on sheet bodies via face-normal SelectByRay.
+        // Needed when a planar/curved surface is edge-on to the active camera (so SelectByID2 misses).
+        private static bool SelectSurfaceFaceByPointRay(
+            IModelDoc2 modelDoc, IPartDoc partDoc, double px, double py, double pz, int mark)
+        {
+            if (partDoc == null) return false;
+            var bodies = partDoc.GetBodies2((int)swBodyType_e.swSheetBody, true) as object[];
+            if (bodies == null) return false;
+
+            double bestDist = double.MaxValue;
+            double[] bestPt = null;
+            double[] bestNorm = null;
+
+            foreach (var bObj in bodies)
+            {
+                var body = bObj as IBody2;
+                var faces = body?.GetFaces() as object[];
+                if (faces == null) continue;
+                foreach (var fObj in faces)
+                {
+                    var face = fObj as IFace2;
+                    var surf = face?.IGetSurface();
+                    if (surf == null) continue;
+                    try
+                    {
+                        var cp = surf.GetClosestPointOn(px, py, pz) as double[];
+                        if (cp == null || cp.Length < 5) continue;
+                        double dx = cp[0] - px, dy = cp[1] - py, dz = cp[2] - pz;
+                        double dist = Math.Sqrt(dx * dx + dy * dy + dz * dz);
+                        if (dist < bestDist)
+                        {
+                            bestDist = dist;
+                            bestPt = new[] { cp[0], cp[1], cp[2] };
+                            var ev = surf.EvaluateAtPoint(cp[0], cp[1], cp[2]) as double[];
+                            if (ev != null && ev.Length >= 3)
+                            {
+                                double nl = Math.Sqrt(ev[0] * ev[0] + ev[1] * ev[1] + ev[2] * ev[2]);
+                                if (nl > 1e-9)
+                                    bestNorm = new[] { ev[0] / nl, ev[1] / nl, ev[2] / nl };
+                            }
+                            if (bestNorm == null)
+                            {
+                                var fn = face.Normal as double[];
+                                if (fn != null && fn.Length >= 3)
+                                    bestNorm = new[] { fn[0], fn[1], fn[2] };
+                            }
+                        }
+                    }
+                    catch { }
+                }
+            }
+
+            if (bestPt == null || bestNorm == null || bestDist > 0.05) return false;
+            const double offset = 0.005;
+            bool ok = modelDoc.Extension.SelectByRay(
+                bestPt[0] + bestNorm[0] * offset,
+                bestPt[1] + bestNorm[1] * offset,
+                bestPt[2] + bestNorm[2] * offset,
+                -bestNorm[0], -bestNorm[1], -bestNorm[2],
+                0.001, (int)swSelectType_e.swSelFACES, true, mark, 0);
+            if (!ok)
+            {
+                ok = modelDoc.Extension.SelectByRay(
+                    bestPt[0] - bestNorm[0] * offset,
+                    bestPt[1] - bestNorm[1] * offset,
+                    bestPt[2] - bestNorm[2] * offset,
+                    bestNorm[0], bestNorm[1], bestNorm[2],
+                    0.001, (int)swSelectType_e.swSelFACES, true, mark, 0);
+            }
+            return ok;
         }
     }
 }

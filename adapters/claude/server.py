@@ -921,7 +921,7 @@ def surface_feature(
 # ---------------------------------------------------------------------------
 @mcp.tool(structured_output=False)
 def surface_finish_feature(
-    operation: Literal["knit", "thicken", "mirror_body", "combine"],
+    operation: Literal["knit", "thicken", "mirror_body", "combine", "trim", "move_copy_body"],
     surface_bodies: str = "",
     try_to_form_solid: bool = False,
     merge_entities: bool = True,
@@ -939,13 +939,32 @@ def surface_finish_feature(
     combine_type: Literal["add", "subtract", "common"] = "add",
     main_body: str = "",
     tool_bodies: str = "",
+    trim_tool: str = "",
+    mutual: bool = False,
+    keep_or_remove: Literal["keep", "remove"] = "keep",
+    pick_points: str = "[]",
+    face_indices: str = "[]",
+    sew_surface: bool = False,
+    translate_x: float = 0.0,
+    translate_y: float = 0.0,
+    translate_z: float = 0.0,
+    rot_origin_x: float = 0.0,
+    rot_origin_y: float = 0.0,
+    rot_origin_z: float = 0.0,
+    rot_x_deg: float = 0.0,
+    rot_y_deg: float = 0.0,
+    rot_z_deg: float = 0.0,
+    copy: bool = False,
+    num_copies: Annotated[int, Field(ge=1, description="Number of copies when copy=True (default 1)")] = 1,
 ) -> str:
-    """Finish surfaces into solids or perform body-level mirror/combine (Stage S3).
+    """Finish surfaces into solids or perform body-level mirror/combine/trim/move_copy_body (Stage S3+).
     operation:
       - 'knit': InsertSewRefSurface over surface_bodies JSON array; set try_to_form_solid=True to close into a solid.
       - 'thicken': FeatureBossThicken on surface_body with thickness > 0 m and side ('side1'|'side2'|'both').
       - 'mirror_body': InsertMirrorFeature2 (BMirrorBody=true) mirroring bodies JSON array across plane (canonical datum or ref plane).
-      - 'combine': InsertCombineFeature (add|subtract|common) combining main_body with tool_bodies JSON array."""
+      - 'combine': InsertCombineFeature (add|subtract|common) combining main_body with tool_bodies JSON array.
+      - 'trim': PreTrimSurface + PostTrimSurface trimming surface(s) by trim_tool (mutual=False) or mutual surface_bodies (mutual=True), selecting regions to keep/remove via pick_points JSON [[x,y,z],...] or face_indices.
+      - 'move_copy_body': InsertMoveCopyBody2 translating/rotating (and optionally copying) solid or surface bodies JSON array."""
     params: dict = {"operation": operation}
     if operation == "knit":
         params.update({
@@ -975,6 +994,31 @@ def surface_finish_feature(
             "combine_type": combine_type,
             "main_body": main_body,
             "tool_bodies": tool_bodies,
+        })
+    elif operation == "trim":
+        params.update({
+            "trim_tool": trim_tool,
+            "surface_bodies": surface_bodies,
+            "mutual": mutual,
+            "keep_or_remove": keep_or_remove,
+            "pick_points": pick_points,
+            "face_indices": face_indices,
+            "sew_surface": sew_surface,
+        })
+    elif operation == "move_copy_body":
+        params.update({
+            "bodies": bodies,
+            "translate_x": translate_x,
+            "translate_y": translate_y,
+            "translate_z": translate_z,
+            "rot_origin_x": rot_origin_x,
+            "rot_origin_y": rot_origin_y,
+            "rot_origin_z": rot_origin_z,
+            "rot_x_deg": rot_x_deg,
+            "rot_y_deg": rot_y_deg,
+            "rot_z_deg": rot_z_deg,
+            "copy": copy,
+            "num_copies": num_copies,
         })
     return _call("surface_finish_feature", params)
 
@@ -2138,6 +2182,7 @@ def sheet_metal_feature(
     relief_type: Literal["", "rectangular", "tear", "obround", "none"] = "",
     relief_ratio: Annotated[float, Field(ge=0.0, description="Custom bend relief ratio (0 = default 0.5)")] = 0.0,
     use_default_relief: bool = True,
+    length_type: Literal["", "outer_virtual_sharp", "inner_virtual_sharp", "tangent_bend"] = "",
 ) -> str:
     """Create sheet metal features on the active part. Lengths METERS, angles DEGREES.
 
@@ -2212,6 +2257,8 @@ def sheet_metal_feature(
         params["relief_ratio"] = relief_ratio
     if not use_default_relief:
         params["use_default_relief"] = False
+    if length_type:
+        params["length_type"] = length_type
     return _call("sheet_metal_feature", params)
 
 

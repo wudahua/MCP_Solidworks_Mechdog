@@ -148,6 +148,8 @@ namespace SolidworksExecution.Services
 
                     string efPosStr = (p?.Value<string>("bend_position") ?? "material_inside").ToLowerInvariant();
                     int efPos = ParseFlangePosition(efPosStr);
+                    string efLenTypeStr = (p?.Value<string>("length_type") ?? "").ToLowerInvariant();
+                    int? efDimType = string.IsNullOrEmpty(efLenTypeStr) ? (int?)null : ParseFlangeDimType(efLenTypeStr);
 
                     string reliefStr = (p?.Value<string>("relief_type") ?? "").ToLowerInvariant();
                     double? reqReliefRatio = p?.Value<double?>("relief_ratio");
@@ -228,6 +230,8 @@ namespace SolidworksExecution.Services
                             var efDefAdd = feature.GetDefinition() as IEdgeFlangeFeatureData;
                             if (efDefAdd != null && efDefAdd.AccessSelections(modelDoc, null))
                             {
+                                if (efDimType.HasValue)
+                                    efDefAdd.OffsetDimType = efDimType.Value;
                                 efDefAdd.OffsetDistance = flangeLength;
                                 if (reqGap.HasValue && reqGap.Value >= 0.0)
                                     efDefAdd.GapDistance = reqGap.Value;
@@ -257,12 +261,14 @@ namespace SolidworksExecution.Services
                         if (efDef != null)
                         {
                             bool acc = efDef.AccessSelections(modelDoc, null);
-                            ExecLog.Write($"edge_flange: pre-modify OffsetType={efDef.OffsetType} OffsetDistance={efDef.OffsetDistance} acc={acc}");
+                            ExecLog.Write($"edge_flange: pre-modify OffsetType={efDef.OffsetType} OffsetDimType={efDef.OffsetDimType} OffsetDistance={efDef.OffsetDistance} acc={acc}");
+                            if (efDimType.HasValue)
+                                efDef.OffsetDimType = efDimType.Value;
                             efDef.OffsetDistance = flangeLength;
                             if (reqGap.HasValue && reqGap.Value >= 0.0)
                                 efDef.GapDistance = reqGap.Value;
                             bool mod = feature.ModifyDefinition(efDef, modelDoc, null);
-                            ExecLog.Write($"edge_flange: ModifyDefinition len={flangeLength} gap={reqGap} -> mod={mod}");
+                            ExecLog.Write($"edge_flange: ModifyDefinition len={flangeLength} dimType={efDimType} gap={reqGap} -> mod={mod}");
                         }
                     }
 
@@ -618,6 +624,16 @@ namespace SolidworksExecution.Services
             {
                 return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                     "UNEXPECTED_ERROR", ex.Message);
+            }
+        }
+
+        private static int ParseFlangeDimType(string dimStr)
+        {
+            switch ((dimStr ?? "outer_virtual_sharp").ToLowerInvariant())
+            {
+                case "inner_virtual_sharp": return (int)swFlangeDimTypes_e.swFlangeDimTypeInnerVirtualSharp;
+                case "tangent_bend":        return (int)swFlangeDimTypes_e.swFlangeDimTypeBendTangentArc;
+                default:                    return (int)swFlangeDimTypes_e.swFlangeDimTypeOuterVirtualSharp;
             }
         }
 
