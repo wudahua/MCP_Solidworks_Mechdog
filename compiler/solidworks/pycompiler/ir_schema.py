@@ -199,6 +199,15 @@ def validate(graph):
                 errors.append("%s: 'operation' must be 'boss' or 'cut' (got %r)." % (label, op))
             if node.get("reversed") is not None and not isinstance(node.get("reversed"), bool):
                 errors.append("%s: 'reversed' must be a boolean (the recipe's flipped-direction flag)." % label)
+            if node.get("region_indices") is not None:
+                ri = node.get("region_indices")
+                if isinstance(ri, str):
+                    if ri.strip().lower() != "all":
+                        errors.append("%s: 'region_indices' string must be 'all' (got %r)." % (label, ri))
+                elif isinstance(ri, list) and len(ri) > 0 and all(isinstance(x, int) and not isinstance(x, bool) and x >= 0 for x in ri):
+                    pass
+                else:
+                    errors.append("%s: 'region_indices' must be 'all' or a non-empty array of non-negative integers." % label)
             if node.get("flip_side_to_cut") is not None:
                 if not isinstance(node.get("flip_side_to_cut"), bool):
                     errors.append("%s: 'flip_side_to_cut' must be a boolean." % label)
@@ -468,6 +477,11 @@ def validate(graph):
                     if not isinstance(e, dict) or not _is_point3(e.get("near")):
                         errors.append("%s.edges[%d]: 'near' must be a 3D point [x, y, z] in meters."
                                       % (label, j))
+                    else:
+                        if e.get("length") is not None and not _is_pos_number(e.get("length")):
+                            errors.append("%s.edges[%d]: 'length' must be a positive number (meters)." % (label, j))
+                        if e.get("kind") is not None and (not isinstance(e.get("kind"), str) or not e.get("kind").strip()):
+                            errors.append("%s.edges[%d]: 'kind' must be a non-empty string." % (label, j))
 
         elif ntype == "chamfer":
             # Same hybrid edge anchors as fillet (IR-ADR-008). Two modes: distance_angle
@@ -497,6 +511,11 @@ def validate(graph):
                     if not isinstance(e, dict) or not _is_point3(e.get("near")):
                         errors.append("%s.edges[%d]: 'near' must be a 3D point [x, y, z] in meters."
                                       % (label, j))
+                    else:
+                        if e.get("length") is not None and not _is_pos_number(e.get("length")):
+                            errors.append("%s.edges[%d]: 'length' must be a positive number (meters)." % (label, j))
+                        if e.get("kind") is not None and (not isinstance(e.get("kind"), str) or not e.get("kind").strip()):
+                            errors.append("%s.edges[%d]: 'kind' must be a non-empty string." % (label, j))
 
         elif ntype == "sheet_metal":
             # Base flange: consumes the ACTIVE sketch, so it must immediately follow its sketch

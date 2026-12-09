@@ -336,7 +336,9 @@
       "flip_side_to_cut": "boolean (optional, default false — cut only: remove material OUTSIDE the sketch contour)",
       "draft_angle": "number in [0, pi/2) RADIANS (optional, default 0 — lowered to draft_angle_deg in degrees)",
       "draft_outward": "boolean (optional, default false — draft outward; requires draft_angle > 0)",
-      "depth2": "number > 0 meters (optional — second-direction blind depth; conflicts with end='mid_plane')"
+      "depth2": "number > 0 meters (optional — second-direction blind depth; conflicts with end='mid_plane')",
+      "merge_result": "boolean (optional, default true — boss only; pass false for multi-body solid output)",
+      "region_indices": "string | array<integer> (optional, boss/cut — 'all' or 0-based region indices [0,1,...] for ISketchRegion::Select2 on multi-contour / self-tangent sketches)"
     },
     "revolve": {
       "description": "Boss or cut, solid or thin-wall revolution of the referenced sketch node. MechDog 0.8.0 adds operation=boss|cut through FeatureRevolve2.IsCut. Thin-wall creation/lowering passed R08; R09 verifies normalized thin-parameter readback and IR validation/lowering. R10 verifies save_analysis's deterministic mapping and fresh rebuild for the covered thin-feature slice. R11 extends that closed loop to ordinary non-reversed one-direction revolves, including full/partial angles and boss/cut chains. Mid-plane/two-direction/reversed revolves fail closed; general complete-tree automatic mapping remains outside it. The profile sketch should contain the axis segment (typically the construction centerline).",
@@ -351,7 +353,9 @@
       "flip_side_to_cut": "boolean (optional, default false — cut only: remove material OUTSIDE the sketch contour)",
       "draft_angle": "number in [0, pi/2) RADIANS (optional, default 0 — lowered to draft_angle_deg in degrees)",
       "draft_outward": "boolean (optional, default false — draft outward; requires draft_angle > 0)",
-      "depth2": "number > 0 meters (optional — second-direction blind depth; conflicts with end='mid_plane')"
+      "depth2": "number > 0 meters (optional — second-direction blind depth; conflicts with end='mid_plane')",
+      "merge_result": "boolean (optional, default true — boss only; pass false for multi-body solid output)",
+      "region_indices": "string | array<integer> (optional, boss/cut — 'all' or 0-based region indices [0,1,...] for ISketchRegion::Select2 on multi-contour / self-tangent sketches)"
     },
     "sweep": {
       "description": "Swept solid (boss or cut) along a path (2D sketch, 3D sketch, or helix). Stage S2 adds optional guide_curves (Mark=2), circular_diameter (native CircularProfile pipe sweep without a separate profile sketch), and merge_result. v0.2.7 adds operation='cut' via InsertCutSwept5.",
@@ -421,7 +425,7 @@
     "fillet": {
       "description": "3D edge fillet (post-solid, NOT a sketch fillet). Lowers to add_edge_feature(fillet, edge_indices) after the resolver matches each edge anchor against live analyze_model(edges) midpoints. THE reference-model testbed — every lesson here feeds P1.3.",
       "radius": "number — meters (> 0)",
-      "edges": "array of edge_anchor objects (>= 1): [{ near: [x,y,z], hint?: string }] — one per filleted edge, midpoints from the ORIGINAL part's analyze_model(edges)"
+      "edges": "array of edge_anchor objects (>= 1): [{ near: [x,y,z], length?: number, kind?: string, hint?: string }] — one per filleted edge, on-curve midpoints from analyze_model(edges) (optional length/kind disambiguate coincident midpoints)"
     },
     "chamfer": {
       "description": "3D edge chamfer (post-solid; COVERED since v0.5.3 — grown for level-2-2). Same HYBRID edge-anchor reference model as fillet (IR-ADR-008): each anchor's `near` is the target edge's midpoint from the PRE-chamfer geometry (the chamfer consumes those edges), matched against live analyze_model(edges) on the rebuild. Lowers to add_edge_feature(chamfer, edge_indices).",
@@ -430,7 +434,7 @@
       "angle": "number — RADIANS (distance_angle only; default 0.785398 = 45°; the compiler converts to the tool boundary's degrees, C4)",
       "distance2": "number — meters (> 0; distance_distance only, required there): the second-face setback (D2)",
       "flip": "boolean (optional, default false; distance_distance is directional — flip swaps which face gets D1 vs D2, auto-recoverable like rib's reverse)",
-      "edges": "array of edge_anchor objects (>= 1): [{ near: [x,y,z], hint?: string }] — one per chamfered edge, midpoints from the PRE-chamfer state's analyze_model(edges)"
+      "edges": "array of edge_anchor objects (>= 1): [{ near: [x,y,z], length?: number, kind?: string, hint?: string }] — one per chamfered edge, on-curve midpoints from the PRE-chamfer state's analyze_model(edges) (optional length/kind disambiguate coincident midpoints)"
     },
     "loft": {
       "description": "Multi-profile boss loft / blend. Stage S2 extends loft with optional guide_curves (Mark=2), closed, maintain_tangency, start/end tangency type/length/reverse (e.g., Drone Blade P03), and merge_result.",

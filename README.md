@@ -129,7 +129,12 @@
   - **修复 `hole` 在 `box(front)` / `box(right)` 上 `selector:"top"` 错向打孔（`compiler.py` / `resolver.py`）**：按父级 `box` 的基准面法向（`front→+Z`、`right→+X`、`top→+Y`）解析顶面。
   - **规范化 Release 执行层 ZIP 结构**：恢复 `execution/` 目录前缀并排除 `execution.log` / `*.pdb` / `SolidWorks.Interop.*.dll`；升级前请先停止正在运行的 `MCP_Solidworks_Mechdog.exe`。
 
-上述修改已通过全量离线测试（含 `test_schema_contract.py`），并已在 **SolidWorks 2024 SP4** 与 **SolidWorks 2026（34.0.0.5070 中文版）** 双版本完成实机验证。`v0.3.3`（72 个 MCP 工具）离线适配器 **110/110**、契约 **72 工具 + 14 资源 + 2 模板 + VERSION=0.3.3 同步**、编译器 **68/68**、IR **28 组／150 tokens** 均通过；在 SolidWorks 2024 SP4 上已完成 R00–R32 与真实 L3 钣金/曲面/逆向压测，在 SolidWorks 2026（34.0.0.5070）双机干净目录（0 interop DLL）上完成核心链路跨版本复验。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
+- `v0.3.4` Schema 契约补全 + `server_info` + 曲线原始类型码：
+  - **`feature-graph.schema.json` + `ir_schema.py` 补全**：正式登记并校验 `extrude.region_indices`、`extrude.merge_result` 以及 `fillet`/`chamfer` 边锚的 `{near, length?, kind?}` 组合消歧字段，消除“能用但查不到”。
+  - **新增只读 `server_info` 工具（73 工具）**：对齐 CREO/CATIA 版 MechDog，一次返回 `version` / `tool_count` / `execution_server_up` / `com_attached` / `sw_version` / `state_version` / `active_document`。
+  - **`analyze_model(edges)` 补齐未知曲线码**：当 `edges[].kind == "other"` 时附带原始 `curve_type`（`swCurveTypes_e` 整数码）。
+
+上述修改已通过全量离线测试（含 `test_schema_contract.py`），并已在 **SolidWorks 2024 SP4** 与 **SolidWorks 2026（34.0.0.5070 中文版）** 双版本完成实机验证。`v0.3.4`（73 个 MCP 工具）离线适配器 **110/110**、契约 **73 工具 + 14 资源 + 2 模板 + VERSION=0.3.4 同步**、编译器 **68/68**、IR **28 组／150 tokens** 均通过；在 SolidWorks 2024 SP4 上已完成 R00–R32 与真实 L3 钣金/曲面/逆向压测，在 SolidWorks 2026（34.0.0.5070）双机干净目录（0 interop DLL）上完成核心链路跨版本复验。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
 
 2026-12-06，`v0.1.0` 已在 SolidWorks 2024 SP4 上通过新零件、文档比较、索引边圆角、装配批量写入、up_to_body、圆形几何阵列、抽壳和 15 实例输送机只读实机回归。
 

@@ -1,4 +1,11 @@
 {
+  "server_info": {
+    "description": "Read-only adapter metadata tool returning version, tool_count, execution_server_up, com_attached, sw_version, state_version, and active_document.",
+    "input": {
+      "params": {}
+    },
+    "output": "JSON object with server metadata"
+  },
   "open_new_part": {
     "description": "Opens a new part document in SolidWorks, establishing the active document context for subsequent operations.",
     "input": {

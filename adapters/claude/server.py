@@ -147,6 +147,43 @@ def ensure_ready() -> str:
     )
 
 
+@mcp.tool(structured_output=False)
+def server_info() -> str:
+    """Return read-only MCP server metadata: version, tool_count, SolidWorks attachment/version,
+    state_version, and active_document (does not launch SolidWorks or mutate any document)."""
+    import asyncio
+    try:
+        tool_count = len(asyncio.run(mcp.list_tools()))
+    except RuntimeError:
+        # Already inside a running event loop (e.g. MCP stdio dispatch) — read internal registry.
+        tool_count = len(getattr(getattr(mcp, "_tool_manager", None), "_tools", {}) or {})
+    info = {
+        "name": "MCP_Solidworks_Mechdog",
+        "version": MECHDOG_VERSION,
+        "tool_count": tool_count,
+        "execution_server_up": False,
+        "com_attached": False,
+        "sw_version": None,
+        "state_version": _state_version,
+        "active_document": None,
+    }
+    try:
+        import httpx
+        from config import HEALTH_ENDPOINT
+        resp = httpx.get(HEALTH_ENDPOINT, timeout=3.0)
+        if resp.status_code == 200:
+            hb = resp.json()
+            info["execution_server_up"] = True
+            info["com_attached"] = bool(hb.get("comAttached", False))
+            info["state_version"] = hb.get("stateVersion", _state_version)
+            info["active_document"] = hb.get("activeDocument")
+            info["server_instance"] = hb.get("server_instance")
+            info["sw_version"] = hb.get("swVersion") or hb.get("solidworks_version")
+    except Exception:
+        pass
+    return json.dumps(info, ensure_ascii=False)
+
+
 # ---------------------------------------------------------------------------
 # Tool: open_new_part
 # ---------------------------------------------------------------------------

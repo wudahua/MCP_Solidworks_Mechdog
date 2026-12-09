@@ -2170,6 +2170,8 @@ namespace SolidworksExecution.Services
                         default:                               edgeKind = "other"; break;
                     }
                     ej["kind"] = edgeKind;
+                    if (edgeKind == "other")
+                        ej["curve_type"] = cpd.CurveType;
                     if (edgeKind == "line" && chord > 1e-9)
                     {
                         // Straight line: chord midpoint (start+end)/2 is exact and avoids COM cost.

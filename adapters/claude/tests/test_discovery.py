@@ -38,7 +38,7 @@ class DiscoveryModeTests(unittest.TestCase):
 
     def test_every_tool_has_valid_category(self):
         tools = {t.name for t in server.mcp._tool_manager.list_tools()}
-        self.assertEqual(len(tools), 72)
+        self.assertEqual(len(tools), 73)
         categorized = set(discovery.TOOL_CATEGORIES.keys())
         self.assertEqual(tools, categorized, "TOOL_CATEGORIES drifted from server.py tools")
         for name, cat in discovery.TOOL_CATEGORIES.items():
@@ -46,7 +46,7 @@ class DiscoveryModeTests(unittest.TestCase):
 
     def test_search_mode_exposes_exact_5_tools_and_cuts_payload(self):
         full_bytes, full_names = _serialized_tools_size()
-        self.assertEqual(len(full_names), 72)
+        self.assertEqual(len(full_names), 73)
 
         self._catalog = discovery.apply_discovery_mode(
             server.mcp, mode="search", normalize_fn=server._normalize_tool_surface

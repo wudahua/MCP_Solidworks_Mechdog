@@ -33,6 +33,7 @@ META_TOOLS = ("mechdog_search_tools", "mechdog_describe_tool", "mechdog_call_too
 TOOL_CATEGORIES: dict[str, str] = {
     # bootstrap & document lifecycle (10)
     "ensure_ready": "bootstrap",
+    "server_info": "bootstrap",
     "open_document": "bootstrap",
     "open_new_part": "bootstrap",
     "open_new_assembly": "bootstrap",
