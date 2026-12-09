@@ -786,8 +786,8 @@ def extrude_feature(
     if feature_type in ("sweep", "loft"):
         if guide_curves and guide_curves.strip():
             params["guide_curves"] = guide_curves.strip()
-        if not merge_result:
-            params["merge_result"] = False
+    if feature_type in ("boss", "sweep", "loft") and not merge_result:
+        params["merge_result"] = False
     if feature_type == "sweep" and circular_diameter > 0:
         params["circular_diameter"] = circular_diameter
     if feature_type == "loft":
@@ -1998,10 +1998,10 @@ def _fail(message: str):
 # ---------------------------------------------------------------------------
 @mcp.tool(structured_output=False)
 def create_pattern(
-    pattern_type: Literal["linear", "circular", "mirror"],
+    pattern_type: Literal["linear", "circular", "mirror", "curve"],
     feature_name: str = "",
     spacing: Annotated[float, Field(
-        gt=0, description="Linear pattern spacing in METERS")] = 0.01,
+        gt=0, description="Linear/curve pattern spacing in METERS")] = 0.01,
     count: Annotated[int, Field(
         ge=2, description="Total instances incl. seed (>= 2)")] = 2,
     direction: Literal["X", "Y", "Z"] = "X",
@@ -2018,10 +2018,13 @@ def create_pattern(
     plane: str = "",
     geometry_pattern: bool = False,
     skip_instances: str = "[]",
+    curve_name: str = "",
+    tangent_to_curve: bool = True,
+    offset_curve: bool = False,
 ) -> str:
-    """Create a linear, circular, or mirror feature pattern.
-    UNSUPPORTED: component_pattern and curve_pattern are NOT supported by this tool (only
-        'linear', 'circular', and 'mirror' are accepted).
+    """Create a linear, circular, mirror, or curve-driven feature pattern.
+    UNSUPPORTED: component_pattern is NOT supported by this tool (only
+        'linear', 'circular', 'mirror', and 'curve' are accepted).
     pattern_type='linear': repeats feature_name along direction ('X', 'Y', or 'Z') with spacing (meters) and count instances.
         flip=True patterns toward the NEGATIVE axis (default False = positive).
         Direction maps to default planes: X→Right Plane normal, Y→Top Plane normal, Z→Front Plane normal.
@@ -2048,6 +2051,9 @@ def create_pattern(
         mirrors the geometry without solving each feature (faster; default False = SW default).
         Round-trip: analyze_model(features) reports a MirrorPattern's mirror:{plane, features} — replay
         those values verbatim. feature_name/spacing/count/direction/axis params are ignored for mirror.
+    pattern_type='curve': repeats feature_name (or features_json) along curve_name (sketch or curve
+        feature name, e.g. 'Sketch2') using count instances, either equal_spacing=True or explicit
+        spacing (meters), with tangent_to_curve (default True) and optional offset_curve / flip / skip_instances.
     On COMPLETED the result includes result_geometry {volume, faces, edges} after the pattern — verify from
         this instead of a separate analyze_model.
     Returns the created pattern feature name."""
@@ -2069,6 +2075,9 @@ def create_pattern(
             "plane": plane,
             "geometry_pattern": geometry_pattern,
             "skip_instances": skip_instances,
+            "curve_name": curve_name,
+            "tangent_to_curve": tangent_to_curve,
+            "offset_curve": offset_curve,
         },
     )
 
@@ -2095,7 +2104,7 @@ def set_part_material(
 @mcp.tool(structured_output=False)
 def sheet_metal_feature(
     feature_type: Literal["base_flange", "edge_flange", "edge_flange_sketch", "edge_flange_finish",
-                          "flat_pattern", "sketched_bend"],
+                          "hem", "flat_pattern", "sketched_bend"],
     thickness: Annotated[float, Field(
         gt=0, description="Sheet thickness in METERS")] = 0.001,
     bend_radius: Annotated[float, Field(
@@ -2106,12 +2115,12 @@ def sheet_metal_feature(
     ey: float = 0.0,
     ez: float = 0.0,
     flange_length: Annotated[float, Field(
-        gt=0, description="Edge flange length in METERS; use >= 2*thickness+1mm (KNOWN-LIMITATIONS #11)")] = 0.02,
+        gt=0, description="Edge flange or hem length in METERS; for edge_flange use >= 2*thickness+1mm (KNOWN-LIMITATIONS #11)")] = 0.02,
     angle: Annotated[float, Field(
-        gt=0, le=180, description="Bend angle in DEGREES (edge_flange and sketched_bend; default 90)")] = 90.0,
+        gt=0, le=360, description="Bend/hem angle in DEGREES (edge_flange/sketched_bend default 90; tear_drop/rolled hem up to 360)")] = 90.0,
     use_default_radius: bool = False,
     flip: bool = False,
-    bend_position: Literal["centerline", "material_inside", "material_outside", "bend_outside"] = "centerline",
+    bend_position: Literal["", "centerline", "material_inside", "material_outside", "bend_outside", "bend_sharp", "bend_tangent"] = "",
     fixed_face_index: int = -1,
     fixed_x: float = 0.0,
     fixed_y: float = 0.0,
@@ -2122,6 +2131,13 @@ def sheet_metal_feature(
     mid_plane: bool = False,
     clear_profile: bool = True,
     edge_index: int = -1,
+    edge_indices: str = "[]",
+    hem_type: Literal["closed", "open", "tear_drop", "rolled"] = "closed",
+    gap_distance: Annotated[float, Field(ge=0.0, description="edge_flange corner gap or open-hem gap in METERS (0 = SW default)")] = 0.0,
+    miter_gap: Annotated[float, Field(ge=0.0, description="hem miter gap between adjacent edges in METERS")] = 0.0002,
+    relief_type: Literal["", "rectangular", "tear", "obround", "none"] = "",
+    relief_ratio: Annotated[float, Field(ge=0.0, description="Custom bend relief ratio (0 = default 0.5)")] = 0.0,
+    use_default_relief: bool = True,
 ) -> str:
     """Create sheet metal features on the active part. Lengths METERS, angles DEGREES.
 
@@ -2168,12 +2184,13 @@ def sheet_metal_feature(
         "angle": angle,
         "use_default_radius": use_default_radius,
         "flip": flip,
-        "bend_position": bend_position,
         "fixed_x": fixed_x, "fixed_y": fixed_y, "fixed_z": fixed_z,
         "reverse_thickness": reverse_thickness,
         "symmetric_thickness": symmetric_thickness,
         "clear_profile": clear_profile,
     }
+    if bend_position:
+        params["bend_position"] = bend_position
     if width > 0:
         params["width"] = width
     if mid_plane:
@@ -2182,6 +2199,19 @@ def sheet_metal_feature(
         params["fixed_face_index"] = fixed_face_index
     if edge_index >= 0:
         params["edge_index"] = edge_index
+    if edge_indices and edge_indices.strip() not in ("", "[]"):
+        params["edge_indices"] = edge_indices.strip()
+    if feature_type == "hem":
+        params["hem_type"] = hem_type
+        params["miter_gap"] = miter_gap
+    if gap_distance > 0:
+        params["gap_distance"] = gap_distance
+    if relief_type:
+        params["relief_type"] = relief_type
+    if relief_ratio > 0:
+        params["relief_ratio"] = relief_ratio
+    if not use_default_relief:
+        params["use_default_relief"] = False
     return _call("sheet_metal_feature", params)
 
 

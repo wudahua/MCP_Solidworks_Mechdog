@@ -1829,35 +1829,57 @@ namespace SolidworksExecution.Services
             ej["i"] = idx;
             try
             {
-                // GetCurveParams2 layout: [0..2]=start xyz, [3..5]=end xyz, [6]=uStart, [7]=uEnd, [8]=sense.
-                var cp = edge.GetCurveParams2() as double[];
-                if (cp != null && cp.Length >= 8)
+                // v0.2.8: GetCurveParams3() returns ICurveParamData with unpacked CurveType (swCurveTypes_e)
+                // in a single COM call (unlike GetCurveParams2 which bit-packs CurveType/CurveTag into doubles).
+                var cpd = edge.GetCurveParams3();
+                var sp = cpd?.StartPoint as double[];
+                var ep = cpd?.EndPoint as double[];
+                if (cpd != null && sp != null && sp.Length >= 3 && ep != null && ep.Length >= 3)
                 {
                     // Round to 6 decimals (1µm — far below selection tolerance). Keeps the JSON compact
                     // (a 304-edge part otherwise blows the MCP result token cap) AND kills near-zero noise.
-                    ej["start"] = new JArray { R6(cp[0]), R6(cp[1]), R6(cp[2]) };
-                    ej["end"] = new JArray { R6(cp[3]), R6(cp[4]), R6(cp[5]) };
-                    double dx = cp[0] - cp[3], dy = cp[1] - cp[4], dz = cp[2] - cp[5];
+                    ej["start"] = new JArray { R6(sp[0]), R6(sp[1]), R6(sp[2]) };
+                    ej["end"] = new JArray { R6(ep[0]), R6(ep[1]), R6(ep[2]) };
+                    double dx = sp[0] - ep[0], dy = sp[1] - ep[1], dz = sp[2] - ep[2];
                     double chord = Math.Sqrt(dx * dx + dy * dy + dz * dz);
+                    string edgeKind;
+                    switch (cpd.CurveType)
+                    {
+                        case (int)swCurveTypes_e.LINE_TYPE:    edgeKind = "line"; break;
+                        case (int)swCurveTypes_e.CIRCLE_TYPE:  edgeKind = chord > 1e-9 ? "arc" : "circle"; break;
+                        case (int)swCurveTypes_e.ELLIPSE_TYPE: edgeKind = "ellipse"; break;
+                        case (int)swCurveTypes_e.BCURVE_TYPE:
+                        case (int)swCurveTypes_e.SPCURVE_TYPE: edgeKind = "spline"; break;
+                        default:                               edgeKind = "other"; break;
+                    }
+                    ej["kind"] = edgeKind;
                     if (chord > 1e-9)
                     {
                         // Open edge (the common case): the chord midpoint (start+end)/2 is EXACT for a line
                         // and a robust pick-point for an arc. We do NOT call IGetCurve()/GetLength3() here —
                         // on a large part those per-edge COM round-trips dominate (gear: 26s of a 58s total).
-                        ej["mid"] = new JArray { R6((cp[0] + cp[3]) / 2.0), R6((cp[1] + cp[4]) / 2.0), R6((cp[2] + cp[5]) / 2.0) };
+                        ej["mid"] = new JArray { R6((sp[0] + ep[0]) / 2.0), R6((sp[1] + ep[1]) / 2.0), R6((sp[2] + ep[2]) / 2.0) };
                     }
                     else
                     {
                         // Closed edge (full circle, start==end): the chord midpoint is the center, not on the
                         // edge — need the curve for an on-edge midpoint. Rare (a handful per part), so the
-                        // IGetCurve cost is negligible; we also report true length since we hold the curve.
+                        // IGetCurve cost is negligible; we also report true length + radius since we hold the curve.
                         var curve = edge.IGetCurve();
                         if (curve != null)
                         {
-                            var mid = curve.Evaluate2((cp[6] + cp[7]) / 2.0, 0) as double[];
+                            double uMid = (cpd.UMinValue + cpd.UMaxValue) / 2.0;
+                            var mid = curve.Evaluate2(uMid, 0) as double[];
                             if (mid != null && mid.Length >= 3)
                                 ej["mid"] = new JArray { R6(mid[0]), R6(mid[1]), R6(mid[2]) };
-                            try { ej["length"] = R6(curve.GetLength3(cp[6], cp[7])); } catch { }
+                            try
+                            {
+                                double len = curve.GetLength3(cpd.UMinValue, cpd.UMaxValue);
+                                ej["length"] = R6(len);
+                                if (edgeKind == "circle" && len > 0.0)
+                                    ej["radius"] = R6(len / (2.0 * Math.PI));
+                            }
+                            catch { }
                         }
                     }
                 }

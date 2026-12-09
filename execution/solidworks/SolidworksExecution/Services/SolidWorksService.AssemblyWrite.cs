@@ -180,7 +180,13 @@ namespace SolidworksExecution.Services
                             "FILE_NOT_FOUND", $"components_json[{i}] file not found: {path}",
                             stage: "validate_inputs", requiredCount: requiredCount);
                     string error;
-                    var native = NativeTransform(item.Value<string>("transform_json"),
+                    // v0.2.8: accept either transform_json (JSON string) OR transform (13-element JSON array or string).
+                    string tfJson = item.Value<string>("transform_json");
+                    if (string.IsNullOrWhiteSpace(tfJson) && item["transform"] != null)
+                        tfJson = item["transform"].Type == JTokenType.String
+                            ? item["transform"].Value<string>()
+                            : item["transform"].ToString(Formatting.None);
+                    var native = NativeTransform(tfJson,
                         item.Value<double?>("x") ?? 0.0,
                         item.Value<double?>("y") ?? 0.0,
                         item.Value<double?>("z") ?? 0.0, out error);

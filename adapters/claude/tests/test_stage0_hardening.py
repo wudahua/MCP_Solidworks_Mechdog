@@ -32,7 +32,7 @@ class Stage0HardeningTests(unittest.TestCase):
         doc = server.create_pattern.__doc__ or ""
         self.assertIn("UNSUPPORTED_SECOND_DIRECTION", doc)
         self.assertIn("component_pattern", doc)
-        self.assertIn("curve_pattern", doc)
+        self.assertIn("pattern_type='curve'", doc)
 
     def test_c3_adapter_tools_raise_tool_error_while_validate_ir_keeps_invalid_text(self):
         with self.assertRaises(ToolError) as ctx:

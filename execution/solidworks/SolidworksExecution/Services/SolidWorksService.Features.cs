@@ -603,8 +603,8 @@ namespace SolidworksExecution.Services
                             selectedCount: 0, requiredCount: 1);
 
                     // UpToBody requires UseFeatScope=false (the target body was selected explicitly).
-                    // Keep the historical boss flags for every other end condition.
-                    bool merge = true;
+                    // v0.2.8: honor merge_result=false for multi-body boss extrusions (weldment frames / tool bodies).
+                    bool merge = p?.Value<bool?>("merge_result") ?? true;
                     bool useFeatScope = upToBody ? false : true;
                     bool useAutoSelect = true;
                     feature = thin
@@ -1590,18 +1590,18 @@ namespace SolidworksExecution.Services
                 string patternFeaturesJson = p?.Value<string>("features_json");
                 bool hasFeatureArray = !string.IsNullOrWhiteSpace(patternFeaturesJson) && patternFeaturesJson != "[]";
 
-                if (patternType != "linear" && patternType != "circular" && patternType != "mirror")
+                if (patternType != "linear" && patternType != "circular" && patternType != "mirror" && patternType != "curve")
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "MISSING_PARAMETER",
-                        "pattern_type is required: 'linear', 'circular', or 'mirror'.");
+                        "pattern_type is required: 'linear', 'circular', 'mirror', or 'curve'.");
                 if (string.IsNullOrEmpty(featureName) && patternType == "linear")
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "MISSING_PARAMETER",
                         "linear requires feature_name (the pattern seed).");
-                if (string.IsNullOrEmpty(featureName) && patternType == "circular" && !hasFeatureArray)
+                if (string.IsNullOrEmpty(featureName) && (patternType == "circular" || patternType == "curve") && !hasFeatureArray)
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "MISSING_PARAMETER",
-                        "circular requires feature_name or features_json (a JSON array of seed feature names).");
+                        $"{patternType} requires feature_name or features_json (a JSON array of seed feature names).");
 
                 var modelDoc = _solidWorks.IActiveDoc2 as IModelDoc2;
                 if (modelDoc == null)
@@ -1749,6 +1749,95 @@ namespace SolidworksExecution.Services
                         }
                     }
                 }
+                else if (patternType == "curve")
+                {
+                    // v0.2.8: Curve-driven pattern (CreateDefinition(swFmCurvePattern) -> ICurveDrivenPatternFeatureData).
+                    // Selection marks: seed features = mark 4, driving path curve/sketch = mark 1.
+                    string curveName = (p?.Value<string>("curve_name") ?? p?.Value<string>("path_sketch") ?? "").Trim();
+                    if (string.IsNullOrEmpty(curveName))
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "MISSING_PARAMETER",
+                            "curve pattern requires curve_name (sketch or curve feature name, e.g. 'Sketch2').");
+
+                    int count = p?.Value<int?>("count") ?? 4;
+                    double spacing = p?.Value<double?>("spacing") ?? 0.01;
+                    bool equalSpacing = p?.Value<bool?>("equal_spacing") ?? false;
+                    bool flip = p?.Value<bool?>("flip") ?? false;
+                    bool tangentToCurve = p?.Value<bool?>("tangent_to_curve") ?? true;
+                    bool offsetCurve = p?.Value<bool?>("offset_curve") ?? false;
+                    bool geometryPattern = p?.Value<bool?>("geometry_pattern") ?? false;
+
+                    var seedNames = new List<string>();
+                    if (hasFeatureArray)
+                    {
+                        try
+                        {
+                            foreach (var token in JArray.Parse(patternFeaturesJson)) seedNames.Add(token.ToString());
+                        }
+                        catch (Exception ex)
+                        {
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "INVALID_PARAMETER", "features_json must be a JSON array of feature names: " + ex.Message,
+                                stage: "select_seeds");
+                        }
+                    }
+                    else seedNames.Add(featureName);
+                    if (seedNames.Count == 0 || seedNames.Any(string.IsNullOrWhiteSpace))
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "MISSING_PARAMETER", "curve pattern seed names must be non-empty.", stage: "select_seeds");
+
+                    modelDoc.ClearSelection2(true);
+                    // Select driving curve / sketch with mark=1
+                    bool curveSel = modelDoc.Extension.SelectByID2(curveName, "SKETCH", 0, 0, 0, false, 1, null, 0);
+                    if (!curveSel)
+                        curveSel = modelDoc.Extension.SelectByID2(curveName, "REFERENCECURVES", 0, 0, 0, false, 1, null, 0);
+                    if (!curveSel)
+                    {
+                        var cf = FindFeatureByName(modelDoc, curveName, null);
+                        curveSel = cf != null && cf.Select2(false, 1);
+                    }
+                    if (!curveSel)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "CURVE_NOT_FOUND", $"Driving curve/sketch '{curveName}' not found at mark=1.",
+                            stage: "select_curve");
+
+                    // Select seed features with mark=4
+                    for (int i = 0; i < seedNames.Count; i++)
+                    {
+                        string seed = seedNames[i];
+                        bool featSel = modelDoc.Extension.SelectByID2(seed, "BODYFEATURE", 0, 0, 0, true, 4, null, 0);
+                        if (!featSel)
+                        {
+                            var fallback = FindFeatureByName(modelDoc, seed, null);
+                            featSel = fallback != null && fallback.Select2(true, 4);
+                        }
+                        if (!featSel)
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "FEATURE_NOT_FOUND", $"Seed feature '{seed}' not found at mark=4.",
+                                stage: "select_seeds", selectedCount: i, requiredCount: seedNames.Count);
+                    }
+
+                    var cdData = featureMgr.CreateDefinition((int)swFeatureNameID_e.swFmCurvePattern) as ICurveDrivenPatternFeatureData;
+                    if (cdData == null)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "PATTERN_FAILED", "CreateDefinition(swFmCurvePattern) returned null.");
+
+                    cdData.D1InstanceCount = count;
+                    cdData.D1IsEqualSpaced = equalSpacing;
+                    if (!equalSpacing)
+                        cdData.D1Spacing = spacing;
+                    cdData.D1ReverseDirection = flip;
+                    cdData.D1CurveMethod = (int)(offsetCurve
+                        ? swCurveDrivenPatternCurveMethod_e.swCurvePatternOffsetCurve
+                        : swCurveDrivenPatternCurveMethod_e.swCurvePatternTransformCurve);
+                    cdData.D1AlignmentMethod = (int)(tangentToCurve
+                        ? swCurveDrivenPatternAlignment_e.swCurvePatternTangentToCurve
+                        : swCurveDrivenPatternAlignment_e.swCurvePatternAlignToSeed);
+                    cdData.GeometryPattern = geometryPattern;
+
+                    feature = featureMgr.CreateFeature(cdData) as IFeature;
+                    ExecLog.Write($"curve: seeds=[{string.Join(",", seedNames)}] curve={curveName} count={count} eq={equalSpacing} sp={spacing} tan={tangentToCurve} -> {(feature == null ? "NULL" : feature.Name)}");
+                }
                 else // circular
                 {
                     string axisName = p?.Value<string>("axis_name");
@@ -1827,10 +1916,10 @@ namespace SolidworksExecution.Services
                         "PATTERN_FAILED",
                         $"Pattern feature creation returned null. Verify seed feature and direction/axis are valid.");
 
-                // v0.2.7 (#9): optional skip_instances (JSON array of 1-based instance indices) for linear/circular patterns.
+                // v0.2.7 (#9) / v0.2.8: optional skip_instances (JSON array of 1-based instance indices) for linear/circular/curve patterns.
                 string skipJson = p?.Value<string>("skip_instances");
                 if (!string.IsNullOrWhiteSpace(skipJson) && skipJson.Trim() != "[]"
-                    && (patternType == "linear" || patternType == "circular"))
+                    && (patternType == "linear" || patternType == "circular" || patternType == "curve"))
                 {
                     int[] skipIdx;
                     try
@@ -1876,6 +1965,22 @@ namespace SolidworksExecution.Services
                                 finally
                                 {
                                     if (!skipApplied) { try { cpData.ReleaseSelectionAccess(); } catch { } }
+                                }
+                            }
+                        }
+                        else if (patternType == "curve")
+                        {
+                            var cvData = feature.GetDefinition() as ICurveDrivenPatternFeatureData;
+                            if (cvData != null && cvData.AccessSelections(modelDoc, null))
+                            {
+                                try
+                                {
+                                    cvData.SkippedItemArray = skipIdx;
+                                    skipApplied = feature.ModifyDefinition(cvData, modelDoc, null);
+                                }
+                                finally
+                                {
+                                    if (!skipApplied) { try { cvData.ReleaseSelectionAccess(); } catch { } }
                                 }
                             }
                         }

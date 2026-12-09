@@ -37,10 +37,10 @@ namespace SolidworksExecution.Services
 
                 if (featureType != "base_flange" && featureType != "edge_flange" && featureType != "flat_pattern"
                     && featureType != "sketched_bend" && featureType != "edge_flange_sketch"
-                    && featureType != "edge_flange_finish")
+                    && featureType != "edge_flange_finish" && featureType != "hem")
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "MISSING_PARAMETER",
-                        "feature_type is required: 'base_flange', 'edge_flange', 'edge_flange_sketch', 'edge_flange_finish', 'flat_pattern', or 'sketched_bend'.");
+                        "feature_type is required: 'base_flange', 'edge_flange', 'edge_flange_sketch', 'edge_flange_finish', 'hem', 'flat_pattern', or 'sketched_bend'.");
 
                 var modelDoc = _solidWorks.IActiveDoc2 as IModelDoc2;
                 if (modelDoc == null)
@@ -134,78 +134,194 @@ namespace SolidworksExecution.Services
                 }
                 else if (featureType == "edge_flange")
                 {
-                    // Legacy InsertSheetMetalEdgeFlange2 returns null silently on SW2026 (same fragility as
-                    // base flange — separate from the MTA/STA issue). Implemented via the modern pattern:
-                    // CreateDefinition(swFmEdgeFlange) -> IEdgeFlangeFeatureData -> AddEdges -> set params ->
-                    // CreateFeature (ADR-016). Param values reverse-engineered from a manual edge flange:
-                    // OffsetType/OffsetDistance is the Flange LENGTH group (OffsetDistance = flange_length);
-                    // PositionType=1 = swFlangePositionTypeMaterialInside.
+                    // v0.2.8: Upgraded edge_flange — supports multi-edge mitered flanges (`edge_indices`),
+                    // explicit `bend_radius`, `bend_position`, `gap_distance`, `flip`, and custom relief,
+                    // while remaining 100% backward compatible with single-edge callers.
                     double flangeLength = p?.Value<double?>("flange_length") ?? 0.02;
                     double angleDeg = p?.Value<double?>("angle") ?? 90.0;
                     double angleRad = angleDeg * Math.PI / 180.0;
+                    bool efFlip = p?.Value<bool?>("flip") ?? false;
+                    double? reqRadius = p?.Value<double?>("bend_radius");
+                    bool useDefRadius = p?.Value<bool?>("use_default_radius") ?? !(reqRadius.HasValue && reqRadius.Value > 0.0);
+                    double efRadius = (reqRadius.HasValue && reqRadius.Value > 0.0) ? reqRadius.Value : 0.0;
+                    double? reqGap = p?.Value<double?>("gap_distance");
 
-                    // Edge selection shares SelectFlangeEdge with the sketch/finish phases
-                    // (v0.7.0): edge_index (from analyze_model(edges)) PREFERRED — the raw
-                    // coordinate pick can miss a real edge (KNOWN-LIMITATIONS #6); ex/ey/ez
-                    // stay the fallback. The IR's length-mode flange lowers to edge_index.
-                    var flangeEdge = SelectFlangeEdge(modelDoc, p,
+                    string efPosStr = (p?.Value<string>("bend_position") ?? "material_inside").ToLowerInvariant();
+                    int efPos = ParseFlangePosition(efPosStr);
+
+                    string reliefStr = (p?.Value<string>("relief_type") ?? "").ToLowerInvariant();
+                    double? reqReliefRatio = p?.Value<double?>("relief_ratio");
+                    bool useDefRelief = p?.Value<bool?>("use_default_relief")
+                        ?? (string.IsNullOrEmpty(reliefStr) && !reqReliefRatio.HasValue);
+                    int reliefType = ParseReliefType(reliefStr);
+                    double reliefRatio = reqReliefRatio ?? 0.5;
+
+                    var flangeEdges = SelectFlangeEdges(modelDoc, p,
                         p?.Value<double?>("ex"), p?.Value<double?>("ey"), p?.Value<double?>("ez"),
                         out string efSimpleEdgeErr);
-                    if (flangeEdge == null)
+                    if (flangeEdges == null || flangeEdges.Count == 0)
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                             "EDGE_NOT_FOUND", efSimpleEdgeErr);
 
                     // Edge flange is a TWO-step API: (1) IModelDoc2.InsertSketchForEdgeFlange generates the
-                    // default flange profile sketch on the selected edge, then (2) InsertSheetMetalEdgeFlange2
-                    // consumes the edge + that sketch. The legacy/CreateDefinition one-shots all returned null
-                    // or 'SketchNotSpecified' precisely because no profile sketch existed (the API does NOT
-                    // auto-generate it). BooleanOptions requests default radius + relief ratio + default relief.
-                    int boolOpts = (int)(swInsertEdgeFlangeOptions_e.swInsertEdgeFlangeUseDefaultRadius
-                                       | swInsertEdgeFlangeOptions_e.swInsertEdgeFlangeUseReliefRatio
-                                       | swInsertEdgeFlangeOptions_e.swInsertEdgeFlangeUseDefaultRelief);
-
-                    var efSketch = modelDoc.InsertSketchForEdgeFlange(flangeEdge, angleRad, false) as IFeature;
-                    ExecLog.Write($"edge_flange: InsertSketchForEdgeFlange -> {(efSketch == null ? "NULL" : efSketch.Name)}");
-                    // The profile sketch is left open/active — exit it before creating the flange feature.
-                    if (modelDoc.SketchManager.ActiveSketch != null)
-                        modelDoc.SketchManager.InsertSketch(true);
-
-                    if (efSketch != null)
+                    // default flange profile sketch on EACH selected edge, then (2) InsertSheetMetalEdgeFlange2
+                    // consumes the edge array + sketch array (multi-edge automatically miters corners!).
+                    var efSketches = new List<Feature>();
+                    foreach (var fe in flangeEdges)
                     {
-                        // Re-select the edge (sketch creation/exit can clear the selection list) —
-                        // via the entity OBJECT so it works for edge_index and coordinate callers alike.
+                        var sk = modelDoc.InsertSketchForEdgeFlange(fe, angleRad, efFlip) as IFeature;
+                        ExecLog.Write($"edge_flange: InsertSketchForEdgeFlange -> {(sk == null ? "NULL" : sk.Name)} flip={efFlip}");
+                        if (modelDoc.SketchManager.ActiveSketch != null)
+                            modelDoc.SketchManager.InsertSketch(true);
+                        if (sk == null)
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "SHEET_METAL_FAILED",
+                                "InsertSketchForEdgeFlange returned null for one of the selected edges. Ensure all edges are straight sheet-metal boundary edges.");
+                        efSketches.Add((Feature)sk);
+                    }
+
+                    int boolOpts = (int)swInsertEdgeFlangeOptions_e.swInsertEdgeFlangeUseReliefRatio;
+                    if (useDefRadius)
+                        boolOpts |= (int)swInsertEdgeFlangeOptions_e.swInsertEdgeFlangeUseDefaultRadius;
+                    if (useDefRelief)
+                        boolOpts |= (int)swInsertEdgeFlangeOptions_e.swInsertEdgeFlangeUseDefaultRelief;
+                    if (efFlip)
+                        boolOpts |= (int)swInsertEdgeFlangeOptions_e.swInsertEdgeFlangeFlipDir;
+
+                    // Re-select all edges via entity objects before creating the flange feature.
+                    modelDoc.ClearSelection2(true);
+                    for (int ei = 0; ei < flangeEdges.Count; ei++)
+                        (flangeEdges[ei] as IEntity)?.Select4(ei > 0, null);
+
+                    // SolidWorks C# COM marshaling requires DispatchWrapper[] for multi-element Object arrays
+                    // passed to InsertSheetMetalEdgeFlange2(FlangeEdges, SketchFeats, ...).
+                    var edgeWrappers = new DispatchWrapper[flangeEdges.Count];
+                    var sketchWrappers = new DispatchWrapper[efSketches.Count];
+                    for (int ei = 0; ei < flangeEdges.Count; ei++)
+                    {
+                        edgeWrappers[ei] = new DispatchWrapper(flangeEdges[ei]);
+                        sketchWrappers[ei] = new DispatchWrapper(efSketches[ei]);
+                    }
+
+                    feature = featureMgr.InsertSheetMetalEdgeFlange2(
+                        edgeWrappers, sketchWrappers,
+                        boolOpts, angleRad, efRadius,
+                        efPos,
+                        flangeLength,
+                        reliefType,
+                        reliefRatio, 0.001, 0.001, 0, null) as IFeature;
+                    ExecLog.Write($"edge_flange: InsertSheetMetalEdgeFlange2 edges={flangeEdges.Count} pos={efPos} defRad={useDefRadius} rad={efRadius} flip={efFlip} -> {(feature == null ? "NULL" : feature.Name)}");
+
+                    // Fallback for multi-edge: if one-shot array call returned null, create on edge[0] and AddEdges(1..N-1).
+                    if (feature == null && flangeEdges.Count > 1)
+                    {
                         modelDoc.ClearSelection2(true);
-                        (flangeEdge as IEntity)?.Select4(false, null);
-
+                        (flangeEdges[0] as IEntity)?.Select4(false, null);
                         feature = featureMgr.InsertSheetMetalEdgeFlange2(
-                            new Edge[] { flangeEdge }, new Feature[] { (Feature)efSketch },
-                            boolOpts, angleRad, 0.0,
-                            (int)swFlangePositionTypes_e.swFlangePositionTypeMaterialInside,
-                            flangeLength,
-                            (int)swSheetMetalReliefTypes_e.swSheetMetalReliefRectangular,
-                            0.5, 0.001, 0.001, 0, null) as IFeature;
-                        ExecLog.Write($"edge_flange: InsertSheetMetalEdgeFlange2 -> {(feature == null ? "NULL" : feature.Name)}");
-
-                        // The flange length comes from the auto-generated profile sketch (a small default),
-                        // NOT from FlangeOffsetDist when a sketch is supplied. Force the requested length by
-                        // editing the created feature's definition: AccessSelections (valid for an existing
-                        // feature, unlike a fresh CreateDefinition) -> set OffsetDistance -> ModifyDefinition.
+                            new DispatchWrapper[] { edgeWrappers[0] },
+                            new DispatchWrapper[] { sketchWrappers[0] },
+                            boolOpts, angleRad, efRadius,
+                            efPos, flangeLength, reliefType,
+                            reliefRatio, 0.001, 0.001, 0, null) as IFeature;
                         if (feature != null)
                         {
-                            var efDef = feature.GetDefinition() as IEdgeFlangeFeatureData;
-                            if (efDef != null)
+                            var efDefAdd = feature.GetDefinition() as IEdgeFlangeFeatureData;
+                            if (efDefAdd != null && efDefAdd.AccessSelections(modelDoc, null))
                             {
-                                bool acc = efDef.AccessSelections(modelDoc, null);
-                                ExecLog.Write($"edge_flange: pre-modify OffsetType={efDef.OffsetType} OffsetDistance={efDef.OffsetDistance} acc={acc}");
-                                efDef.OffsetDistance = flangeLength;
-                                bool mod = feature.ModifyDefinition(efDef, modelDoc, null);
-                                ExecLog.Write($"edge_flange: ModifyDefinition len={flangeLength} -> mod={mod}");
+                                efDefAdd.OffsetDistance = flangeLength;
+                                if (reqGap.HasValue && reqGap.Value >= 0.0)
+                                    efDefAdd.GapDistance = reqGap.Value;
+                                var restEdges = new DispatchWrapper[flangeEdges.Count - 1];
+                                var restSketches = new DispatchWrapper[efSketches.Count - 1];
+                                for (int ei = 1; ei < flangeEdges.Count; ei++)
+                                {
+                                    restEdges[ei - 1] = edgeWrappers[ei];
+                                    restSketches[ei - 1] = sketchWrappers[ei];
+                                }
+                                // Prefer null SketchArray first so SW auto-links all added edges to OffsetDistance;
+                                // fall back to explicit restSketches if SW requires sketches.
+                                int addRc = efDefAdd.AddEdges(restEdges, null);
+                                if (addRc != 0)
+                                    addRc = efDefAdd.AddEdges(restEdges, restSketches);
+                                bool addMod = feature.ModifyDefinition(efDefAdd, modelDoc, null);
+                                ExecLog.Write($"edge_flange: fallback AddEdges count={restEdges.Length} rc={addRc} mod={addMod}");
                             }
                         }
-
-                        // Commit the geometry so analyze_model/verify_state read the rebuilt body.
-                        modelDoc.EditRebuild3();
                     }
+
+                    // Force the requested flange length (and optional corner gap_distance) via
+                    // AccessSelections -> ModifyDefinition since profile sketches carry a small default length.
+                    if (feature != null)
+                    {
+                        var efDef = feature.GetDefinition() as IEdgeFlangeFeatureData;
+                        if (efDef != null)
+                        {
+                            bool acc = efDef.AccessSelections(modelDoc, null);
+                            ExecLog.Write($"edge_flange: pre-modify OffsetType={efDef.OffsetType} OffsetDistance={efDef.OffsetDistance} acc={acc}");
+                            efDef.OffsetDistance = flangeLength;
+                            if (reqGap.HasValue && reqGap.Value >= 0.0)
+                                efDef.GapDistance = reqGap.Value;
+                            bool mod = feature.ModifyDefinition(efDef, modelDoc, null);
+                            ExecLog.Write($"edge_flange: ModifyDefinition len={flangeLength} gap={reqGap} -> mod={mod}");
+                        }
+                    }
+
+                    // Commit the geometry so analyze_model/verify_state read the rebuilt body.
+                    if (feature != null)
+                        modelDoc.EditRebuild3();
+                }
+                else if (featureType == "hem")
+                {
+                    // v0.2.8: Sheet-metal Hem (褶边) via IFeatureManager.InsertSheetMetalHem2.
+                    // Supports multi-edge mitered hems (`edge_indices`) and all 4 hem types:
+                    // closed (length), open (length + gap), tear_drop (angle + radius), rolled (angle + radius).
+                    string hemTypeStr = (p?.Value<string>("hem_type") ?? "closed").ToLowerInvariant();
+                    int hemType;
+                    switch (hemTypeStr)
+                    {
+                        case "open": hemType = (int)swHemTypes_e.swHemTypeOpen; break;
+                        case "tear_drop":
+                        case "teardrop": hemType = (int)swHemTypes_e.swHemTypeTearDrop; break;
+                        case "rolled": hemType = (int)swHemTypes_e.swHemTypeRolled; break;
+                        default: hemType = (int)swHemTypes_e.swHemTypeClosed; break;
+                    }
+                    string hemPosStr = (p?.Value<string>("bend_position") ?? "material_inside").ToLowerInvariant();
+                    int hemPos = (hemPosStr == "bend_outside" || hemPosStr == "outside")
+                        ? (int)swHemPositionTypes_e.swHemPositionTypeOutside
+                        : (int)swHemPositionTypes_e.swHemPositionTypeInside;
+                    bool hemFlip = p?.Value<bool?>("flip") ?? false;
+                    double hemLen = p?.Value<double?>("flange_length") ?? p?.Value<double?>("length") ?? 0.01;
+                    double hemGap = p?.Value<double?>("gap_distance") ?? 0.001;
+                    double hemAngleDeg = p?.Value<double?>("angle") ?? (hemType == (int)swHemTypes_e.swHemTypeTearDrop ? 225.0 : 180.0);
+                    double hemAngleRad = hemAngleDeg * Math.PI / 180.0;
+                    double hemRad = p?.Value<double?>("bend_radius") ?? 0.002;
+                    double hemMiterGap = p?.Value<double?>("miter_gap") ?? 0.0002;
+
+                    string reliefStr = (p?.Value<string>("relief_type") ?? "").ToLowerInvariant();
+                    double? reqReliefRatio = p?.Value<double?>("relief_ratio");
+                    bool useDefRelief = p?.Value<bool?>("use_default_relief")
+                        ?? (string.IsNullOrEmpty(reliefStr) && !reqReliefRatio.HasValue);
+                    int reliefType = ParseReliefType(reliefStr);
+                    double reliefRatio = reqReliefRatio ?? 0.5;
+
+                    var hemEdges = SelectFlangeEdges(modelDoc, p,
+                        p?.Value<double?>("ex"), p?.Value<double?>("ey"), p?.Value<double?>("ez"),
+                        out string hemEdgeErr);
+                    if (hemEdges == null || hemEdges.Count == 0)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "EDGE_NOT_FOUND", hemEdgeErr);
+
+                    modelDoc.ClearSelection2(true);
+                    for (int ei = 0; ei < hemEdges.Count; ei++)
+                        (hemEdges[ei] as IEntity)?.Select4(ei > 0, null);
+
+                    feature = featureMgr.InsertSheetMetalHem2(
+                        hemType, hemPos, hemFlip,
+                        hemLen, hemGap, hemAngleRad, hemRad, hemMiterGap,
+                        null, useDefRelief, reliefType, 0, true, reliefRatio, 0.001, 0.001) as IFeature;
+                    ExecLog.Write($"hem: InsertSheetMetalHem2 type={hemTypeStr} edges={hemEdges.Count} pos={hemPos} flip={hemFlip} len={hemLen} gap={hemGap} ang={hemAngleDeg} rad={hemRad} -> {(feature == null ? "NULL" : feature.Name)}");
+                    if (feature != null)
+                        modelDoc.EditRebuild3();
                 }
                 else if (featureType == "edge_flange_sketch")
                 {
@@ -503,6 +619,82 @@ namespace SolidworksExecution.Services
                 return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                     "UNEXPECTED_ERROR", ex.Message);
             }
+        }
+
+        private static int ParseFlangePosition(string posStr)
+        {
+            switch ((posStr ?? "material_inside").ToLowerInvariant())
+            {
+                case "material_outside": return (int)swFlangePositionTypes_e.swFlangePositionTypeMaterialOutside;
+                case "bend_outside":     return (int)swFlangePositionTypes_e.swFlangePositionTypeBendOutside;
+                case "centerline":       return (int)swFlangePositionTypes_e.swFlangePositionTypeBendCenterLine;
+                case "bend_sharp":       return (int)swFlangePositionTypes_e.swFlangePositionTypeBendSharp;
+                case "bend_tangent":     return (int)swFlangePositionTypes_e.swFlangePositionTypeBendTangent;
+                default:                 return (int)swFlangePositionTypes_e.swFlangePositionTypeMaterialInside;
+            }
+        }
+
+        private static int ParseReliefType(string reliefStr)
+        {
+            switch ((reliefStr ?? "rectangular").ToLowerInvariant())
+            {
+                case "tear":    return (int)swSheetMetalReliefTypes_e.swSheetMetalReliefTear;
+                case "obround": return (int)swSheetMetalReliefTypes_e.swSheetMetalReliefObround;
+                case "none":    return (int)swSheetMetalReliefTypes_e.swSheetMetalReliefNone;
+                default:        return (int)swSheetMetalReliefTypes_e.swSheetMetalReliefRectangular;
+            }
+        }
+
+        // Multi-edge selection for edge_flange / hem. Priority: edge_indices (JSON array string or JArray)
+        // -> single edge_index -> ex/ey/ez coordinate pick.
+        private List<Edge> SelectFlangeEdges(IModelDoc2 modelDoc, JObject p, double? ex, double? ey, double? ez, out string error)
+        {
+            error = null;
+            var result = new List<Edge>();
+            JToken idxTok = p?["edge_indices"];
+            if (idxTok != null && idxTok.Type != JTokenType.Null)
+            {
+                JArray idxArr = idxTok as JArray;
+                if (idxArr == null && idxTok.Type == JTokenType.String)
+                {
+                    string raw = idxTok.Value<string>();
+                    if (!string.IsNullOrWhiteSpace(raw))
+                    {
+                        try { idxArr = JArray.Parse(raw); }
+                        catch
+                        {
+                            error = $"edge_indices must be a JSON array of integers (got '{raw}').";
+                            return null;
+                        }
+                    }
+                }
+                if (idxArr != null && idxArr.Count > 0)
+                {
+                    var all = FlattenEdges(modelDoc as IPartDoc);
+                    modelDoc.ClearSelection2(true);
+                    foreach (var item in idxArr)
+                    {
+                        int idx = item.Value<int>();
+                        if (idx < 0 || idx >= all.Count)
+                        {
+                            error = $"edge_indices element {idx} out of range (part has {all.Count} edges).";
+                            return null;
+                        }
+                        var e = all[idx] as Edge;
+                        if (e == null)
+                        {
+                            error = $"edge_indices element {idx} is not an Edge.";
+                            return null;
+                        }
+                        result.Add(e);
+                    }
+                    return result;
+                }
+            }
+            var single = SelectFlangeEdge(modelDoc, p, ex, ey, ez, out error);
+            if (single == null) return null;
+            result.Add(single);
+            return result;
         }
 
         // Attach-edge selection for the edge-flange ops. Priority: edge_index (robust — matches
