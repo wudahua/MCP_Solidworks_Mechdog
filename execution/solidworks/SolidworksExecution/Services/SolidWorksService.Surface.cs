@@ -776,6 +776,37 @@ namespace SolidworksExecution.Services
                     }
 
                     createdFeat = featureMgr.InsertSewRefSurface(gapCtrl, trySolid, mergeEnt, knitTol, knitTol) as IFeature;
+                    // v0.3.3: Ensure ISurfaceKnitFeatureData persists requested try_to_form_solid /
+                    // merge_entities / gap_control / knit_tolerance (SW2026 InsertSewRefSurface can
+                    // leave legacy flags at defaults unless explicitly synced via ModifyDefinition).
+                    if (createdFeat != null)
+                    {
+                        try
+                        {
+                            var kd = createdFeat.GetDefinition() as ISurfaceKnitFeatureData;
+                            if (kd != null && kd.AccessSelections(modelDoc as ModelDoc2, null))
+                            {
+                                bool needMod = (kd.UseTryToFormSolid != trySolid)
+                                    || (kd.UseMergeEntities != mergeEnt)
+                                    || (kd.UseGapFilters != gapCtrl)
+                                    || (Math.Abs(kd.KnitTolerance - knitTol) > 1e-9);
+                                if (needMod)
+                                {
+                                    kd.UseTryToFormSolid = trySolid;
+                                    kd.UseMergeEntities = mergeEnt;
+                                    kd.UseGapFilters = gapCtrl;
+                                    kd.KnitTolerance = knitTol;
+                                    if (!createdFeat.ModifyDefinition(kd, modelDoc, null))
+                                        try { kd.ReleaseSelectionAccess(); } catch { }
+                                }
+                                else
+                                {
+                                    kd.ReleaseSelectionAccess();
+                                }
+                            }
+                        }
+                        catch { }
+                    }
                 }
                 else if (operation == "thicken")
                 {

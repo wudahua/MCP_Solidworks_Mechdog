@@ -120,7 +120,16 @@
   - **逆向特征提取器全量补齐（`SolidWorksService.Analyze.cs`）**：新增 `TryReadHem`（褶边类型/位置/长度/间隙/角度/半径/边集合）、`TryReadCurvePattern`（曲线路径/种子/数量/间距/跳过实例）、`TryReadSurfaceTrim`（剪裁工具）、`TryReadMoveCopyBody`（平移/旋转原点/复制数/体名）；升级 `TryReadEdgeFlange`（补齐 `length` / `length_type` / `flip`）与 `ReadExtrude`（补齐 `merge_result` / `flip_side_to_cut` / `draft_angle` / `draft_outward` / `depth2`）。
   - **Feature Graph IR & `pycompiler` 同步升级**：新增 4 个 IR 节点（`hem`、`curve_pattern`、`trim_surface`、`move_copy_body`）与 3 组受契约门禁保护的词表（`hem_types`、`edge_flange_length_types`、`trim_modes`），同步升级 `edge_flange`（多边 `edges` + `length_type` + `gap` + `radius` + `position` + `flip`）与 `extrude`（`merge_result=false`），`feature-graph.schema.json` ↔ `ir_schema.py` ↔ `lowering.py` ↔ `compiler.py` 全栈对齐。
 
-上述修改已通过全量离线测试，并已在 **SolidWorks 2024 SP4** 与 **SolidWorks 2026（34.0.0.5070 中文版）** 双版本完成实机验证。`v0.3.0`（72 个 MCP 工具）离线适配器 **110/110**、契约 **72 工具 + 14 资源 + 2 模板 + VERSION 同步**、编译器 **68/68**、IR **28 组／150 tokens** 均通过；在 SolidWorks 2024 SP4 上已完成 R00–R32 与真实 L3 钣金/曲面实战压测，在 SolidWorks 2026（34.0.0.5070）双机干净目录（0 interop DLL）上完成核心链路跨版本复验。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
+- `v0.3.1` 逆向精度修复：曲线边（开圆弧/半圆/整圆/样条/椭圆）改用真弧上中点消除同心弧歧义；`FeatureRevolve2` 接入 `ReverseDir`（IR `revolve.reversed`）；新增 `TryReadChamfer`（含 `GetIsFlipped`）；`resolver.py` 支持 `{near, length, kind}` 边锚点消歧。
+- `v0.3.2` 逆向稳健性增强：`extrude_feature`（boss/cut）与 IR `extrude` 新增 `region_indices` 及自相切/多轮廓草图 `ISketchRegion::Select2("all")` 自动兜底；`add_edge_feature` 回执新增 `created_faces`；`edges` 与 `feature_map` 统一使用单次 `IEdge.Evaluate2`；`save_analysis` 默认草图精度升至 `precision=9`、覆写前备份 `.bak_prev`、失败保留 `partial_nodes`；IR `sketch` 兼容 `ref.frame`，失败摘要附带 `last_completed`。
+- `v0.3.3` SW2026 双机验收闭环修复：
+  - **离线契约门禁全绿**：`tool-schemas.json` 补齐 `extrude_feature.region_indices`，`feature-graph.schema.json` `surface_loft` 切向说明补齐 `'default'`，`README.md` 同步至 `v0.3.3`，`test_schema_contract.py` 纳入必跑发布门禁。
+  - **修复装配配合实体类型误报（`SolidWorksService.Assembly.cs`）**：将 `me.ReferenceType2`（返回 `swSelectType_e` 导致所有面均报 `circle`）修正为 `IFace2` 曲面类型核验 + `me.ReferenceType`（`swMateEntity2ReferenceType_e`），平面/圆柱面/圆锥面/球面在 SW2024 与 SW2026 均精确回读。
+  - **修复曲面缝合参数回读不一致（`SolidWorksService.Surface.cs`）**：`InsertSewRefSurface` 后同步校验并写回 `ISurfaceKnitFeatureData`（`UseTryToFormSolid` / `UseMergeEntities` / `UseGapFilters` / `KnitTolerance`）。
+  - **修复 `hole` 在 `box(front)` / `box(right)` 上 `selector:"top"` 错向打孔（`compiler.py` / `resolver.py`）**：按父级 `box` 的基准面法向（`front→+Z`、`right→+X`、`top→+Y`）解析顶面。
+  - **规范化 Release 执行层 ZIP 结构**：恢复 `execution/` 目录前缀并排除 `execution.log` / `*.pdb` / `SolidWorks.Interop.*.dll`；升级前请先停止正在运行的 `MCP_Solidworks_Mechdog.exe`。
+
+上述修改已通过全量离线测试（含 `test_schema_contract.py`），并已在 **SolidWorks 2024 SP4** 与 **SolidWorks 2026（34.0.0.5070 中文版）** 双版本完成实机验证。`v0.3.3`（72 个 MCP 工具）离线适配器 **110/110**、契约 **72 工具 + 14 资源 + 2 模板 + VERSION=0.3.3 同步**、编译器 **68/68**、IR **28 组／150 tokens** 均通过；在 SolidWorks 2024 SP4 上已完成 R00–R32 与真实 L3 钣金/曲面/逆向压测，在 SolidWorks 2026（34.0.0.5070）双机干净目录（0 interop DLL）上完成核心链路跨版本复验。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
 
 2026-12-06，`v0.1.0` 已在 SolidWorks 2024 SP4 上通过新零件、文档比较、索引边圆角、装配批量写入、up_to_body、圆形几何阵列、抽壳和 15 实例输送机只读实机回归。
 

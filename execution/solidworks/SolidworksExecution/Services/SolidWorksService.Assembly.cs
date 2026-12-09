@@ -86,6 +86,32 @@ namespace SolidworksExecution.Services
             }
         }
 
+        // v0.3.3: Resolve mate entity geometry kind accurately on SW2024 & SW2026.
+        // IMateEntity2.ReferenceType2 returns swSelectType_e (swSelFACES=2 for ALL faces!),
+        // whereas IMateEntity2.ReferenceType returns swMateEntity2ReferenceType_e (3=plane, 4=cylinder).
+        // Cross-check the underlying IFace2 surface when available so planes/cylinders never report "circle".
+        private static string ResolveMateEntityKind(IMateEntity2 me)
+        {
+            try
+            {
+                var face = me.Reference as IFace2;
+                if (face != null)
+                {
+                    var surf = face.IGetSurface();
+                    if (surf != null)
+                    {
+                        if (surf.IsPlane()) return "plane";
+                        if (surf.IsCylinder()) return "cylinder";
+                        if (surf.IsCone()) return "cone";
+                        if (surf.IsSphere()) return "sphere";
+                    }
+                }
+            }
+            catch { }
+            try { return MateEntityKind(me.ReferenceType); } catch { }
+            return "unknown";
+        }
+
         // swMateEntity2ReferenceType_e — the KIND of geometry a mate side references.
         private static string MateEntityKind(int rt)
         {
@@ -344,7 +370,7 @@ namespace SolidworksExecution.Services
                                     var ej = new JObject();
                                     var rc = me.ReferenceComponent;
                                     ej["component"] = rc != null ? rc.Name2 : null;
-                                    ej["kind"] = MateEntityKind(me.ReferenceType2);
+                                    ej["kind"] = ResolveMateEntityKind(me);
                                     var raw = me.EntityParams;
                                     double[] prms = raw as double[];
                                     if (prms == null && raw is object[] oa)

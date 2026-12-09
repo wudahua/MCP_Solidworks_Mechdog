@@ -216,7 +216,8 @@
         "end_tangent_length": "number > 0 (optional, loft — default 1.0)",
         "reverse_start_tangent": "boolean (optional, loft — default false)",
         "reverse_end_tangent": "boolean (optional, loft — default false)",
-        "merge_result": "boolean (optional, sweep/loft — default true)"
+        "merge_result": "boolean (optional, boss/sweep/loft — default true)",
+        "region_indices": "string (optional, boss/cut — 'all' or JSON int array '[0,1,...]' for ISketchRegion::Select2 on multi-contour / self-tangent sketches)"
       }
     },
     "output": "→ see execution-response.json"

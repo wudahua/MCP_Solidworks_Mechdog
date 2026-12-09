@@ -496,8 +496,8 @@
       "guide_curves": "array of earlier sketch / sketch_3d node ids (optional, Mark=2)",
       "closed": "boolean (optional, default false)",
       "maintain_tangency": "boolean (optional, default false)",
-      "start_tangency": "string (optional, default 'none') — 'none' | 'normal_to_profile'",
-      "end_tangency": "string (optional, default 'none') — 'none' | 'normal_to_profile'"
+      "start_tangency": "string (optional, default 'none') — 'none' | 'normal_to_profile' | 'default'",
+      "end_tangency": "string (optional, default 'none') — 'none' | 'normal_to_profile' | 'default'"
     },
     "surface_planar": {
       "description": "Planar surface patch (Stage S3: InsertPlanarRefSurface) from any earlier closed planar sketch node; records the runtime sheet body name in node_features.",

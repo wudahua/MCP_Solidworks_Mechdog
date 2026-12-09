@@ -39,9 +39,10 @@ _PLANE_TOL = 1e-5       # anchor->plane distance for a face-anchor match (10x th
 _EDGE_TOL = 1e-4        # anchor->mid distance ball for an edge-anchor match (0.1 mm)
 
 
-def resolve_top_face(port, state_version, node_id=None):
-    """Return (face_index, info) for the semantic 'top' face. Raises FeatureError on
-    REFERENCE_UNRESOLVED (no upward face / analyze failed) or REFERENCE_AMBIGUOUS (a tie)."""
+def resolve_top_face(port, state_version, node_id=None, target_normal=None):
+    """Return (face_index, info) for the semantic 'top' face (default +Y, or the parent box's
+    extrusion normal when target_normal is supplied, e.g. +Z for box(front)). Raises FeatureError on
+    REFERENCE_UNRESOLVED (no matching planar face / analyze failed) or REFERENCE_AMBIGUOUS (a tie)."""
     resp = port.execute("analyze_model", {"analysis_type": "faces", "name": ""}, state_version)
     if resp.get("status") != "COMPLETED":
         err = resp.get("error") or {}
@@ -58,7 +59,8 @@ def resolve_top_face(port, state_version, node_id=None):
         raise FeatureError("could not parse analyze_model(faces) payload: %s" % ex,
                            code="REFERENCE_UNRESOLVED", node_id=node_id, step="resolve_top_face")
 
-    candidates = []  # (centroid_y, face_index, face)
+    tn = target_normal if (isinstance(target_normal, (list, tuple)) and len(target_normal) == 3) else _UP
+    candidates = []  # (proj_coord, face_index, face)
     for f in data.get("faces") or []:
         if not f.get("planar"):
             continue
@@ -66,24 +68,25 @@ def resolve_top_face(port, state_version, node_id=None):
         p = f.get("point")
         if not (isinstance(n, list) and isinstance(p, list) and len(n) >= 3 and len(p) >= 3):
             continue
-        dot = n[0] * _UP[0] + n[1] * _UP[1] + n[2] * _UP[2]
+        dot = n[0] * tn[0] + n[1] * tn[1] + n[2] * tn[2]
         if dot >= _NORMAL_TOL:
-            candidates.append((p[1], int(f.get("i", -1)), f))
+            proj = p[0] * tn[0] + p[1] * tn[1] + p[2] * tn[2]
+            candidates.append((proj, int(f.get("i", -1)), f))
 
     if not candidates:
         raise FeatureError("no upward-facing planar face found — a 'top face' could not be resolved",
                            code="REFERENCE_UNRESOLVED", node_id=node_id, step="resolve_top_face")
 
     candidates.sort(key=lambda c: c[0], reverse=True)
-    top_y, top_i, top_face = candidates[0]
+    top_coord, top_i, top_face = candidates[0]
     if top_i < 0:
         raise FeatureError("resolved top face has no valid index",
                            code="REFERENCE_UNRESOLVED", node_id=node_id, step="resolve_top_face")
-    if len(candidates) > 1 and abs(candidates[1][0] - top_y) < _TIE_EPS:
+    if len(candidates) > 1 and abs(candidates[1][0] - top_coord) < _TIE_EPS:
         raise FeatureError("top face is ambiguous — multiple upward faces at the same height",
                            code="REFERENCE_AMBIGUOUS", node_id=node_id, step="resolve_top_face")
 
-    return top_i, {"face_index": top_i, "centroid_y": top_y, "point": top_face.get("point")}
+    return top_i, {"face_index": top_i, "centroid_y": top_coord, "point": top_face.get("point")}
 
 
 def resolve_center_on_face(face_info):

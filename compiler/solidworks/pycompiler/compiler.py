@@ -88,14 +88,18 @@ def compile_and_run(port, graph):
     # non-empty cadState.features[0] among its ops) so later nodes can reference it by node id
     # (lowering.node_feature — e.g. a circular_pattern's seed), localization-proof.
     node_features = {}
+    node_defs = {}
     component_entity_cache = {}
     for node in nodes:
         nid = node.get("id")
         ntype = node.get("type")
+        if nid:
+            node_defs[nid] = node
         rec = {"id": nid, "type": ntype, "status": "PENDING", "ops": []}
         try:
             ops = _plan_node(port, node, sv, node_features, rec,
-                             component_entity_cache=component_entity_cache)  # may do a live (read-only) resolve
+                             component_entity_cache=component_entity_cache,
+                             node_defs=node_defs)  # may do a live (read-only) resolve
             if node is nodes[-1] and ntype == "sketch":
                 # Only a TRAILING standalone sketch needs an explicit close. Intermediate sketches
                 # stay active for their consuming feature, and loft profiles retain historical behavior.
@@ -199,7 +203,7 @@ def compile_and_run(port, graph):
     return result
 
 
-def _plan_node(port, node, state_version, node_features, rec=None, component_entity_cache=None):
+def _plan_node(port, node, state_version, node_features, rec=None, component_entity_cache=None, node_defs=None):
     ntype = node["type"]
     if ntype == "box":
         return lowering.lower_box(node)
@@ -285,7 +289,15 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
     if ntype == "shell":
         return lowering.lower_shell(node)
     if ntype == "hole":
-        face_index, info = resolve_top_face(port, state_version, node_id=node.get("id"))
+        target_normal = None
+        nf = (node.get("ref") or {}).get("node_face") if isinstance(node.get("ref"), dict) else None
+        if isinstance(nf, dict) and node_defs:
+            parent = node_defs.get(nf.get("node"))
+            if isinstance(parent, dict) and parent.get("type") == "box":
+                pdatum = ((parent.get("ref") or {}).get("datum") or "top").lower()
+                target_normal = {"front": (0.0, 0.0, 1.0), "right": (1.0, 0.0, 0.0)}.get(pdatum)
+        face_index, info = resolve_top_face(port, state_version, node_id=node.get("id"),
+                                            target_normal=target_normal)
         center2d = resolve_center_on_face(info)
         return lowering.lower_hole(node, face_index, center2d)
     if ntype == "fillet":
