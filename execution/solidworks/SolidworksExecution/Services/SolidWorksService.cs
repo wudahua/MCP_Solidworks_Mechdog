@@ -120,6 +120,11 @@ namespace SolidworksExecution.Services
                     result["activeDocument"] = d != null ? d.GetTitle() : null;
                 }
                 catch { /* attached but couldn't read the active doc — leave it unset */ }
+                try
+                {
+                    result["swVersion"] = _solidWorks.RevisionNumber();
+                }
+                catch { /* best-effort read-only version probe */ }
             }
             // Duplicate/hidden-instance diagnostic (KNOWN-LIMITATIONS #14). A count > 1 is the
             // condition under which automation can drive an instance the user is not watching, and a

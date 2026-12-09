@@ -134,7 +134,13 @@
   - **新增只读 `server_info` 工具（73 工具）**：对齐 CREO/CATIA 版 MechDog，一次返回 `version` / `tool_count` / `execution_server_up` / `com_attached` / `sw_version` / `state_version` / `active_document`。
   - **`analyze_model(edges)` 补齐未知曲线码**：当 `edges[].kind == "other"` 时附带原始 `curve_type`（`swCurveTypes_e` 整数码）。
 
-上述修改已通过全量离线测试（含 `test_schema_contract.py`），并已在 **SolidWorks 2024 SP4** 与 **SolidWorks 2026（34.0.0.5070 中文版）** 双版本完成实机验证。`v0.3.4`（73 个 MCP 工具）离线适配器 **110/110**、契约 **73 工具 + 14 资源 + 2 模板 + VERSION=0.3.4 同步**、编译器 **68/68**、IR **28 组／150 tokens** 均通过；在 SolidWorks 2024 SP4 上已完成 R00–R32 与真实 L3 钣金/曲面/逆向压测，在 SolidWorks 2026（34.0.0.5070）双机干净目录（0 interop DLL）上完成核心链路跨版本复验。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
+- `v0.3.5` SW2026 验收细节打磨：
+  - **`/health` 与 `server_info` 补齐 `swVersion`**：执行层 `/health` 在已附着 COM 时直接返回 `swVersion`（保持纯只读、绝不冷启动 SolidWorks），`server_info()` 立即可读版本。
+  - **`resolver.py` `edges[].length` 双语义兼容**：同时匹配弦长（`feature_map.consumed_edges[].len`）与真实弧长/周长（`analyze_model("edges")[].length`）。
+  - **`TryReadChamfer` 新增 `edge_count` & `analyze_model(sketch)` 新增 `region_count`**：直观区分“实际被倒角边数”与 `feature_map.consumed_edges`（含邻边修剪消耗），并提前回显草图 `ISketchRegion` 数量。
+  - **`knit_surface` 显式回显 `requested_knit_tolerance` / `effective_knit_tolerance`**：当 SolidWorks 内部钳制容差时（如 `gap_control=false` 钳制至 `2e-6`）结果透明可对账。
+
+上述修改已通过全量离线测试（含 `test_schema_contract.py`），并已在 **SolidWorks 2024 SP4** 与 **SolidWorks 2026（34.0.0.5070 中文版）** 双版本完成实机验证。`v0.3.5`（73 个 MCP 工具）离线适配器 **110/110**、契约 **73 工具 + 14 资源 + 2 模板 + VERSION=0.3.5 同步**、编译器 **68/68**、IR **28 组／150 tokens** 均通过；在 SolidWorks 2024 SP4 上已完成 R00–R32 与真实 L3 钣金/曲面/逆向压测，在 SolidWorks 2026（34.0.0.5070）双机干净目录（0 interop DLL）上完成核心链路跨版本复验。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
 
 2026-12-06，`v0.1.0` 已在 SolidWorks 2024 SP4 上通过新零件、文档比较、索引边圆角、装配批量写入、up_to_body、圆形几何阵列、抽壳和 15 实例输送机只读实机回归。
 

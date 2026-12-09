@@ -957,6 +957,7 @@ namespace SolidworksExecution.Services
                     }
                     catch { }
                 }
+                try { cj["edge_count"] = def.GetEdgeCount(); } catch { }
                 bool acc = false;
                 try { acc = def.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
                 if (acc)
@@ -964,8 +965,12 @@ namespace SolidworksExecution.Services
                     try
                     {
                         var edges = def.Edges as object[];
-                        if (edges != null && edges.Length > 0 && edges[0] != null)
-                            cj["flip"] = def.GetIsFlipped(edges[0]);
+                        if (edges != null && edges.Length > 0)
+                        {
+                            cj["edge_count"] = edges.Length;
+                            if (edges[0] != null)
+                                cj["flip"] = def.GetIsFlipped(edges[0]);
+                        }
                     }
                     catch { }
                     finally
@@ -1742,6 +1747,7 @@ namespace SolidworksExecution.Services
             if (full)
             {
                 sj["segments"] = segArr;
+                try { sj["region_count"] = sketch.GetSketchRegionCount(); } catch { }
             }
             else if (realCount == 1 && lastReal != null
                      && lastReal.Value<string>("kind") == "arc/circle"

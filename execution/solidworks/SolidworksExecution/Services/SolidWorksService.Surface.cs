@@ -482,6 +482,8 @@ namespace SolidworksExecution.Services
                 string prevLastName = GetLastTopLevelFeature(modelDoc)?.Name ?? "";
                 var featureMgr = modelDoc.FeatureManager;
                 IFeature createdFeat = null;
+                double? requestedKnitTol = null;
+                double? effectiveKnitTol = null;
 
                 if (featureType == "extrude")
                 {
@@ -678,6 +680,17 @@ namespace SolidworksExecution.Services
                 if (newLast != null && !featList.Contains(newLast.Name))
                     featList.Add($"feature={newLast.Name}");
 
+                var bodySummary = BuildBodySummary(modelDoc);
+                if (requestedKnitTol.HasValue)
+                {
+                    bodySummary["requested_knit_tolerance"] = requestedKnitTol.Value;
+                    if (effectiveKnitTol.HasValue)
+                    {
+                        bodySummary["effective_knit_tolerance"] = effectiveKnitTol.Value;
+                        if (Math.Abs(effectiveKnitTol.Value - requestedKnitTol.Value) > 1e-9)
+                            bodySummary["knit_tolerance_clamped"] = true;
+                    }
+                }
                 int newVersion = request.StateVersion + 1;
                 var response = new ExecutionResponse
                 {
@@ -694,7 +707,7 @@ namespace SolidworksExecution.Services
                         Features = featList,
                         StateVersion = newVersion
                     },
-                    ResultGeometry = BuildBodySummary(modelDoc),
+                    ResultGeometry = bodySummary,
                     Error = null
                 };
                 _guard.RegisterCompleted(request.OperationId, response);
@@ -743,6 +756,8 @@ namespace SolidworksExecution.Services
                 var beforeSolids = GetBodyNames(partDoc, (int)swBodyType_e.swSolidBody);
                 var featureMgr = modelDoc.FeatureManager;
                 IFeature createdFeat = null;
+                double? requestedKnitTol = null;
+                double? effectiveKnitTol = null;
 
                 if (operation == "knit")
                 {
@@ -765,6 +780,7 @@ namespace SolidworksExecution.Services
                     bool mergeEnt = p?.Value<bool?>("merge_entities") ?? true;
                     bool gapCtrl = p?.Value<bool?>("gap_control") ?? false;
                     double knitTol = p?.Value<double?>("knit_tolerance") ?? 0.0001;
+                    requestedKnitTol = knitTol;
 
                     modelDoc.ClearSelection2(true);
                     for (int i = 0; i < bodyArr.Count; i++)
@@ -804,6 +820,12 @@ namespace SolidworksExecution.Services
                                     kd.ReleaseSelectionAccess();
                                 }
                             }
+                            try
+                            {
+                                var kdAfter = createdFeat.GetDefinition() as ISurfaceKnitFeatureData;
+                                if (kdAfter != null) effectiveKnitTol = kdAfter.KnitTolerance;
+                            }
+                            catch { }
                         }
                         catch { }
                     }
@@ -1314,6 +1336,17 @@ namespace SolidworksExecution.Services
                 if (solidClosureFallback)
                     featList.Add("solid_closure_fallback=true");
 
+                var bodySummary = BuildBodySummary(modelDoc);
+                if (requestedKnitTol.HasValue)
+                {
+                    bodySummary["requested_knit_tolerance"] = requestedKnitTol.Value;
+                    if (effectiveKnitTol.HasValue)
+                    {
+                        bodySummary["effective_knit_tolerance"] = effectiveKnitTol.Value;
+                        if (Math.Abs(effectiveKnitTol.Value - requestedKnitTol.Value) > 1e-9)
+                            bodySummary["knit_tolerance_clamped"] = true;
+                    }
+                }
                 int newVersion = request.StateVersion + 1;
                 var response = new ExecutionResponse
                 {
@@ -1330,7 +1363,7 @@ namespace SolidworksExecution.Services
                         Features = featList,
                         StateVersion = newVersion
                     },
-                    ResultGeometry = BuildBodySummary(modelDoc),
+                    ResultGeometry = bodySummary,
                     Error = null
                 };
                 _guard.RegisterCompleted(request.OperationId, response);
