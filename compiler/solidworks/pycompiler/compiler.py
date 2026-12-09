@@ -254,6 +254,22 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
                                        code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
                 feature_names.append(nm)
         return lowering.lower_circular_pattern(node, feature_names)
+    if ntype == "curve_pattern":
+        curve_id = node["curve"]
+        curve_name = node_features.get(curve_id)
+        if not curve_name:
+            raise FeatureError("curve_pattern curve '%s' has no recorded runtime feature name" % curve_id,
+                               code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
+        feature_names = None
+        if node.get("features") is not None:
+            feature_names = []
+            for fid in node["features"]:
+                nm = node_features.get(fid)
+                if not nm:
+                    raise FeatureError("curve_pattern seed '%s' has no recorded runtime feature name" % fid,
+                                       code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
+                feature_names.append(nm)
+        return lowering.lower_curve_pattern(node, curve_name, feature_names)
     if ntype == "shell":
         return lowering.lower_shell(node)
     if ntype == "hole":
@@ -273,12 +289,14 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
     if ntype == "sketched_bend":
         return lowering.lower_sketched_bend(node)
     if ntype == "edge_flange":
-        # The attach edge resolves BY INDEX (fillet/chamfer's anchor resolver) — the coordinate
-        # pick misses real edges (KNOWN-LIMITATIONS #6; live on 4-1: EF2's slanted edge existed
-        # EXACTLY at the pick point yet SelectByID2 returned nothing).
-        edge_indices, _info = resolve_edges_by_anchor(port, state_version, [node["edge"]],
+        anchors = node["edges"] if node.get("edges") is not None else [node["edge"]]
+        edge_indices, _info = resolve_edges_by_anchor(port, state_version, anchors,
                                                       node_id=node.get("id"))
-        return lowering.lower_edge_flange(node, edge_indices[0])
+        return lowering.lower_edge_flange(node, edge_indices if len(edge_indices) > 1 else edge_indices[0])
+    if ntype == "hem":
+        edge_indices, _info = resolve_edges_by_anchor(port, state_version, node["edges"],
+                                                      node_id=node.get("id"))
+        return lowering.lower_hem(node, edge_indices)
     if ntype == "mirror":
         # Like loft's profiles: the mirrored features ran earlier, so their runtime names are
         # already in node_features. Resolve now; the tool selects by name (localization-proof).
@@ -358,6 +376,34 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
             raise FeatureError("surface_planar sketch '%s' has no recorded runtime sketch name" % sk,
                                code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
         return lowering.lower_surface_planar(node, nm)
+    if ntype == "trim_surface":
+        if node.get("mutual") is True:
+            snames = []
+            for sid in node["surface_bodies"]:
+                nm = node_features.get(sid)
+                if not nm:
+                    raise FeatureError("trim_surface surface '%s' has no recorded runtime name" % sid,
+                                       code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
+                snames.append(nm)
+            return lowering.lower_trim_surface(node, surface_names=snames)
+        tt = node["trim_tool"]
+        if tt in lowering._PLANE:
+            tool_name = lowering._PLANE[tt]
+        else:
+            tool_name = node_features.get(tt)
+            if not tool_name:
+                raise FeatureError("trim_surface trim_tool '%s' has no recorded runtime name" % tt,
+                                   code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
+        return lowering.lower_trim_surface(node, trim_tool_name=tool_name)
+    if ntype == "move_copy_body":
+        bnames = []
+        for bid in node["bodies"]:
+            nm = node_features.get(bid)
+            if not nm:
+                raise FeatureError("move_copy_body body '%s' has no recorded runtime name" % bid,
+                                   code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
+            bnames.append(nm)
+        return lowering.lower_move_copy_body(node, bnames)
     if ntype == "knit_surface":
         body_names = []
         for sid in node["surfaces"]:

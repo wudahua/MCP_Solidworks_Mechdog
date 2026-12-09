@@ -39,10 +39,10 @@ ANCHOR_KINDS_FACE = frozenset(("plane", "cylinder", "cone", "sphere"))
 ANCHOR_KINDS_EDGE = frozenset(("line", "circle"))
 ANCHOR_KINDS = ANCHOR_KINDS_FACE | ANCHOR_KINDS_EDGE
 NODE_TYPES = frozenset(("box", "sketch", "sketch_3d", "helix", "extrude", "revolve", "sweep", "rib", "hole", "fillet",
-                        "chamfer", "shell", "loft", "linear_pattern", "circular_pattern", "sheet_metal",
-                        "sketched_bend", "mirror", "edge_flange",
+                        "chamfer", "shell", "loft", "linear_pattern", "circular_pattern", "curve_pattern", "sheet_metal",
+                        "sketched_bend", "mirror", "edge_flange", "hem",
                         "surface_extrude", "surface_loft", "surface_planar",
-                        "knit_surface", "thicken", "mirror_body", "combine")) \
+                        "knit_surface", "thicken", "mirror_body", "combine", "trim_surface", "move_copy_body")) \
     | ASSEMBLY_NODE_TYPES
 PROFILE_KINDS = frozenset(("rectangle", "circle", "line", "arc", "arc_3point", "ellipse", "spline", "slot", "slot_arc", "point"))
 SKETCH_3D_PROFILE_KINDS = frozenset(("line", "spline", "arc_3point", "point"))
@@ -50,6 +50,9 @@ HELIX_DEFINED_BY = frozenset(("pitch_and_revolution", "height_and_revolution", "
 LOFT_TANGENCY_TYPES = frozenset(("none", "normal_to_profile", "default"))
 THICKEN_SIDES = frozenset(("side1", "side2", "both"))
 COMBINE_TYPES = frozenset(("add", "subtract", "common"))
+HEM_TYPES = frozenset(("closed", "open", "tear_drop", "rolled"))
+EDGE_FLANGE_LENGTH_TYPES = frozenset(("outer_virtual_sharp", "inner_virtual_sharp", "tangent_bend"))
+TRIM_MODES = frozenset(("keep", "remove"))
 # Optional boolean flags any profile primitive may carry (mirrors analyze_model's per-segment flag).
 PROFILE_FLAGS = frozenset(("construction",))
 FACE_SELECTORS = frozenset(("top",))          # v0.5: only 'top'
@@ -60,16 +63,16 @@ THIN_TYPES = frozenset(("one_direction", "opposite_direction", "mid_plane", "two
 # Canonical model axes for linear_pattern's direction (the tool selects the default plane whose
 # normal is that axis; 'flip' patterns toward the negative axis).
 PATTERN_DIRECTIONS = frozenset(("x", "y", "z"))
-BODY_PRODUCERS = frozenset(("box", "extrude", "revolve", "sweep"))  # node types whose body a 'hole' may reference
-SURFACE_PRODUCERS = frozenset(("surface_extrude", "surface_loft", "surface_planar", "knit_surface", "mirror_body"))
-# Node types that CREATE a named feature — valid seeds for a linear/circular pattern / mirror
+BODY_PRODUCERS = frozenset(("box", "extrude", "revolve", "sweep", "move_copy_body"))  # node types whose body a 'hole' may reference
+SURFACE_PRODUCERS = frozenset(("surface_extrude", "surface_loft", "surface_planar", "knit_surface", "mirror_body", "trim_surface", "move_copy_body"))
+# Node types that CREATE a named feature — valid seeds for a linear/circular/curve pattern / mirror
 # (the compiler substitutes the seed's runtime-created feature name). Patterns themselves are
 # producers too: a grid composes as a pattern OF a pattern (the D2-less linear tool).
 FEATURE_PRODUCERS = frozenset(("box", "extrude", "revolve", "sweep", "rib", "hole", "fillet", "chamfer",
-                               "shell", "loft", "linear_pattern", "circular_pattern", "sheet_metal",
-                               "sketched_bend", "mirror", "edge_flange",
+                               "shell", "loft", "linear_pattern", "circular_pattern", "curve_pattern", "sheet_metal",
+                               "sketched_bend", "mirror", "edge_flange", "hem",
                                "surface_extrude", "surface_loft", "surface_planar",
-                               "knit_surface", "thicken", "mirror_body", "combine"))
+                               "knit_surface", "thicken", "mirror_body", "combine", "trim_surface", "move_copy_body"))
 CHAMFER_TYPES = frozenset(("distance_angle", "distance_distance"))
 BEND_POSITIONS = frozenset(("centerline", "material_inside", "material_outside", "bend_outside"))
 # Edge flange adds 'bend_sharp' (swFlangePositionTypes_e 5) to the shared position set.
@@ -551,12 +554,21 @@ def validate(graph):
                               "face, on the SIDE that stays put (PRE-bend geometry)." % label)
 
         elif ntype == "edge_flange":
-            # TWO MODES (v0.7.0): (A) custom profile — frame+profile given, the reverse-replay
-            # three-phase flow; (B) simple LENGTH — `length` given instead, ONE tool call, a
-            # full-edge-width flange (the forward mode: a forward AI cannot know the generated
-            # sketch's frame). The pair and `length` are mutually exclusive.
+            # TWO MODES (v0.7.0 / v0.3.0): (A) custom profile — frame+profile given, the reverse-replay
+            # three-phase flow; (B) simple LENGTH — `length` given instead, ONE tool call supporting
+            # single `edge` or multi-edge `edges`, explicit `radius`, `position`, `length_type`, `gap`, `flip`.
             edge = node.get("edge")
-            if not isinstance(edge, dict) or not _is_point3(edge.get("near")):
+            edges_list = node.get("edges")
+            if edges_list is not None:
+                if edge is not None:
+                    errors.append("%s: specify either 'edge' or 'edges', not both." % label)
+                elif not isinstance(edges_list, list) or len(edges_list) == 0:
+                    errors.append("%s: 'edges' must be a non-empty array of {near:[x,y,z]} anchors." % label)
+                else:
+                    for ei, ea in enumerate(edges_list):
+                        if not isinstance(ea, dict) or not _is_point3(ea.get("near")):
+                            errors.append("%s.edges[%d]: must be {near:[x,y,z], hint?}." % (label, ei))
+            elif not isinstance(edge, dict) or not _is_point3(edge.get("near")):
                 errors.append("%s: 'edge' must be {near:[x,y,z], hint?} — a 3D point ON the attach "
                               "edge (the reader's edge `mid`)." % label)
             angle = node.get("angle")
@@ -566,19 +578,31 @@ def validate(graph):
             frame = node.get("frame")
             profile = node.get("profile")
             if length is not None:
-                # MODE B — simple length flange.
+                # MODE B — simple/multi-edge length flange (v0.3.0 full param parity).
                 if not _is_pos_number(length):
                     errors.append("%s: 'length' must be a positive number (meters)." % label)
                 if frame is not None or profile is not None:
                     errors.append("%s: 'length' (simple mode) and 'frame'/'profile' (custom-profile "
                                   "mode) are mutually exclusive." % label)
-                for k in ("radius", "position", "flip"):
-                    if node.get(k) is not None:
-                        errors.append("%s: '%s' is not supported in length mode (the simple flange "
-                                      "uses the sheet default radius, position material_inside, no "
-                                      "flip) — use the frame+profile mode for it." % (label, k))
+                if node.get("radius") is not None and not _is_pos_number(node.get("radius")):
+                    errors.append("%s: 'radius' must be a positive number (meters)." % label)
+                posn = node.get("position")
+                if posn is not None and posn not in EDGE_FLANGE_POSITIONS:
+                    errors.append("%s: 'position' must be one of %s (got %r)."
+                                  % (label, sorted(EDGE_FLANGE_POSITIONS), posn))
+                ltype = node.get("length_type")
+                if ltype is not None and ltype not in EDGE_FLANGE_LENGTH_TYPES:
+                    errors.append("%s: 'length_type' must be one of %s (got %r)."
+                                  % (label, sorted(EDGE_FLANGE_LENGTH_TYPES), ltype))
+                gap = node.get("gap")
+                if gap is not None and (not _is_number(gap) or gap < 0):
+                    errors.append("%s: 'gap' must be a non-negative number (meters)." % label)
+                if node.get("flip") is not None and not isinstance(node.get("flip"), bool):
+                    errors.append("%s: 'flip' must be a boolean." % label)
             else:
                 # MODE A — custom profile (the original v0.5.6 contract).
+                if edges_list is not None:
+                    errors.append("%s: multi-edge 'edges' is only supported in length mode." % label)
                 if (not isinstance(frame, dict)
                         or not all(_is_point3(frame.get(k)) for k in ("origin", "xdir", "ydir"))):
                     errors.append("%s: 'frame' is REQUIRED {origin, xdir, ydir} — the ORIGINAL profile "
@@ -600,6 +624,57 @@ def validate(graph):
                                   % (label, sorted(EDGE_FLANGE_POSITIONS), posn))
                 if node.get("flip") is not None and not isinstance(node.get("flip"), bool):
                     errors.append("%s: 'flip' must be a boolean." % label)
+
+        elif ntype == "hem":
+            htype = node.get("hem_type", "closed")
+            if htype not in HEM_TYPES:
+                errors.append("%s: 'hem_type' must be one of %s (got %r)." % (label, sorted(HEM_TYPES), htype))
+            edges_list = node.get("edges")
+            if not isinstance(edges_list, list) or len(edges_list) == 0:
+                errors.append("%s: 'edges' must be a non-empty array of {near:[x,y,z]} anchors." % label)
+            else:
+                for ei, ea in enumerate(edges_list):
+                    if not isinstance(ea, dict) or not _is_point3(ea.get("near")):
+                        errors.append("%s.edges[%d]: must be {near:[x,y,z], hint?}." % (label, ei))
+            for pk in ("length", "gap", "angle", "radius"):
+                if node.get(pk) is not None and not _is_pos_number(node.get(pk)):
+                    errors.append("%s: '%s' must be a positive number." % (label, pk))
+            if node.get("miter_gap") is not None and (not _is_number(node.get("miter_gap")) or node.get("miter_gap") < 0):
+                errors.append("%s: 'miter_gap' must be a non-negative number (meters)." % label)
+            posn = node.get("position")
+            if posn is not None and posn not in ("material_inside", "bend_outside"):
+                errors.append("%s: 'position' must be 'material_inside' or 'bend_outside' (got %r)." % (label, posn))
+            if node.get("flip") is not None and not isinstance(node.get("flip"), bool):
+                errors.append("%s: 'flip' must be a boolean." % label)
+
+        elif ntype == "curve_pattern":
+            curve = node.get("curve")
+            if not isinstance(curve, str) or not curve or seen.get(curve) not in ("sketch", "sketch_3d", "helix"):
+                errors.append("%s: 'curve' must reference an earlier sketch, sketch_3d, or helix node." % label)
+            has_f = node.get("feature") is not None
+            has_fs = node.get("features") is not None
+            if has_f == has_fs:
+                errors.append("%s: specify exactly one of 'feature' or 'features'." % label)
+            elif has_f:
+                fid = node.get("feature")
+                if not isinstance(fid, str) or seen.get(fid) not in FEATURE_PRODUCERS:
+                    errors.append("%s: 'feature' must reference an earlier feature-producing node." % label)
+            else:
+                flist = node.get("features")
+                if not isinstance(flist, list) or len(flist) == 0:
+                    errors.append("%s: 'features' must be a non-empty array of earlier feature-producing node ids." % label)
+                else:
+                    for fid in flist:
+                        if not isinstance(fid, str) or seen.get(fid) not in FEATURE_PRODUCERS:
+                            errors.append("%s: seed '%s' must reference an earlier feature-producing node." % (label, fid))
+            cnt = node.get("count")
+            if not isinstance(cnt, int) or isinstance(cnt, bool) or cnt < 2:
+                errors.append("%s: 'count' must be an integer >= 2." % label)
+            if node.get("spacing") is not None and not _is_pos_number(node.get("spacing")):
+                errors.append("%s: 'spacing' must be a positive number (meters)." % label)
+            for bk in ("equal_spacing", "flip", "tangent_to_curve", "offset_curve", "geometry_pattern"):
+                if node.get(bk) is not None and not isinstance(node.get(bk), bool):
+                    errors.append("%s: '%s' must be a boolean." % (label, bk))
 
         elif ntype == "mirror":
             plane = node.get("plane")
@@ -843,6 +918,51 @@ def validate(graph):
                         errors.append("%s: tool body '%s' must reference an earlier body-producing node." % (label, tid))
                     elif tid == main_b:
                         errors.append("%s: tool_bodies cannot include main_body '%s'." % (label, main_b))
+
+        elif ntype == "trim_surface":
+            mutual = node.get("mutual", False)
+            if not isinstance(mutual, bool):
+                errors.append("%s: 'mutual' must be a boolean." % label)
+            kor = node.get("keep_or_remove", "keep")
+            if kor not in TRIM_MODES:
+                errors.append("%s: 'keep_or_remove' must be one of %s (got %r)." % (label, sorted(TRIM_MODES), kor))
+            if mutual:
+                sbs = node.get("surface_bodies")
+                if not isinstance(sbs, list) or len(sbs) < 2:
+                    errors.append("%s: mutual trim requires 'surface_bodies' (array of >= 2 earlier surface nodes)." % label)
+                else:
+                    for sid in sbs:
+                        if not isinstance(sid, str) or seen.get(sid) not in SURFACE_PRODUCERS:
+                            errors.append("%s: surface '%s' must reference an earlier surface-producing node." % (label, sid))
+            else:
+                tt = node.get("trim_tool")
+                valid_tools = SURFACE_PRODUCERS | frozenset(("sketch", "sketch_3d"))
+                if not isinstance(tt, str) or not tt or (tt not in DATUMS and seen.get(tt) not in valid_tools):
+                    errors.append("%s: 'trim_tool' must be a datum (%s) or an earlier surface/sketch node id."
+                                  % (label, "/".join(sorted(DATUMS))))
+            pts = node.get("pick_points")
+            if not isinstance(pts, list) or len(pts) == 0 or not all(_is_point3(pt) for pt in pts):
+                errors.append("%s: 'pick_points' must be a non-empty array of [x,y,z] coordinates (meters)." % label)
+            if node.get("sew_surface") is not None and not isinstance(node.get("sew_surface"), bool):
+                errors.append("%s: 'sew_surface' must be a boolean." % label)
+
+        elif ntype == "move_copy_body":
+            valid_body_nodes = BODY_PRODUCERS | SURFACE_PRODUCERS | frozenset(("loft", "thicken", "combine"))
+            bodies = node.get("bodies")
+            if not isinstance(bodies, list) or len(bodies) == 0:
+                errors.append("%s: 'bodies' must be a non-empty array of earlier body-producing node ids." % label)
+            else:
+                for bid in bodies:
+                    if not isinstance(bid, str) or not bid or seen.get(bid) not in valid_body_nodes:
+                        errors.append("%s: body '%s' must reference an earlier solid/surface body-producing node." % (label, bid))
+            for vk in ("translate", "rot_origin", "rotate"):
+                if node.get(vk) is not None and not _is_point3(node.get(vk)):
+                    errors.append("%s: '%s' must be [x, y, z]." % (label, vk))
+            if node.get("copy") is not None and not isinstance(node.get("copy"), bool):
+                errors.append("%s: 'copy' must be a boolean." % label)
+            nc = node.get("num_copies")
+            if nc is not None and (not isinstance(nc, int) or isinstance(nc, bool) or nc < 1):
+                errors.append("%s: 'num_copies' must be an integer >= 1." % label)
 
         if nid:
             seen[nid] = ntype

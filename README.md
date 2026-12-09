@@ -116,8 +116,11 @@
   - **`analyze_model(bodies)` 新增 `surface_bodies` 与 `surface_body_count`**：同时枚举实体与曲面体（含名称、面数、棱数、顶点数与精确表面积），曲面剪裁/加厚/缝合不再需要猜测曲面体名。
   - **`analyze_model(geometry)` 混合体新增 `surface_face_type_census`**：当零件同时存在实体与曲面体时，额外输出曲面体的分类型面积统计，直接校核扭转放样曲面面积。
   - **`surface_finish_feature(operation="trim")` 嵌套岛屿剪裁增强**：对包围盒重叠的嵌套分割片（内岛 vs 外环）按最小面积裁决，并补齐 `IFace2` 选择兜底。
+- `v0.3.0` Feature Graph IR（`pycompiler`）与 `save_analysis` 逆向读取器全量对齐里程碑：
+  - **逆向特征提取器全量补齐（`SolidWorksService.Analyze.cs`）**：新增 `TryReadHem`（褶边类型/位置/长度/间隙/角度/半径/边集合）、`TryReadCurvePattern`（曲线路径/种子/数量/间距/跳过实例）、`TryReadSurfaceTrim`（剪裁工具）、`TryReadMoveCopyBody`（平移/旋转原点/复制数/体名）；升级 `TryReadEdgeFlange`（补齐 `length` / `length_type` / `flip`）与 `ReadExtrude`（补齐 `merge_result` / `flip_side_to_cut` / `draft_angle` / `draft_outward` / `depth2`）。
+  - **Feature Graph IR & `pycompiler` 同步升级**：新增 4 个 IR 节点（`hem`、`curve_pattern`、`trim_surface`、`move_copy_body`）与 3 组受契约门禁保护的词表（`hem_types`、`edge_flange_length_types`、`trim_modes`），同步升级 `edge_flange`（多边 `edges` + `length_type` + `gap` + `radius` + `position` + `flip`）与 `extrude`（`merge_result=false`），`feature-graph.schema.json` ↔ `ir_schema.py` ↔ `lowering.py` ↔ `compiler.py` 全栈对齐。
 
-上述修改已通过全量离线测试，并已在 **SolidWorks 2024 SP4** 与 **SolidWorks 2026（34.0.0.5070 中文版）** 双版本完成实机验证。`v0.2.10`（72 个 MCP 工具）离线适配器 **110/110**、契约 **72 工具 + 14 资源 + 2 模板 + VERSION 同步**、编译器 **67/67**、IR **25 组／130 tokens** 均通过；在 SolidWorks 2024 SP4 上已完成 R00–R31 与真实 L3 钣金/曲面实战压测，在 SolidWorks 2026（34.0.0.5070）双机干净目录（0 interop DLL）上完成核心链路跨版本复验。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
+上述修改已通过全量离线测试，并已在 **SolidWorks 2024 SP4** 与 **SolidWorks 2026（34.0.0.5070 中文版）** 双版本完成实机验证。`v0.3.0`（72 个 MCP 工具）离线适配器 **110/110**、契约 **72 工具 + 14 资源 + 2 模板 + VERSION 同步**、编译器 **68/68**、IR **28 组／150 tokens** 均通过；在 SolidWorks 2024 SP4 上已完成 R00–R32 与真实 L3 钣金/曲面实战压测，在 SolidWorks 2026（34.0.0.5070）双机干净目录（0 interop DLL）上完成核心链路跨版本复验。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
 
 2026-12-06，`v0.1.0` 已在 SolidWorks 2024 SP4 上通过新零件、文档比较、索引边圆角、装配批量写入、up_to_body、圆形几何阵列、抽壳和 15 实例输送机只读实机回归。
 

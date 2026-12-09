@@ -221,6 +221,8 @@ def lower_extrude(node, up_to_face_index=None):
         extra["draft_outward"] = True
     if node.get("depth2") is not None:
         extra["depth2"] = float(node["depth2"])
+    if node.get("merge_result") is False:
+        extra["merge_result"] = False
     extra.update(_thin_params(node))
     if end == "up_to_surface":
         if up_to_face_index is None:
@@ -500,45 +502,45 @@ def lower_sketched_bend(node):
 
 
 def lower_edge_flange(node, edge_index):
-    """edge_flange — TWO MODES (v0.7.0):
-
-    SIMPLE LENGTH mode (`length` given, no frame/profile — the FORWARD mode): ONE
-    sheet_metal_feature(edge_flange) call with the anchor-resolved edge_index (v0.7.0 C#
-    extension — the coordinate pick misses real edges, KNOWN-LIMITATIONS #6) — a
-    full-edge-width flange of that length. Position/radius stay the tool defaults
-    (material_inside / sheet default); validation already rejected overrides.
-
-    CUSTOM PROFILE mode (frame+profile given — the reverse-replay mode) ->
-    SolidWorks' documented three-phase flow:
-    (1) sheet_metal_feature(edge_flange_sketch): select the attach edge BY INDEX (the compiler
-        resolves the node's edge anchor via resolve_edges_by_anchor — the coordinate pick misses
-        real edges, KNOWN-LIMITATIONS #6, proven live on 4-1's slanted EF2 edge), generate the
-        edge-linked profile sketch (an arbitrary user sketch is NOT accepted by the flange API),
-        CLEAR its default content, leave it active. The op echoes the generated sketch's MEASURED
-        frame and the compiler transforms every following 2D coordinate into it (node `frame` =
-        the ORIGINAL profile sketch's frame — REQUIRED: the generated frame is unpredictable).
-    (2) one add_sketch_entity per `profile` primitive (original coordinates, frame-transformed).
-    (3) sheet_metal_feature(edge_flange_finish): exit + InsertSheetMetalEdgeFlange2 from the
-        edited sketch + the same edge (same index — the sketch-gen op adds no solid geometry, so
-        edge enumeration is stable between the two). radius/position replay the ORIGINAL's
-        read-back values (IR-ADR-014); radius OMITTED => the sheet default; position OMITTED =>
-        material_inside (the tool default). Angle: IR RADIANS -> tool-boundary DEGREES (C4)."""
+    """edge_flange — TWO MODES (v0.7.0 / v0.3.0):
+    SIMPLE / MULTI-EDGE LENGTH mode (`length` given): ONE sheet_metal_feature(edge_flange) call
+    supporting single `edge_index` or list of `edge_indices`, explicit `radius`, `position`,
+    `length_type`, `gap`, `flip`.
+    CUSTOM PROFILE mode (frame+profile given): three-phase edge_flange_sketch -> profile -> edge_flange_finish."""
     angle_deg = math.degrees(float(node.get("angle") or (math.pi / 2.0)))
     if node.get("length") is not None:
-        return [Op("sheet_metal_feature",
-                   {"feature_type": "edge_flange", "edge_index": int(edge_index),
-                    "flange_length": float(node["length"]), "angle": angle_deg},
-                   "edge flange (simple): length %g on edge #%d"
-                   % (float(node["length"]), int(edge_index)))]
-    gen = {"feature_type": "edge_flange_sketch", "edge_index": int(edge_index),
+        params = {"feature_type": "edge_flange",
+                  "flange_length": float(node["length"]), "angle": angle_deg}
+        if isinstance(edge_index, (list, tuple)):
+            if len(edge_index) == 1:
+                params["edge_index"] = int(edge_index[0])
+            else:
+                params["edge_indices"] = json.dumps([int(i) for i in edge_index])
+        else:
+            params["edge_index"] = int(edge_index)
+        if node.get("radius") is not None:
+            params["bend_radius"] = float(node["radius"])
+            params["use_default_radius"] = False
+        if node.get("position") not in (None, "material_inside"):
+            params["bend_position"] = node["position"]
+        if node.get("length_type") is not None:
+            params["length_type"] = node["length_type"]
+        if node.get("gap") is not None:
+            params["gap_distance"] = float(node["gap"])
+        if node.get("flip") is True:
+            params["flip"] = True
+        return [Op("sheet_metal_feature", params,
+                   "edge flange (length): %g on edge(s) %s" % (float(node["length"]), edge_index))]
+    single_idx = int(edge_index[0]) if isinstance(edge_index, (list, tuple)) else int(edge_index)
+    gen = {"feature_type": "edge_flange_sketch", "edge_index": single_idx,
            "angle": angle_deg}
     if node.get("flip") is True:
         gen["flip"] = True
     ops = [Op("sheet_metal_feature", gen,
-              "edge flange: generate+clear the profile sketch on edge #%d" % int(edge_index))]
+              "edge flange: generate+clear the profile sketch on edge #%d" % single_idx)]
     for prim in node.get("profile", []):
         ops.append(_profile_op(prim))
-    fin = {"feature_type": "edge_flange_finish", "edge_index": int(edge_index),
+    fin = {"feature_type": "edge_flange_finish", "edge_index": single_idx,
            "angle": angle_deg}
     if node.get("radius") is not None:
         fin["bend_radius"] = float(node["radius"])
@@ -548,6 +550,97 @@ def lower_edge_flange(node, edge_index):
         fin["bend_position"] = node["position"]
     ops.append(Op("sheet_metal_feature", fin, "edge flange: create from the edited profile"))
     return ops
+
+
+def lower_hem(node, edge_indices):
+    """hem -> ONE sheet_metal_feature(hem) over resolved edge_indices."""
+    params = {
+        "feature_type": "hem",
+        "hem_type": node.get("hem_type", "closed"),
+        "edge_indices": json.dumps([int(i) for i in edge_indices]),
+    }
+    if node.get("length") is not None:
+        params["flange_length"] = float(node["length"])
+    if node.get("gap") is not None:
+        params["gap_distance"] = float(node["gap"])
+    if node.get("angle") is not None:
+        params["angle"] = round(math.degrees(float(node["angle"])), 6)
+    if node.get("radius") is not None:
+        params["bend_radius"] = float(node["radius"])
+    if node.get("miter_gap") is not None:
+        params["miter_gap"] = float(node["miter_gap"])
+    if node.get("position") is not None:
+        params["bend_position"] = node["position"]
+    if node.get("flip") is True:
+        params["flip"] = True
+    return [Op("sheet_metal_feature", params,
+               "hem (%s) on %d edge(s)" % (params["hem_type"], len(edge_indices)))]
+
+
+def lower_curve_pattern(node, curve_name, feature_names=None):
+    """curve_pattern -> ONE create_pattern(curve)."""
+    params = {
+        "pattern_type": "curve",
+        "curve_name": curve_name,
+        "count": int(node["count"]),
+        "equal_spacing": node.get("equal_spacing", False) is True,
+    }
+    if node.get("spacing") is not None:
+        params["spacing"] = float(node["spacing"])
+    if node.get("features") is not None:
+        params["features_json"] = json.dumps(feature_names or [])
+    else:
+        params["feature_name"] = node_feature(node["feature"])
+    if node.get("flip") is True:
+        params["flip"] = True
+    if node.get("tangent_to_curve") is False:
+        params["tangent_to_curve"] = False
+    if node.get("offset_curve") is True:
+        params["offset_curve"] = True
+    if node.get("geometry_pattern") is True:
+        params["geometry_pattern"] = True
+    if node.get("skip_instances"):
+        params["skip_instances"] = json.dumps([int(i) for i in node["skip_instances"]])
+    return [Op("create_pattern", params,
+               "curve pattern %dx along %s" % (int(node["count"]), curve_name))]
+
+
+def lower_trim_surface(node, trim_tool_name="", surface_names=None):
+    """trim_surface -> ONE surface_finish_feature(trim)."""
+    params = {
+        "operation": "trim",
+        "mutual": node.get("mutual") is True,
+        "keep_or_remove": node.get("keep_or_remove", "keep"),
+        "pick_points": json.dumps([[float(c) for c in pt] for pt in node["pick_points"]]),
+    }
+    if node.get("mutual") is True:
+        params["surface_bodies"] = json.dumps(surface_names or [])
+    else:
+        params["trim_tool"] = trim_tool_name
+    if node.get("sew_surface") is True:
+        params["sew_surface"] = True
+    return [Op("surface_finish_feature", params,
+               "trim surface (%s)" % params["keep_or_remove"])]
+
+
+def lower_move_copy_body(node, body_names):
+    """move_copy_body -> ONE surface_finish_feature(move_copy_body); IR rotate radians -> degrees."""
+    t = node.get("translate") or [0.0, 0.0, 0.0]
+    ro = node.get("rot_origin") or [0.0, 0.0, 0.0]
+    r = node.get("rotate") or [0.0, 0.0, 0.0]
+    params = {
+        "operation": "move_copy_body",
+        "bodies": json.dumps(body_names),
+        "translate_x": float(t[0]), "translate_y": float(t[1]), "translate_z": float(t[2]),
+        "rot_origin_x": float(ro[0]), "rot_origin_y": float(ro[1]), "rot_origin_z": float(ro[2]),
+        "rot_x_deg": round(math.degrees(float(r[0])), 6),
+        "rot_y_deg": round(math.degrees(float(r[1])), 6),
+        "rot_z_deg": round(math.degrees(float(r[2])), 6),
+        "copy": node.get("copy") is True,
+        "num_copies": int(node.get("num_copies") or 1),
+    }
+    return [Op("surface_finish_feature", params,
+               "move/copy %d body(ies) copy=%s" % (len(body_names), params["copy"]))]
 
 
 def lower_mirror(node, feature_names):

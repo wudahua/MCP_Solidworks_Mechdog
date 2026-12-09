@@ -1409,7 +1409,7 @@ def test_edge_flange_length_mode_single_call():
 
 
 def test_edge_flange_length_mode_validation():
-    # length XOR frame/profile; no position/radius/flip overrides in length mode; length > 0.
+    # length XOR frame/profile; invalid position/radius/length_type/length <= 0 rejected.
     ident = {"origin": [0, 0, 0], "xdir": [1, 0, 0], "ydir": [0, 1, 0]}
     prof = [{"kind": "line", "x1": 0, "y1": 0, "x2": 0.1, "y2": 0}]
     base = [{"id": "s1", "type": "sketch", "ref": {"datum": "top"},
@@ -1419,9 +1419,11 @@ def test_edge_flange_length_mode_validation():
         base + [{"id": "ef1", "type": "edge_flange", "edge": {"near": [0, 0, 0]},
                  "length": 0.02, "frame": ident, "profile": prof}],
         base + [{"id": "ef1", "type": "edge_flange", "edge": {"near": [0, 0, 0]},
-                 "length": 0.02, "position": "bend_outside"}],
+                 "length": 0.02, "position": "bogus_pos"}],
         base + [{"id": "ef1", "type": "edge_flange", "edge": {"near": [0, 0, 0]},
-                 "length": 0.02, "radius": 0.003}],
+                 "length": 0.02, "length_type": "bogus_len"}],
+        base + [{"id": "ef1", "type": "edge_flange", "edge": {"near": [0, 0, 0]},
+                 "length": 0.02, "radius": 0}],
         base + [{"id": "ef1", "type": "edge_flange", "edge": {"near": [0, 0, 0]}, "length": 0}],
     ]
     for nodes in bads:
@@ -1429,6 +1431,68 @@ def test_edge_flange_length_mode_validation():
         r = compile_and_run(port, {"schema_version": "0.7.0-draft", "units": "meters", "nodes": nodes})
         assert r.status == "FAILED" and r.error["code"] == "VALIDATION_FAILED", r.to_dict()
         assert port.calls == []
+
+
+def test_v030_hem_multi_edge_flange_curve_trim_move_copy():
+    # End-to-end offline compiler lowering for v0.3.0 IR parity nodes:
+    # multi-edge edge_flange (length_type + gap + radius), hem, extrude(merge_result=False),
+    # curve_pattern, trim_surface, and move_copy_body.
+    g = {
+        "schema_version": "0.8.0-mechdog-draft",
+        "units": "meters",
+        "nodes": [
+            {"id": "s1", "type": "sketch", "ref": {"datum": "front"},
+             "profile": [{"kind": "rectangle", "width": 0.1, "height": 0.08}]},
+            {"id": "sm1", "type": "sheet_metal", "sketch": "s1", "thickness": 0.002},
+            {"id": "ef1", "type": "edge_flange",
+             "edges": [{"near": [0.05, 0, 0.002]}, {"near": [-0.05, 0, 0.002]}],
+             "length": 0.03, "radius": 0.00254, "position": "bend_outside",
+             "length_type": "inner_virtual_sharp", "gap": 0.0002, "flip": True},
+            {"id": "h1", "type": "hem", "hem_type": "rolled",
+             "edges": [{"near": [0, 0.04, 0.002]}],
+             "angle": 3.141593, "radius": 0.006, "position": "bend_outside"},
+            {"id": "s2", "type": "sketch", "ref": {"datum": "front"},
+             "profile": [{"kind": "rectangle", "width": 0.02, "height": 0.02}]},
+            {"id": "e1", "type": "extrude", "sketch": "s2", "operation": "boss",
+             "depth": 0.01, "merge_result": False},
+            {"id": "s3", "type": "sketch", "ref": {"datum": "front"},
+             "profile": [{"kind": "line", "x1": 0, "y1": 0, "x2": 0.05, "y2": 0}]},
+            {"id": "cp1", "type": "curve_pattern", "curve": "s3", "feature": "e1",
+             "count": 4, "equal_spacing": True, "tangent_to_curve": True},
+            {"id": "s4", "type": "sketch", "ref": {"datum": "front"},
+             "profile": [{"kind": "line", "x1": 0, "y1": 0, "x2": 0.05, "y2": 0}]},
+            {"id": "sf1", "type": "surface_extrude", "sketch": "s4", "depth": 0.05},
+            {"id": "tr1", "type": "trim_surface", "trim_tool": "right",
+             "keep_or_remove": "keep", "pick_points": [[0.02, 0.0, 0.02]]},
+            {"id": "mc1", "type": "move_copy_body", "bodies": ["e1"],
+             "translate": [0.05, 0.0, 0.0], "rotate": [0.0, 0.0, 1.570796],
+             "copy": True, "num_copies": 2},
+        ],
+    }
+    edges = [
+        {"i": 0, "start": [0.05, -0.04, 0.002], "end": [0.05, 0.04, 0.002], "mid": [0.05, 0.0, 0.002]},
+        {"i": 1, "start": [-0.05, -0.04, 0.002], "end": [-0.05, 0.04, 0.002], "mid": [-0.05, 0.0, 0.002]},
+        {"i": 2, "start": [-0.05, 0.04, 0.002], "end": [0.05, 0.04, 0.002], "mid": [0.0, 0.04, 0.002]},
+    ]
+    port = FakePort(edges=json.dumps({"edges": edges}))
+    r = compile_and_run(port, g)
+    assert r.status == "COMPLETED", r.to_dict()
+    by_tool = [(t, p) for t, p in port.calls]
+    ef_call = next(p for t, p in by_tool if t == "sheet_metal_feature" and p.get("feature_type") == "edge_flange")
+    assert ef_call["edge_indices"] == "[0, 1]"
+    assert ef_call["length_type"] == "inner_virtual_sharp"
+    assert ef_call["gap_distance"] == 0.0002
+    assert ef_call["bend_position"] == "bend_outside"
+    hem_call = next(p for t, p in by_tool if t == "sheet_metal_feature" and p.get("feature_type") == "hem")
+    assert hem_call["hem_type"] == "rolled" and hem_call["edge_indices"] == "[2]"
+    ext_call = next(p for t, p in by_tool if t == "extrude_feature" and p.get("feature_type") == "boss")
+    assert ext_call["merge_result"] is False
+    cp_call = next(p for t, p in by_tool if t == "create_pattern" and p.get("pattern_type") == "curve")
+    assert cp_call["count"] == 4 and cp_call["equal_spacing"] is True
+    tr_call = next(p for t, p in by_tool if t == "surface_finish_feature" and p.get("operation") == "trim")
+    assert tr_call["trim_tool"] == "Right Plane" and tr_call["keep_or_remove"] == "keep"
+    mc_call = next(p for t, p in by_tool if t == "surface_finish_feature" and p.get("operation") == "move_copy_body")
+    assert mc_call["copy"] is True and mc_call["num_copies"] == 2 and abs(mc_call["rot_z_deg"] - 90.0) < 0.01
 
 
 def test_rib_reverse_thickness_dir_passthrough():

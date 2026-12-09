@@ -702,7 +702,8 @@ namespace SolidworksExecution.Services
             var revolve = ReadRevolve(feat);
             if (revolve != null) fj["revolve"] = revolve;
 
-            // Stage S1-S3 reverse extraction: Helix, Sweep, Loft, Surface-Extrude, Knit, Thicken, Combine.
+            // Stage S1-S3 + v0.3.0 reverse extraction: Helix, Sweep, Loft, Surface-Extrude, Knit, Thicken, Combine,
+            // Hem, CurvePattern, SurfaceTrim, MoveCopyBody.
             TryReadHelix(feat, fj);
             TryReadSweep(feat, type, fj);
             TryReadLoft(feat, type, fj);
@@ -710,6 +711,10 @@ namespace SolidworksExecution.Services
             TryReadSurfaceKnit(feat, modelDoc, fj);
             TryReadThicken(feat, fj);
             TryReadCombine(feat, fj);
+            TryReadHem(feat, modelDoc, fj);
+            TryReadCurvePattern(feat, modelDoc, fj);
+            TryReadSurfaceTrim(feat, modelDoc, fj);
+            TryReadMoveCopyBody(feat, modelDoc, fj);
 
             return fj;
         }
@@ -854,7 +859,7 @@ namespace SolidworksExecution.Services
                 var def = feat.GetDefinition() as ISurfaceKnitFeatureData;
                 if (def == null) return;
                 bool acc = false;
-                try { acc = def.AccessSelections(modelDoc, null); } catch { }
+                try { acc = def.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
                 try
                 {
                     var kj = new JObject
@@ -912,6 +917,184 @@ namespace SolidworksExecution.Services
             catch { }
         }
 
+        // v0.3.0: Hem (褶边) reverse extraction via IHemFeatureData.
+        private void TryReadHem(IFeature feat, IModelDoc2 modelDoc, JObject fj)
+        {
+            try
+            {
+                var def = feat.GetDefinition() as IHemFeatureData;
+                if (def == null) return;
+                string htype;
+                switch (def.Type)
+                {
+                    case (int)swHemTypes_e.swHemTypeOpen:     htype = "open"; break;
+                    case (int)swHemTypes_e.swHemTypeTearDrop: htype = "tear_drop"; break;
+                    case (int)swHemTypes_e.swHemTypeRolled:   htype = "rolled"; break;
+                    default:                                  htype = "closed"; break;
+                }
+                string pos = def.BendPosition == (int)swHemPositionTypes_e.swHemPositionTypeOutside
+                    ? "bend_outside" : "material_inside";
+                var hj = new JObject
+                {
+                    ["hem_type"] = htype,
+                    ["position"] = pos,
+                    ["flip"] = def.ReverseDirection,
+                    ["length"] = R6(def.Length),
+                    ["gap"] = R6(def.GapDistance),
+                    ["angle"] = R6(def.Angle),
+                    ["radius"] = R6(def.Radius),
+                    ["miter_gap"] = R6(def.MiterGap),
+                };
+                bool acc = false;
+                try { acc = def.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
+                if (acc)
+                {
+                    try
+                    {
+                        var edges = def.Edges as object[];
+                        if (edges != null)
+                        {
+                            var arr = new JArray();
+                            foreach (var o in edges)
+                                if (o is IEdge e) arr.Add(BuildEdgeJson(e, -1));
+                            if (arr.Count > 0) hj["edges"] = arr;
+                        }
+                    }
+                    finally
+                    {
+                        try { def.ReleaseSelectionAccess(); } catch { }
+                    }
+                }
+                fj["hem"] = hj;
+            }
+            catch { }
+        }
+
+        // v0.3.0: Curve-driven pattern reverse extraction via ICurveDrivenPatternFeatureData.
+        private void TryReadCurvePattern(IFeature feat, IModelDoc2 modelDoc, JObject fj)
+        {
+            try
+            {
+                var def = feat.GetDefinition() as ICurveDrivenPatternFeatureData;
+                if (def == null) return;
+                var cj = new JObject
+                {
+                    ["count"] = def.D1InstanceCount,
+                    ["equal_spacing"] = def.D1IsEqualSpaced,
+                    ["spacing"] = R6(def.D1Spacing),
+                    ["flip"] = def.D1ReverseDirection,
+                    ["tangent_to_curve"] = def.D1AlignmentMethod == (int)swCurveDrivenPatternAlignment_e.swCurvePatternTangentToCurve,
+                    ["offset_curve"] = def.D1CurveMethod == (int)swCurveDrivenPatternCurveMethod_e.swCurvePatternOffsetCurve,
+                    ["geometry_pattern"] = def.GeometryPattern,
+                };
+                try
+                {
+                    var skipped = def.SkippedItemArray as int[];
+                    if (skipped != null && skipped.Length > 0)
+                        cj["skip_instances"] = new JArray(skipped);
+                }
+                catch { }
+                bool acc = false;
+                try { acc = def.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
+                if (acc)
+                {
+                    try
+                    {
+                        var dirObj = def.D1Direction as IFeature;
+                        if (dirObj != null) cj["curve"] = dirObj.Name;
+                        var feats = def.PatternFeatureArray as object[];
+                        if (feats != null)
+                        {
+                            var arr = new JArray();
+                            foreach (var o in feats)
+                                if (o is IFeature f) arr.Add(f.Name);
+                            if (arr.Count > 0) cj["features"] = arr;
+                        }
+                    }
+                    finally
+                    {
+                        try { def.ReleaseSelectionAccess(); } catch { }
+                    }
+                }
+                fj["curve_pattern"] = cj;
+            }
+            catch { }
+        }
+
+        // v0.3.0: Surface trim reverse extraction via ISurfaceTrimFeatureData.
+        private void TryReadSurfaceTrim(IFeature feat, IModelDoc2 modelDoc, JObject fj)
+        {
+            try
+            {
+                var def = feat.GetDefinition() as ISurfaceTrimFeatureData;
+                if (def == null) return;
+                var tj = new JObject();
+                bool acc = false;
+                try { acc = def.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
+                try
+                {
+                    try { tj["trim_tools_count"] = def.GetTrimToolsCount(); } catch { }
+                    var tools = def.TrimTools as object[];
+                    if (tools != null)
+                    {
+                        var arr = new JArray();
+                        foreach (var o in tools)
+                        {
+                            if (o is IFeature tf) arr.Add(tf.Name);
+                            else if (o is IBody2 tb && !string.IsNullOrEmpty(tb.Name)) arr.Add(tb.Name);
+                        }
+                        if (arr.Count > 0) tj["trim_tools"] = arr;
+                    }
+                }
+                finally
+                {
+                    if (acc) { try { def.ReleaseSelectionAccess(); } catch { } }
+                }
+                fj["trim_surface"] = tj;
+            }
+            catch { }
+        }
+
+        // v0.3.0: Move/Copy Body reverse extraction via IMoveCopyBodyFeatureData.
+        private void TryReadMoveCopyBody(IFeature feat, IModelDoc2 modelDoc, JObject fj)
+        {
+            try
+            {
+                var def = feat.GetDefinition() as IMoveCopyBodyFeatureData;
+                if (def == null) return;
+                var mj = new JObject
+                {
+                    ["copy"] = def.Copy,
+                    ["num_copies"] = def.NumberOfCopies,
+                    ["transform_type"] = def.TransformType,
+                    ["transform_xyz"] = new JArray { R6(def.TransformX), R6(def.TransformY), R6(def.TransformZ) },
+                    ["rot_origin"] = new JArray { R6(def.RotationOriginX), R6(def.RotationOriginY), R6(def.RotationOriginZ) },
+                };
+                bool acc = false;
+                try { acc = def.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
+                if (acc)
+                {
+                    try
+                    {
+                        var bodies = def.Bodies as object[];
+                        if (bodies != null)
+                        {
+                            var arr = new JArray();
+                            foreach (var o in bodies)
+                                if (o is IBody2 b && !string.IsNullOrEmpty(b.Name)) arr.Add(b.Name);
+                            if (arr.Count > 0) mj["bodies"] = arr;
+                        }
+                    }
+                    finally
+                    {
+                        try { def.ReleaseSelectionAccess(); } catch { }
+                    }
+                }
+                fj["move_copy_body"] = mj;
+            }
+            catch { }
+        }
+
         // EdgeFlange — angle/radius/position/gap are plain properties; the ATTACH edge(s) sit
         // behind AccessSelections (released in finally — TryReadMirror discipline) and are emitted
         // with the shared BuildEdgeJson, so each edge's `mid` replays directly as the tool's
@@ -937,6 +1120,20 @@ namespace SolidworksExecution.Services
                     default: pos = "bend_sharp"; break; // 5
                 }
                 ej["position"] = pos;
+                try { if (def.OffsetDistance > 0) ej["length"] = R6(def.OffsetDistance); } catch { }
+                try
+                {
+                    string ltype;
+                    switch (def.OffsetDimType)
+                    {
+                        case (int)swFlangeDimTypes_e.swFlangeDimTypeInnerVirtualSharp: ltype = "inner_virtual_sharp"; break;
+                        case (int)swFlangeDimTypes_e.swFlangeDimTypeBendTangentArc:    ltype = "tangent_bend"; break;
+                        default:                                                       ltype = "outer_virtual_sharp"; break;
+                    }
+                    ej["length_type"] = ltype;
+                }
+                catch { }
+                try { if (def.ReverseOffset) ej["flip"] = true; } catch { }
                 try { if (def.GapDistance > 0) ej["gap"] = R6(def.GapDistance); } catch { }
                 try
                 {
@@ -949,7 +1146,7 @@ namespace SolidworksExecution.Services
                 }
                 catch { }
                 bool acc = false;
-                try { acc = def.AccessSelections(modelDoc, null); } catch { }
+                try { acc = def.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
                 if (acc)
                 {
                     try
@@ -1030,7 +1227,7 @@ namespace SolidworksExecution.Services
                 bj["position"] = pos;
                 if (def.ReverseDirection) bj["flip"] = true;
                 bool acc = false;
-                try { acc = def.AccessSelections(modelDoc, null); } catch { }
+                try { acc = def.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
                 if (acc)
                 {
                     try
@@ -1078,7 +1275,7 @@ namespace SolidworksExecution.Services
                 if (def == null) return;
                 var mj = new JObject();
                 bool acc = false;
-                try { acc = def.AccessSelections(modelDoc, null); } catch { }
+                try { acc = def.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
                 try
                 {
                     var planeObj = def.Plane;
@@ -1147,6 +1344,29 @@ namespace SolidworksExecution.Services
                     int thinType = ed2.ThinWallType;
                     AddThinParameters(ej, thinType, ed2.GetWallThickness(true),
                         thinType == (int)swThinWallType_e.swThinWallTwoDirection ? ed2.GetWallThickness(false) : 0.0);
+                }
+                if (ed2 != null)
+                {
+                    try { if (!isCut && !ed2.Merge) ej["merge_result"] = false; } catch { }
+                    try { if (isCut && ed2.FlipSideToCut) ej["flip_side_to_cut"] = true; } catch { }
+                    try
+                    {
+                        if (ed2.GetDraftWhileExtruding(true))
+                        {
+                            ej["draft_angle"] = R6(ed2.GetDraftAngle(true));
+                            if (ed2.GetDraftOutward(true)) ej["draft_outward"] = true;
+                        }
+                    }
+                    catch { }
+                    try
+                    {
+                        if (ed2.BothDirections && ed2.GetEndCondition(false) == (int)swEndConditions_e.swEndCondBlind)
+                        {
+                            double d2 = ed2.GetDepth(false);
+                            if (d2 > 0) ej["depth2"] = R6(d2);
+                        }
+                    }
+                    catch { }
                 }
                 return ej;
             }
