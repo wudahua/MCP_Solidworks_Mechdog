@@ -303,7 +303,7 @@ def set_component_fixed(component_name: str, fixed: bool) -> str:
 @mcp.tool(structured_output=False)
 def add_mate(
     mate_type: Literal["coincident", "concentric", "perpendicular", "parallel",
-                       "tangent", "distance", "angle", "lock"],
+                       "tangent", "distance", "angle", "gear", "lock"],
     a_component: str,
     a_index: int,
     b_component: str,
@@ -313,6 +313,12 @@ def add_mate(
     alignment: Literal["aligned", "anti_aligned", "closest"] = "closest",
     flip: bool = False,
     value: float = 0.0,
+    value_min: float | None = None,
+    value_max: float | None = None,
+    gear_ratio_num: float = 1.0,
+    gear_ratio_den: float = 1.0,
+    lock_rotation: bool = False,
+    for_positioning_only: bool = False,
 ) -> str:
     """Add a mate between two component entities in the ACTIVE assembly.
     PathMate is NOT supported for creation; analyze_assembly(mates) reports it as type='path'.
@@ -320,6 +326,10 @@ def add_mate(
     (component name from analyze_assembly(components), kind 'face'|'edge', index from
     analyze_assembly(faces|edges, component=...)).
     value: METERS for distance mates, DEGREES for angle mates (ignored otherwise).
+    value_min / value_max (optional): lower/upper limits for limit distance (meters) or limit angle (degrees).
+    gear_ratio_num / gear_ratio_den: gear ratio for mate_type='gear' (e.g. 24 / 12 = 2:1).
+    lock_rotation: True locks rotation on concentric mates.
+    for_positioning_only: True positions once without adding a persistent mate constraint.
     alignment 'closest' lets SolidWorks pick the nearer solution; the mates reader reports the
     RESOLVED alignment afterwards.
     Returns the mate name + both components' post-rebuild transforms — compare against the
@@ -331,6 +341,17 @@ def add_mate(
         params["flip"] = True
     if mate_type in ("distance", "angle"):
         params["value"] = value
+        if value_min is not None:
+            params["value_min"] = value_min
+        if value_max is not None:
+            params["value_max"] = value_max
+    if mate_type == "gear":
+        params["gear_ratio_num"] = gear_ratio_num
+        params["gear_ratio_den"] = gear_ratio_den
+    if lock_rotation:
+        params["lock_rotation"] = True
+    if for_positioning_only:
+        params["for_positioning_only"] = True
     return _call("add_mate", params)
 
 
@@ -405,7 +426,7 @@ def exit_sketch() -> str:
 # ---------------------------------------------------------------------------
 @mcp.tool(structured_output=False)
 def add_sketch_entity(
-    entity_type: Literal["rectangle", "circle", "line", "arc", "arc_3point", "arc_center", "ellipse", "spline", "point", "fillet", "chamfer"],
+    entity_type: Literal["rectangle", "circle", "line", "arc", "arc_3point", "arc_center", "ellipse", "spline", "slot", "slot_arc", "point", "fillet", "chamfer"],
     x: float = 0.0,
     y: float = 0.0,
     x1: float = 0.0,
@@ -417,11 +438,14 @@ def add_sketch_entity(
     cx: float = 0.0,
     cy: float = 0.0,
     radius: float = 0.0,
+    width: float = 0.0,
+    slot_length_type: Literal["center_to_center", "overall"] = "center_to_center",
     vx: float = 0.0,
     vy: float = 0.0,
     distance: float = 0.0,
     direction: float = 0.0,
     points: str = "[]",
+    closed: bool = False,
     construction: bool = False,
 ) -> str:
     """Add a sketch entity to the active sketch.
@@ -440,7 +464,11 @@ def add_sketch_entity(
     entity_type='ellipse':    uses cx,cy (center), x1,y1 (a point on the MAJOR axis), x2,y2 (a point
                               on the MINOR axis).
     entity_type='spline':     uses points — a JSON array STRING of flat through-points
-                              '[x1,y1,x2,y2,...]' (>= 2 points), round-tripped exactly.
+                              '[x1,y1,x2,y2,...]' (>= 2 points), round-tripped via CreateSpline3.
+                              Pass closed=True to close the NURBS loop smoothly.
+    entity_type='slot':       straight slot — x1,y1 and x2,y2 (arc centers or overall ends per
+                              slot_length_type='center_to_center'|'overall') and width (> 0 meters).
+    entity_type='slot_arc':   3-point arc slot — x1,y1 (start), x2,y2 (end), xm,ym (mid-arc) and width (> 0).
     entity_type='fillet':     uses vx,vy (vertex to round) and radius.
     entity_type='chamfer':    uses vx,vy (vertex to cut) and distance.
     direction: only for 'arc_center' — sweep sense from start to end. OMIT IT (or pass 0) for the
@@ -466,10 +494,13 @@ def add_sketch_entity(
             "x1": x1, "y1": y1, "x2": x2, "y2": y2,
             "xm": xm, "ym": ym,
             "cx": cx, "cy": cy, "radius": radius,
+            "width": width,
+            "slot_length_type": slot_length_type,
             "vx": vx, "vy": vy,
             "distance": distance,
             "direction": direction,
             "points": json.loads(points) if points else [],
+            "closed": closed,
             "construction": construction,
         },
     )
@@ -742,7 +773,7 @@ def extrude_feature(
         params["depth2"] = depth2
     if feature_type == "cut" and not allow_direction_recovery:
         params["allow_direction_recovery"] = False
-    if feature_type == "revolve" and operation == "cut":
+    if feature_type in ("revolve", "sweep") and operation == "cut":
         params["operation"] = "cut"
     if thin:
         params.update({
@@ -775,6 +806,45 @@ def extrude_feature(
             if reverse_end_tangent:
                 params["reverse_end_tangent"] = True
     return _call("extrude_feature", params)
+
+
+# ---------------------------------------------------------------------------
+# Tool: create_hole_wizard (v0.2.7 #10 — IFeatureManager.HoleWizard5)
+# ---------------------------------------------------------------------------
+@mcp.tool(structured_output=False)
+def create_hole_wizard(
+    hole_type: Literal["tap", "counterbore", "countersink", "hole"] = "tap",
+    size: str = "M6",
+    standard: Literal["iso", "ansi_metric", "din", "gb"] = "iso",
+    through: bool = True,
+    depth: Annotated[float, Field(ge=0.0, description="Hole depth in METERS (required > 0 when through=False)")] = 0.0,
+    diameter: Annotated[float, Field(ge=0.0, description="Optional override hole/tap-drill diameter in METERS (0 = auto ISO default from size)")] = 0.0,
+    thread_depth: Annotated[float, Field(ge=0.0, description="Optional tap thread depth in METERS when through=False (0 = SW default)")] = 0.0,
+    face_index: int = -1,
+    x: float = 0.0,
+    y: float = 0.0,
+    z: float = 0.0,
+) -> str:
+    """Create a standard Hole Wizard feature (IFeatureManager.HoleWizard5) on a planar face.
+    hole_type: 'tap' (tapped thread hole, e.g. size='M6'), 'counterbore' (socket head cap, size='M6'),
+        'countersink' (flat head screw, size='M6'), or 'hole' (drill size, e.g. size='6.0').
+    standard: 'iso' (default) | 'ansi_metric' | 'din' | 'gb'.
+    Placement: pass face_index (from analyze_model('faces'), preferred) + (x, y, z) on the face
+        (projected onto the face via GetClosestPointOn), or (x, y, z) directly on the face."""
+    params = {
+        "hole_type": hole_type,
+        "size": size,
+        "standard": standard,
+        "through": through,
+        "depth": depth,
+        "face_index": face_index,
+        "x": x, "y": y, "z": z,
+    }
+    if diameter > 0:
+        params["diameter"] = diameter
+    if thread_depth > 0:
+        params["thread_depth"] = thread_depth
+    return _call("create_hole_wizard", params)
 
 
 # ---------------------------------------------------------------------------
@@ -1885,6 +1955,8 @@ def add_reference_geometry(
     type: Literal["plane", "axis", "point"],
     ref_plane_name: str = "",
     offset: float = 0.0,
+    axis_name: str = "",
+    angle_deg: float = 0.0,
     entity1_name: str = "",
     entity1_type: str = "PLANE",
     entity2_name: str = "",
@@ -1894,23 +1966,25 @@ def add_reference_geometry(
     pz: float = 0.0,
 ) -> str:
     """Create reference geometry (plane, axis, or point) in the active part.
-    type='plane': offset plane from ref_plane_name by offset (meters). E.g. ref_plane_name='Front Plane', offset=0.05.
+    type='plane': offset plane from ref_plane_name by offset (meters), OR angled plane through
+        axis_name at angle_deg (degrees) from ref_plane_name when axis_name is non-empty.
     type='axis': axis at intersection of two entities. Provide entity1_name, entity1_type, entity2_name, entity2_type (e.g. 'Top Plane'/'PLANE' and 'Right Plane'/'PLANE').
     type='point': reference point at vertex (px, py, pz). Coordinates must match an existing vertex exactly.
     Returns the created feature name (e.g. 'Plane1', 'Axis1', 'Point1')."""
-    return _call(
-        "add_reference_geometry",
-        {
-            "type": type,
-            "ref_plane_name": ref_plane_name,
-            "offset": offset,
-            "entity1_name": entity1_name,
-            "entity1_type": entity1_type,
-            "entity2_name": entity2_name,
-            "entity2_type": entity2_type,
-            "px": px, "py": py, "pz": pz,
-        },
-    )
+    params = {
+        "type": type,
+        "ref_plane_name": ref_plane_name,
+        "offset": offset,
+        "entity1_name": entity1_name,
+        "entity1_type": entity1_type,
+        "entity2_name": entity2_name,
+        "entity2_type": entity2_type,
+        "px": px, "py": py, "pz": pz,
+    }
+    if axis_name:
+        params["axis_name"] = axis_name
+        params["angle_deg"] = angle_deg
+    return _call("add_reference_geometry", params)
 
 
 # ---------------------------------------------------------------------------
@@ -1943,6 +2017,7 @@ def create_pattern(
     features_json: str = "[]",
     plane: str = "",
     geometry_pattern: bool = False,
+    skip_instances: str = "[]",
 ) -> str:
     """Create a linear, circular, or mirror feature pattern.
     UNSUPPORTED: component_pattern and curve_pattern are NOT supported by this tool (only
@@ -1993,6 +2068,7 @@ def create_pattern(
             "features_json": features_json,
             "plane": plane,
             "geometry_pattern": geometry_pattern,
+            "skip_instances": skip_instances,
         },
     )
 

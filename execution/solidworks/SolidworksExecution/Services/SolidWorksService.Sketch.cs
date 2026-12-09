@@ -396,21 +396,85 @@ namespace SolidworksExecution.Services
                 }
                 case "spline":
                 {
-                    // Through-point spline: 'points' = flat [x1,y1,x2,y2,...] (>= 2 points), z=0.
+                    // Through-point NURBS spline: 'points' = flat [x1,y1,x2,y2,...] (>= 2 points), z=0.
+                    // v0.2.7 (#6): optional closed=true closes the loop; uses CreateSpline3 with SimulateNaturalEnds=true.
                     var ptsTok = p?["points"] as JArray;
                     if (ptsTok == null || ptsTok.Count < 4 || ptsTok.Count % 2 != 0)
                         return "MISSING_PARAMETER|spline requires 'points': a flat list [x1,y1,x2,y2,...] of >= 2 (x,y) pairs.";
+                    bool closed = p?.Value<bool?>("closed") ?? false;
                     int nPts = ptsTok.Count / 2;
-                    var pointData = new double[nPts * 3];
+                    bool needClosePt = closed && nPts >= 3 && (
+                        Math.Abs(ptsTok[0].Value<double>() - ptsTok[(nPts - 1) * 2].Value<double>()) > 1e-9 ||
+                        Math.Abs(ptsTok[1].Value<double>() - ptsTok[(nPts - 1) * 2 + 1].Value<double>()) > 1e-9);
+                    int totalPts = needClosePt ? nPts + 1 : nPts;
+                    var pointData = new double[totalPts * 3];
                     for (int i = 0; i < nPts; i++)
                     {
                         pointData[i * 3] = ptsTok[i * 2].Value<double>();
                         pointData[i * 3 + 1] = ptsTok[i * 2 + 1].Value<double>();
                         pointData[i * 3 + 2] = 0.0;
                     }
-                    var spl = modelDoc.SketchManager.CreateSpline(pointData);
+                    if (needClosePt)
+                    {
+                        pointData[nPts * 3] = pointData[0];
+                        pointData[nPts * 3 + 1] = pointData[1];
+                        pointData[nPts * 3 + 2] = 0.0;
+                    }
+                    object splStatus = null;
+                    object spl = null;
+                    try { spl = modelDoc.SketchManager.CreateSpline3(pointData, null, null, !closed, out splStatus); }
+                    catch { spl = null; }
+                    if (spl == null)
+                        spl = modelDoc.SketchManager.CreateSpline(pointData);
                     createdSeg = spl as ISketchSegment;
                     created = spl != null;
+                    break;
+                }
+                case "slot":
+                {
+                    // v0.2.7 (#6): Straight slot via CreateSketchSlot(line=0, lengthType, width, x1,y1,0, x2,y2,0, 0,0,0, 1, false)
+                    double? x1 = p?.Value<double?>("x1");
+                    double? y1 = p?.Value<double?>("y1");
+                    double? x2 = p?.Value<double?>("x2");
+                    double? y2 = p?.Value<double?>("y2");
+                    double? width = p?.Value<double?>("width");
+                    if (x1 == null || y1 == null || x2 == null || y2 == null || width == null || width.Value <= 0)
+                        return "MISSING_PARAMETER|slot requires x1, y1, x2, y2 and width (> 0 meters).";
+                    string lenTypeStr = (p?.Value<string>("slot_length_type") ?? "center_to_center").ToLowerInvariant();
+                    int lenType = lenTypeStr == "overall"
+                        ? (int)swSketchSlotLengthType_e.swSketchSlotLengthType_FullLength
+                        : (int)swSketchSlotLengthType_e.swSketchSlotLengthType_CenterCenter;
+                    var slotObj = modelDoc.SketchManager.CreateSketchSlot(
+                        (int)swSketchSlotCreationType_e.swSketchSlotCreationType_line,
+                        lenType, width.Value,
+                        x1.Value, y1.Value, 0.0,
+                        x2.Value, y2.Value, 0.0,
+                        0.0, 0.0, 0.0,
+                        1, false);
+                    created = slotObj != null;
+                    break;
+                }
+                case "slot_arc":
+                {
+                    // v0.2.7 (#6): 3-point arc slot via CreateSketchSlot(3pointarc=3, center_to_center, width, start, end, mid, 1, false)
+                    double? x1 = p?.Value<double?>("x1");
+                    double? y1 = p?.Value<double?>("y1");
+                    double? x2 = p?.Value<double?>("x2");
+                    double? y2 = p?.Value<double?>("y2");
+                    double? xm = p?.Value<double?>("xm");
+                    double? ym = p?.Value<double?>("ym");
+                    double? width = p?.Value<double?>("width");
+                    if (x1 == null || y1 == null || x2 == null || y2 == null || xm == null || ym == null || width == null || width.Value <= 0)
+                        return "MISSING_PARAMETER|slot_arc requires x1, y1 (start), x2, y2 (end), xm, ym (mid-arc point) and width (> 0 meters).";
+                    var slotObj = modelDoc.SketchManager.CreateSketchSlot(
+                        (int)swSketchSlotCreationType_e.swSketchSlotCreationType_3pointarc,
+                        (int)swSketchSlotLengthType_e.swSketchSlotLengthType_CenterCenter,
+                        width.Value,
+                        x1.Value, y1.Value, 0.0,
+                        x2.Value, y2.Value, 0.0,
+                        xm.Value, ym.Value, 0.0,
+                        1, false);
+                    created = slotObj != null;
                     break;
                 }
                 case "point":
@@ -467,7 +531,7 @@ namespace SolidworksExecution.Services
                     break;
                 }
                 default:
-                    return $"UNSUPPORTED_ENTITY_TYPE|entity_type '{entityType}' is not supported. Supported: rectangle, circle, line, arc, arc_3point, arc_center, ellipse, spline, point, fillet, chamfer.";
+                    return $"UNSUPPORTED_ENTITY_TYPE|entity_type '{entityType}' is not supported. Supported: rectangle, circle, line, arc, arc_3point, arc_center, ellipse, spline, slot, slot_arc, point, fillet, chamfer.";
             }
 
             if (!created)

@@ -31,7 +31,7 @@ DATUMS = frozenset(("front", "top", "right"))
 # mix in one graph (a component references its part FILE — part IRs are not embedded).
 ASSEMBLY_NODE_TYPES = frozenset(("component", "mate"))
 MATE_TYPES = frozenset(("coincident", "concentric", "perpendicular", "parallel", "tangent",
-                        "distance", "angle", "lock"))
+                        "distance", "angle", "gear", "lock"))
 MATE_ALIGNMENTS = frozenset(("aligned", "anti_aligned", "closest"))
 # Anchor kinds mirror the reader's swMateEntity2ReferenceType_e names verbatim (C7). The kind
 # decides WHERE the resolver searches: face kinds vs edge kinds.
@@ -44,7 +44,7 @@ NODE_TYPES = frozenset(("box", "sketch", "sketch_3d", "helix", "extrude", "revol
                         "surface_extrude", "surface_loft", "surface_planar",
                         "knit_surface", "thicken", "mirror_body", "combine")) \
     | ASSEMBLY_NODE_TYPES
-PROFILE_KINDS = frozenset(("rectangle", "circle", "line", "arc", "arc_3point", "ellipse", "spline", "point"))
+PROFILE_KINDS = frozenset(("rectangle", "circle", "line", "arc", "arc_3point", "ellipse", "spline", "slot", "slot_arc", "point"))
 SKETCH_3D_PROFILE_KINDS = frozenset(("line", "spline", "arc_3point", "point"))
 HELIX_DEFINED_BY = frozenset(("pitch_and_revolution", "height_and_revolution", "height_and_pitch"))
 LOFT_TANGENCY_TYPES = frozenset(("none", "normal_to_profile", "default"))
@@ -366,6 +366,8 @@ def validate(graph):
                 errors.append("%s: 'path' must reference an earlier sketch, sketch_3d, or helix node (got '%s')." % (label, path))
             elif sk is not None and path == sk:
                 errors.append("%s: 'path' and 'sketch' (profile) must be two DIFFERENT nodes." % label)
+            if node.get("operation") is not None and node.get("operation") not in ("boss", "cut"):
+                errors.append("%s: sweep 'operation' must be 'boss' or 'cut' (got %r)." % (label, node.get("operation")))
             guides = node.get("guide_curves")
             if guides is not None:
                 if not isinstance(guides, list) or len(guides) == 0:
@@ -656,6 +658,15 @@ def validate(graph):
                               % (label, mt))
             if node.get("flip") is not None and not isinstance(node.get("flip"), bool):
                 errors.append("%s: 'flip' must be a boolean." % label)
+            if node.get("lock_rotation") is not None and not isinstance(node.get("lock_rotation"), bool):
+                errors.append("%s: 'lock_rotation' must be a boolean." % label)
+            if mt == "gear":
+                for gk in ("gear_ratio_num", "gear_ratio_den"):
+                    if node.get(gk) is not None and not _is_pos_number(node.get(gk)):
+                        errors.append("%s: gear '%s' must be a positive number." % (label, gk))
+            for lk in ("value_min", "value_max"):
+                if node.get(lk) is not None and not _is_number(node.get(lk)):
+                    errors.append("%s: '%s' must be a number." % (label, lk))
             sides = node.get("sides")
             if not isinstance(sides, list) or len(sides) != 2:
                 errors.append("%s: 'sides' must be exactly 2 entries "
@@ -700,6 +711,8 @@ def validate(graph):
                         errors.append("%s: each profile must be a sketch node id (non-empty string)." % label)
                     elif seen.get(pid) != "sketch":
                         errors.append("%s: profile '%s' must reference an earlier sketch node." % (label, pid))
+            if node.get("operation") is not None and node.get("operation") not in ("boss", "cut"):
+                errors.append("%s: sweep 'operation' must be 'boss' or 'cut' (got %r)." % (label, node.get("operation")))
             guides = node.get("guide_curves")
             if guides is not None:
                 if not isinstance(guides, list) or len(guides) == 0:
@@ -743,6 +756,8 @@ def validate(graph):
                         errors.append("%s: each profile must be a sketch node id (non-empty string)." % label)
                     elif seen.get(pid) != "sketch":
                         errors.append("%s: profile '%s' must reference an earlier sketch node." % (label, pid))
+            if node.get("operation") is not None and node.get("operation") not in ("boss", "cut"):
+                errors.append("%s: sweep 'operation' must be 'boss' or 'cut' (got %r)." % (label, node.get("operation")))
             guides = node.get("guide_curves")
             if guides is not None:
                 if not isinstance(guides, list) or len(guides) == 0:
@@ -977,6 +992,20 @@ def _check_profile_prim(prim, label, errors):
                 or not all(_is_number(v) for v in pts)):
             errors.append("%s: spline 'points' must be a FLAT number list [x1, y1, x2, y2, ...] "
                           "with >= 2 points (even count)." % label)
+        if prim.get("closed") is not None and not isinstance(prim.get("closed"), bool):
+            errors.append("%s: spline 'closed' must be a boolean." % label)
+    elif kind == "slot":
+        for k in ("x1", "y1", "x2", "y2"):
+            if not _is_number(prim.get(k)):
+                errors.append("%s: slot '%s' must be a number (meters)." % (label, k))
+        if not _is_pos_number(prim.get("width")):
+            errors.append("%s: slot 'width' must be a positive number (meters)." % label)
+    elif kind == "slot_arc":
+        for k in ("x1", "y1", "xm", "ym", "x2", "y2"):
+            if not _is_number(prim.get(k)):
+                errors.append("%s: slot_arc '%s' must be a number (meters)." % (label, k))
+        if not _is_pos_number(prim.get("width")):
+            errors.append("%s: slot_arc 'width' must be a positive number (meters)." % label)
     elif kind == "point":
         for k in ("x", "y"):
             if not _is_number(prim.get(k)):

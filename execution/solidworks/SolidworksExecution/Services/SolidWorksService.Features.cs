@@ -64,11 +64,12 @@ namespace SolidworksExecution.Services
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "UNSUPPORTED_FEATURE_TYPE",
                         $"feature_type '{featureType}' is not supported. Supported: boss, cut, revolve, sweep, loft.");
-                string revolveOperation = (p?.Value<string>("operation") ?? "boss").ToLowerInvariant();
-                if (featureType == "revolve" && revolveOperation != "boss" && revolveOperation != "cut")
+                string featureOperation = (p?.Value<string>("operation") ?? "boss").ToLowerInvariant();
+                if ((featureType == "revolve" || featureType == "sweep") && featureOperation != "boss" && featureOperation != "cut")
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                        "INVALID_PARAMETER", "revolve operation must be 'boss' or 'cut'.");
-                bool revolveCut = featureType == "revolve" && revolveOperation == "cut";
+                        "INVALID_PARAMETER", $"{featureType} operation must be 'boss' or 'cut'.");
+                bool revolveCut = featureType == "revolve" && featureOperation == "cut";
+                bool sweepCut = featureType == "sweep" && featureOperation == "cut";
 
                 // Thin-wall contract, shared by extrude and revolve. Reject thin-only fields on
                 // non-thin calls instead of silently accepting geometry the user did not request.
@@ -362,12 +363,27 @@ namespace SolidworksExecution.Services
                         }
                     }
 
-                    feature = featureMgr.InsertProtrusionSwept4(
-                        false, false, 0, false, false,
-                        0, 0,
-                        false, 0.0, 0.0, 0, 0,
-                        mergeResult, true, true,
-                        0.0, false, useCircular, useCircular ? circularDiam.Value : 0.0, 0) as IFeature;
+                    if (sweepCut)
+                    {
+                        // v0.2.7 (#5): Sweep Cut via InsertCutSwept5 (supports profile+path, guide_curves, and circular_diameter)
+                        feature = featureMgr.InsertCutSwept5(
+                            false, false, 0, false, false,
+                            0, 0,
+                            false, 0.0, 0.0, 0, 0,
+                            true, true,
+                            0.0, false,
+                            false, false, false,
+                            useCircular, useCircular ? circularDiam.Value : 0.0, 0) as IFeature;
+                    }
+                    else
+                    {
+                        feature = featureMgr.InsertProtrusionSwept4(
+                            false, false, 0, false, false,
+                            0, 0,
+                            false, 0.0, 0.0, 0, 0,
+                            mergeResult, true, true,
+                            0.0, false, useCircular, useCircular ? circularDiam.Value : 0.0, 0) as IFeature;
+                    }
                 }
                 else if (featureType == "loft")
                 {
@@ -1385,10 +1401,12 @@ namespace SolidworksExecution.Services
                 {
                     string refPlaneName = p?.Value<string>("ref_plane_name");
                     double offset = p?.Value<double?>("offset") ?? 0.0;
+                    string axisName = (p?.Value<string>("axis_name") ?? "").Trim();
+                    double angleDeg = p?.Value<double?>("angle_deg") ?? 0.0;
                     if (string.IsNullOrEmpty(refPlaneName))
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                             "MISSING_PARAMETER",
-                            "plane requires ref_plane_name (e.g. 'Front Plane') and offset (distance in meters).");
+                            "plane requires ref_plane_name (e.g. 'Front Plane') and offset (meters) or axis_name + angle_deg (degrees).");
 
                     modelDoc.ClearSelection2(true);
                     bool sel = SelectPlaneFlexible(modelDoc, refPlaneName, false, 0); // language-independent (ADR-007)
@@ -1396,15 +1414,37 @@ namespace SolidworksExecution.Services
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                             "PLANE_NOT_FOUND", $"Plane '{refPlaneName}' not found.");
 
-                    // InsertRefPlane's Distance is UNSIGNED — a negative value is silently NOT
-                    // applied (found live on 2-1: a -0.007 'offset plane' landed ON its parent at
-                    // y=0; the earlier 1-2 'proof' was masked by through-all symmetry). The minus
-                    // side needs the OptionFlip constraint bit + the absolute distance.
-                    int planeConstraint = (int)swRefPlaneReferenceConstraints_e.swRefPlaneReferenceConstraint_Distance;
-                    if (offset < 0)
-                        planeConstraint |= (int)swRefPlaneReferenceConstraints_e.swRefPlaneReferenceConstraint_OptionFlip;
-                    feature = featureMgr.InsertRefPlane(
-                        planeConstraint, Math.Abs(offset), 0, 0, 0, 0) as IFeature;
+                    if (!string.IsNullOrEmpty(axisName))
+                    {
+                        // v0.2.7 (#8): Angled reference plane through an axis/edge at angle_deg from ref_plane_name.
+                        // InsertRefPlane requires base plane at mark=0 and rotation axis/edge at mark=1.
+                        bool axSel = modelDoc.Extension.SelectByID2(axisName, "AXIS", 0, 0, 0, true, 1, null, 0);
+                        if (!axSel)
+                            axSel = modelDoc.Extension.SelectByID2(axisName, "EDGE", 0, 0, 0, true, 1, null, 0);
+                        if (!axSel)
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "AXIS_NOT_FOUND", $"Axis/Edge '{axisName}' not found for angled reference plane.");
+                        int angConstraint = (int)swRefPlaneReferenceConstraints_e.swRefPlaneReferenceConstraint_Angle;
+                        if (angleDeg < 0.0)
+                            angConstraint |= (int)swRefPlaneReferenceConstraints_e.swRefPlaneReferenceConstraint_OptionFlip;
+                        double angleRad = Math.Abs(angleDeg) * Math.PI / 180.0;
+                        feature = featureMgr.InsertRefPlane(
+                            angConstraint, angleRad,
+                            (int)swRefPlaneReferenceConstraints_e.swRefPlaneReferenceConstraint_Coincident, 0.0,
+                            0, 0.0) as IFeature;
+                    }
+                    else
+                    {
+                        // InsertRefPlane's Distance is UNSIGNED — a negative value is silently NOT
+                        // applied (found live on 2-1: a -0.007 'offset plane' landed ON its parent at
+                        // y=0; the earlier 1-2 'proof' was masked by through-all symmetry). The minus
+                        // side needs the OptionFlip constraint bit + the absolute distance.
+                        int planeConstraint = (int)swRefPlaneReferenceConstraints_e.swRefPlaneReferenceConstraint_Distance;
+                        if (offset < 0)
+                            planeConstraint |= (int)swRefPlaneReferenceConstraints_e.swRefPlaneReferenceConstraint_OptionFlip;
+                        feature = featureMgr.InsertRefPlane(
+                            planeConstraint, Math.Abs(offset), 0, 0, 0, 0) as IFeature;
+                    }
                 }
                 else if (geoType == "axis")
                 {
@@ -1786,6 +1826,67 @@ namespace SolidworksExecution.Services
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "PATTERN_FAILED",
                         $"Pattern feature creation returned null. Verify seed feature and direction/axis are valid.");
+
+                // v0.2.7 (#9): optional skip_instances (JSON array of 1-based instance indices) for linear/circular patterns.
+                string skipJson = p?.Value<string>("skip_instances");
+                if (!string.IsNullOrWhiteSpace(skipJson) && skipJson.Trim() != "[]"
+                    && (patternType == "linear" || patternType == "circular"))
+                {
+                    int[] skipIdx;
+                    try
+                    {
+                        var arr = JArray.Parse(skipJson);
+                        skipIdx = arr.Select(t => t.Value<int>()).Where(v => v >= 1).Distinct().OrderBy(v => v).ToArray();
+                    }
+                    catch (Exception ex)
+                    {
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "INVALID_PARAMETER", "skip_instances must be a JSON array of positive 1-based integers: " + ex.Message,
+                            stage: "skip_instances");
+                    }
+                    if (skipIdx.Length > 0)
+                    {
+                        bool skipApplied = false;
+                        if (patternType == "linear")
+                        {
+                            var lpData = feature.GetDefinition() as ILinearPatternFeatureData;
+                            if (lpData != null && lpData.AccessSelections(modelDoc, null))
+                            {
+                                try
+                                {
+                                    lpData.SkippedItemArray = skipIdx;
+                                    skipApplied = feature.ModifyDefinition(lpData, modelDoc, null);
+                                }
+                                finally
+                                {
+                                    if (!skipApplied) { try { lpData.ReleaseSelectionAccess(); } catch { } }
+                                }
+                            }
+                        }
+                        else if (patternType == "circular")
+                        {
+                            var cpData = feature.GetDefinition() as ICircularPatternFeatureData;
+                            if (cpData != null && cpData.AccessSelections(modelDoc, null))
+                            {
+                                try
+                                {
+                                    cpData.SkippedItemArray = skipIdx;
+                                    skipApplied = feature.ModifyDefinition(cpData, modelDoc, null);
+                                }
+                                finally
+                                {
+                                    if (!skipApplied) { try { cpData.ReleaseSelectionAccess(); } catch { } }
+                                }
+                            }
+                        }
+                        if (!skipApplied)
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "PATTERN_SKIP_FAILED",
+                                $"Pattern '{feature.Name}' created, but applying skip_instances={skipJson} via ModifyDefinition returned false.",
+                                stage: "skip_instances");
+                        modelDoc.EditRebuild3();
+                    }
+                }
 
                 var response = new ExecutionResponse
                 {
@@ -2173,6 +2274,384 @@ namespace SolidworksExecution.Services
                 thickness1, thickness2, 0.0, thinType, 0, false, 0.0,
                 useFeatScope, true,
                 (int)swStartConditions_e.swStartSketchPlane, 0, false) as IFeature;
+        }
+
+        // -----------------------------------------------------------------------
+        // v0.2.7 (#10) — create_hole_wizard (IFeatureManager.HoleWizard5)
+        // -----------------------------------------------------------------------
+        public ExecutionResponse CreateHoleWizard(ToolRequest request)
+        {
+            if (_guard.IsDuplicate(request.OperationId))
+                return _guard.GetDuplicate(request.OperationId);
+
+            if (!_guard.IsStateVersionValid(request.StateVersion))
+                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                    "INVALID_STATE_VERSION", "Incoming state_version does not match current state.");
+
+            if (!EnsureConnected())
+                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                    "COM_ATTACH_FAILED", "SolidWorks process not found or COM not registered.");
+
+            try
+            {
+                var p = request.Params as JObject;
+                string holeType = (p?.Value<string>("hole_type") ?? "tap").Trim().ToLowerInvariant();
+                string size = (p?.Value<string>("size") ?? "").Trim();
+                string stdName = (p?.Value<string>("standard") ?? "iso").Trim().ToLowerInvariant();
+                bool through = p?.Value<bool?>("through") ?? true;
+                double depth = p?.Value<double?>("depth") ?? 0.0;
+                double threadDepth = p?.Value<double?>("thread_depth") ?? 0.0;
+                int faceIndex = p?.Value<int?>("face_index") ?? -1;
+                double x = p?.Value<double?>("x") ?? 0.0;
+                double y = p?.Value<double?>("y") ?? 0.0;
+                double z = p?.Value<double?>("z") ?? 0.0;
+
+                if (string.IsNullOrEmpty(size))
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "MISSING_PARAMETER", "size is required (e.g. 'M6' for tap/counterbore/countersink, '6.0' for hole).");
+                if (!through && depth <= 0.0)
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "MISSING_PARAMETER", "depth (> 0 meters) is required when through=false.");
+
+                int genericType;
+                int fastenerType;
+                switch (holeType)
+                {
+                    case "tap":
+                        genericType = (int)swWzdGeneralHoleTypes_e.swWzdTap;
+                        fastenerType = (int)swWzdHoleStandardFastenerTypes_e.swStandardISOTappedHole;
+                        break;
+                    case "counterbore":
+                        genericType = (int)swWzdGeneralHoleTypes_e.swWzdCounterBore;
+                        fastenerType = (int)swWzdHoleStandardFastenerTypes_e.swStandardISOSocketHeadCap;
+                        break;
+                    case "countersink":
+                        genericType = (int)swWzdGeneralHoleTypes_e.swWzdCounterSink;
+                        fastenerType = (int)swWzdHoleStandardFastenerTypes_e.swStandardISOCTSKFlatHead;
+                        break;
+                    case "hole":
+                        genericType = (int)swWzdGeneralHoleTypes_e.swWzdHole;
+                        fastenerType = (int)swWzdHoleStandardFastenerTypes_e.swStandardISODrillSizes;
+                        break;
+                    default:
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "INVALID_PARAMETER", "hole_type must be 'tap', 'counterbore', 'countersink', or 'hole'.");
+                }
+
+                int stdIdx;
+                switch (stdName)
+                {
+                    case "iso": stdIdx = (int)swWzdHoleStandards_e.swStandardISO; break;
+                    case "ansi_metric": stdIdx = (int)swWzdHoleStandards_e.swStandardAnsiMetric; break;
+                    case "din": stdIdx = (int)swWzdHoleStandards_e.swStandardDIN; break;
+                    case "gb": stdIdx = (int)swWzdHoleStandards_e.swStandardGB; break;
+                    default:
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "INVALID_PARAMETER", "standard must be 'iso', 'ansi_metric', 'din', or 'gb'.");
+                }
+
+                var modelDoc = _solidWorks.IActiveDoc2 as IModelDoc2;
+                if (modelDoc == null)
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "NO_ACTIVE_DOCUMENT", "No active document found in SolidWorks.");
+
+                if (modelDoc.SketchManager.ActiveSketch != null)
+                    modelDoc.SketchManager.InsertSketch(true);
+
+                double px = x, py = y, pz = z;
+                IFace2 resolvedFace = null;
+                modelDoc.ClearSelection2(true);
+                bool faceSel = false;
+                if (faceIndex >= 0)
+                {
+                    var partDoc = modelDoc as IPartDoc;
+                    var allFaces = new List<IFace2>();
+                    object[] bodies = partDoc?.GetBodies2((int)swBodyType_e.swSolidBody, true) as object[];
+                    if (bodies != null)
+                        foreach (var b in bodies)
+                        {
+                            var body = b as IBody2;
+                            if (body == null) continue;
+                            object[] fs = body.GetFaces() as object[];
+                            if (fs == null) continue;
+                            foreach (var f in fs) { var fa = f as IFace2; if (fa != null) allFaces.Add(fa); }
+                        }
+                    if (faceIndex >= allFaces.Count)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "FACE_NOT_FOUND", $"face_index {faceIndex} out of range (part has {allFaces.Count} faces).");
+                    resolvedFace = allFaces[faceIndex];
+                    try
+                    {
+                        var cp = resolvedFace.GetClosestPointOn(x, y, z) as double[];
+                        if (cp != null && cp.Length >= 3) { px = cp[0]; py = cp[1]; pz = cp[2]; }
+                    }
+                    catch { }
+                    faceSel = modelDoc.Extension.SelectByID2("", "FACE", px, py, pz, false, 0, null, 0);
+                    if (!faceSel)
+                    {
+                        var ent = resolvedFace as IEntity;
+                        faceSel = ent != null && ent.Select4(false, null);
+                    }
+                }
+                else
+                {
+                    faceSel = modelDoc.Extension.SelectByID2("", "FACE", x, y, z, false, 0, null, 0);
+                    if (faceSel)
+                    {
+                        var selMgr = modelDoc.SelectionManager as ISelectionMgr;
+                        resolvedFace = selMgr?.GetSelectedObject6(1, -1) as IFace2;
+                    }
+                }
+
+                if (!faceSel)
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "FACE_NOT_FOUND", $"Could not select target face (face_index={faceIndex}, xyz=({x},{y},{z})).");
+
+                short endCond = through
+                    ? (short)swEndConditions_e.swEndCondThroughAll
+                    : (short)swEndConditions_e.swEndCondBlind;
+                double dVal = through ? 0.0 : depth;
+                double diam = p?.Value<double?>("diameter") ?? 0.0;
+                if (diam <= 0.0)
+                    diam = DefaultIsoHoleDiameterMeters(holeType, size);
+                double tDepth = (holeType == "tap" && !through && threadDepth > 0.0) ? threadDepth : -1.0;
+
+                var sizeCandidates = new List<string> { size };
+                string isoCoarse = TryNormalizeIsoTapSize(holeType, size);
+                if (!string.IsNullOrEmpty(isoCoarse) && !string.Equals(isoCoarse, size, StringComparison.OrdinalIgnoreCase))
+                    sizeCandidates.Insert(0, isoCoarse);
+
+                IFeature feat = null;
+                bool usedFallback = false;
+                foreach (string szTry in sizeCandidates)
+                {
+                    // HoleWizard5 requires positive Diameter and -1.0 for unused Value1..Value12 so
+                    // SolidWorks populates counterbore/countersink/drill-angle from the standard table.
+                    feat = modelDoc.FeatureManager.HoleWizard5(
+                        genericType, stdIdx, fastenerType, szTry,
+                        endCond,
+                        diam,
+                        dVal,
+                        0.0 /* Length */,
+                        -1.0, -1.0, tDepth, -1.0, -1.0, -1.0,
+                        -1.0, -1.0, -1.0, -1.0, -1.0, -1.0,
+                        "" /* ThreadClass */,
+                        false /* RevDir */,
+                        true /* FeatureScope */,
+                        true /* AutoSelect */,
+                        false, false, false) as IFeature;
+                    if (feat != null) break;
+                }
+
+                // Transparent geometric fallback when HoleWizard5 returns null (e.g. Toolbox / SOLIDWORKS Data
+                // not installed on this machine): sketch exact ISO drill/clearance/counterbore on the face and cut.
+                if (feat == null && resolvedFace != null)
+                {
+                    var fEnt = resolvedFace as IEntity;
+                    modelDoc.ClearSelection2(true);
+                    if (fEnt != null && fEnt.Select4(false, null))
+                    {
+                        modelDoc.SketchManager.InsertSketch(true);
+                        var sk = modelDoc.SketchManager.ActiveSketch as ISketch;
+                        if (sk != null)
+                        {
+                            double sx = 0.0, sy = 0.0;
+                            try
+                            {
+                                var xform = sk.ModelToSketchTransform;
+                                var mathUtil = _solidWorks.GetMathUtility() as IMathUtility;
+                                var mpt = mathUtil?.CreatePoint(new double[] { px, py, pz }) as IMathPoint;
+                                var skPt = (mpt != null && xform != null) ? mpt.MultiplyTransform(xform) as IMathPoint : null;
+                                var arr = skPt?.ArrayData as double[];
+                                if (arr != null && arr.Length >= 2) { sx = arr[0]; sy = arr[1]; }
+                            }
+                            catch { }
+                            string skName = (sk as IFeature)?.Name;
+                            bool prevDb = modelDoc.SketchManager.AddToDB;
+                            modelDoc.SketchManager.AddToDB = true;
+                            try { modelDoc.SketchManager.CreateCircleByRadius(sx, sy, 0.0, diam / 2.0); }
+                            finally { modelDoc.SketchManager.AddToDB = prevDb; }
+                            modelDoc.SketchManager.InsertSketch(true);
+                            modelDoc.ClearSelection2(true);
+                            if (!string.IsNullOrEmpty(skName))
+                                modelDoc.Extension.SelectByID2(skName, "SKETCH", 0, 0, 0, false, 0, null, 0);
+                            int cutEndCond = through
+                                ? (int)swEndConditions_e.swEndCondThroughAll
+                                : (int)swEndConditions_e.swEndCondBlind;
+                            feat = FeatureCutOnce(modelDoc.FeatureManager, true, true, false, cutEndCond, 0,
+                                dVal, 0.0, false, false, 0.0, false);
+                            if (feat == null)
+                            {
+                                modelDoc.ClearSelection2(true);
+                                if (!string.IsNullOrEmpty(skName))
+                                    modelDoc.Extension.SelectByID2(skName, "SKETCH", 0, 0, 0, false, 0, null, 0);
+                                feat = FeatureCutOnce(modelDoc.FeatureManager, false, true, false, cutEndCond, 0,
+                                    dVal, 0.0, false, false, 0.0, false);
+                            }
+                            if (feat != null)
+                            {
+                                usedFallback = true;
+                                // Optional ISO counterbore pocket on top of the clearance bore
+                                if (holeType == "counterbore")
+                                {
+                                    double cbDia, cbDepth;
+                                    DefaultIsoCounterboreMeters(size, diam, out cbDia, out cbDepth);
+                                    modelDoc.ClearSelection2(true);
+                                    if (fEnt.Select4(false, null))
+                                    {
+                                        modelDoc.SketchManager.InsertSketch(true);
+                                        var skCb = modelDoc.SketchManager.ActiveSketch as ISketch;
+                                        string skCbName = (skCb as IFeature)?.Name;
+                                        if (skCb != null)
+                                        {
+                                            bool prevDb2 = modelDoc.SketchManager.AddToDB;
+                                            modelDoc.SketchManager.AddToDB = true;
+                                            try { modelDoc.SketchManager.CreateCircleByRadius(sx, sy, 0.0, cbDia / 2.0); }
+                                            finally { modelDoc.SketchManager.AddToDB = prevDb2; }
+                                            modelDoc.SketchManager.InsertSketch(true);
+                                            modelDoc.ClearSelection2(true);
+                                            if (!string.IsNullOrEmpty(skCbName))
+                                                modelDoc.Extension.SelectByID2(skCbName, "SKETCH", 0, 0, 0, false, 0, null, 0);
+                                            var cbFeat = FeatureCutOnce(modelDoc.FeatureManager, true, true, false,
+                                                (int)swEndConditions_e.swEndCondBlind, 0, cbDepth, 0.0, false, false, 0.0, false);
+                                            if (cbFeat == null)
+                                            {
+                                                modelDoc.ClearSelection2(true);
+                                                if (!string.IsNullOrEmpty(skCbName))
+                                                    modelDoc.Extension.SelectByID2(skCbName, "SKETCH", 0, 0, 0, false, 0, null, 0);
+                                                FeatureCutOnce(modelDoc.FeatureManager, false, true, false,
+                                                    (int)swEndConditions_e.swEndCondBlind, 0, cbDepth, 0.0, false, false, 0.0, false);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (feat == null)
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "HOLE_WIZARD_FAILED",
+                        $"HoleWizard5 and geometric fallback both returned null (hole_type='{holeType}', standard='{stdName}', size='{size}', diameter={diam}, through={through}, depth={dVal}).");
+
+                modelDoc.EditRebuild3();
+
+                var featList = new List<string> { feat.Name };
+                if (usedFallback) featList.Add("hole_wizard_fallback=true");
+
+                var response = new ExecutionResponse
+                {
+                    OperationId = request.OperationId,
+                    Status = "COMPLETED",
+                    Verified = true,
+                    StateVersion = _guard.GetCurrentStateVersion() + 1,
+                    CadState = new CadState
+                    {
+                        StateVersion = _guard.GetCurrentStateVersion() + 1,
+                        ActiveDocument = modelDoc.GetTitle(),
+                        DocumentType = "PART",
+                        ActiveSketch = null,
+                        Features = featList,
+                        Dimensions = new List<string>()
+                    },
+                    ResultGeometry = BuildBodySummary(modelDoc),
+                    Error = null
+                };
+                _guard.RegisterCompleted(request.OperationId, response);
+                return response;
+            }
+            catch (COMException ex)
+            {
+                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                    "COM_ERROR", ex.Message, stage: "create_hole_wizard", hresult: ex.HResult);
+            }
+            catch (Exception ex)
+            {
+                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                    "UNEXPECTED_ERROR", ex.Message, stage: "create_hole_wizard");
+            }
+        }
+
+        private static string TryNormalizeIsoTapSize(string holeType, string size)
+        {
+            if (holeType != "tap" || string.IsNullOrEmpty(size)) return null;
+            string s = size.Trim().ToUpperInvariant();
+            if (s.Contains("X")) return null;
+            switch (s)
+            {
+                case "M2":  return "M2x0.4";
+                case "M2.5": return "M2.5x0.45";
+                case "M3":  return "M3x0.5";
+                case "M4":  return "M4x0.7";
+                case "M5":  return "M5x0.8";
+                case "M6":  return "M6x1.0";
+                case "M8":  return "M8x1.25";
+                case "M10": return "M10x1.5";
+                case "M12": return "M12x1.75";
+                case "M16": return "M16x2.0";
+                case "M20": return "M20x2.5";
+                default:    return null;
+            }
+        }
+
+        private static double DefaultIsoHoleDiameterMeters(string holeType, string size)
+        {
+            string s = (size ?? "").Trim().ToUpperInvariant().Replace("Ø", "");
+            if (holeType == "tap")
+            {
+                string baseM = s.Contains("X") ? s.Substring(0, s.IndexOf('X')) : s;
+                switch (baseM)
+                {
+                    case "M2":   return 0.0016;
+                    case "M2.5": return 0.00205;
+                    case "M3":   return 0.0025;
+                    case "M4":   return 0.0033;
+                    case "M5":   return 0.0042;
+                    case "M6":   return 0.0050;
+                    case "M8":   return 0.0068;
+                    case "M10":  return 0.0085;
+                    case "M12":  return 0.0102;
+                    case "M16":  return 0.0140;
+                    case "M20":  return 0.0175;
+                }
+            }
+            if (holeType == "counterbore" || holeType == "countersink")
+            {
+                string baseM = s.Contains("X") ? s.Substring(0, s.IndexOf('X')) : s;
+                switch (baseM)
+                {
+                    case "M3":  return 0.0034;
+                    case "M4":  return 0.0045;
+                    case "M5":  return 0.0055;
+                    case "M6":  return 0.0066;
+                    case "M8":  return 0.0090;
+                    case "M10": return 0.0110;
+                    case "M12": return 0.0135;
+                }
+            }
+            double mm;
+            if (double.TryParse(s.TrimStart('M'), System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out mm) && mm > 0)
+                return mm / 1000.0;
+            return 0.005;
+        }
+
+        private static void DefaultIsoCounterboreMeters(string size, double boreDia, out double cbDia, out double cbDepth)
+        {
+            string s = (size ?? "").Trim().ToUpperInvariant().Replace("Ø", "");
+            string baseM = s.Contains("X") ? s.Substring(0, s.IndexOf('X')) : s;
+            switch (baseM)
+            {
+                case "M3":  cbDia = 0.0060; cbDepth = 0.0034; return;
+                case "M4":  cbDia = 0.0080; cbDepth = 0.0044; return;
+                case "M5":  cbDia = 0.0095; cbDepth = 0.0054; return;
+                case "M6":  cbDia = 0.0110; cbDepth = 0.0064; return;
+                case "M8":  cbDia = 0.0145; cbDepth = 0.0086; return;
+                case "M10": cbDia = 0.0175; cbDepth = 0.0106; return;
+                case "M12": cbDia = 0.0200; cbDepth = 0.0126; return;
+                default:    cbDia = boreDia * 1.65; cbDepth = boreDia; return;
+            }
         }
 
         private static string FindLastTopLevelSketchName(IModelDoc2 modelDoc)

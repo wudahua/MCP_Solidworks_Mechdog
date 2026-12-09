@@ -58,6 +58,7 @@ namespace SolidworksExecution.Services
                 case "tangent": return 4;
                 case "distance": return 5;
                 case "angle": return 6;
+                case "gear": return 10;
                 case "lock": return 16;
                 default: return -1;
             }
@@ -856,10 +857,22 @@ namespace SolidworksExecution.Services
                 if (mateTypeInt < 0)
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "UNSUPPORTED_MATE_TYPE",
-                        $"mate_type '{mateType}' is not supported. Supported: coincident, concentric, perpendicular, parallel, tangent, distance, angle, lock.");
+                        $"mate_type '{mateType}' is not supported. Supported: coincident, concentric, perpendicular, parallel, tangent, distance, angle, gear, lock.");
                 int alignInt = MateAlignFromName(p?.Value<string>("alignment"));
                 bool flip = p?.Value<bool?>("flip") ?? false;
                 double value = p?.Value<double?>("value") ?? 0.0;
+                double? valueMin = p?.Value<double?>("value_min");
+                double? valueMax = p?.Value<double?>("value_max");
+                double gearRatioNum = p?.Value<double?>("gear_ratio_num") ?? 1.0;
+                double gearRatioDen = p?.Value<double?>("gear_ratio_den") ?? 1.0;
+                bool lockRotation = p?.Value<bool?>("lock_rotation") ?? false;
+                bool forPositioningOnly = p?.Value<bool?>("for_positioning_only") ?? false;
+                if (mateTypeInt == 10 && (gearRatioNum <= 0.0 || gearRatioDen <= 0.0))
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "INVALID_PARAMETER", "gear mate requires gear_ratio_num > 0 and gear_ratio_den > 0.");
+                if (valueMin.HasValue && valueMax.HasValue && valueMin.Value > valueMax.Value)
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "INVALID_PARAMETER", "value_min must be <= value_max.");
 
                 string aComp = p?.Value<string>("a_component");
                 string aKind = (p?.Value<string>("a_kind") ?? "face").ToLowerInvariant();
@@ -900,13 +913,26 @@ namespace SolidworksExecution.Services
                 }
 
                 double dist = 0, distU = 0, distL = 0, ang = 0, angU = 0, angL = 0;
-                if (mateTypeInt == 5) { dist = value; distU = value; distL = value; }
-                if (mateTypeInt == 6) { ang = value * Math.PI / 180.0; angU = ang; angL = ang; }
+                if (mateTypeInt == 5)
+                {
+                    dist = value;
+                    distL = valueMin ?? value;
+                    distU = valueMax ?? value;
+                }
+                if (mateTypeInt == 6)
+                {
+                    ang = value * Math.PI / 180.0;
+                    angL = (valueMin ?? value) * Math.PI / 180.0;
+                    angU = (valueMax ?? value) * Math.PI / 180.0;
+                }
 
                 int errStat = 0;
                 var mate = asm.AddMate5(mateTypeInt, alignInt, flip,
-                    dist, distU, distL, 0, 0, ang, angU, angL,
-                    false /* ForPositioningOnly */, false /* LockRotation */, 0 /* WidthMateOption */,
+                    dist, distU, distL,
+                    mateTypeInt == 10 ? gearRatioNum : 0.0,
+                    mateTypeInt == 10 ? gearRatioDen : 0.0,
+                    ang, angU, angL,
+                    forPositioningOnly, lockRotation, 0 /* WidthMateOption */,
                     out errStat);
                 modelDoc.ClearSelection2(true);
                 if (mate == null)

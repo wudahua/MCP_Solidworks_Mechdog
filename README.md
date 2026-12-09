@@ -95,8 +95,14 @@
   - **草图防自动捕捉与 2D `arc_3point`**：`add_sketch_entity` / `add_sketch_entities` 统一在 `AddToDB=true` + `DisplayWhenAdded=false` 括号内执行并在 `finally` 恢复，新增 `arc_3point`（`x1,y1,xm,ym,x2,y2` 经由 `Create3PointArc`）彻底消除 180° 半圆与 >180° 优弧翻转歧义。
   - **`analyze_model(geometry)` 新增 `face_type_census`**：按 `plane / cylinder / cone / torus / sphere / bspline / other` 输出各类型面数量与总面积 JSON，单次调用即可捕获“体积相近但拓扑/面类型错误”的静默建模问题。
   - **`sheet_metal_feature(base_flange)` 新增显式 `width` 与 `mid_plane`**：支持开轮廓钣金基体法兰一步指定拉伸宽度与对称选项，消除 SolidWorks 默认 1 mm 宽度陷阱。
+- `v0.2.7` 第二波建模能力补齐（扫掠切除 + 槽口/闭合样条 + 装配扩展配合 + 角度基准面 + 阵列跳过实例 + 异形孔向导）：
+  - **扫掠切除（`extrude_feature(feature_type="sweep", operation="cut")`）**：新增 `InsertCutSwept5` 扫掠切除路径，支持轮廓+路径、引导线与原生圆形轮廓（`circular_diameter`），覆盖螺旋螺纹槽与曲面凹槽切除，已同步 IR `sweep`。
+  - **2D 直槽口 / 圆弧槽口原语与闭合 NURBS 样条**：`add_sketch_entity` / `add_sketch_entities` 及 IR `sketch` 新增 `slot` / `slot_arc`（`CreateSketchSlot`）与 `spline(closed=True)`（`CreateSpline3`）。
+  - **装配扩展配合（`add_mate`）**：新增 `gear`（齿轮配合 `gear_ratio_num/den`）、`lock_rotation`（同心锁旋转）、`value_min`/`value_max`（限位距离与限位角度）以及 `for_positioning_only`。
+  - **角度参考基准面与阵列跳过实例**：`add_reference_geometry(type="plane")` 新增 `axis_name` + `angle_deg`（过轴角度基准面）；`create_pattern(linear/circular)` 新增 `skip_instances`（1-based 跳过实例列表）。
+  - **新增 `create_hole_wizard`（第 72 个 MCP 工具）**：封装 `IFeatureManager.HoleWizard5`，支持 ISO / ANSI Metric / DIN / GB 标准的螺纹孔（`tap`）、沉头孔（`counterbore`）、锥形沉头孔（`countersink`）与钻孔（`hole`）。
 
-上述修改已通过全量离线测试，并已在 **SolidWorks 2024 SP4** 与 **SolidWorks 2026（34.0.0.5070 中文版）** 双版本完成实机验证。`v0.2.6`（71 个 MCP 工具）离线适配器 **110/110**、契约 **71 工具 + 14 资源 + 2 模板 + VERSION 同步**、编译器 **66/66**、IR **25 组／127 tokens** 均通过；在 SolidWorks 2024 SP4 上已完成 R00–R27 连续实机回归，在 SolidWorks 2026（34.0.0.5070）双机干净目录（0 interop DLL）上完成核心链路跨版本复验。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
+上述修改已通过全量离线测试，并已在 **SolidWorks 2024 SP4** 与 **SolidWorks 2026（34.0.0.5070 中文版）** 双版本完成实机验证。`v0.2.7`（72 个 MCP 工具）离线适配器 **110/110**、契约 **72 工具 + 14 资源 + 2 模板 + VERSION 同步**、编译器 **67/67**、IR **25 组／130 tokens** 均通过；在 SolidWorks 2024 SP4 上已完成 R00–R28 连续实机回归，在 SolidWorks 2026（34.0.0.5070）双机干净目录（0 interop DLL）上完成核心链路跨版本复验。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
 
 2026-12-06，`v0.1.0` 已在 SolidWorks 2024 SP4 上通过新零件、文档比较、索引边圆角、装配批量写入、up_to_body、圆形几何阵列、抽壳和 15 实例输送机只读实机回归。
 

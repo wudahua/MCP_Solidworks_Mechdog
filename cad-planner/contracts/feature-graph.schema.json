@@ -78,6 +78,8 @@
    "arc_3point",
    "ellipse",
    "spline",
+   "slot",
+   "slot_arc",
    "point"
   ],
   "sketch_3d_profile_kinds": [
@@ -161,6 +163,7 @@
    "tangent",
    "distance",
    "angle",
+   "gear",
    "lock"
   ],
   "mate_alignments": [
@@ -325,7 +328,8 @@
    "depth2": "number > 0 meters (optional — second-direction blind depth; conflicts with end='mid_plane')"
   },
   "sweep": {
-   "description": "Swept solid (boss) along a path (2D sketch, 3D sketch, or helix). Stage S2 adds optional guide_curves (Mark=2), circular_diameter (native CircularProfile pipe sweep without a separate profile sketch), and merge_result. Boss-only.",
+   "description": "Swept solid (boss or cut) along a path (2D sketch, 3D sketch, or helix). Stage S2 adds optional guide_curves (Mark=2), circular_diameter (native CircularProfile pipe sweep without a separate profile sketch), and merge_result. v0.2.7 adds operation='cut' via InsertCutSwept5.",
+   "operation": "string (optional, default 'boss') — 'boss' | 'cut'",
    "sketch": "string (required unless circular_diameter > 0) — id of the immediately preceding PROFILE sketch node",
    "path": "string — id of an EARLIER sketch, sketch_3d, or helix node holding the sweep path",
    "guide_curves": "array of earlier sketch / sketch_3d node ids (optional, Mark=2)",

@@ -54,7 +54,7 @@
    "operation_id": "string (required, unique idempotency key)",
    "state_version": "integer (required, must match current execution state)",
    "params": {
-    "entity_type": "string (required: 'rectangle', 'circle', 'line', 'arc', 'arc_3point', 'arc_center', 'ellipse', 'spline', 'point', 'fillet', 'chamfer')",
+    "entity_type": "string (required: 'rectangle', 'circle', 'line', 'arc', 'arc_3point', 'arc_center', 'ellipse', 'spline', 'slot', 'slot_arc', 'point', 'fillet', 'chamfer')",
     "x": "number (point: X coordinate in meters)",
     "y": "number (point: Y coordinate in meters)",
     "x1": "number (rectangle/line/arc/arc_center: X of first/start point; ellipse: X of major-axis point)",
@@ -66,11 +66,14 @@
     "cx": "number (circle/arc_center/ellipse: center X)",
     "cy": "number (circle/arc_center/ellipse: center Y)",
     "radius": "number (circle/fillet: radius)",
+    "width": "number (slot/slot_arc: slot width in meters, > 0)",
+    "slot_length_type": "string (slot only, optional: 'center_to_center' (default) | 'overall')",
     "vx": "number (fillet/chamfer: X of vertex)",
     "vy": "number (fillet/chamfer: Y of vertex)",
     "distance": "number (chamfer: equal distance on both sides)",
     "direction": "number (arc_center: sweep sense from start to end, +1 CCW / -1 CW; default +1; ignored by other types)",
     "points": "string (spline: JSON array of flat through-points '[x1,y1,x2,y2,...]', >= 2 points; parsed by the adapter into a number array; ignored by other types)",
+    "closed": "boolean (spline only, optional, default false — close the NURBS spline loop)",
     "construction": "boolean (optional, default false — convert the created entity to CONSTRUCTION/reference geometry; mirrors analyze_model's per-segment 'construction' flag so analyzed construction entities can be reproduced)"
    }
   },
@@ -181,7 +184,7 @@
    "params": {
     "depth": "number (required for boss/cut — extrusion/cut depth in document units)",
     "feature_type": "string (optional, default 'boss': 'boss' | 'cut' | 'revolve' | 'sweep' | 'loft')",
-    "operation": "string (optional, revolve only, default 'boss': 'boss' | 'cut'; maps to FeatureRevolve2 IsCut)",
+    "operation": "string (optional, revolve/sweep only, default 'boss': 'boss' | 'cut'; maps to FeatureRevolve2 IsCut or InsertCutSwept5)",
     "angle": "number (revolve only — revolution angle in DEGREES, default 360 = full revolve)",
     "axis_x1": "number (revolve only — X of first endpoint of centerline segment)",
     "axis_y1": "number (revolve only — Y of first endpoint of centerline segment)",
@@ -217,6 +220,27 @@
    }
   },
   "output": "→ see execution-response.json"
+ },
+ "create_hole_wizard": {
+  "description": "Creates a standard Hole Wizard feature (IFeatureManager.HoleWizard5) on a planar face: tapped thread hole ('tap'), socket head cap ('counterbore'), flat head ('countersink'), or drill size ('hole').",
+  "input": {
+   "operation_id": "string (required, unique idempotency key)",
+   "state_version": "integer (required, must match current execution state)",
+   "params": {
+    "hole_type": "string (optional, default 'tap': 'tap' | 'counterbore' | 'countersink' | 'hole')",
+    "size": "string (required, e.g. 'M6' for ISO tap/counterbore/countersink, '6.0' for ISO drill hole)",
+    "standard": "string (optional, default 'iso': 'iso' | 'ansi_metric' | 'din' | 'gb')",
+    "through": "boolean (optional, default true — true = through-all, false = blind with depth)",
+    "depth": "number (meters, required > 0 when through=false)",
+    "diameter": "number (optional meters, override hole/tap-drill diameter; 0 = auto ISO default from size)",
+    "thread_depth": "number (optional meters, tap blind thread depth; 0 = SW default)",
+    "face_index": "integer (optional, default -1; >= 0 selects face from analyze_model(faces))",
+    "x": "number (3D X coordinate on target face, meters)",
+    "y": "number (3D Y coordinate on target face, meters)",
+    "z": "number (3D Z coordinate on target face, meters)"
+   }
+  },
+  "output": "→ see execution-response.json (created feature name + body summary)"
  },
  "create_rib": {
   "description": "Creates a RIB feature from the ACTIVE sketch (consumed, like extrude_feature). The profile is OPEN geometry — typically a single line whose extensions hit existing walls (e.g. the diagonal of an L-bracket); SolidWorks extends and thickens it. Uses IFeatureManager.InsertRib (void-returning — creation is verified from the feature tree; a no-op result is retried with the material direction flipped before failing RIB_FAILED). Draft parameters deliberately not exposed in v1.",
@@ -524,6 +548,8 @@
     "type": "string (required: 'plane', 'axis', or 'point')",
     "ref_plane_name": "string (plane only — base plane name, e.g. 'Front Plane')",
     "offset": "number (plane only — offset distance in meters)",
+    "axis_name": "string (plane only, optional — axis/edge name for an angled reference plane)",
+    "angle_deg": "number (plane only, optional — angle in degrees from ref_plane_name about axis_name)",
     "entity1_name": "string (axis only — first plane or edge name)",
     "entity1_type": "string (axis only — 'PLANE' or 'EDGE', default 'PLANE')",
     "entity2_name": "string (axis only — second plane or edge name)",
@@ -554,7 +580,8 @@
     "equal_spacing": "boolean (circular only, default true — true: angle=total spread, evenly divided; false: angle=per-instance spacing, may wrap/overlap)",
     "features_json": "string (mirror only — JSON array of feature tree names to mirror, e.g. '[\"Edge-Flange1\",\"Sketched Bend2\"]'; ADR-022 JSON-string idiom)",
     "plane": "string (mirror only — mirror plane name; canonical English default-plane names resolve on any localization; default 'Right Plane')",
-    "geometry_pattern": "boolean (mirror only, default false — true mirrors geometry without solving each feature)"
+    "geometry_pattern": "boolean (mirror/circular, default false — true mirrors/patterns geometry without solving each feature)",
+    "skip_instances": "string (linear/circular, optional, default '[]' — JSON array of 1-based instance indices to skip, e.g. '[2,4]')"
    }
   },
   "output": "→ see execution-response.json — created pattern feature name in CadState.Features[0]"
@@ -896,10 +923,16 @@
    "operation_id": "string (required, unique idempotency key)",
    "state_version": "integer (required, must match current execution state)",
    "params": {
-    "mate_type": "string (required): 'coincident' | 'concentric' | 'perpendicular' | 'parallel' | 'tangent' | 'distance' | 'angle' | 'lock'",
+    "mate_type": "string (required): 'coincident' | 'concentric' | 'perpendicular' | 'parallel' | 'tangent' | 'distance' | 'angle' | 'gear' | 'lock'",
     "alignment": "string (optional, default 'closest'): 'aligned' | 'anti_aligned' | 'closest'",
     "flip": "boolean (optional, default false)",
     "value": "number (optional - METERS for distance, DEGREES for angle)",
+    "value_min": "number (optional - lower limit for limit distance in METERS or limit angle in DEGREES)",
+    "value_max": "number (optional - upper limit for limit distance in METERS or limit angle in DEGREES)",
+    "gear_ratio_num": "number (gear only, optional, default 1.0 - gear ratio numerator > 0)",
+    "gear_ratio_den": "number (gear only, optional, default 1.0 - gear ratio denominator > 0)",
+    "lock_rotation": "boolean (optional, default false - lock rotation on concentric mates)",
+    "for_positioning_only": "boolean (optional, default false - position once without adding a persistent mate)",
     "a_component": "string (required - side A component Name2)",
     "a_kind": "string (optional, default 'face'): 'face' | 'edge'",
     "a_index": "integer (required - side A entity index)",

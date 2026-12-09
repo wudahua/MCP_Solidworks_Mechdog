@@ -1801,6 +1801,47 @@ def test_v026_extrude_flip_draft_depth2_and_arc_3point_and_sheet_metal_width():
     assert sm_call[1]["width"] == 0.025 and sm_call[1]["mid_plane"] is True
 
 
+def test_v027_sweep_cut_slot_closed_spline_and_gear_mate():
+    graph = {
+        "schema_version": "0.0.1-draft-ir-exp", "units": "meters",
+        "nodes": [
+            {"id": "s_path", "type": "sketch", "ref": {"datum": "top"},
+             "profile": [{"kind": "line", "x1": 0.0, "y1": 0.0, "x2": 0.05, "y2": 0.0}]},
+            {"id": "sw_cut", "type": "sweep", "operation": "cut", "path": "s_path",
+             "circular_diameter": 0.004},
+            {"id": "s_slot", "type": "sketch", "ref": {"datum": "front"},
+             "profile": [
+                 {"kind": "slot", "x1": 0.0, "y1": 0.0, "x2": 0.02, "y2": 0.0, "width": 0.006},
+                 {"kind": "slot_arc", "x1": 0.01, "y1": 0.0, "xm": 0.0, "ym": 0.01, "x2": -0.01, "y2": 0.0, "width": 0.004},
+                 {"kind": "spline", "points": [0.0, 0.0, 0.01, 0.01, 0.02, 0.0], "closed": True},
+             ]},
+        ],
+    }
+    port = FakePort()
+    res = compile_and_run(port, graph)
+    assert res.status == "COMPLETED", res.to_dict()
+    sw_call = next(c for c in port.calls if c[0] == "extrude_feature" and c[1].get("feature_type") == "sweep")
+    assert sw_call[1]["operation"] == "cut" and sw_call[1]["circular_diameter"] == 0.004
+    slot_call = next(c for c in port.calls if c[0] == "add_sketch_entity" and c[1].get("entity_type") == "slot")
+    assert slot_call[1]["width"] == 0.006
+    slot_arc_call = next(c for c in port.calls if c[0] == "add_sketch_entity" and c[1].get("entity_type") == "slot_arc")
+    assert slot_arc_call[1]["xm"] == 0.0 and slot_arc_call[1]["width"] == 0.004
+    spl_call = next(c for c in port.calls if c[0] == "add_sketch_entity" and c[1].get("entity_type") == "spline")
+    assert spl_call[1]["closed"] is True
+
+    # Invalid sweep operation rejected
+    bad_sw = {
+        "schema_version": "0.0.1-draft-ir-exp", "units": "meters",
+        "nodes": [
+            {"id": "s_path", "type": "sketch", "ref": {"datum": "top"},
+             "profile": [{"kind": "line", "x1": 0.0, "y1": 0.0, "x2": 0.05, "y2": 0.0}]},
+            {"id": "sw_bad", "type": "sweep", "operation": "invalid", "path": "s_path",
+             "circular_diameter": 0.004},
+        ],
+    }
+    assert compile_and_run(FakePort(), bad_sw).error["code"] == "VALIDATION_FAILED"
+
+
 _TESTS = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
 
 

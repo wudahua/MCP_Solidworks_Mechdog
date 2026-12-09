@@ -162,9 +162,26 @@ def _profile_op(prim):
         # straight to /api/tool/execute, so it must send the parsed form (live-caught 2026-07-16).
         params = {"entity_type": "spline",
                   "points": [float(v) for v in prim["points"]]}
+        if prim.get("closed") is True:
+            params["closed"] = True
         if construction:
             params["construction"] = True
         return Op("add_sketch_entity", params, "construction spline" if construction else "spline")
+    if kind == "slot":
+        params = {"entity_type": "slot",
+                  "x1": float(prim["x1"]), "y1": float(prim["y1"]),
+                  "x2": float(prim["x2"]), "y2": float(prim["y2"]),
+                  "width": float(prim["width"])}
+        if prim.get("slot_length_type"):
+            params["slot_length_type"] = prim["slot_length_type"]
+        return Op("add_sketch_entity", params, "slot")
+    if kind == "slot_arc":
+        params = {"entity_type": "slot_arc",
+                  "x1": float(prim["x1"]), "y1": float(prim["y1"]),
+                  "xm": float(prim["xm"]), "ym": float(prim["ym"]),
+                  "x2": float(prim["x2"]), "y2": float(prim["y2"]),
+                  "width": float(prim["width"])}
+        return Op("add_sketch_entity", params, "slot_arc")
     if kind == "point":
         params = {"entity_type": "point", "x": float(prim["x"]), "y": float(prim["y"])}
         return Op("add_sketch_entity", params, "point")
@@ -311,6 +328,8 @@ def lower_sweep(node, guide_names=None):
     """sweep -> ONE extrude_feature(sweep). Supports standard profile+path, native circular_diameter,
     3D sketch / helix paths, optional guide_curves (Mark=2), and merge_result."""
     params = {"feature_type": "sweep", "path_sketch": node_feature(node["path"])}
+    if node.get("operation") == "cut":
+        params["operation"] = "cut"
     if node.get("circular_diameter") is not None:
         params["circular_diameter"] = float(node["circular_diameter"])
     if guide_names:
@@ -575,8 +594,21 @@ def lower_mate(node, sides):
         params["flip"] = True
     if node["mate_type"] == "distance":
         params["value"] = float(node["value"])
+        if node.get("value_min") is not None:
+            params["value_min"] = float(node["value_min"])
+        if node.get("value_max") is not None:
+            params["value_max"] = float(node["value_max"])
     elif node["mate_type"] == "angle":
         params["value"] = round(math.degrees(float(node["value"])), 6)
+        if node.get("value_min") is not None:
+            params["value_min"] = round(math.degrees(float(node["value_min"])), 6)
+        if node.get("value_max") is not None:
+            params["value_max"] = round(math.degrees(float(node["value_max"])), 6)
+    elif node["mate_type"] == "gear":
+        params["gear_ratio_num"] = float(node.get("gear_ratio_num") or 1.0)
+        params["gear_ratio_den"] = float(node.get("gear_ratio_den") or 1.0)
+    if node.get("lock_rotation") is True:
+        params["lock_rotation"] = True
     return [Op("add_mate", params,
                "%s mate %s[%s#%d] ~ %s[%s#%d]"
                % (node["mate_type"], an, ak, int(ai), bn, bk, int(bi)))]
