@@ -384,6 +384,8 @@ def lower_revolve(node):
     operation = node.get("operation", "boss")
     if operation == "cut":
         params["operation"] = "cut"  # FeatureRevolve2.IsCut at the execution boundary
+    if node.get("reversed") is True:
+        params["reverse"] = True  # FeatureRevolve2.ReverseDir (v0.3.1)
     params.update(_thin_params(node))
     return [Op("extrude_feature", params,
                "revolve %s %.6g rad about (%g,%g)-(%g,%g)"

@@ -402,11 +402,14 @@ def resolve_edges_by_anchor(port, state_version, anchors, node_id=None):
     step = "resolve_edges_by_anchor"
     data = _analyze_payload(port, state_version, "edges", node_id, step)
 
-    mids = []  # (edge_index, mid)
+    mids = []  # (edge_index, mid, chord_len, kind)
     for e in data.get("edges") or []:
         m = e.get("mid")
         if isinstance(m, list) and len(m) >= 3:
-            mids.append((int(e.get("i", -1)), m))
+            s = e.get("start")
+            en = e.get("end")
+            clen = _dist3(s, en) if (isinstance(s, list) and len(s) >= 3 and isinstance(en, list) and len(en) >= 3) else None
+            mids.append((int(e.get("i", -1)), m, clen, e.get("kind")))
     if not mids:
         raise FeatureError("analyze_model(edges) reported no edge midpoints",
                            code="REFERENCE_UNRESOLVED", node_id=node_id, step=step)
@@ -415,12 +418,22 @@ def resolve_edges_by_anchor(port, state_version, anchors, node_id=None):
     taken = {}
     for k, anchor in enumerate(anchors):
         near = anchor["near"]
-        in_ball = [(d, i) for (i, m) in mids for d in (_dist3(near, m),) if d <= _EDGE_TOL]
+        in_ball = [(d, i, clen, ekind) for (i, m, clen, ekind) in mids for d in (_dist3(near, m),) if d <= _EDGE_TOL]
         if not in_ball:
-            nearest = min(_dist3(near, m) for (_i, m) in mids)
+            nearest = min(_dist3(near, m) for (_i, m, _c, _k) in mids)
             raise FeatureError("edge anchor %d %s matched no edge midpoint within %g m "
                                "(nearest was %.6f m away)" % (k, list(near), _EDGE_TOL, nearest),
                                code="REFERENCE_UNRESOLVED", node_id=node_id, step=step)
+        if len(in_ball) > 1 and anchor.get("kind"):
+            ak = str(anchor["kind"]).lower()
+            narrowed = [x for x in in_ball if x[3] and str(x[3]).lower() == ak]
+            if narrowed:
+                in_ball = narrowed
+        if len(in_ball) > 1 and anchor.get("length") is not None:
+            want_len = float(anchor["length"])
+            narrowed = [x for x in in_ball if x[2] is not None and abs(x[2] - want_len) <= _EDGE_TOL * 2.0]
+            if narrowed:
+                in_ball = narrowed
         if len(in_ball) > 1:
             raise FeatureError("edge anchor %d %s matched %d edge midpoints within %g m — ambiguous"
                                % (k, list(near), len(in_ball), _EDGE_TOL),

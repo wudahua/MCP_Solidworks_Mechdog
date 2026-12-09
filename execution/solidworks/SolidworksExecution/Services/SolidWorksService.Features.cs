@@ -299,11 +299,13 @@ namespace SolidworksExecution.Services
                     if (!string.IsNullOrEmpty(profileSketchName))
                         modelDoc.Extension.SelectByID2(profileSketchName, "SKETCH", 0, 0, 0, false, 0, null, 0);
 
-                    // FeatureRevolve2(SingleDir, IsSolid, IsThin, IsCut, ..., ThinType,
+                    // FeatureRevolve2(SingleDir, IsSolid, IsThin, IsCut, ReverseDir, ..., ThinType,
                     // ThinThickness1, ThinThickness2, ...). mid_plane thickness is TOTAL;
                     // SolidWorks applies half on each side. Ordinary revolves keep zero thickness.
+                    // v0.3.1: wire `reverse` into ReverseDir (5th arg) so partial revolves (<360°)
+                    // can sweep in the opposite angular direction.
                     feature = featureMgr.FeatureRevolve2(
-                        true, true, thin, revolveCut, false, false,
+                        true, true, thin, revolveCut, reverse, false,
                         0, 0, angle, 0, false, false,
                         0.0, 0.0, thin ? thinTypeValue : 0,
                         thin ? thinThickness : 0.0, thin ? thinThickness2 : 0.0,

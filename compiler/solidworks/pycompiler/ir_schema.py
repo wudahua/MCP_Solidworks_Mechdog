@@ -265,6 +265,8 @@ def validate(graph):
             angle = node.get("angle")
             if angle is not None and not _is_pos_number(angle):
                 errors.append("%s: 'angle' must be a positive number (RADIANS; omit for a full 360°)." % label)
+            if node.get("reversed") is not None and not isinstance(node.get("reversed"), bool):
+                errors.append("%s: 'reversed' must be a boolean." % label)
             _check_thin(node, label, errors)
 
         elif ntype == "rib":

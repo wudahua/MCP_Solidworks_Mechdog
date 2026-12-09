@@ -715,6 +715,7 @@ namespace SolidworksExecution.Services
             TryReadCurvePattern(feat, modelDoc, fj);
             TryReadSurfaceTrim(feat, modelDoc, fj);
             TryReadMoveCopyBody(feat, modelDoc, fj);
+            TryReadChamfer(feat, modelDoc, fj);
 
             return fj;
         }
@@ -913,6 +914,66 @@ namespace SolidworksExecution.Services
                     default:                                         ctype = "add"; break;
                 }
                 fj["combine"] = new JObject { ["combine_type"] = ctype };
+            }
+            catch { }
+        }
+
+        // v0.3.1: Chamfer reverse extraction via IChamferFeatureData2 (type, distances, angle, GetIsFlipped).
+        private void TryReadChamfer(IFeature feat, IModelDoc2 modelDoc, JObject fj)
+        {
+            try
+            {
+                var def = feat.GetDefinition() as IChamferFeatureData2;
+                if (def == null) return;
+                int rawType = def.Type;
+                string ctype = rawType == (int)swChamferType_e.swChamferDistanceDistance
+                    ? "distance_distance"
+                    : "distance_angle";
+                var cj = new JObject
+                {
+                    ["chamfer_type"] = ctype,
+                };
+                try
+                {
+                    double d1 = def.GetEdgeChamferDistance(0);
+                    if (d1 > 0.0) cj["distance"] = R6(d1);
+                }
+                catch { }
+                if (ctype == "distance_distance")
+                {
+                    try
+                    {
+                        double d2 = def.EqualDistance ? def.GetEdgeChamferDistance(0) : def.GetEdgeChamferDistance(1);
+                        if (d2 > 0.0) cj["distance2"] = R6(d2);
+                    }
+                    catch { }
+                }
+                else
+                {
+                    try
+                    {
+                        double ang = def.EdgeChamferAngle;
+                        if (ang > 0.0) cj["angle"] = R6(ang);
+                    }
+                    catch { }
+                }
+                bool acc = false;
+                try { acc = def.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
+                if (acc)
+                {
+                    try
+                    {
+                        var edges = def.Edges as object[];
+                        if (edges != null && edges.Length > 0 && edges[0] != null)
+                            cj["flip"] = def.GetIsFlipped(edges[0]);
+                    }
+                    catch { }
+                    finally
+                    {
+                        try { def.ReleaseSelectionAccess(); } catch { }
+                    }
+                }
+                fj["chamfer"] = cj;
             }
             catch { }
         }
@@ -2109,34 +2170,41 @@ namespace SolidworksExecution.Services
                         default:                               edgeKind = "other"; break;
                     }
                     ej["kind"] = edgeKind;
-                    if (chord > 1e-9)
+                    if (edgeKind == "line" && chord > 1e-9)
                     {
-                        // Open edge (the common case): the chord midpoint (start+end)/2 is EXACT for a line
-                        // and a robust pick-point for an arc. We do NOT call IGetCurve()/GetLength3() here —
-                        // on a large part those per-edge COM round-trips dominate (gear: 26s of a 58s total).
+                        // Straight line: chord midpoint (start+end)/2 is exact and avoids IGetCurve() COM cost.
                         ej["mid"] = new JArray { R6((sp[0] + ep[0]) / 2.0), R6((sp[1] + ep[1]) / 2.0), R6((sp[2] + ep[2]) / 2.0) };
                     }
                     else
                     {
-                        // Closed edge (full circle, start==end): the chord midpoint is the center, not on the
-                        // edge — need the curve for an on-edge midpoint. Rare (a handful per part), so the
-                        // IGetCurve cost is negligible; we also report true length + radius since we hold the curve.
+                        // v0.3.1: Curved edges (open arcs/semicircles, full circles, splines, ellipses):
+                        // evaluate true on-curve midpoint at (uMin+uMax)/2 so concentric semicircular arcs
+                        // never collide at the shared chord center.
+                        bool gotCurveMid = false;
                         var curve = edge.IGetCurve();
                         if (curve != null)
                         {
                             double uMid = (cpd.UMinValue + cpd.UMaxValue) / 2.0;
                             var mid = curve.Evaluate2(uMid, 0) as double[];
                             if (mid != null && mid.Length >= 3)
-                                ej["mid"] = new JArray { R6(mid[0]), R6(mid[1]), R6(mid[2]) };
-                            try
                             {
-                                double len = curve.GetLength3(cpd.UMinValue, cpd.UMaxValue);
-                                ej["length"] = R6(len);
-                                if (edgeKind == "circle" && len > 0.0)
-                                    ej["radius"] = R6(len / (2.0 * Math.PI));
+                                ej["mid"] = new JArray { R6(mid[0]), R6(mid[1]), R6(mid[2]) };
+                                gotCurveMid = true;
                             }
-                            catch { }
+                            if (chord <= 1e-9)
+                            {
+                                try
+                                {
+                                    double len = curve.GetLength3(cpd.UMinValue, cpd.UMaxValue);
+                                    ej["length"] = R6(len);
+                                    if (edgeKind == "circle" && len > 0.0)
+                                        ej["radius"] = R6(len / (2.0 * Math.PI));
+                                }
+                                catch { }
+                            }
                         }
+                        if (!gotCurveMid)
+                            ej["mid"] = new JArray { R6((sp[0] + ep[0]) / 2.0), R6((sp[1] + ep[1]) / 2.0), R6((sp[2] + ep[2]) / 2.0) };
                     }
                 }
             }
@@ -2473,23 +2541,41 @@ namespace SolidworksExecution.Services
                         };
                         double dx = cp[0] - cp[3], dy = cp[1] - cp[4], dz = cp[2] - cp[5];
                         double chord = Math.Sqrt(dx * dx + dy * dy + dz * dz);
-                        if (chord > 1e-9)
+                        bool isLine = false;
+                        try
+                        {
+                            var cpd = edge.GetCurveParams3();
+                            isLine = (cpd != null && cpd.CurveType == (int)swCurveTypes_e.LINE_TYPE);
+                        }
+                        catch { }
+                        if (isLine && chord > 1e-9)
                         {
                             snap.Mid = new[] { (cp[0] + cp[3]) / 2.0, (cp[1] + cp[4]) / 2.0, (cp[2] + cp[5]) / 2.0 };
                             snap.Len = chord;
                         }
                         else
                         {
-                            // Closed edge (full circle): on-edge midpoint via the curve (rare — same
-                            // trade BuildEdgeJson makes).
+                            // v0.3.1: True on-curve midpoint for curved edges (open arcs, circles, splines)
+                            // so feature_map consumed_edges[].mid matches analyze_model("edges")[].mid identically.
                             var curve = edge.IGetCurve();
                             if (curve != null)
                             {
                                 var mid = curve.Evaluate2((cp[6] + cp[7]) / 2.0, 0) as double[];
                                 if (mid != null && mid.Length >= 3) snap.Mid = new[] { mid[0], mid[1], mid[2] };
-                                try { snap.Len = curve.GetLength3(cp[6], cp[7]); } catch { }
+                                if (chord <= 1e-9)
+                                {
+                                    try { snap.Len = curve.GetLength3(cp[6], cp[7]); } catch { }
+                                }
+                                else
+                                {
+                                    snap.Len = chord;
+                                }
                             }
-                            if (snap.Mid == null) snap.Mid = snap.Start;
+                            if (snap.Mid == null)
+                                snap.Mid = chord > 1e-9
+                                    ? new[] { (cp[0] + cp[3]) / 2.0, (cp[1] + cp[4]) / 2.0, (cp[2] + cp[5]) / 2.0 }
+                                    : snap.Start;
+                            if (snap.Len <= 0.0) snap.Len = chord;
                         }
                         edges.Add(snap);
                     }
