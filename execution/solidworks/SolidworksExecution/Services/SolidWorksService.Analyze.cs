@@ -171,6 +171,10 @@ namespace SolidworksExecution.Services
                     // v0.2.6 (#3): face_type_census grouped by surface kind (plane/cylinder/cone/torus/sphere/bspline/other)
                     // with count and total area (m^2), so one geometry call catches topology/surface-type errors.
                     results.Add($"face_type_census={BuildFaceTypeCensusJson(bboxBodies)}");
+                    // v0.2.10: When a part has both solid and surface bodies, also emit surface_face_type_census
+                    // so callers can verify twisted loft / trimmed surface areas directly.
+                    if (bodyCount > 0 && sheetBodies != null && sheetBodies.Length > 0)
+                        results.Add($"surface_face_type_census={BuildFaceTypeCensusJson(sheetBodies)}");
                 }
                 else if (analysisType == "bodies")
                 {
@@ -228,6 +232,38 @@ namespace SolidworksExecution.Services
                     }
                     root["body_count"] = arr.Count;
                     root["bodies"] = arr;
+                    // v0.2.10: Also enumerate surface (sheet) bodies with name, face_count, and total area (m^2)
+                    // so surface trim/thicken/knit callers never have to guess sheet-body names.
+                    var sheetArr = new JArray();
+                    var sBodies = partDoc.GetBodies2((int)swBodyType_e.swSheetBody, true) as object[];
+                    if (sBodies != null)
+                    {
+                        int sidx = 0;
+                        foreach (var sbObj in sBodies)
+                        {
+                            var sb = sbObj as IBody2;
+                            if (sb == null) continue;
+                            var sj = new JObject();
+                            sj["i"] = sidx++;
+                            try { if (!string.IsNullOrEmpty(sb.Name)) sj["name"] = sb.Name; } catch { }
+                            sj["face_count"] = sb.GetFaceCount();
+                            sj["edges"] = sb.GetEdgeCount();
+                            sj["vertices"] = sb.GetVertexCount();
+                            double sArea = 0.0;
+                            try
+                            {
+                                var sFaces = sb.GetFaces() as object[];
+                                if (sFaces != null)
+                                    foreach (var fo in sFaces)
+                                        if (fo is IFace2 ff) sArea += ff.GetArea();
+                            }
+                            catch { }
+                            sj["area"] = Math.Round(sArea, 9);
+                            sheetArr.Add(sj);
+                        }
+                    }
+                    root["surface_body_count"] = sheetArr.Count;
+                    root["surface_bodies"] = sheetArr;
                     results.Add(root.ToString(Newtonsoft.Json.Formatting.None));
                 }
                 else if (analysisType == "edges")

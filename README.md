@@ -112,8 +112,12 @@
   - **钣金 `edge_flange` 新增 `length_type`**：支持 `outer_virtual_sharp`（外虚拟尖角）、`inner_virtual_sharp`（内虚拟尖角）与 `tangent_bend`（折弯切线），直连 `IEdgeFlangeFeatureData.OffsetDimType`（`swFlangeDimTypes_e`），精确控制折边成形高度。
   - **新增原生曲面剪裁 `surface_finish_feature(operation="trim")`**：封装 `PreTrimSurface` + `PostTrimSurface`，支持标准剪裁（曲面/草图/基准面作剪裁工具）与相互剪裁（`mutual=True`），通过 `pick_points` 或 `face_indices` 选择保留或移除区域并可选自动缝合。
   - **新增移动/复制实体 `surface_finish_feature(operation="move_copy_body")`**：封装 `InsertMoveCopyBody2`，支持实体与曲面体的三维平移、绕指定原点三轴旋转以及多份复制（`copy=True` + `num_copies`）。
+- `v0.2.10` 自由曲面实战打磨（曲面体读回 + 嵌套岛屿剪裁裁决 + 曲面面统计）：
+  - **`analyze_model(bodies)` 新增 `surface_bodies` 与 `surface_body_count`**：同时枚举实体与曲面体（含名称、面数、棱数、顶点数与精确表面积），曲面剪裁/加厚/缝合不再需要猜测曲面体名。
+  - **`analyze_model(geometry)` 混合体新增 `surface_face_type_census`**：当零件同时存在实体与曲面体时，额外输出曲面体的分类型面积统计，直接校核扭转放样曲面面积。
+  - **`surface_finish_feature(operation="trim")` 嵌套岛屿剪裁增强**：对包围盒重叠的嵌套分割片（内岛 vs 外环）按最小面积裁决，并补齐 `IFace2` 选择兜底。
 
-上述修改已通过全量离线测试，并已在 **SolidWorks 2024 SP4** 与 **SolidWorks 2026（34.0.0.5070 中文版）** 双版本完成实机验证。`v0.2.9`（72 个 MCP 工具）离线适配器 **110/110**、契约 **72 工具 + 14 资源 + 2 模板 + VERSION 同步**、编译器 **67/67**、IR **25 组／130 tokens** 均通过；在 SolidWorks 2024 SP4 上已完成 R00–R31 连续实机回归，在 SolidWorks 2026（34.0.0.5070）双机干净目录（0 interop DLL）上完成核心链路跨版本复验。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
+上述修改已通过全量离线测试，并已在 **SolidWorks 2024 SP4** 与 **SolidWorks 2026（34.0.0.5070 中文版）** 双版本完成实机验证。`v0.2.10`（72 个 MCP 工具）离线适配器 **110/110**、契约 **72 工具 + 14 资源 + 2 模板 + VERSION 同步**、编译器 **67/67**、IR **25 组／130 tokens** 均通过；在 SolidWorks 2024 SP4 上已完成 R00–R31 与真实 L3 钣金/曲面实战压测，在 SolidWorks 2026（34.0.0.5070）双机干净目录（0 interop DLL）上完成核心链路跨版本复验。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
 
 2026-12-06，`v0.1.0` 已在 SolidWorks 2024 SP4 上通过新零件、文档比较、索引边圆角、装配批量写入、up_to_body、圆形几何阵列、抽壳和 15 实例输送机只读实机回归。
 

@@ -1011,6 +1011,7 @@ namespace SolidworksExecution.Services
                                 "INVALID_PARAMETER", "pick_points must be a JSON array of [x, y, z] coordinates in meters.");
                         }
                         var selectedBodies = new List<IBody2>();
+                        var selectedFaces = new List<IFace2>();
                         foreach (var tok in ptsArr)
                         {
                             var pt = tok as JArray;
@@ -1025,7 +1026,9 @@ namespace SolidworksExecution.Services
                             if (prePieces.Count > 0)
                             {
                                 double bestDist = double.MaxValue;
+                                double bestArea = double.MaxValue;
                                 IBody2 bestBody = null;
+                                IFace2 bestFace = null;
                                 foreach (var pb in prePieces)
                                 {
                                     var pFaces = pb.GetFaces() as object[];
@@ -1045,10 +1048,16 @@ namespace SolidworksExecution.Services
                                                 double cz = Math.Max(fBox[2], Math.Min(pz, fBox[5]));
                                                 bdist = Math.Sqrt((cx - px) * (cx - px) + (cy - py) * (cy - py) + (cz - pz) * (cz - pz));
                                             }
-                                            if (bdist < bestDist)
+                                            double fArea = double.MaxValue;
+                                            try { fArea = pf.GetArea(); } catch { }
+                                            // v0.2.10: Tie-break nested islands (both bdist == 0) by smaller area
+                                            // so an inner blade island always beats its enclosing outer scrap ring.
+                                            if (bdist < bestDist - 1e-6 || (Math.Abs(bdist - bestDist) <= 1e-6 && fArea < bestArea))
                                             {
                                                 bestDist = bdist;
+                                                bestArea = fArea;
                                                 bestBody = pb;
+                                                bestFace = pf;
                                             }
                                         }
                                         catch { }
@@ -1058,7 +1067,11 @@ namespace SolidworksExecution.Services
                                 {
                                     // Keep mark=1 trim tool selected and append the pre-trimmed IBody2 at mark=2.
                                     selPiece = bestBody.Select2(true, trimSd);
-                                    if (selPiece) selectedBodies.Add(bestBody);
+                                    if (selPiece)
+                                    {
+                                        selectedBodies.Add(bestBody);
+                                        if (bestFace != null) selectedFaces.Add(bestFace);
+                                    }
                                 }
                             }
                             if (!selPiece)
@@ -1069,14 +1082,31 @@ namespace SolidworksExecution.Services
                             pickedCount++;
                         }
                         createdFeat = featureMgr.PostTrimSurface(sewSurface) as IFeature;
-                        // Fallback: some SW versions expect ONLY the pre-trimmed bodies selected (mark=0) for PostTrimSurface.
+                        // Fallback 1: face-entity selection at mark=2 (used by some closed-loop / surface-on-surface trims).
+                        if (createdFeat == null && selectedFaces.Count > 0)
+                        {
+                            for (int fi = 0; fi < selectedFaces.Count; fi++)
+                                (selectedFaces[fi] as IEntity)?.Select4(true, trimSd);
+                            createdFeat = featureMgr.PostTrimSurface(sewSurface) as IFeature;
+                            ExecLog.Write($"trim: PostTrimSurface fallback1 (mark=2 faces) -> {(createdFeat == null ? "NULL" : createdFeat.Name)}");
+                        }
+                        // Fallback 2: ONLY pre-trimmed bodies selected (mark=0).
                         if (createdFeat == null && selectedBodies.Count > 0)
                         {
                             modelDoc.ClearSelection2(true);
                             for (int bi = 0; bi < selectedBodies.Count; bi++)
                                 selectedBodies[bi].Select2(bi > 0, null);
                             createdFeat = featureMgr.PostTrimSurface(sewSurface) as IFeature;
-                            ExecLog.Write($"trim: PostTrimSurface fallback (mark=0 bodies only) -> {(createdFeat == null ? "NULL" : createdFeat.Name)}");
+                            ExecLog.Write($"trim: PostTrimSurface fallback2 (mark=0 bodies only) -> {(createdFeat == null ? "NULL" : createdFeat.Name)}");
+                        }
+                        // Fallback 3: ONLY pre-trimmed faces selected (mark=0).
+                        if (createdFeat == null && selectedFaces.Count > 0)
+                        {
+                            modelDoc.ClearSelection2(true);
+                            for (int fi = 0; fi < selectedFaces.Count; fi++)
+                                (selectedFaces[fi] as IEntity)?.Select4(fi > 0, null);
+                            createdFeat = featureMgr.PostTrimSurface(sewSurface) as IFeature;
+                            ExecLog.Write($"trim: PostTrimSurface fallback3 (mark=0 faces only) -> {(createdFeat == null ? "NULL" : createdFeat.Name)}");
                         }
                     }
                     else if (hasFaceIdx)
