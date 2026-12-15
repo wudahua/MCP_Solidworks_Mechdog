@@ -170,8 +170,14 @@
   - **`edges_json` 彻底脱离 `SelectByID2` 相机射线拾取（`SolidWorksService.Features.cs`）**：改为遍历实体 `allEdges` 做 3D 几何最近点匹配（`IEdge.GetClosestPointOn` + 曲线参数兜底）→ `SelectEdgeWithMark`，消除视角遮挡与重复命中导致的 3/22 漏选；`resolve_only=True` 输出逐点 `anchor_matches[]`，未命中或重复命中时返回精确的 `anchor[i]` 诊断。
   - **`add_edge_feature` 失败诊断附 `min_edge_length`**：`FEATURE_CREATION_FAILED` 在所有已选边上扫描并回传 `min_edge_length=<val>m(edge=<i>)`，零副作用快速定位整周圆角链上的窄台阶瓶颈边。
   - **`compare_parts(detail="faces")` 补充 `unmatched_area_ratio`**：保留严格 `verified_criteria` 判据不变，在面差异行末输出未配对面面积占比，直观区分“纯面拆分差异”与“真实特征缺失”。
+- `v0.5.0` Track B1 表达能力扩展 + B4-1/B4-2 实机根治里程碑（77 工具，SW2024 SP4 实机复验 PASS）：
+  - **B1-1 `revolve` 外部基准轴 + `merge_result`（C# + IR + `pycompiler`）**：`extrude_feature(feature_type="revolve")` 新增 `axis_name`（Mark=4 选外部基准轴，不再强绑定草图内构造线）与 `merge_result`；IR `revolve` 支持 `axis_ref`（轴名、`"X"/"Y"/"Z"` 或 `{datums:[d1,d2]}`）。
+  - **B1-2 `linear_pattern` / `circular_pattern` 多实体阵列（`bodies_json` / IR `bodies`）**：支持按 0-based 实体索引或实体名以 `Mark=256` 阵列多实体（适配 `merge_result=false` 多实体零件）。
+  - **B1-3 `shell.remove_faces` 几何面锚点选择器（`pycompiler` + `ir_schema.py`）**：`remove_faces[]` 在兼容整数 `face_index` 的同时支持几何面锚点 `{near:[x,y,z], kind?, radius?}`，经 `resolve_face_by_anchor` 实时解析。
+  - **B4-1 根治面草图切除削平前序凸台 + `ReadExtrude` 基体拉伸误报（SW2024 SP4 实机验证 `零件5.SLDPRT` `1-14-28-16` EXACT PASS）**：将 `cut` 的 `allowDirectionRecovery`（`!dir` 方向重试）提前到 `ISketchRegion("all")` 之前，防止面草图 `GetSketchRegions()` 将邻接凸台底圆纳入并沿外向削平；修复 `ReadExtrude` 对首个基体拉伸（`type="Extrusion"`，`IsBossFeature()==false`）误报 `operation="cut"` 的缺陷。
+  - **B4-2 `EnsureReady` 冷启动无 ROT 僵死实例自动恢复**：冷启动 `CreateInstance` 后若 45s 内未见 ROT，先直连 RCW 探测；若仍无响应且为本次自启的无窗口僵死进程，自动清理该进程并单次干净重拉（绝不触碰用户既有 `SLDWORKS.exe`）。
 
-上述修改已通过全量离线测试（含 `test_schema_contract.py`），跨版本核心能力已在 **SolidWorks 2024 SP4 / SolidWorks 2025 SP5 / SolidWorks 2026 SP0** 三版本实测验证。`v0.4.3`（77 个 MCP 工具）离线契约 **77 工具 + 14 资源 + 2 模板 + VERSION=0.4.3 同步**，Release 校验清单同时包含执行层 ZIP 与 `execution/MCP_Solidworks_Mechdog.exe` 单文件 SHA-256。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
+上述修改已通过全量离线测试（含 `test_schema_contract.py`），跨版本核心能力已在 **SolidWorks 2024 SP4 / SolidWorks 2025 SP5 / SolidWorks 2026 SP0** 三版本实测验证。`v0.5.0`（77 个 MCP 工具）离线契约 **77 工具 + 14 资源 + 2 模板 + VERSION=0.5.0 同步**，Release 校验清单同时包含执行层 ZIP 与 `execution/MCP_Solidworks_Mechdog.exe` 单文件 SHA-256。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
 
 2026-12-06，`v0.1.0` 已在 SolidWorks 2024 SP4 上通过新零件、文档比较、索引边圆角、装配批量写入、up_to_body、圆形几何阵列、抽壳和 15 实例输送机只读实机回归。
 

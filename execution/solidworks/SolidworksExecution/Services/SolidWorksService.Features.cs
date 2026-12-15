@@ -314,6 +314,7 @@ namespace SolidworksExecution.Services
                     double ay1 = p?.Value<double?>("axis_y1") ?? 0.0;
                     double ax2 = p?.Value<double?>("axis_x2") ?? 0.0;
                     double ay2 = p?.Value<double?>("axis_y2") ?? 0.001;
+                    string extAxisName = (p?.Value<string>("axis_name") ?? "").Trim();
                     // angle arrives in DEGREES (model-facing convention, like create_pattern circular /
                     // sheet_metal); convert to radians for FeatureRevolve2. Default 360 = full revolve.
                     double angleDeg = p?.Value<double?>("angle") ?? 360.0;
@@ -322,68 +323,109 @@ namespace SolidworksExecution.Services
                     // (guards float rounding). Partial revolves (e.g. 180°) are unaffected.
                     if (Math.Abs(angle - 2.0 * Math.PI) < 1e-3) angle = 2.0 * Math.PI;
 
-                    // The sketch is still active here (the generic exit above skips revolve), so the
-                    // axis line is coordinate-pickable. Select it at the midpoint of the two endpoints.
-                    if (modelDoc.SketchManager.ActiveSketch == null)
-                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                            "SKETCH_NOT_ACTIVE", "revolve needs the profile+axis sketch active. Call create_sketch and draw the profile + axis line first.");
-
-                    modelDoc.ClearSelection2(true);
-                    // Plane-independent axis selection: match the ISketchLine directly in sketch 2D coords
-                    // (works identically on Front, Top, Right, offset, and angled-face sketches — avoids
-                    // SelectByID2's 3D-coordinate mismatch on non-Front planes).
-                    ISketchSegment axisSeg = null;
-                    var activeSkObj = modelDoc.SketchManager.ActiveSketch as ISketch;
-                    object[] skSegs = activeSkObj?.GetSketchSegments() as object[];
-                    if (skSegs != null)
+                    string profileSketchName = null;
+                    if (!string.IsNullOrEmpty(extAxisName))
                     {
-                        double bestDist = 1e-3; // 1 mm tolerance
-                        foreach (var obj in skSegs)
+                        // v0.5.0 (B1): External reference axis (e.g. 'Axis1', perpendicular or arbitrary to sketch plane).
+                        if (modelDoc.SketchManager.ActiveSketch != null)
                         {
-                            var ln = obj as ISketchLine;
-                            if (ln == null) continue;
-                            var p1 = ln.IGetStartPoint2();
-                            var p2 = ln.IGetEndPoint2();
-                            if (p1 == null || p2 == null) continue;
-                            double dFwd = Math.Sqrt(Math.Pow(p1.X - ax1, 2) + Math.Pow(p1.Y - ay1, 2))
-                                        + Math.Sqrt(Math.Pow(p2.X - ax2, 2) + Math.Pow(p2.Y - ay2, 2));
-                            double dRev = Math.Sqrt(Math.Pow(p1.X - ax2, 2) + Math.Pow(p1.Y - ay2, 2))
-                                        + Math.Sqrt(Math.Pow(p2.X - ax1, 2) + Math.Pow(p2.Y - ay1, 2));
-                            double dMin = Math.Min(dFwd, dRev);
-                            if (dMin < bestDist)
-                            {
-                                bestDist = dMin;
-                                axisSeg = obj as ISketchSegment;
-                            }
+                            profileSketchName = (modelDoc.SketchManager.ActiveSketch as IFeature)?.Name;
+                            modelDoc.SketchManager.InsertSketch(true);
                         }
-                    }
-                    bool axSel = false;
-                    if (axisSeg != null)
-                    {
-                        axisSeg.ConstructionGeometry = true;
-                        axSel = axisSeg.Select4(false, null);
+                        else
+                        {
+                            profileSketchName = (p?.Value<string>("sketch_name") ?? "").Trim();
+                            if (string.IsNullOrEmpty(profileSketchName))
+                                profileSketchName = FindLastTopLevelSketchName(modelDoc);
+                        }
+                        if (string.IsNullOrEmpty(profileSketchName))
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "SKETCH_NOT_ACTIVE", "revolve with axis_name needs an active sketch, sketch_name, or a recent profile sketch.");
+
+                        modelDoc.ClearSelection2(true);
+                        // FeatureRevolve2 official order: select external axis FIRST (mark=4; fallback mark=16),
+                        // then append profile sketch SECOND (mark=0).
+                        bool extAxSel = modelDoc.Extension.SelectByID2(extAxisName, "AXIS", 0, 0, 0, false, 4, null, 0);
+                        if (!extAxSel)
+                            extAxSel = modelDoc.Extension.SelectByID2(extAxisName, "REFERENCECURVES", 0, 0, 0, false, 4, null, 0);
+                        if (!extAxSel)
+                        {
+                            var axFeat = FindFeatureByName(modelDoc, extAxisName, null);
+                            extAxSel = axFeat != null && axFeat.Select2(false, 4);
+                        }
+                        if (!extAxSel)
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "AXIS_NOT_FOUND", $"External revolve axis '{extAxisName}' not found (tried AXIS, REFERENCECURVES, feature tree).");
+                        bool profSel = modelDoc.Extension.SelectByID2(profileSketchName, "SKETCH", 0, 0, 0, true, 0, null, 0);
+                        if (!profSel)
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "SKETCH_NOT_FOUND", $"Profile sketch '{profileSketchName}' could not be selected for revolve.");
                     }
                     else
                     {
-                        axSel = modelDoc.Extension.SelectByID2("", "SKETCHSEGMENT", (ax1 + ax2) / 2.0, (ay1 + ay2) / 2.0, 0, false, 0, null, 0);
-                        if (axSel)
-                        {
-                            var revSelMgr = modelDoc.SelectionManager as ISelectionMgr;
-                            axisSeg = revSelMgr?.GetSelectedObject6(1, -1) as ISketchSegment;
-                            if (axisSeg != null) axisSeg.ConstructionGeometry = true;
-                        }
-                    }
-                    if (!axSel)
-                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                            "AXIS_NOT_FOUND", $"No sketch segment found at provided axis coords ({ax1},{ay1})-({ax2},{ay2}).");
+                        // The sketch is still active here (the generic exit above skips revolve), so the
+                        // axis line is coordinate-pickable. Select it at the midpoint of the two endpoints.
+                        if (modelDoc.SketchManager.ActiveSketch == null)
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "SKETCH_NOT_ACTIVE", "revolve needs the profile+axis sketch active (or pass axis_name for an external reference axis). Call create_sketch and draw the profile + axis line first.");
 
-                    // Remember the profile sketch, then exit it (post-exit, re-select it by name — names
-                    // resolve after exit even though coordinates do not).
-                    string profileSketchName = (modelDoc.SketchManager.ActiveSketch as IFeature)?.Name;
-                    modelDoc.SketchManager.InsertSketch(true);
-                    modelDoc.ClearSelection2(true);
-                    if (!string.IsNullOrEmpty(profileSketchName))
-                        modelDoc.Extension.SelectByID2(profileSketchName, "SKETCH", 0, 0, 0, false, 0, null, 0);
+                        modelDoc.ClearSelection2(true);
+                        // Plane-independent axis selection: match the ISketchLine directly in sketch 2D coords
+                        // (works identically on Front, Top, Right, offset, and angled-face sketches — avoids
+                        // SelectByID2's 3D-coordinate mismatch on non-Front planes).
+                        ISketchSegment axisSeg = null;
+                        var activeSkObj = modelDoc.SketchManager.ActiveSketch as ISketch;
+                        object[] skSegs = activeSkObj?.GetSketchSegments() as object[];
+                        if (skSegs != null)
+                        {
+                            double bestDist = 1e-3; // 1 mm tolerance
+                            foreach (var obj in skSegs)
+                            {
+                                var ln = obj as ISketchLine;
+                                if (ln == null) continue;
+                                var p1 = ln.IGetStartPoint2();
+                                var p2 = ln.IGetEndPoint2();
+                                if (p1 == null || p2 == null) continue;
+                                double dFwd = Math.Sqrt(Math.Pow(p1.X - ax1, 2) + Math.Pow(p1.Y - ay1, 2))
+                                            + Math.Sqrt(Math.Pow(p2.X - ax2, 2) + Math.Pow(p2.Y - ay2, 2));
+                                double dRev = Math.Sqrt(Math.Pow(p1.X - ax2, 2) + Math.Pow(p1.Y - ay2, 2))
+                                            + Math.Sqrt(Math.Pow(p2.X - ax1, 2) + Math.Pow(p2.Y - ay1, 2));
+                                double dMin = Math.Min(dFwd, dRev);
+                                if (dMin < bestDist)
+                                {
+                                    bestDist = dMin;
+                                    axisSeg = obj as ISketchSegment;
+                                }
+                            }
+                        }
+                        bool axSel = false;
+                        if (axisSeg != null)
+                        {
+                            axisSeg.ConstructionGeometry = true;
+                            axSel = axisSeg.Select4(false, null);
+                        }
+                        else
+                        {
+                            axSel = modelDoc.Extension.SelectByID2("", "SKETCHSEGMENT", (ax1 + ax2) / 2.0, (ay1 + ay2) / 2.0, 0, false, 0, null, 0);
+                            if (axSel)
+                            {
+                                var revSelMgr = modelDoc.SelectionManager as ISelectionMgr;
+                                axisSeg = revSelMgr?.GetSelectedObject6(1, -1) as ISketchSegment;
+                                if (axisSeg != null) axisSeg.ConstructionGeometry = true;
+                            }
+                        }
+                        if (!axSel)
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "AXIS_NOT_FOUND", $"No sketch segment found at provided axis coords ({ax1},{ay1})-({ax2},{ay2}).");
+
+                        // Remember the profile sketch, then exit it (post-exit, re-select it by name — names
+                        // resolve after exit even though coordinates do not).
+                        profileSketchName = (modelDoc.SketchManager.ActiveSketch as IFeature)?.Name;
+                        modelDoc.SketchManager.InsertSketch(true);
+                        modelDoc.ClearSelection2(true);
+                        if (!string.IsNullOrEmpty(profileSketchName))
+                            modelDoc.Extension.SelectByID2(profileSketchName, "SKETCH", 0, 0, 0, false, 0, null, 0);
+                    }
 
                     // FeatureRevolve2(SingleDir, IsSolid, IsThin, IsCut, ReverseDir, BothDirectionUpToSameEntity,
                     // Dir1Type, Dir2Type, Dir1Angle, Dir2Angle, OffsetReverse1, OffsetReverse2, OffsetDistance1,
@@ -392,6 +434,7 @@ namespace SolidworksExecution.Services
                     string revolveType = (p?.Value<string>("revolve_type") ?? "one_direction").ToLowerInvariant();
                     double angle2Deg = p?.Value<double?>("angle2") ?? 0.0;
                     double angle2Rad = angle2Deg * Math.PI / 180.0;
+                    bool mergeRev = p?.Value<bool?>("merge_result") ?? true;
                     bool singleRevDir = revolveType != "two_direction";
                     int revDir1Type = revolveType == "mid_plane"
                         ? (int)swEndConditions_e.swEndCondMidPlane
@@ -402,7 +445,28 @@ namespace SolidworksExecution.Services
                         revDir1Type, revDir2Type, angle, singleRevDir ? 0.0 : angle2Rad, false, false,
                         0.0, 0.0, thin ? thinTypeValue : 0,
                         thin ? thinThickness : 0.0, thin ? thinThickness2 : 0.0,
-                        true, true, true) as IFeature;
+                        mergeRev, true, true) as IFeature;
+                    if (feature == null && !string.IsNullOrEmpty(extAxisName) && !string.IsNullOrEmpty(profileSketchName))
+                    {
+                        // Retry with axis mark=16 (and sketch mark=0) for SolidWorks versions expecting mark 16 on datum axis.
+                        modelDoc.ClearSelection2(true);
+                        bool ax16 = modelDoc.Extension.SelectByID2(extAxisName, "AXIS", 0, 0, 0, false, 16, null, 0)
+                                 || modelDoc.Extension.SelectByID2(extAxisName, "REFERENCECURVES", 0, 0, 0, false, 16, null, 0);
+                        if (!ax16)
+                        {
+                            var axFeat = FindFeatureByName(modelDoc, extAxisName, null);
+                            ax16 = axFeat != null && axFeat.Select2(false, 16);
+                        }
+                        if (ax16 && modelDoc.Extension.SelectByID2(profileSketchName, "SKETCH", 0, 0, 0, true, 0, null, 0))
+                        {
+                            feature = featureMgr.FeatureRevolve2(
+                                singleRevDir, true, thin, revolveCut, reverse, false,
+                                revDir1Type, revDir2Type, angle, singleRevDir ? 0.0 : angle2Rad, false, false,
+                                0.0, 0.0, thin ? thinTypeValue : 0,
+                                thin ? thinThickness : 0.0, thin ? thinThickness2 : 0.0,
+                                mergeRev, true, true) as IFeature;
+                        }
+                    }
                 }
                 else if (featureType == "sweep")
                 {
@@ -654,37 +718,21 @@ namespace SolidworksExecution.Services
                             thinThickness, thinThickness2, thinTypeValue, useFeatScope: true)
                         : FeatureCutOnce(featureMgr, dir, singleDir, flipSideToCut, endCond, endCond2,
                             depthVal, depth2Val, draftEnable, draftOutward, draftRad, normalCut);
-                    if (feature == null && string.IsNullOrEmpty(regionSpec) && !string.IsNullOrEmpty(activeProfileSketchName))
-                    {
-                        // v0.3.2: Self-tangent / multi-region sketch recovery via ISketchRegion::Select2("all").
-                        int selRegs; string regErr;
-                        if (SelectSketchRegions(modelDoc, activeProfileSketchName, "all", out selRegs, out regErr) && selRegs > 0)
-                        {
-                            if (!upToSurface || SelectFaceByIndexAppend(modelDoc, upToFaceIndex, 1))
-                            {
-                                feature = thin
-                                    ? FeatureCutThinOnce(featureMgr, dir, singleDir, flipSideToCut, endCond, endCond2,
-                                        depthVal, depth2Val, draftEnable, draftOutward, draftRad,
-                                        thinThickness, thinThickness2, thinTypeValue, useFeatScope: true)
-                                    : FeatureCutOnce(featureMgr, dir, singleDir, flipSideToCut, endCond, endCond2,
-                                        depthVal, depth2Val, draftEnable, draftOutward, draftRad, normalCut);
-                                ExecLog.Write($"cut: ISketchRegion('all', {selRegs} regions) retry -> feature={(feature != null)}");
-                            }
-                        }
-                    }
                     if (feature == null && allowDirectionRecovery)
                     {
-                        // A null cut is most often the WRONG direction: the default Dir sent the cut AWAY
-                        // from material so nothing was removed. This happens whenever the sketch sits on a
-                        // surface whose outward normal points into free space — an offset reference plane
-                        // tangent to the body (e.g. a keyway plane) or a part FACE both behave like ADR-019's
-                        // face cut, inverting the boundary-plane default. Retry the flipped direction before
-                        // failing, for ANY body type (this generalizes the former sheet-metal-only retry;
-                        // for sheet metal the flipped through-all also matters per the sketched face). The
-                        // caller's explicit `reverse` is still tried FIRST — we only flip to recover a null,
-                        // never to override intent. (KNOWN-LIMITATIONS #13 direction note.)
+                        // v0.4.4 (B4-1 fix): Flipped-direction recovery MUST run BEFORE ISketchRegion("all")!
+                        // On a face sketch, GetSketchRegions() includes face-boundary/adjacent-boss loops;
+                        // running ISketchRegion("all") in the wrong outward direction slices off existing bosses
+                        // on that face and returns feature!=null, starving direction recovery.
                         modelDoc.ClearSelection2(true);
-                        if (!string.IsNullOrEmpty(activeProfileSketchName))
+                        if (!string.IsNullOrEmpty(regionSpec))
+                        {
+                            int selRegs; string regErr;
+                            if (!SelectSketchRegions(modelDoc, activeProfileSketchName, regionSpec, out selRegs, out regErr))
+                                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                    "REGION_SELECTION_FAILED", regErr);
+                        }
+                        else if (!string.IsNullOrEmpty(activeProfileSketchName))
                             modelDoc.Extension.SelectByID2(activeProfileSketchName, "SKETCH", 0, 0, 0, false, 0, null, 0);
                         if (upToSurface && !SelectFaceByIndexAppend(modelDoc, upToFaceIndex, 1))
                             return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
@@ -697,6 +745,38 @@ namespace SolidworksExecution.Services
                             : FeatureCutOnce(featureMgr, !dir, singleDir, flipSideToCut, endCond, endCond2,
                                 depthVal, depth2Val, draftEnable, draftOutward, draftRad, normalCut);
                         ExecLog.Write($"cut: flipped-direction retry (sheetMetal={isSheetMetal}, thin={thin}) → feature={(feature != null)}");
+                    }
+                    if (feature == null && string.IsNullOrEmpty(regionSpec) && !string.IsNullOrEmpty(activeProfileSketchName))
+                    {
+                        // v0.3.2: Self-tangent / multi-region sketch recovery via ISketchRegion::Select2("all"),
+                        // only after standard sketch selection (and direction recovery if allowed) failed.
+                        int selRegs; string regErr;
+                        if (SelectSketchRegions(modelDoc, activeProfileSketchName, "all", out selRegs, out regErr) && selRegs > 0)
+                        {
+                            if (!upToSurface || SelectFaceByIndexAppend(modelDoc, upToFaceIndex, 1))
+                            {
+                                feature = thin
+                                    ? FeatureCutThinOnce(featureMgr, dir, singleDir, flipSideToCut, endCond, endCond2,
+                                        depthVal, depth2Val, draftEnable, draftOutward, draftRad,
+                                        thinThickness, thinThickness2, thinTypeValue, useFeatScope: true)
+                                    : FeatureCutOnce(featureMgr, dir, singleDir, flipSideToCut, endCond, endCond2,
+                                        depthVal, depth2Val, draftEnable, draftOutward, draftRad, normalCut);
+                                if (feature == null && allowDirectionRecovery)
+                                {
+                                    if (SelectSketchRegions(modelDoc, activeProfileSketchName, "all", out selRegs, out regErr) && selRegs > 0)
+                                    {
+                                        if (!upToSurface || SelectFaceByIndexAppend(modelDoc, upToFaceIndex, 1))
+                                            feature = thin
+                                                ? FeatureCutThinOnce(featureMgr, !dir, singleDir, flipSideToCut, endCond, endCond2,
+                                                    depthVal, depth2Val, draftEnable, draftOutward, draftRad,
+                                                    thinThickness, thinThickness2, thinTypeValue, useFeatScope: true)
+                                                : FeatureCutOnce(featureMgr, !dir, singleDir, flipSideToCut, endCond, endCond2,
+                                                    depthVal, depth2Val, draftEnable, draftOutward, draftRad, normalCut);
+                                    }
+                                }
+                                ExecLog.Write($"cut: ISketchRegion('all', {selRegs} regions) retry -> feature={(feature != null)}");
+                            }
+                        }
                     }
 
                     // Restore the rollback bar to the end so Flat-Pattern (and its sub-features) re-apply.
@@ -2137,6 +2217,66 @@ namespace SolidworksExecution.Services
             }
         }
 
+        // v0.5.0 (B1): Select one or more solid bodies by 0-based index or body name at the given mark (256 for body patterns).
+        private static bool SelectSolidBodiesForPattern(IModelDoc2 modelDoc, string bodiesJson, int mark, out int selectedCount, out string error)
+        {
+            selectedCount = 0;
+            error = null;
+            JArray arr;
+            try { arr = JArray.Parse(bodiesJson); }
+            catch (Exception ex) { error = "bodies_json must be a JSON array of body indices or names: " + ex.Message; return false; }
+            if (arr.Count == 0) { error = "bodies_json must be non-empty."; return false; }
+
+            var partDoc = modelDoc as IPartDoc;
+            var rawBodies = partDoc?.GetBodies2((int)swBodyType_e.swSolidBody, true) as object[];
+            var solidBodies = new List<IBody2>();
+            if (rawBodies != null)
+            {
+                foreach (var obj in rawBodies)
+                {
+                    var b = obj as IBody2;
+                    if (b != null) solidBodies.Add(b);
+                }
+            }
+            if (solidBodies.Count == 0) { error = "Active part has no solid bodies."; return false; }
+
+            var selMgr = modelDoc.SelectionManager as ISelectionMgr;
+            var sd = selMgr?.CreateSelectData();
+            if (sd != null) sd.Mark = mark;
+
+            for (int i = 0; i < arr.Count; i++)
+            {
+                IBody2 target = null;
+                if (arr[i].Type == JTokenType.Integer)
+                {
+                    int idx = arr[i].Value<int>();
+                    if (idx < 0 || idx >= solidBodies.Count)
+                    {
+                        error = $"Body index {idx} out of range (part has {solidBodies.Count} solid bodies).";
+                        return false;
+                    }
+                    target = solidBodies[idx];
+                }
+                else
+                {
+                    string bname = arr[i].ToString().Trim();
+                    target = solidBodies.FirstOrDefault(b => string.Equals(b.Name, bname, StringComparison.OrdinalIgnoreCase));
+                    if (target == null)
+                    {
+                        error = $"Solid body '{bname}' not found (available: {string.Join(", ", solidBodies.Select(b => b.Name))}).";
+                        return false;
+                    }
+                }
+                if (!target.Select2(i > 0, sd))
+                {
+                    error = $"Failed to select solid body '{target.Name}' at mark={mark}.";
+                    return false;
+                }
+                selectedCount++;
+            }
+            return true;
+        }
+
         // -----------------------------------------------------------------------
         // M20 — create_pattern
         // -----------------------------------------------------------------------
@@ -2159,20 +2299,22 @@ namespace SolidworksExecution.Services
                 string patternType = (p?.Value<string>("pattern_type") ?? "").ToLowerInvariant();
                 string featureName = p?.Value<string>("feature_name");
                 string patternFeaturesJson = p?.Value<string>("features_json");
-                bool hasFeatureArray = !string.IsNullOrWhiteSpace(patternFeaturesJson) && patternFeaturesJson != "[]";
+                string patternBodiesJson = p?.Value<string>("bodies_json");
+                bool hasFeatureArray = !string.IsNullOrWhiteSpace(patternFeaturesJson) && patternFeaturesJson.Trim() != "[]";
+                bool hasBodyArray = !string.IsNullOrWhiteSpace(patternBodiesJson) && patternBodiesJson.Trim() != "[]";
 
                 if (patternType != "linear" && patternType != "circular" && patternType != "mirror" && patternType != "curve")
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "MISSING_PARAMETER",
                         "pattern_type is required: 'linear', 'circular', 'mirror', or 'curve'.");
-                if (string.IsNullOrEmpty(featureName) && patternType == "linear")
+                if (string.IsNullOrEmpty(featureName) && patternType == "linear" && !hasBodyArray)
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "MISSING_PARAMETER",
-                        "linear requires feature_name (the pattern seed).");
-                if (string.IsNullOrEmpty(featureName) && (patternType == "circular" || patternType == "curve") && !hasFeatureArray)
+                        "linear requires feature_name or bodies_json (the pattern seed).");
+                if (string.IsNullOrEmpty(featureName) && (patternType == "circular" || patternType == "curve") && !hasFeatureArray && !hasBodyArray)
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "MISSING_PARAMETER",
-                        $"{patternType} requires feature_name or features_json (a JSON array of seed feature names).");
+                        $"{patternType} requires feature_name, features_json, or bodies_json.");
 
                 var modelDoc = _solidWorks.IActiveDoc2 as IModelDoc2;
                 if (modelDoc == null)
@@ -2200,13 +2342,23 @@ namespace SolidworksExecution.Services
                             "Linear pattern second direction (count2 > 1) is not supported because no direction-2 entity is wired. Compose a 2D grid by creating a second linear pattern of the first pattern instead.",
                             stage: "validate_parameters");
 
-                    // Select seed feature with mark=4
+                    // Select seed feature (mark=4) OR solid bodies (mark=256, v0.5.0 B1 multi-body pattern).
                     modelDoc.ClearSelection2(true);
-                    bool featSel = modelDoc.Extension.SelectByID2(featureName, "BODYFEATURE", 0, 0, 0, false, 4, null, 0);
-                    if (!featSel)
-                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                            "FEATURE_NOT_FOUND",
-                            $"Feature '{featureName}' not found. Ensure the name matches the feature tree entry exactly.");
+                    if (hasBodyArray)
+                    {
+                        int bodyCount; string bodyErr;
+                        if (!SelectSolidBodiesForPattern(modelDoc, patternBodiesJson, 256, out bodyCount, out bodyErr))
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "BODY_NOT_FOUND", bodyErr, stage: "select_bodies");
+                    }
+                    else
+                    {
+                        bool featSel = modelDoc.Extension.SelectByID2(featureName, "BODYFEATURE", 0, 0, 0, false, 4, null, 0);
+                        if (!featSel)
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "FEATURE_NOT_FOUND",
+                                $"Feature '{featureName}' not found. Ensure the name matches the feature tree entry exactly.");
+                    }
 
                     // Select direction entity with mark=1:
                     // X→Right Plane (normal=X), Y→Top Plane (normal=Y), Z→Front Plane (normal=Z)
@@ -2444,40 +2596,52 @@ namespace SolidworksExecution.Services
                             "MISSING_PARAMETER",
                             "circular pattern requires axis_name (name of the rotation axis, e.g. 'Axis1'). Create one first with add_reference_geometry.");
 
-                    var seedNames = new List<string>();
-                    if (hasFeatureArray)
-                    {
-                        try
-                        {
-                            foreach (var token in JArray.Parse(patternFeaturesJson)) seedNames.Add(token.ToString());
-                        }
-                        catch (Exception ex)
-                        {
-                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                                "INVALID_PARAMETER", "features_json must be a JSON array of feature names: " + ex.Message,
-                                stage: "select_seeds");
-                        }
-                    }
-                    else seedNames.Add(featureName);
-                    if (seedNames.Count == 0 || seedNames.Any(string.IsNullOrWhiteSpace))
-                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                            "MISSING_PARAMETER", "circular pattern seed names must be non-empty.", stage: "select_seeds");
-
-                    // Select ALL seed features with mark=4, appending after the first.
+                    // Select ALL seed features (mark=4) OR solid bodies (mark=256, v0.5.0 B1 multi-body pattern).
                     modelDoc.ClearSelection2(true);
-                    for (int i = 0; i < seedNames.Count; i++)
+                    int seedTotal = 0;
+                    if (hasBodyArray)
                     {
-                        string seed = seedNames[i];
-                        bool featSel = modelDoc.Extension.SelectByID2(seed, "BODYFEATURE", 0, 0, 0, i > 0, 4, null, 0);
-                        if (!featSel)
-                        {
-                            var fallback = FindFeatureByName(modelDoc, seed, null);
-                            featSel = fallback != null && fallback.Select2(i > 0, 4);
-                        }
-                        if (!featSel)
+                        string bodyErr;
+                        if (!SelectSolidBodiesForPattern(modelDoc, patternBodiesJson, 256, out seedTotal, out bodyErr))
                             return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                                "FEATURE_NOT_FOUND", $"Seed feature '{seed}' not found at mark=4.",
-                                stage: "select_seeds", selectedCount: i, requiredCount: seedNames.Count);
+                                "BODY_NOT_FOUND", bodyErr, stage: "select_bodies");
+                    }
+                    else
+                    {
+                        var seedNames = new List<string>();
+                        if (hasFeatureArray)
+                        {
+                            try
+                            {
+                                foreach (var token in JArray.Parse(patternFeaturesJson)) seedNames.Add(token.ToString());
+                            }
+                            catch (Exception ex)
+                            {
+                                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                    "INVALID_PARAMETER", "features_json must be a JSON array of feature names: " + ex.Message,
+                                    stage: "select_seeds");
+                            }
+                        }
+                        else seedNames.Add(featureName);
+                        if (seedNames.Count == 0 || seedNames.Any(string.IsNullOrWhiteSpace))
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "MISSING_PARAMETER", "circular pattern seed names must be non-empty.", stage: "select_seeds");
+
+                        for (int i = 0; i < seedNames.Count; i++)
+                        {
+                            string seed = seedNames[i];
+                            bool featSel = modelDoc.Extension.SelectByID2(seed, "BODYFEATURE", 0, 0, 0, i > 0, 4, null, 0);
+                            if (!featSel)
+                            {
+                                var fallback = FindFeatureByName(modelDoc, seed, null);
+                                featSel = fallback != null && fallback.Select2(i > 0, 4);
+                            }
+                            if (!featSel)
+                                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                    "FEATURE_NOT_FOUND", $"Seed feature '{seed}' not found at mark=4.",
+                                    stage: "select_seeds", selectedCount: i, requiredCount: seedNames.Count);
+                        }
+                        seedTotal = seedNames.Count;
                     }
 
                     // Select axis with mark=1 — try AXIS type first, then REFERENCECURVES.
@@ -2488,7 +2652,7 @@ namespace SolidworksExecution.Services
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                             "AXIS_NOT_FOUND",
                             $"Axis '{axisName}' not found. Create a reference axis with add_reference_geometry first.",
-                            stage: "select_axis", selectedCount: seedNames.Count, requiredCount: seedNames.Count);
+                            stage: "select_axis", selectedCount: seedTotal, requiredCount: seedTotal);
 
                     // FeatureCircularPattern4's fifth argument is GeometryPattern. Use the caller's
                     // actual value; the adapter exposed it previously while this branch ignored it.
@@ -2498,7 +2662,7 @@ namespace SolidworksExecution.Services
                         false,
                         null,
                         geometryPattern, equalSpacing, false) as IFeature;
-                    ExecLog.Write($"circular: seeds=[{string.Join(",", seedNames)}] geometryPattern={geometryPattern} count={count}");
+                    ExecLog.Write($"circular: bodyPattern={hasBodyArray} seeds={seedTotal} geometryPattern={geometryPattern} count={count}");
                 }
 
                 if (feature == null)

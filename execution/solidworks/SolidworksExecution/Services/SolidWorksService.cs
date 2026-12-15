@@ -198,10 +198,58 @@ namespace SolidworksExecution.Services
                         EnsureVisible(); // visible + user-controllable from the moment it launches
                         launched = true;
 
-                        // CreateInstance returns before the app is usable. Gate on a FRESH ROT attach
-                        // (Marshal.GetActiveObject) succeeding + a responsive call — that's what the next
-                        // tool call will do. Wait up to 90s (adapter ENSURE_TIMEOUT is 120s).
-                        attached = RetryAttach(TimeSpan.FromSeconds(90));
+                        // Wait up to 45s for a fresh ROT attach; if ROT hasn't registered yet, probe the RCW directly.
+                        attached = RetryAttach(TimeSpan.FromSeconds(45));
+                        if (!attached && _solidWorks != null)
+                        {
+                            try
+                            {
+                                _solidWorks.RevisionNumber();
+                                EnsureVisible();
+                                attached = true;
+                                result["rotWarning"] = "attached via CreateInstance RCW (not yet registered in ROT)";
+                            }
+                            catch { attached = false; }
+                        }
+
+                        // v0.5.0 (B4-2): If our own cold-launched instance wedged without a window or ROT entry,
+                        // terminate ONLY that newly spawned headless process and retry once cleanly.
+                        if (!attached)
+                        {
+                            bool killedWedged = false;
+                            foreach (var proc in System.Diagnostics.Process.GetProcessesByName("SLDWORKS"))
+                            {
+                                try
+                                {
+                                    if (proc.MainWindowHandle == IntPtr.Zero)
+                                    {
+                                        proc.Kill();
+                                        proc.WaitForExit(5000);
+                                        killedWedged = true;
+                                    }
+                                }
+                                catch { }
+                            }
+                            if (killedWedged)
+                            {
+                                System.Threading.Thread.Sleep(2000);
+                                _solidWorks = (ISldWorks)Activator.CreateInstance(progType);
+                                EnsureVisible();
+                                attached = RetryAttach(TimeSpan.FromSeconds(45));
+                                if (!attached && _solidWorks != null)
+                                {
+                                    try
+                                    {
+                                        _solidWorks.RevisionNumber();
+                                        EnsureVisible();
+                                        attached = true;
+                                        result["rotWarning"] = "attached via CreateInstance RCW after cold-start recovery";
+                                    }
+                                    catch { attached = false; }
+                                }
+                                result["coldStartRecovered"] = attached;
+                            }
+                        }
                         IsConnected = attached;
                     }
                     catch (Exception ex)

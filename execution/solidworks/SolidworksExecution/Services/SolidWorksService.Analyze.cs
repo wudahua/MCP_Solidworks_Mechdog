@@ -1482,19 +1482,28 @@ namespace SolidworksExecution.Services
                 if (endc == (int)swEndConditions_e.swEndCondBlind)
                     ej["depth"] = R6(ed.GetDepth(true));
                 var ed2 = feat.GetDefinition() as IExtrudeFeatureData2;
-                // v0.3.7: Instant3D extrusions report GetTypeName2() == "ICE" for BOTH bosses and cuts!
-                // Query IExtrudeFeatureData2.IsBossFeature() authoritatively instead of assuming ICE == Cut.
+                // v0.3.7 + v0.4.4: Instant3D extrusions report GetTypeName2() == "ICE" for BOTH bosses and cuts,
+                // while base extrusions ("Extrusion") return IsBossFeature() == false (Base != Boss in SW API).
+                // Trust explicit featureType first; query IsBossFeature() only for ambiguous "ICE".
                 bool isCut;
-                if (ed2 != null)
+                if (featureType == "Cut" || featureType == "CutThin")
+                {
+                    isCut = true;
+                }
+                else if (featureType == "Extrusion" || featureType == "Boss" || featureType == "BossThin")
+                {
+                    isCut = false;
+                }
+                else if (ed2 != null)
                 {
                     bool isBoss = true;
                     try { isBoss = ed2.IsBossFeature(); }
-                    catch { isBoss = !(featureType == "Cut" || featureType == "CutThin"); }
+                    catch { isBoss = false; }
                     isCut = !isBoss;
                 }
                 else
                 {
-                    isCut = featureType == "Cut" || featureType == "CutThin" || featureType == "ICE";
+                    isCut = featureType == "ICE";
                 }
                 ej["operation"] = isCut ? "cut" : "boss";
                 bool rev = ed.ReverseDirection;

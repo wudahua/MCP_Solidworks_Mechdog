@@ -276,11 +276,28 @@ def validate(graph, *, require_sketch_frame=False):
                 # coordinate-selected, which only works while the sketch is open).
                 errors.append("%s: a revolve must immediately follow its sketch node '%s'." % (label, sk))
             axis = node.get("axis")
-            if not isinstance(axis, dict) or not all(_is_number(axis.get(k)) for k in ("x1", "y1", "x2", "y2")):
-                errors.append("%s: 'axis' must be {x1, y1, x2, y2} — the axis SEGMENT's exact 2D "
-                              "sketch coords (normally the construction centerline)." % label)
-            elif axis.get("x1") == axis.get("x2") and axis.get("y1") == axis.get("y2"):
-                errors.append("%s: axis start and end coincide — not a segment." % label)
+            axis_ref = node.get("axis_ref")
+            if axis is not None and axis_ref is not None:
+                errors.append("%s: 'axis' and 'axis_ref' are mutually exclusive." % label)
+            elif axis_ref is not None:
+                if isinstance(axis_ref, str):
+                    if not axis_ref.strip():
+                        errors.append("%s: 'axis_ref' string must be non-empty (e.g. 'Axis1' or 'X'/'Y'/'Z')." % label)
+                elif isinstance(axis_ref, dict):
+                    datums = axis_ref.get("datums")
+                    if (not isinstance(datums, list) or len(datums) != 2
+                            or not all(d in DATUMS for d in datums) or datums[0] == datums[1]):
+                        errors.append("%s: 'axis_ref.datums' must be 2 distinct datums from %s." % (label, sorted(DATUMS)))
+                else:
+                    errors.append("%s: 'axis_ref' must be an axis name string, 'X'/'Y'/'Z', or {datums:[d1,d2]}." % label)
+            else:
+                if not isinstance(axis, dict) or not all(_is_number(axis.get(k)) for k in ("x1", "y1", "x2", "y2")):
+                    errors.append("%s: 'axis' must be {x1, y1, x2, y2} — the axis SEGMENT's exact 2D "
+                                  "sketch coords (or pass 'axis_ref' for an external reference axis)." % label)
+                elif axis.get("x1") == axis.get("x2") and axis.get("y1") == axis.get("y2"):
+                    errors.append("%s: axis start and end coincide — not a segment." % label)
+            if node.get("merge_result") is not None and not isinstance(node.get("merge_result"), bool):
+                errors.append("%s: 'merge_result' must be a boolean." % label)
             operation = node.get("operation", "boss")
             if operation not in ("boss", "cut"):
                 errors.append("%s: revolve 'operation' must be 'boss' or 'cut' (got %r)." % (label, operation))
@@ -418,9 +435,19 @@ def validate(graph, *, require_sketch_frame=False):
             # design (the tool's documented count2/spacing2 second direction is unwired in C# —
             # a grid composes as a pattern OF a pattern instead).
             tgt = node.get("feature")
-            if not isinstance(tgt, str) or not tgt:
-                errors.append("%s: 'feature' (id of an earlier feature-producing node — the pattern seed) "
-                              "is required." % label)
+            bodies = node.get("bodies")
+            if bodies is not None:
+                if tgt is not None:
+                    errors.append("%s: 'feature' and 'bodies' are mutually exclusive." % label)
+                if not isinstance(bodies, list) or not bodies:
+                    errors.append("%s: 'bodies' must be a non-empty array of body indices (>=0) or body names." % label)
+                else:
+                    for bi, b in enumerate(bodies):
+                        ok_b = (isinstance(b, int) and not isinstance(b, bool) and b >= 0) or (isinstance(b, str) and bool(b.strip()))
+                        if not ok_b:
+                            errors.append("%s.bodies[%d]: must be an integer >= 0 or non-empty body name." % (label, bi))
+            elif not isinstance(tgt, str) or not tgt:
+                errors.append("%s: 'feature' (or 'bodies') is required." % label)
             elif seen.get(tgt) not in FEATURE_PRODUCERS:
                 errors.append("%s: 'feature' must reference an earlier %s node (got '%s')."
                               % (label, "/".join(sorted(FEATURE_PRODUCERS)), tgt))
@@ -438,9 +465,19 @@ def validate(graph, *, require_sketch_frame=False):
         elif ntype == "circular_pattern":
             tgt = node.get("feature")
             seeds = node.get("features")
-            if seeds is not None:
-                if tgt is not None:
-                    errors.append("%s: 'feature' and 'features' are mutually exclusive." % label)
+            bodies = node.get("bodies")
+            seed_modes = sum(1 for x in (tgt, seeds, bodies) if x is not None)
+            if seed_modes > 1:
+                errors.append("%s: 'feature', 'features', and 'bodies' are mutually exclusive." % label)
+            elif bodies is not None:
+                if not isinstance(bodies, list) or not bodies:
+                    errors.append("%s: 'bodies' must be a non-empty array of body indices (>=0) or body names." % label)
+                else:
+                    for bi, b in enumerate(bodies):
+                        ok_b = (isinstance(b, int) and not isinstance(b, bool) and b >= 0) or (isinstance(b, str) and bool(b.strip()))
+                        if not ok_b:
+                            errors.append("%s.bodies[%d]: must be an integer >= 0 or non-empty body name." % (label, bi))
+            elif seeds is not None:
                 if not isinstance(seeds, list) or not seeds:
                     errors.append("%s: 'features' must be a non-empty array of earlier feature-node ids." % label)
                 else:
@@ -481,9 +518,17 @@ def validate(graph, *, require_sketch_frame=False):
             remove_faces = node.get("remove_faces")
             if remove_faces is not None:
                 if not isinstance(remove_faces, list):
-                    errors.append("%s: shell 'remove_faces' must be an array of face indices." % label)
-                elif any(not isinstance(i, int) or isinstance(i, bool) or i < 0 for i in remove_faces):
-                    errors.append("%s: shell remove_faces entries must be integers >= 0." % label)
+                    errors.append("%s: shell 'remove_faces' must be an array of face indices or face anchors." % label)
+                else:
+                    for rj, rf in enumerate(remove_faces):
+                        if isinstance(rf, int) and not isinstance(rf, bool) and rf >= 0:
+                            continue
+                        if isinstance(rf, dict):
+                            has_fi = isinstance(rf.get("face_index"), int) and not isinstance(rf.get("face_index"), bool) and rf.get("face_index") >= 0
+                            has_near = _is_point3(rf.get("near"))
+                            if has_fi != has_near:
+                                continue
+                        errors.append("%s.remove_faces[%d]: must be an integer >= 0 or a face anchor ({near:[x,y,z]} or {face_index:N})." % (label, rj))
 
         elif ntype == "fillet":
             if not _is_pos_number(node.get("radius")):

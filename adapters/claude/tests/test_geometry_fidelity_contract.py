@@ -169,7 +169,8 @@ class GeometryFidelityContractTests(unittest.TestCase):
         for expected in (
             "ReadExtrude(feat, type)",
             "private JObject ReadExtrude(IFeature feat, string featureType)",
-            'featureType == "Cut" || featureType == "CutThin" || featureType == "ICE"',
+            'featureType == "Cut" || featureType == "CutThin"',
+            "ed2.IsBossFeature()",
             "if (isCut) rev = !rev;",
             'if (rev || isCut) ej["reversed"] = rev;',
         ):

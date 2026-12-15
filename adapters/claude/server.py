@@ -814,6 +814,7 @@ def extrude_feature(
     axis_y1: float = 0.0,
     axis_x2: float = 0.0,
     axis_y2: float = 0.001,
+    axis_name: str = "",
     path_sketch: str = "",
     profiles: str = "[]",
     reverse: bool = False,
@@ -924,7 +925,9 @@ def extrude_feature(
             params["guide_curves"] = guide_curves.strip()
     if feature_type in ("boss", "cut") and region_indices and region_indices.strip():
         params["region_indices"] = region_indices.strip()
-    if feature_type in ("boss", "sweep", "loft") and not merge_result:
+    if feature_type == "revolve" and axis_name and axis_name.strip():
+        params["axis_name"] = axis_name.strip()
+    if feature_type in ("boss", "revolve", "sweep", "loft") and not merge_result:
         params["merge_result"] = False
     if feature_type == "sweep" and circular_diameter > 0:
         params["circular_diameter"] = circular_diameter
@@ -2227,6 +2230,7 @@ def create_pattern(
         gt=0, le=360, description="Circular pattern angle in DEGREES")] = 90.0,
     equal_spacing: bool = True,
     features_json: str = "[]",
+    bodies_json: str = "[]",
     plane: str = "",
     plane_face_index: int = -1,
     geometry_pattern: bool = False,
@@ -2285,6 +2289,7 @@ def create_pattern(
             "angle": angle,
             "equal_spacing": equal_spacing,
             "features_json": features_json,
+            "bodies_json": bodies_json,
             "plane": plane,
             "plane_face_index": plane_face_index,
             "geometry_pattern": geometry_pattern,

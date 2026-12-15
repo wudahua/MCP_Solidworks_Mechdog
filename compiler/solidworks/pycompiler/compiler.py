@@ -318,7 +318,19 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
                 feature_names.append(nm)
         return lowering.lower_curve_pattern(node, curve_name, feature_names)
     if ntype == "shell":
-        return lowering.lower_shell(node)
+        raw_rf = node.get("remove_faces") or []
+        resolved_rf = []
+        resolutions = []
+        for entry in raw_rf:
+            if isinstance(entry, dict):
+                fi, info = resolve_face_by_anchor(port, state_version, entry, node_id=node.get("id"))
+                resolved_rf.append(fi)
+                resolutions.append(info)
+            else:
+                resolved_rf.append(int(entry))
+        if rec is not None and resolutions:
+            rec["resolution"] = resolutions
+        return lowering.lower_shell(node, resolved_remove_faces=resolved_rf)
     if ntype == "hole":
         target_normal = None
         nf = (node.get("ref") or {}).get("node_face") if isinstance(node.get("ref"), dict) else None

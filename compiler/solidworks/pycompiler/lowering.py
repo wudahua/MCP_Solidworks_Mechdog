@@ -363,16 +363,21 @@ def lower_linear_pattern(node):
     patterns toward the NEGATIVE axis. Single direction by design — the tool's documented D2 is
     unwired in C# (recorded gap); grids compose as a pattern OF a pattern."""
     params = {"pattern_type": "linear",
-              "feature_name": node_feature(node["feature"]),
               "direction": node["direction"].upper(),
               "spacing": float(node["spacing"]),
               "count": int(node["count"])}
+    if node.get("bodies") is not None:
+        params["bodies_json"] = json.dumps(node["bodies"])
+        seed_desc = "bodies=%s" % (node["bodies"],)
+    else:
+        params["feature_name"] = node_feature(node["feature"])
+        seed_desc = "seed = node %s" % (node["feature"],)
     if node.get("flip") is True:
         params["flip"] = True
     return [Op("create_pattern", params,
-               "linear pattern %dx @ %g m along %s%s (seed = node %s)"
+               "linear pattern %dx @ %g m along %s%s (%s)"
                % (int(node["count"]), float(node["spacing"]), node["direction"].upper(),
-                  " (flipped)" if node.get("flip") is True else "", node["feature"]))]
+                  " (flipped)" if node.get("flip") is True else "", seed_desc))]
 
 
 def lower_material(material):
@@ -385,31 +390,62 @@ def lower_material(material):
 
 
 def lower_revolve(node):
-    """revolve -> extrude_feature(revolve) on the active sketch. The axis segment (normally the
-    profile's construction centerline) is passed as its exact 2D endpoints; the tool selects it
-    at the segment midpoint while the sketch is still active and treats it as the centerline.
-    Angle: IR carries RADIANS (the recipe's SI dimension, C4); the tool boundary takes DEGREES
-    (the execution layer snaps near-360° to an exact full revolve)."""
-    axis = node["axis"]
+    """revolve -> extrude_feature(revolve) on the active sketch. Supports either an in-sketch 2D
+    axis segment (`axis: {x1,y1,x2,y2}`) OR an external reference axis (`axis_ref`: axis name,
+    canonical 'X'/'Y'/'Z', or `{datums:[d1,d2]}`). Angle: IR carries RADIANS; tool takes DEGREES."""
     angle_rad = float(node.get("angle") or (2.0 * math.pi))
     params = {"feature_type": "revolve",
-              "angle": round(math.degrees(angle_rad), 6),
-              "axis_x1": float(axis["x1"]), "axis_y1": float(axis["y1"]),
-              "axis_x2": float(axis["x2"]), "axis_y2": float(axis["y2"])}
+              "angle": round(math.degrees(angle_rad), 6)}
     operation = node.get("operation", "boss")
     if operation == "cut":
         params["operation"] = "cut"  # FeatureRevolve2.IsCut at the execution boundary
     if node.get("reversed") is True:
         params["reverse"] = True  # FeatureRevolve2.ReverseDir (v0.3.1)
+    if node.get("merge_result") is False:
+        params["merge_result"] = False
     rev_type = node.get("revolve_type")
     if rev_type in ("one_direction", "mid_plane", "two_direction"):
         params["revolve_type"] = rev_type
     if rev_type == "two_direction" and node.get("angle2") is not None:
         params["angle2"] = round(math.degrees(float(node["angle2"])), 6)
     params.update(_thin_params(node))
-    return [Op("extrude_feature", params,
-               "revolve %s %.6g rad about (%g,%g)-(%g,%g)"
-               % (operation, angle_rad, axis["x1"], axis["y1"], axis["x2"], axis["y2"]))]
+
+    ops = []
+    axis_ref = node.get("axis_ref")
+    if axis_ref is not None:
+        _CANON_DATUMS = {"X": ("top", "front"), "Y": ("front", "right"), "Z": ("top", "right")}
+        if isinstance(axis_ref, str) and axis_ref.strip().upper() in _CANON_DATUMS:
+            d1, d2 = _CANON_DATUMS[axis_ref.strip().upper()]
+            ops.append(Op("add_reference_geometry",
+                          {"type": "axis",
+                           "entity1_name": _PLANE[d1], "entity1_type": "PLANE",
+                           "entity2_name": _PLANE[d2], "entity2_type": "PLANE"},
+                          "revolve axis: %s ∩ %s" % (_PLANE[d1], _PLANE[d2])))
+            params["axis_name"] = FROM_PREV_FEATURE
+            axis_desc = "axis_ref=%s" % axis_ref.strip().upper()
+        elif isinstance(axis_ref, dict) and axis_ref.get("datums"):
+            d1, d2 = axis_ref["datums"]
+            ops.append(Op("add_reference_geometry",
+                          {"type": "axis",
+                           "entity1_name": _PLANE[d1], "entity1_type": "PLANE",
+                           "entity2_name": _PLANE[d2], "entity2_type": "PLANE"},
+                          "revolve axis: %s ∩ %s" % (_PLANE[d1], _PLANE[d2])))
+            params["axis_name"] = FROM_PREV_FEATURE
+            axis_desc = "axis_ref=%s∩%s" % (d1, d2)
+        else:
+            params["axis_name"] = str(axis_ref).strip()
+            axis_desc = "axis_ref=%s" % params["axis_name"]
+    else:
+        axis = node["axis"]
+        params["axis_x1"] = float(axis["x1"])
+        params["axis_y1"] = float(axis["y1"])
+        params["axis_x2"] = float(axis["x2"])
+        params["axis_y2"] = float(axis["y2"])
+        axis_desc = "(%g,%g)-(%g,%g)" % (axis["x1"], axis["y1"], axis["x2"], axis["y2"])
+
+    ops.append(Op("extrude_feature", params,
+                  "revolve %s %.6g rad about %s" % (operation, angle_rad, axis_desc)))
+    return ops
 
 
 def lower_circular_pattern(node, feature_names=None):
@@ -425,7 +461,9 @@ def lower_circular_pattern(node, feature_names=None):
         "angle": float(node["angle_deg"]),
         "equal_spacing": node.get("equal_spacing", True) is not False,
     }
-    if node.get("features") is not None:
+    if node.get("bodies") is not None:
+        pattern_params["bodies_json"] = json.dumps(node["bodies"])
+    elif node.get("features") is not None:
         # Runtime names are resolved by the compiler for EVERY seed, never guessed from the tree.
         pattern_params["features_json"] = json.dumps(feature_names or [])
     else:
@@ -441,7 +479,7 @@ def lower_circular_pattern(node, feature_names=None):
         Op("create_pattern", pattern_params,
            "circular pattern %dx @ %g deg (seeds = %s)"
            % (int(node["count"]), float(node["angle_deg"]),
-              node.get("features") or node["feature"])),
+              node.get("bodies") or node.get("features") or node.get("feature"))),
     ]
 
 
@@ -755,14 +793,15 @@ def lower_fillet(node, edge_indices):
                "fillet r=%g on edges %s" % (float(node["radius"]), idx))]
 
 
-def lower_shell(node):
-    """shell -> shell_feature; remove_faces are replay indices from analyze_model(faces)."""
+def lower_shell(node, resolved_remove_faces=None):
+    """shell -> shell_feature; remove_faces are integer face indices or resolved geometric face anchors."""
+    faces = resolved_remove_faces if resolved_remove_faces is not None else (node.get("remove_faces") or [])
     params = {"thickness": float(node["thickness"]),
               "outward": node.get("outward", False) is True,
-              "remove_face_indices": json.dumps(node.get("remove_faces") or [])}
+              "remove_face_indices": json.dumps(faces)}
     return [Op("shell_feature", params,
                "shell t=%g outward=%s remove=%s" %
-               (node["thickness"], node.get("outward", False), node.get("remove_faces") or []))]
+               (node["thickness"], node.get("outward", False), faces))]
 
 
 def lower_chamfer(node, edge_indices):
