@@ -36,6 +36,8 @@ class CompileResult(object):
         self.active_document = None        # last observed SolidWorks activeDocument title
         self.elapsed_s = 0.0
         self.warnings = []
+        self.checkpoint_path = None
+        self.resume_from_node = None
         self.error = None                  # {code, message, [node_id, node_type, step]}
 
     def to_dict(self):
@@ -71,11 +73,16 @@ class CompileResult(object):
                 last_done = " | last_completed=%s%s" % (
                     rec.get("id"), (" (%s)" % last_feat) if last_feat else "")
                 break
-        return ("FAILED | %s | node %s (%s)%s: %s | completed %d/%d nodes before failure%s "
+        ckpt_part = ""
+        if self.checkpoint_path:
+            ckpt_part = " | checkpoint=%s" % self.checkpoint_path
+            if self.resume_from_node:
+                ckpt_part += " | resume_from_node=%s" % self.resume_from_node
+        return ("FAILED | %s | node %s (%s)%s: %s | completed %d/%d nodes before failure%s%s "
                 "(partial geometry may remain — CAD ops are not transactional)"
                 % (err.get("code"), node, err.get("node_type"),
                    (" step=%s" % step) if step else "", err.get("message"),
-                   self.nodes_completed, self.nodes_total, last_done))
+                   self.nodes_completed, self.nodes_total, last_done, ckpt_part))
 
 
 _MAX_SUBASSEMBLY_DEPTH = 8
@@ -181,7 +188,21 @@ def _build_subassembly(port, node, sv, subassembly_cache, depth, require_sketch_
     return save_path, sv, exec_calls
 
 
-def compile_and_run(port, graph, *, require_sketch_frame=False, _subassembly_cache=None, _depth=0):
+def _save_checkpoint(ckpt_path, payload):
+    """Atomically persist node-level compile checkpoint to disk (v0.5.2 Track B3)."""
+    full = os.path.abspath(ckpt_path)
+    parent = os.path.dirname(full)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    tmp = full + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(payload, fh, ensure_ascii=False, indent=2)
+    os.replace(tmp, full)
+
+
+def compile_and_run(port, graph, *, require_sketch_frame=False,
+                    checkpoint_path=None, resume=False,
+                    _subassembly_cache=None, _depth=0):
     t_run_start = time.monotonic()
     result = CompileResult()
 
@@ -211,7 +232,48 @@ def compile_and_run(port, graph, *, require_sketch_frame=False, _subassembly_cac
     node_defs = {}
     component_entity_cache = {}
     subassembly_cache = {} if _subassembly_cache is None else _subassembly_cache
-    for node in nodes:
+    ckpt_file = os.path.abspath(checkpoint_path) if checkpoint_path else None
+    graph_sha = hashlib.sha256(
+        json.dumps(graph, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    ).hexdigest() if ckpt_file else None
+    start_idx = 0
+    if ckpt_file:
+        result.checkpoint_path = ckpt_file
+        if resume and os.path.isfile(ckpt_file):
+            try:
+                with open(ckpt_file, "r", encoding="utf-8-sig") as fh:
+                    ck = json.load(fh)
+            except Exception as ex:
+                result.status = "FAILED"
+                result.error = {"code": "CHECKPOINT_INVALID", "message": "failed to read checkpoint '%s': %s" % (ckpt_file, ex)}
+                return result
+            if ck.get("graph_sha256") != graph_sha:
+                result.status = "FAILED"
+                result.error = {
+                    "code": "CHECKPOINT_GRAPH_MISMATCH",
+                    "message": "checkpoint '%s' belongs to a different graph (hash mismatch); pass resume=False to start fresh" % ckpt_file,
+                }
+                return result
+            start_idx = int(ck.get("completed_nodes") or 0)
+            if isinstance(ck.get("node_features"), dict):
+                node_features.update(ck["node_features"])
+            if ck.get("active_document"):
+                result.active_document = ck["active_document"]
+            for prev_node in nodes[:start_idx]:
+                pid = prev_node.get("id")
+                if pid:
+                    node_defs[pid] = prev_node
+                result.node_log.append({
+                    "id": pid,
+                    "type": prev_node.get("type"),
+                    "status": "SKIPPED_RESUMED",
+                    "feature_name": node_features.get(pid),
+                    "ops": [],
+                })
+            result.nodes_completed = start_idx
+
+    for idx_node in range(start_idx, len(nodes)):
+        node = nodes[idx_node]
         nid = node.get("id")
         ntype = node.get("type")
         if nid:
@@ -292,11 +354,25 @@ def compile_and_run(port, graph, *, require_sketch_frame=False, _subassembly_cac
             rec["status"] = "COMPLETED"
             result.node_log.append(rec)
             result.nodes_completed += 1
+            if ckpt_file:
+                try:
+                    _save_checkpoint(ckpt_file, {
+                        "graph_sha256": graph_sha,
+                        "active_document": result.active_document,
+                        "completed_nodes": result.nodes_completed,
+                        "nodes_total": result.nodes_total,
+                        "last_completed_id": nid,
+                        "node_features": node_features,
+                        "state_version": sv,
+                    })
+                except OSError as ck_ex:
+                    result.warnings.append("checkpoint write warning: %s" % ck_ex)
         except FeatureError as fe:
             rec["elapsed_s"] = round(time.monotonic() - t_node_start, 3)
             rec["status"] = "FAILED"
             result.node_log.append(rec)
             result.status = "FAILED"
+            result.resume_from_node = nid
             result.error = {
                 "code": fe.code, "message": fe.message,
                 "node_id": fe.node_id or nid, "node_type": ntype, "step": fe.step,
@@ -309,6 +385,7 @@ def compile_and_run(port, graph, *, require_sketch_frame=False, _subassembly_cac
             rec["status"] = "FAILED"
             result.node_log.append(rec)
             result.status = "FAILED"
+            result.resume_from_node = nid
             result.error = {"code": "NODE_UNEXPECTED", "message": str(ex),
                             "node_id": nid, "node_type": ntype}
             result.final_state_version = sv

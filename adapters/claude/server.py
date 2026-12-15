@@ -1613,6 +1613,8 @@ def analyze_model(
     axis: str = "",
     precision: Annotated[int, Field(ge=6, le=12, description="Decimal places for geometry reads; default 6, strict reconstruction typically 9")] = 6,
     document: str = "",
+    offset: Annotated[int, Field(ge=0, description="0-based pagination offset for features/faces/edges on large parts (default 0)")] = 0,
+    limit: Annotated[int, Field(ge=0, description="Max items to return for features/faces/edges (0 = all; e.g. 50-100 to prevent 120s timeout on 600+ face parts)")] = 0,
 ) -> str:
     """Analyze the active SolidWorks PART or ASSEMBLY document (read-only, does NOT change state).
     analysis_type='mass_properties': returns volume, surface_area, center of gravity (cx, cy, cz).
@@ -1687,6 +1689,10 @@ def analyze_model(
     }
     if document:
         params["document"] = document
+    if offset > 0:
+        params["offset"] = offset
+    if limit > 0:
+        params["limit"] = limit
     return _call("analyze_model", params)
 
 
@@ -3383,7 +3389,13 @@ def _save_assembly_analysis(src: str, sha: str) -> str:
 # Tool: rebuild_from_ir  (adapter-only — the analysis pipeline's IR door, IR-ADR-005)
 # ---------------------------------------------------------------------------
 @mcp.tool(structured_output=False)
-def rebuild_from_ir(artifact_path: str, fresh_document: bool = True, close_previous: bool = False) -> str:
+def rebuild_from_ir(
+    artifact_path: str,
+    fresh_document: bool = True,
+    close_previous: bool = False,
+    checkpoint_path: str = "",
+    resume: bool = False,
+) -> str:
     """Rebuild a part from its analysis artifact's Feature Graph IR — the verification half of
     the round-trip ("the LLM proposes, the round-trip decides", IR-ADR-006). Reads
     `<...>.analysis.json`, takes `ir.graph`, and executes it through the SAME deterministic
@@ -3435,7 +3447,12 @@ def rebuild_from_ir(artifact_path: str, fresh_document: bool = True, close_previ
         if current != recorded:
             source_stale = " | source_stale=true (file changed since analysis — regenerate the artifact)"
 
-    text, ok, _sv = _run_graph(graph, fresh_document, close_previous=close_previous)
+    text, ok, _sv = _run_graph(
+        graph, fresh_document,
+        close_previous=close_previous,
+        checkpoint_path=checkpoint_path,
+        resume=resume,
+    )
     if not ok or text.startswith("FAILED"):
         _fail(text)
     return text + f" | artifact={os.path.basename(path)}{source_stale}"
@@ -4681,7 +4698,8 @@ def _resync_state_version() -> int:
     return _state_version
 
 
-def _run_graph(graph_obj, fresh_document, *, close_previous: bool = False):
+def _run_graph(graph_obj, fresh_document, *, close_previous: bool = False,
+               checkpoint_path: str = "", resume: bool = False):
     """The ONE path from a Feature Graph to live geometry — shared by every IR door.
 
     IR-ADR-005 forbids FORKING the compiler, not having several doors into it. There are three
@@ -4691,6 +4709,8 @@ def _run_graph(graph_obj, fresh_document, *, close_previous: bool = False):
 
     Returns (text, ok, state_version). On failure `text` is already a complete FAILED line."""
     opened_doc_title = None
+    if resume:
+        fresh_document = False
     if fresh_document:
         # The graph type picks the document: an assembly graph (component/mate nodes) needs an
         # assembly, a part graph a part.
@@ -4716,7 +4736,15 @@ def _run_graph(graph_obj, fresh_document, *, close_previous: bool = False):
     # NEVER let an exception crash the MCP server; resync state_version regardless (IR-ADR-001) —
     # one run performs MANY state-bumping sub-ops outside _call() (KNOWN-LIMITATIONS #5).
     try:
-        result = run_feature_graph(graph_obj)
+        ckpt_clean = checkpoint_path.strip() if checkpoint_path else ""
+        if ckpt_clean or resume:
+            result = run_feature_graph(
+                graph_obj,
+                checkpoint_path=ckpt_clean or None,
+                resume=resume,
+            )
+        else:
+            result = run_feature_graph(graph_obj)
     except Exception as ex:  # noqa: BLE001
         sv = _resync_state_version()
         return (f"FAILED | UNEXPECTED | {type(ex).__name__}: {ex} | state_version resynced to {sv}",
@@ -4731,7 +4759,13 @@ def _run_graph(graph_obj, fresh_document, *, close_previous: bool = False):
 
 
 @mcp.tool(structured_output=False)
-def submit_feature_graph(graph: str, fresh_document: bool = True, close_previous: bool = False) -> str:
+def submit_feature_graph(
+    graph: str,
+    fresh_document: bool = True,
+    close_previous: bool = False,
+    checkpoint_path: str = "",
+    resume: bool = False,
+) -> str:
     """Build a part (or assembly) from a Feature Graph IR in ONE call — the deterministic
     compiler lowers each IR node to the right low-level tool sequence and resolves references
     (geometric anchors, runtime feature names) against live geometry.
@@ -4771,7 +4805,12 @@ def submit_feature_graph(graph: str, fresh_document: bool = True, close_previous
     except Exception as ex:  # noqa: BLE001
         _fail(f"FAILED | INVALID_JSON | the graph is not valid JSON: {ex}")
 
-    text, ok, sv = _run_graph(graph_obj, fresh_document, close_previous=close_previous)
+    text, ok, sv = _run_graph(
+        graph_obj, fresh_document,
+        close_previous=close_previous,
+        checkpoint_path=checkpoint_path,
+        resume=resume,
+    )
     if not ok or text.startswith("FAILED"):
         _fail(text)
     return text + f" | state_version={sv}"

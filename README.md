@@ -180,8 +180,11 @@
   - **IR `component` 节点原生支持嵌套子装配**：除既有 `source`（支持 `.SLDPRT` 与既有 `.SLDASM`）外，新增 `subassembly_graph`（内联子装配 IR）与 `subassembly_artifact`（子装配 `.analysis.json` 路径）及可选 `save_as`，突破 `children > 0` 限制。
   - **自底向上递归编译 + 内容哈希去重缓存（`compiler.py`）**：同一次编译内相同子装配仅构建保存一次（如 `scissor assem 1-1/-2` 复用同一已保存 `.SLDASM`），完成后自动切回父装配并按精确 13 元 `transform` 插入，支持任意多层嵌套（上限 8 层防循环）。
   - **`analyze_assembly(components)` 补齐 `is_subassembly: true`**：明确标识 `children > 0` 的子装配节点。
+- `v0.5.2` Track B3 超大件（600–760 面）分片读取防 120s 假死 & 节点级 Checkpoint 断点续跑（77 工具，SW2024 SP4 实机 `Excavator`/`wheel03` 验证 PASS）：
+  - **`analyze_model(features/faces/edges)` 分片读取（`offset` / `limit`）**：在 C# 遍历阶段跳过窗口外高开销 COM 查询，返回 `total_features` / `total_face_count` / `total_edge_count`、`offset`、`limit`、`has_more`，消除 600–760 面大件单次读超时。
+  - **`submit_feature_graph` / `rebuild_from_ir` 节点级 Checkpoint + 断点续跑（`checkpoint_path` / `resume`）**：每完成一个节点原子落盘 `{graph_sha256, active_document, completed_nodes, node_features, last_completed_id, state_version}`；中途断连或失败后返回 `checkpoint=... | resume_from_node=...`，配合 `resume=True` 校验图哈希后在原文档从断点继续执行（自动保持 `fresh_document=False`）。
 
-上述修改已通过全量离线测试（含 `test_schema_contract.py`），跨版本核心能力已在 **SolidWorks 2024 SP4 / SolidWorks 2025 SP5 / SolidWorks 2026 SP0** 三版本实测验证。`v0.5.1`（77 个 MCP 工具）离线契约 **77 工具 + 14 资源 + 2 模板 + VERSION=0.5.1 同步**，Release 校验清单同时包含执行层 ZIP 与 `execution/MCP_Solidworks_Mechdog.exe` 单文件 SHA-256。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
+上述修改已通过全量离线测试（含 `test_schema_contract.py`），跨版本核心能力已在 **SolidWorks 2024 SP4 / SolidWorks 2025 SP5 / SolidWorks 2026 SP0** 三版本实测验证。`v0.5.2`（77 个 MCP 工具）离线契约 **77 工具 + 14 资源 + 2 模板 + VERSION=0.5.2 同步**，Release 校验清单同时包含执行层 ZIP 与 `execution/MCP_Solidworks_Mechdog.exe` 单文件 SHA-256。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
 
 2026-12-06，`v0.1.0` 已在 SolidWorks 2024 SP4 上通过新零件、文档比较、索引边圆角、装配批量写入、up_to_body、圆形几何阵列、抽壳和 15 实例输送机只读实机回归。
 

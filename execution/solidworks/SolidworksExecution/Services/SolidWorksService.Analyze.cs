@@ -295,7 +295,9 @@ namespace SolidworksExecution.Services
                     double[] near = ParseVec3(p?.Value<string>("near"));
                     double[] axis = ParseVec3(p?.Value<string>("axis"));
                     int k = p?.Value<int?>("k") ?? 0;
-                    JObject edgeAnalysis = ReadEdges(partDoc, near, k, axis);
+                    int offset = Math.Max(0, p?.Value<int?>("offset") ?? 0);
+                    int limit = Math.Max(0, p?.Value<int?>("limit") ?? 0);
+                    JObject edgeAnalysis = ReadEdges(partDoc, near, k, axis, offset, limit);
                     results.Add(edgeAnalysis.ToString(Newtonsoft.Json.Formatting.None));
                 }
                 else if (analysisType == "faces")
@@ -314,20 +316,16 @@ namespace SolidworksExecution.Services
                     double[] near = ParseVec3(p?.Value<string>("near"));
                     double[] axis = ParseVec3(p?.Value<string>("axis"));
                     int k = p?.Value<int?>("k") ?? 0;
-                    JObject faceAnalysis = ReadFaces(partDoc, near, k, axis);
+                    int offset = Math.Max(0, p?.Value<int?>("offset") ?? 0);
+                    int limit = Math.Max(0, p?.Value<int?>("limit") ?? 0);
+                    JObject faceAnalysis = ReadFaces(partDoc, near, k, axis, offset, limit);
                     results.Add(faceAnalysis.ToString(Newtonsoft.Json.Formatting.None));
                 }
                 else if (analysisType == "features")
                 {
-                    // Feature-tree read for the "analyze -> build a variant" loop. Read-only.
-                    // Packs a single consolidated JSON string into Features (the only field the
-                    // adapter's response_mapper surfaces to the host). A COMPACT recipe: the ordered
-                    // feature tree (name/type, suppressed only when true), each feature's driving
-                    // display-dimensions (deduped, rounded SI), a SKETCH SUMMARY (counts + an inline
-                    // circle for single-full-circle profiles — NO per-segment coordinate dump),
-                    // pattern semantics, and equations / globals. For one sketch's exact geometry use
-                    // analysis_type='sketch'.
-                    JObject analysis = BuildFeatureTreeAnalysis(modelDoc);
+                    int offset = Math.Max(0, p?.Value<int?>("offset") ?? 0);
+                    int limit = Math.Max(0, p?.Value<int?>("limit") ?? 0);
+                    JObject analysis = BuildFeatureTreeAnalysis(modelDoc, offset, limit);
                     results.Add(analysis.ToString(Newtonsoft.Json.Formatting.None));
                 }
                 else if (analysisType == "sketch")
@@ -614,19 +612,15 @@ namespace SolidworksExecution.Services
             "WeldmentTableFolder", "Folder"
         };
 
-        private JObject BuildFeatureTreeAnalysis(IModelDoc2 modelDoc)
+        private JObject BuildFeatureTreeAnalysis(IModelDoc2 modelDoc, int offset = 0, int limit = 0)
         {
             var root = new JObject();
             var featArr = new JArray();
             int meaningful = 0;
+            bool paged = offset > 0 || limit > 0;
+            int endIdx = limit > 0 ? offset + limit : int.MaxValue;
 
-            // Complete tree walk: FirstFeature/GetNextFeature (top-level, in tree order) PLUS each
-            // feature's sub-features (folder contents). GetFeatures(true) skips features grouped into
-            // folders, which is how a real Cut-Extrude went missing from the analysis.
             var seen = new HashSet<string>();
-            // Dedup driving dimensions across the whole tree by full-name (first feature to report a
-            // dim owns it) — kills the repeat where e.g. D1@Sketch1 showed under BOTH the sketch and
-            // the extrude that consumes it.
             var seenDims = new HashSet<string>();
             var feat = modelDoc.FirstFeature() as IFeature;
             int guard = 0;
@@ -635,13 +629,11 @@ namespace SolidworksExecution.Services
                 string type = feat.GetTypeName2() ?? "";
                 if (!NoiseFeatureTypes.Contains(type) && seen.Add(feat.Name))
                 {
-                    featArr.Add(BuildFeatureJson(feat, modelDoc, seenDims, false));
+                    if (!paged || (meaningful >= offset && meaningful < endIdx))
+                        featArr.Add(BuildFeatureJson(feat, modelDoc, seenDims, false));
                     meaningful++;
                 }
 
-                // One level of sub-features (covers folders that group real features). Sketches consumed
-                // by an extrude also appear here — already counted as top-level, so dedup by name skips them;
-                // genuinely folder-hidden features are NOT top-level, so they get added.
                 var sub = feat.GetFirstSubFeature() as IFeature;
                 int subGuard = 0;
                 while (sub != null && subGuard++ < 2000)
@@ -649,9 +641,12 @@ namespace SolidworksExecution.Services
                     string stype = sub.GetTypeName2() ?? "";
                     if (!NoiseFeatureTypes.Contains(stype) && seen.Add(sub.Name))
                     {
-                        var sj = BuildFeatureJson(sub, modelDoc, seenDims, false);
-                        sj["in_folder"] = feat.Name;
-                        featArr.Add(sj);
+                        if (!paged || (meaningful >= offset && meaningful < endIdx))
+                        {
+                            var sj = BuildFeatureJson(sub, modelDoc, seenDims, false);
+                            sj["in_folder"] = feat.Name;
+                            featArr.Add(sj);
+                        }
                         meaningful++;
                     }
                     sub = sub.GetNextSubFeature() as IFeature;
@@ -660,7 +655,14 @@ namespace SolidworksExecution.Services
                 feat = feat.GetNextFeature() as IFeature;
             }
 
-            root["feature_count"] = meaningful;
+            root["feature_count"] = featArr.Count;
+            if (paged)
+            {
+                root["total_features"] = meaningful;
+                root["offset"] = offset;
+                if (limit > 0) root["limit"] = limit;
+                root["has_more"] = (offset + featArr.Count) < meaningful;
+            }
             root["features"] = featArr;
             root["equations"] = ReadEquations(modelDoc);
             return root;
@@ -2498,14 +2500,13 @@ namespace SolidworksExecution.Services
             return fj;
         }
 
-        private JObject ReadEdges(IPartDoc partDoc, double[] near = null, int k = 0, double[] axis = null)
+        private JObject ReadEdges(IPartDoc partDoc, double[] near = null, int k = 0, double[] axis = null, int offset = 0, int limit = 0)
         {
             var root = new JObject();
             var edgesArr = new JArray();
             int idx = 0;
-            // Edge enumeration is COM-round-trip-bound (SolidWorks is out-of-process). On a large part
-            // (gear = 304 edges) the per-edge curve calls dominated, so we keep them off the open-edge
-            // path (see below) and log the total for visibility on big models.
+            bool paged = near == null && (offset > 0 || limit > 0);
+            int endIdx = limit > 0 ? offset + limit : int.MaxValue;
             var swTotal = System.Diagnostics.Stopwatch.StartNew();
             object[] bodies = partDoc.GetBodies2((int)swBodyType_e.swSolidBody, true) as object[];
             if (bodies != null)
@@ -2520,20 +2521,18 @@ namespace SolidworksExecution.Services
                     {
                         var edge = e as IEdge;
                         if (edge == null) continue;
-                        // BuildEdgeJson assigns the STABLE full-enumeration index `i` — kept even after a
-                        // near/k filter, so a filtered result still selects by the same index.
-                        edgesArr.Add(BuildEdgeJson(edge, idx++));
+                        if (!paged || (idx >= offset && idx < endIdx))
+                            edgesArr.Add(BuildEdgeJson(edge, idx));
+                        idx++;
                     }
                 }
             }
             swTotal.Stop();
-            ExecLog.Write($"ReadEdges: edges={edgesArr.Count} total={swTotal.ElapsedMilliseconds}ms near={(near != null)} k={k}");
-            int totalCount = edgesArr.Count;
+            ExecLog.Write($"ReadEdges: returned={edgesArr.Count} total={idx} elapsed={swTotal.ElapsedMilliseconds}ms near={(near != null)} k={k} offset={offset} limit={limit}");
+            int totalCount = idx;
 
             if (near != null)
             {
-                // The edge's representative point is its `mid`; the direction filter (axis) compares the
-                // edge's CHORD direction (start→end) — for a curved edge that's the chord, documented.
                 var filtered = NarrowByNear(edgesArr, near, k, axis, "mid",
                     (ej) => EdgeChordDir(ej));
                 root["edge_count"] = filtered.Count;
@@ -2544,21 +2543,25 @@ namespace SolidworksExecution.Services
                 root["edges"] = filtered;
                 return root;
             }
-            root["edge_count"] = totalCount;
+            root["edge_count"] = edgesArr.Count;
+            if (paged)
+            {
+                root["total_edge_count"] = totalCount;
+                root["offset"] = offset;
+                if (limit > 0) root["limit"] = limit;
+                root["has_more"] = (offset + edgesArr.Count) < totalCount;
+            }
             root["edges"] = edgesArr;
             return root;
         }
 
-        // Face list with a stable index — the twin of ReadEdges (ADR-027). The `i` matches the same
-        // GetBodies2(swSolidBody,true) → GetFaces() enumeration create_sketch(on_face, face_index) walks,
-        // so a caller picks a face to sketch on by index instead of a fragile coordinate pick. Per planar
-        // face we report normal + area + a representative on-plane point; non-planar faces still get an
-        // index (so the numbering stays aligned) but no normal.
-        private JObject ReadFaces(IPartDoc partDoc, double[] near = null, int k = 0, double[] axis = null)
+        private JObject ReadFaces(IPartDoc partDoc, double[] near = null, int k = 0, double[] axis = null, int offset = 0, int limit = 0)
         {
             var root = new JObject();
             var facesArr = new JArray();
             int idx = 0;
+            bool paged = near == null && (offset > 0 || limit > 0);
+            int endIdx = limit > 0 ? offset + limit : int.MaxValue;
             object[] bodies = partDoc.GetBodies2((int)swBodyType_e.swSolidBody, true) as object[];
             if (bodies != null)
             {
@@ -2572,17 +2575,17 @@ namespace SolidworksExecution.Services
                     {
                         var face = f as IFace2;
                         if (face == null) continue;
-                        facesArr.Add(BuildFaceJson(face, idx++));
+                        if (!paged || (idx >= offset && idx < endIdx))
+                            facesArr.Add(BuildFaceJson(face, idx));
+                        idx++;
                     }
                 }
             }
-            ExecLog.Write($"ReadFaces: faces={facesArr.Count} near={(near != null)} k={k}");
-            int totalCount = facesArr.Count;
+            ExecLog.Write($"ReadFaces: returned={facesArr.Count} total={idx} near={(near != null)} k={k} offset={offset} limit={limit}");
+            int totalCount = idx;
 
             if (near != null)
             {
-                // The face's representative point is `point`; the axis filter compares the (planar-face)
-                // NORMAL — a non-planar face has no single normal, so it's dropped when an axis is given.
                 var filtered = NarrowByNear(facesArr, near, k, axis, "point",
                     (fj) => (fj["normal"] as JArray) != null
                         ? new[] { fj["normal"][0].Value<double>(), fj["normal"][1].Value<double>(), fj["normal"][2].Value<double>() }
@@ -2595,7 +2598,14 @@ namespace SolidworksExecution.Services
                 root["faces"] = filtered;
                 return root;
             }
-            root["face_count"] = totalCount;
+            root["face_count"] = facesArr.Count;
+            if (paged)
+            {
+                root["total_face_count"] = totalCount;
+                root["offset"] = offset;
+                if (limit > 0) root["limit"] = limit;
+                root["has_more"] = (offset + facesArr.Count) < totalCount;
+            }
             root["faces"] = facesArr;
             return root;
         }
