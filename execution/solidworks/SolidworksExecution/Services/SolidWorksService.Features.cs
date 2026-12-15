@@ -1198,6 +1198,40 @@ namespace SolidworksExecution.Services
             return true;
         }
 
+        private static double DistancePointToEdge(IEdge edge, double px, double py, double pz)
+        {
+            try
+            {
+                var pt = edge.GetClosestPointOn(px, py, pz) as double[];
+                if (pt != null && pt.Length >= 3)
+                {
+                    double dx = pt[0] - px, dy = pt[1] - py, dz = pt[2] - pz;
+                    return Math.Sqrt(dx * dx + dy * dy + dz * dz);
+                }
+            }
+            catch { }
+            try
+            {
+                var cp = edge.GetCurveParams2() as double[];
+                if (cp != null && cp.Length >= 8)
+                {
+                    double dStart = Math.Sqrt(Math.Pow(cp[0] - px, 2) + Math.Pow(cp[1] - py, 2) + Math.Pow(cp[2] - pz, 2));
+                    double dEnd = Math.Sqrt(Math.Pow(cp[3] - px, 2) + Math.Pow(cp[4] - py, 2) + Math.Pow(cp[5] - pz, 2));
+                    double best = Math.Min(dStart, dEnd);
+                    var curve = edge.IGetCurve();
+                    var eval = curve != null ? curve.Evaluate2((cp[6] + cp[7]) / 2.0, 0) as double[] : null;
+                    if (eval != null && eval.Length >= 3)
+                    {
+                        double dMid = Math.Sqrt(Math.Pow(eval[0] - px, 2) + Math.Pow(eval[1] - py, 2) + Math.Pow(eval[2] - pz, 2));
+                        if (dMid < best) best = dMid;
+                    }
+                    return best;
+                }
+            }
+            catch { }
+            return double.MaxValue;
+        }
+
         private static JObject DescribeEdgeCompact(IEdge edge, int index)
         {
             var obj = new JObject { ["i"] = index };
@@ -1321,12 +1355,16 @@ namespace SolidworksExecution.Services
                             "INVALID_PARAMETER", conditionError, stage: "validate_selection");
                 }
 
+                bool resolveOnly = p?.Value<bool?>("resolve_only") ?? false;
                 var selectedEdgeIndices = new List<int>();
                 var allEdges = new List<IEdge>();
-                if (selectAllEdges || hasEdgeConditions || hasIndexedSelection)
+                JArray coordAnchorMatches = null;
+                var coordFailures = new List<string>();
+                bool coordHadMiss = false;
+                if (selectAllEdges || hasEdgeConditions || hasIndexedSelection || hasCoordinateSelection)
                 {
-                    // The exact enumeration used by analyze_model(edges). Bulk/conditional selection
-                    // resolves to indices FIRST; the common loop below performs every actual selection.
+                    // The exact enumeration used by analyze_model(edges). Bulk/conditional/coordinate selection
+                    // resolves to indices FIRST; the common loop below performs every actual selection via IEntity.Select4.
                     var partDoc = modelDoc as IPartDoc;
                     object[] bodies = partDoc?.GetBodies2((int)swBodyType_e.swSolidBody, true) as object[];
                     if (bodies != null)
@@ -1355,8 +1393,71 @@ namespace SolidworksExecution.Services
                             }
                             if (matches) selectedEdgeIndices.Add(i);
                         }
-                    else
+                    else if (hasIndexedSelection)
                         foreach (var token in indexArray) selectedEdgeIndices.Add(token.Value<int>());
+                    else if (hasCoordinateSelection)
+                    {
+                        // v0.4.3: Resolve edges_json via 3D geometric closest-point matching against allEdges
+                        // instead of viewport-ray SelectByID2, with per-anchor status and nearest-edge diagnostics.
+                        const double coordMatchTol = 1e-3;
+                        coordAnchorMatches = new JArray();
+                        var seen = new HashSet<int>();
+                        for (int i = 0; i < edgeArray.Count; i++)
+                        {
+                            double ex = edgeArray[i].Value<double>("ex");
+                            double ey = edgeArray[i].Value<double>("ey");
+                            double ez = edgeArray[i].Value<double>("ez");
+                            int bestIdx = -1;
+                            double bestDist = double.MaxValue;
+                            for (int ei = 0; ei < allEdges.Count; ei++)
+                            {
+                                double d = DistancePointToEdge(allEdges[ei], ex, ey, ez);
+                                if (d < bestDist)
+                                {
+                                    bestDist = d;
+                                    bestIdx = ei;
+                                }
+                            }
+                            if (bestIdx >= 0 && bestDist <= coordMatchTol)
+                            {
+                                if (seen.Add(bestIdx))
+                                {
+                                    selectedEdgeIndices.Add(bestIdx);
+                                    coordAnchorMatches.Add(new JObject
+                                    {
+                                        ["anchor"] = i,
+                                        ["edge"] = bestIdx,
+                                        ["distance"] = Math.Round(bestDist, 6),
+                                        ["status"] = "matched"
+                                    });
+                                }
+                                else
+                                {
+                                    coordAnchorMatches.Add(new JObject
+                                    {
+                                        ["anchor"] = i,
+                                        ["edge"] = bestIdx,
+                                        ["distance"] = Math.Round(bestDist, 6),
+                                        ["status"] = "duplicate"
+                                    });
+                                    coordFailures.Add($"anchor[{i}]->edge[{bestIdx}](duplicate,d={Math.Round(bestDist, 6)}m)");
+                                }
+                            }
+                            else
+                            {
+                                coordHadMiss = true;
+                                double repDist = bestIdx >= 0 ? Math.Round(bestDist, 6) : -1.0;
+                                coordAnchorMatches.Add(new JObject
+                                {
+                                    ["anchor"] = i,
+                                    ["nearest_edge"] = bestIdx,
+                                    ["distance"] = repDist,
+                                    ["status"] = "miss"
+                                });
+                                coordFailures.Add($"anchor[{i}](miss,nearest_edge={bestIdx},d={repDist}m)");
+                            }
+                        }
+                    }
                 }
 
                 string selectionMode = selectAllEdges ? "all_edges" : hasEdgeConditions ? "geometric_conditions"
@@ -1366,7 +1467,55 @@ namespace SolidworksExecution.Services
                     : hasCoordinateSelection ? edgeArray.Count : 1;
                 selectedCount = 0;
 
-                if (selectAllEdges || hasEdgeConditions || hasIndexedSelection)
+                if (resolveOnly && hasCoordinateSelection)
+                {
+                    var resolvedEdges = new JArray();
+                    foreach (int ei in selectedEdgeIndices)
+                    {
+                        if (ei >= 0 && ei < allEdges.Count)
+                            resolvedEdges.Add(DescribeEdgeCompact(allEdges[ei], ei));
+                    }
+                    modelDoc.ClearSelection2(true);
+                    var resolvePayload = new JObject
+                    {
+                        ["resolve_only"] = true,
+                        ["selection_mode"] = selectionMode,
+                        ["requested_count"] = edgeArray.Count,
+                        ["resolved_count"] = selectedEdgeIndices.Count,
+                        ["resolved_indices"] = new JArray(selectedEdgeIndices),
+                        ["anchor_matches"] = coordAnchorMatches,
+                        ["edges"] = resolvedEdges
+                    };
+                    return new ExecutionResponse
+                    {
+                        OperationId = request.OperationId,
+                        Status = "COMPLETED",
+                        Verified = true,
+                        StateVersion = _guard.GetCurrentStateVersion(),
+                        CadState = new CadState
+                        {
+                            StateVersion = _guard.GetCurrentStateVersion(),
+                            ActiveDocument = modelDoc.GetTitle(),
+                            DocumentType = "PART",
+                            ActiveSketch = null,
+                            Features = new List<string> { resolvePayload.ToString(Newtonsoft.Json.Formatting.None) },
+                            Dimensions = new List<string>()
+                        },
+                        Error = null
+                    };
+                }
+
+                if (hasCoordinateSelection && coordFailures.Count > 0)
+                {
+                    string failSummary = string.Join("; ", coordFailures.Take(10));
+                    if (coordFailures.Count > 10) failSummary += $"; ...(+{coordFailures.Count - 10} more)";
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        coordHadMiss ? "EDGE_SELECTION_FAILED" : "SELECTION_INCOMPLETE",
+                        $"edges_json matched {selectedEdgeIndices.Count}/{edgeArray.Count} unique edge(s): {failSummary}",
+                        stage: "select_edges", selectedCount: selectedEdgeIndices.Count, requiredCount: edgeArray.Count);
+                }
+
+                if (selectAllEdges || hasEdgeConditions || hasIndexedSelection || hasCoordinateSelection)
                 {
                     if (selectedEdgeIndices.Count == 0)
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
@@ -1387,21 +1536,6 @@ namespace SolidworksExecution.Services
                         if (!sel)
                             return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                                 "EDGE_SELECTION_FAILED", $"Failed to select edge index {ei}: {selectReason}",
-                                stage: "select_edges", selectedCount: selectedCount, requiredCount: requiredCount);
-                        selectedCount++;
-                    }
-                }
-                else if (hasCoordinateSelection)
-                {
-                    for (int i = 0; i < edgeArray.Count; i++)
-                    {
-                        double ex = edgeArray[i].Value<double>("ex");
-                        double ey = edgeArray[i].Value<double>("ey");
-                        double ez = edgeArray[i].Value<double>("ez");
-                        bool sel = modelDoc.Extension.SelectByID2("", "EDGE", ex, ey, ez, i > 0, 1, null, 0);
-                        if (!sel)
-                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                                "EDGE_SELECTION_FAILED", $"No edge found at or near ({ex}, {ey}, {ez}) (edge index {i}).",
                                 stage: "select_edges", selectedCount: selectedCount, requiredCount: requiredCount);
                         selectedCount++;
                     }
@@ -1433,7 +1567,6 @@ namespace SolidworksExecution.Services
                         stage: "select_edges", selectedCount: selectionSetCount, requiredCount: requiredCount);
 
                 // v0.3.7: resolve_only mode — inspect resolved edges without creating any feature or bumping state.
-                bool resolveOnly = p?.Value<bool?>("resolve_only") ?? false;
                 if (resolveOnly)
                 {
                     var resolvedEdges = new JArray();
@@ -1580,12 +1713,25 @@ namespace SolidworksExecution.Services
                     if (selectedEdgeIndices.Count > 0 && allEdges.Count > 0)
                     {
                         var diagItems = new List<string>();
-                        foreach (int ei in selectedEdgeIndices.Take(12))
+                        double minLen = double.MaxValue;
+                        int minLenIdx = -1;
+                        for (int k = 0; k < selectedEdgeIndices.Count; k++)
                         {
-                            if (ei >= 0 && ei < allEdges.Count)
-                                diagItems.Add(DescribeEdgeCompact(allEdges[ei], ei).ToString(Newtonsoft.Json.Formatting.None));
+                            int ei = selectedEdgeIndices[k];
+                            if (ei < 0 || ei >= allEdges.Count) continue;
+                            var desc = DescribeEdgeCompact(allEdges[ei], ei);
+                            double? lval = desc.Value<double?>("length");
+                            if (lval.HasValue && lval.Value > 0 && lval.Value < minLen)
+                            {
+                                minLen = lval.Value;
+                                minLenIdx = ei;
+                            }
+                            if (k < 12)
+                                diagItems.Add(desc.ToString(Newtonsoft.Json.Formatting.None));
                         }
-                        edgeDiag = $" selected_edges=[{string.Join(", ", diagItems)}]";
+                        if (minLenIdx >= 0)
+                            edgeDiag += $" min_edge_length={Math.Round(minLen, 6)}m(edge={minLenIdx})";
+                        edgeDiag += $" selected_edges=[{string.Join(", ", diagItems)}]";
                     }
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "FEATURE_CREATION_FAILED",

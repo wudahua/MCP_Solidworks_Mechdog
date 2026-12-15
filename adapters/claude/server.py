@@ -3663,8 +3663,17 @@ def compare_parts(doc_a: str, doc_b: str, detail: str = "") -> str:
 
     if want_faces:
         missing, extra = _diff_faces(faces_a, faces_b)
+        total_area_a = sum(float(f.get("area") or 0.0) for f in faces_a if isinstance(f.get("area"), (int, float)))
+        total_area_b = sum(float(f.get("area") or 0.0) for f in faces_b if isinstance(f.get("area"), (int, float)))
+        unmatched_area = (
+            sum(float(f.get("area") or 0.0) for f in missing if isinstance(f.get("area"), (int, float)))
+            + sum(float(f.get("area") or 0.0) for f in extra if isinstance(f.get("area"), (int, float)))
+        )
+        area_ratio_str = ""
+        if total_area_a + total_area_b > 0:
+            area_ratio_str = f" unmatched_area_ratio={unmatched_area / (total_area_a + total_area_b) * 100.0:.2f}%"
         line += (f"\nfaces: matched={len(faces_a) - len(missing)} "
-                 f"MISSING(in A only)={len(missing)} EXTRA(in B only)={len(extra)}")
+                 f"MISSING(in A only)={len(missing)} EXTRA(in B only)={len(extra)}{area_ratio_str}")
 
         def _list(faces, cap=20):
             shown = "; ".join(_face_desc(f) for f in faces[:cap])

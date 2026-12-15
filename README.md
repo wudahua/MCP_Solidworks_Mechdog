@@ -166,8 +166,12 @@
   - **`analyze_model(feature_map)` `consumed_edges[]` 几何类型丰富**：每条消耗边补充 `kind`（`line`/`circle`/`arc`/`ellipse`/`spline`/`other`）及圆弧/整圆的 `radius`/`center`。
   - **新增 `delete_sketch_entity`（第 77 工具）+ 浅弧拟合残差告警**：支持按 `entity_index` 单删或 `clear_all=True` 清空当前草图图元；`Create3PointArc` 读回拟合圆弧偏差 `> 1e-5 m` 时在响应 `warning` 中显式告警。
   - **`insert_components` 本地文件模式 & `save_analysis` 自动退草图**：`insert_components` 新增 `components_file` 读取本地 JSON 清单并逐项校验字段；`save_analysis` 新增 `auto_exit_sketch=True` 避免草图编辑态阻塞质量读取。
+- `v0.4.3` 边特征坐标批选重构与失败/比对诊断增强（77 工具）：
+  - **`edges_json` 彻底脱离 `SelectByID2` 相机射线拾取（`SolidWorksService.Features.cs`）**：改为遍历实体 `allEdges` 做 3D 几何最近点匹配（`IEdge.GetClosestPointOn` + 曲线参数兜底）→ `SelectEdgeWithMark`，消除视角遮挡与重复命中导致的 3/22 漏选；`resolve_only=True` 输出逐点 `anchor_matches[]`，未命中或重复命中时返回精确的 `anchor[i]` 诊断。
+  - **`add_edge_feature` 失败诊断附 `min_edge_length`**：`FEATURE_CREATION_FAILED` 在所有已选边上扫描并回传 `min_edge_length=<val>m(edge=<i>)`，零副作用快速定位整周圆角链上的窄台阶瓶颈边。
+  - **`compare_parts(detail="faces")` 补充 `unmatched_area_ratio`**：保留严格 `verified_criteria` 判据不变，在面差异行末输出未配对面面积占比，直观区分“纯面拆分差异”与“真实特征缺失”。
 
-上述修改已通过全量离线测试（含 `test_schema_contract.py`），跨版本核心能力已在 **SolidWorks 2024 SP4 / SolidWorks 2025 SP5 / SolidWorks 2026 SP0** 三版本实测验证。`v0.4.2`（77 个 MCP 工具）离线契约 **77 工具 + 14 资源 + 2 模板 + VERSION=0.4.2 同步**，Release 校验清单同时包含执行层 ZIP 与 `execution/MCP_Solidworks_Mechdog.exe` 单文件 SHA-256。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
+上述修改已通过全量离线测试（含 `test_schema_contract.py`），跨版本核心能力已在 **SolidWorks 2024 SP4 / SolidWorks 2025 SP5 / SolidWorks 2026 SP0** 三版本实测验证。`v0.4.3`（77 个 MCP 工具）离线契约 **77 工具 + 14 资源 + 2 模板 + VERSION=0.4.3 同步**，Release 校验清单同时包含执行层 ZIP 与 `execution/MCP_Solidworks_Mechdog.exe` 单文件 SHA-256。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
 
 2026-12-06，`v0.1.0` 已在 SolidWorks 2024 SP4 上通过新零件、文档比较、索引边圆角、装配批量写入、up_to_body、圆形几何阵列、抽壳和 15 实例输送机只读实机回归。
 
