@@ -242,6 +242,14 @@ def lower_extrude(node, up_to_face_index=None):
         params.update(extra)
         return [Op("extrude_feature", params,
                    "extrude %s (up to body #%d)" % (op, node["body_index"]))]
+    if end == "up_to_next":
+        params = {"feature_type": op, "up_to_next": True}
+        params.update(extra)
+        return [Op("extrude_feature", params, "extrude %s (up to next)" % op)]
+    if end == "through_all_both":
+        params = {"feature_type": op, "through_all_both": True}
+        params.update(extra)
+        return [Op("extrude_feature", params, "extrude %s (through-all both)" % op)]
     if end == "mid_plane":
         params = {"feature_type": op, "depth": float(node["depth"]), "mid_plane": True}
         params.update(extra)
@@ -732,10 +740,12 @@ def lower_fillet(node, edge_indices):
     """fillet -> ONE add_edge_feature over the resolver-matched edge indices.
     edge_indices is serialized as a JSON-array STRING — the tool's contract (ADR-022 idiom)."""
     idx = sorted(int(i) for i in edge_indices)
-    return [Op("add_edge_feature",
-               {"feature_type": "fillet",
-                "radius_or_distance": float(node["radius"]),
-                "edge_indices": "[%s]" % ",".join(str(i) for i in idx)},
+    params = {"feature_type": "fillet",
+              "radius_or_distance": float(node["radius"]),
+              "edge_indices": "[%s]" % ",".join(str(i) for i in idx)}
+    if node.get("propagate_tangent") is not None:
+        params["propagate_tangent"] = bool(node["propagate_tangent"])
+    return [Op("add_edge_feature", params,
                "fillet r=%g on edges %s" % (float(node["radius"]), idx))]
 
 

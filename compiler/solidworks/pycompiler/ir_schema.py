@@ -58,7 +58,7 @@ PROFILE_FLAGS = frozenset(("construction",))
 FACE_SELECTORS = frozenset(("top",))          # v0.5: only 'top'
 POSITIONS = frozenset(("center",))            # v0.5: only 'center'
 THROUGH_DEPTHS = frozenset(("through_all", "through"))
-EXTRUDE_ENDS = frozenset(("blind", "through_all", "up_to_surface", "up_to_body", "mid_plane"))
+EXTRUDE_ENDS = frozenset(("blind", "through_all", "up_to_surface", "up_to_body", "mid_plane", "up_to_next", "through_all_both"))
 THIN_TYPES = frozenset(("one_direction", "opposite_direction", "mid_plane", "two_direction"))
 # Canonical model axes for linear_pattern's direction (the tool selects the default plane whose
 # normal is that axis; 'flip' patterns toward the negative axis).
@@ -468,6 +468,8 @@ def validate(graph):
         elif ntype == "fillet":
             if not _is_pos_number(node.get("radius")):
                 errors.append("%s: 'radius' must be a positive number (meters)." % label)
+            if node.get("propagate_tangent") is not None and not isinstance(node.get("propagate_tangent"), bool):
+                errors.append("%s: 'propagate_tangent' must be a boolean." % label)
             edges = node.get("edges")
             if not isinstance(edges, list) or len(edges) == 0:
                 errors.append("%s: 'edges' must be a non-empty array of edge anchors "
@@ -1038,7 +1040,7 @@ def _check_extrude_end(node, op, label, errors):
             errors.append("%s: end 'up_to_surface' requires up_to.face with exactly one selector: "
                           "near=[x,y,z] (meters) or integer face_index >= 0." % label)
         return
-    if end == "through_all":
+    if end in ("through_all", "up_to_next", "through_all_both"):
         return
     if end == "mid_plane":
         if not _is_pos_number(node.get("depth")):

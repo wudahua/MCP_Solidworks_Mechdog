@@ -146,19 +146,27 @@ def map_thin_graph(features: dict, read_sketch) -> dict:
 
 def _extrude_node(feature: dict, block: dict) -> dict:
     feature_type = feature.get("type")
-    if feature_type in ("Extrusion", "ExtruThin"):
+    eff_type = feature.get("effective_type")
+    block_op = block.get("operation")
+    if feature_type in ("Extrusion", "ExtruThin") or eff_type == "Boss" or block_op == "boss":
         operation = "boss"
-    elif feature_type in ("Cut", "CutThin"):
+    elif feature_type in ("Cut", "CutThin") or eff_type == "Cut" or block_op == "cut":
         operation = "cut"
     else:
         raise ThinIrMappingError(
             "VOCABULARY_GAP",
             f"{feature.get('name')} ({feature_type}): extrude operation is not established")
     end = block.get("end", "blind")
-    if end not in ("blind", "through_all", "mid_plane"):
+    if end == "through_next":
+        end = "up_to_next"
+    if end not in ("blind", "through_all", "mid_plane", "up_to_next", "through_all_both"):
+        if end in ("up_to_surface", "up_to_body", "up_to_vertex", "offset_from_surface"):
+            raise ThinIrMappingError(
+                "RESOLVER_GAP",
+                f"{feature.get('name')}: end={end!r} needs a target reference not present in this slice")
         raise ThinIrMappingError(
-            "RESOLVER_GAP",
-            f"{feature.get('name')}: end={end!r} needs a target reference not present in this slice")
+            "UNSUPPORTED_END_CONDITION",
+            f"{feature.get('name')}: unsupported end condition {end!r} (native={block.get('end_native')})")
     node = {"type": "extrude", "operation": operation, "end": end}
     if end in ("blind", "mid_plane") and "depth" in block:
         node["depth"] = block["depth"]
@@ -286,7 +294,5 @@ def _ir_block(graph, status: str, method: str, detail=None) -> dict:
 
 
 def _failed_ir(reason: str, message: str, partial_nodes=None) -> dict:
-    detail = {"reason": reason, "missing": [message]}
-    if partial_nodes:
-        detail["partial_nodes"] = partial_nodes
+    detail = {"reason": reason, "missing": [message], "partial_nodes": list(partial_nodes) if partial_nodes else []}
     return _ir_block(None, "failed", "deterministic extrude/revolve mapping", detail)

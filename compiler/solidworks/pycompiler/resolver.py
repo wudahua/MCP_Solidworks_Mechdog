@@ -405,7 +405,7 @@ def resolve_edges_by_anchor(port, state_version, anchors, node_id=None):
     step = "resolve_edges_by_anchor"
     data = _analyze_payload(port, state_version, "edges", node_id, step)
 
-    mids = []  # (edge_index, mid, chord_len, arc_len, kind)
+    mids = []  # (edge_index, mid, chord_len, arc_len, kind, center, radius, axis)
     for e in data.get("edges") or []:
         m = e.get("mid")
         if isinstance(m, list) and len(m) >= 3:
@@ -413,21 +413,61 @@ def resolve_edges_by_anchor(port, state_version, anchors, node_id=None):
             en = e.get("end")
             clen = _dist3(s, en) if (isinstance(s, list) and len(s) >= 3 and isinstance(en, list) and len(en) >= 3) else None
             alen = float(e["length"]) if isinstance(e.get("length"), (int, float)) else None
-            mids.append((int(e.get("i", -1)), m, clen, alen, e.get("kind")))
+            center = e.get("center") if (isinstance(e.get("center"), list) and len(e.get("center")) >= 3) else None
+            radius = float(e["radius"]) if isinstance(e.get("radius"), (int, float)) else None
+            axis = e.get("axis") if (isinstance(e.get("axis"), list) and len(e.get("axis")) >= 3) else None
+            mids.append((int(e.get("i", -1)), m, clen, alen, e.get("kind"), center, radius, axis))
     if not mids:
         raise FeatureError("analyze_model(edges) reported no edge midpoints",
                            code="REFERENCE_UNRESOLVED", node_id=node_id, step=step)
+
+    def _circle_rim_dist(pt, center, radius, axis):
+        if center is None or radius is None:
+            return None
+        vx, vy, vz = pt[0] - center[0], pt[1] - center[1], pt[2] - center[2]
+        if axis is not None:
+            ax, ay, az = float(axis[0]), float(axis[1]), float(axis[2])
+            alen = (ax * ax + ay * ay + az * az) ** 0.5
+            if alen > 1e-12:
+                ax, ay, az = ax / alen, ay / alen, az / alen
+                axial = vx * ax + vy * ay + vz * az
+                rx, ry, rz = vx - axial * ax, vy - axial * ay, vz - axial * az
+                radial = (rx * rx + ry * ry + rz * rz) ** 0.5
+                return (axial * axial + (radial - radius) ** 2) ** 0.5
+        return abs((vx * vx + vy * vy + vz * vz) ** 0.5 - radius)
 
     resolved = []
     taken = {}
     for k, anchor in enumerate(anchors):
         near = anchor["near"]
-        in_ball = [(d, i, clen, alen, ekind) for (i, m, clen, alen, ekind) in mids for d in (_dist3(near, m),) if d <= _EDGE_TOL]
+        in_ball = [(d, i, clen, alen, ekind)
+                   for (i, m, clen, alen, ekind, _c, _r, _ax) in mids
+                   for d in (_dist3(near, m),) if d <= _EDGE_TOL]
+        # v0.3.7: full-circle antipodal / on-rim fallback — if midpoint didn't hit because SW parameterized
+        # the closed circle opposite the anchor, match a circle whose rim passes through `near` within tol.
         if not in_ball:
-            nearest = min(_dist3(near, m) for (_i, m, _c, _a, _k) in mids)
-            raise FeatureError("edge anchor %d %s matched no edge midpoint within %g m "
-                               "(nearest was %.6f m away)" % (k, list(near), _EDGE_TOL, nearest),
-                               code="REFERENCE_UNRESOLVED", node_id=node_id, step=step)
+            rim_hits = []
+            for (i, _m, clen, alen, ekind, center, radius, axis) in mids:
+                if ekind != "circle" or center is None or radius is None:
+                    continue
+                rd = _circle_rim_dist(near, center, radius, axis)
+                if rd is not None and rd <= _EDGE_TOL:
+                    rim_hits.append((rd, i, clen, alen, ekind))
+            if rim_hits:
+                in_ball = rim_hits
+        if not in_ball:
+            ranked = sorted(((_dist3(near, m), i, ekind, m, alen if alen is not None else clen)
+                             for (i, m, clen, alen, ekind, _c, _r, _ax) in mids),
+                            key=lambda x: x[0])
+            nearest = ranked[0][0]
+            top3 = "; ".join(
+                f"i={i}({ekind or '?'}, mid={[round(v, 6) for v in m[:3]]}, len={round(ln, 6) if ln is not None else '?'}, dist={d:.6f})"
+                for d, i, ekind, m, ln in ranked[:3]
+            )
+            raise FeatureError(
+                "edge anchor %d %s matched no edge midpoint within %g m "
+                "(nearest was %.6f m away; nearest_3=[%s])" % (k, list(near), _EDGE_TOL, nearest, top3),
+                code="REFERENCE_UNRESOLVED", node_id=node_id, step=step)
         if len(in_ball) > 1 and anchor.get("kind"):
             ak = str(anchor["kind"]).lower()
             narrowed = [x for x in in_ball if x[4] and str(x[4]).lower() == ak]

@@ -211,6 +211,8 @@
         "profiles": "string (loft only — JSON array of sketch names e.g. '[\"Sketch1\",\"Sketch2\"]', minimum 2)",
         "reverse": "boolean (boss/cut — flip feature direction; needed for a cut/boss sketched on a part face where material is on the opposite side)",
         "through": "boolean (boss/cut — through-all end condition; depth ignored)",
+        "up_to_next": "boolean (optional, default false; boss/cut — swEndCondThroughNext; depth ignored)",
+        "through_all_both": "boolean (optional, default false; boss/cut — swEndCondThroughAllBoth; depth ignored)",
         "up_to_face_index": "integer (optional, default -1 = off; boss/cut — >= 0 selects the UP-TO-SURFACE end condition terminating exactly on that model face; index from analyze_model(faces), same enumeration as create_sketch face_index; depth ignored. The face is append-selected with Mark=1, the FeatureExtrusion3/FeatureCut4 end-condition reference mark)",
         "up_to_body_index": "integer (optional, default -1 = off; BOSS only — >= 0 selects swEndCondUpToBody against the WHOLE body from analyze_model(bodies); SOLIDBODY append-selected with mark=1 and UseFeatScope=false; conflicts with through/up_to_face_index/mid_plane; depth ignored)",
         "mid_plane": "boolean (optional, default false; boss/cut — swEndCondMidPlane: extrudes SYMMETRICALLY about the sketch plane, depth = TOTAL width; conflicts with through/up_to_face_index)",
@@ -293,8 +295,10 @@
         "distance2": "number (chamfer distance_distance only: second-face setback D2 in meters, required > 0 there)",
         "chamfer_flip": "boolean (chamfer only: swap which face gets D1 vs D2 / flip direction, default false)",
         "select_all_edges": "boolean (optional, default false — select EVERY solid-body edge; mutually exclusive with edge_conditions_json/edge_indices/edges_json)",
-        "edge_conditions_json": "string (optional JSON OBJECT — ANDed conditions: kind=line|circle|other; axis=[x,y,z] for unsigned parallel LINE edges; min_length/max_length meters; near=[x,y,z]+max_distance meters from actual curve midpoint. Zero matches fail before feature creation)",
-        "reference_guard_json": "string (optional JSON object from capture_reference_evidence.binding — STA pre-write guard verifying no document/config/state/snapshot drift before adding edge feature)"
+        "edge_conditions_json": "string (optional JSON OBJECT — ANDed conditions: kind=line|circle|other; axis=[x,y,z] for line direction or circle normal; center=[x,y,z]+center_tol meters and radius+radius_tol meters for circle edges; min_length/max_length meters; near=[x,y,z]+max_distance meters from actual curve midpoint. Zero matches fail before feature creation)",
+        "reference_guard_json": "string (optional JSON object from capture_reference_evidence.binding — STA pre-write guard verifying no document/config/state/snapshot drift before adding edge feature)",
+        "propagate_tangent": "boolean (optional, default true; fillet only — controls swFeatureFilletPropagate; set false to restrict fillet strictly to selected edges without tangent-chain propagation)",
+        "resolve_only": "boolean (optional, default false — resolve and report matched edges without creating a feature or bumping state_version)"
       }
     },
     "output": "→ see execution-response.json"

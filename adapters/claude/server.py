@@ -748,6 +748,8 @@ def extrude_feature(
     profiles: str = "[]",
     reverse: bool = False,
     through: bool = False,
+    up_to_next: bool = False,
+    through_all_both: bool = False,
     up_to_face_index: int = -1,
     up_to_body_index: Annotated[int, Field(ge=-1, description="Boss only: terminate at the WHOLE solid body with this analyze_model(bodies) index; -1 = off")] = -1,
     mid_plane: bool = False,
@@ -819,6 +821,8 @@ def extrude_feature(
         "profiles": profiles,
         "reverse": reverse,
         "through": through,
+        "up_to_next": up_to_next,
+        "through_all_both": through_all_both,
         "up_to_face_index": up_to_face_index,
         "up_to_body_index": up_to_body_index,
         "mid_plane": mid_plane,
@@ -1141,6 +1145,8 @@ def add_edge_feature(
     select_all_edges: bool = False,
     edge_conditions_json: str = "",
     reference_guard_json: str = "",
+    propagate_tangent: bool = True,
+    resolve_only: bool = False,
 ) -> str:
     """Apply a 3D edge modifier to solid body edges (post-extrusion). Distinct from sketch fillet/chamfer.
     feature_type='fillet': rounds selected edge(s) with given radius_or_distance.
@@ -1184,6 +1190,10 @@ def add_edge_feature(
         if not isinstance(guard_obj, dict):
             _fail("FAILED | INVALID_PARAMETER | reference_guard_json must be a JSON object")
         params["reference_guard"] = guard_obj
+    if feature_type == "fillet":
+        params["propagate_tangent"] = propagate_tangent
+    if resolve_only:
+        params["resolve_only"] = True
     if feature_type == "chamfer":
         params["chamfer_type"] = chamfer_type
         params["angle"] = angle

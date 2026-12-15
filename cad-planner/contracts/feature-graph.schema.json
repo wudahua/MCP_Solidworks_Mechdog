@@ -135,7 +135,9 @@
       "through_all",
       "up_to_surface",
       "up_to_body",
-      "mid_plane"
+      "mid_plane",
+      "up_to_next",
+      "through_all_both"
     ],
     "pattern_directions": [
       "x",
@@ -425,7 +427,8 @@
     "fillet": {
       "description": "3D edge fillet (post-solid, NOT a sketch fillet). Lowers to add_edge_feature(fillet, edge_indices) after the resolver matches each edge anchor against live analyze_model(edges) midpoints. THE reference-model testbed — every lesson here feeds P1.3.",
       "radius": "number — meters (> 0)",
-      "edges": "array of edge_anchor objects (>= 1): [{ near: [x,y,z], length?: number, kind?: string, hint?: string }] — one per filleted edge, on-curve midpoints from analyze_model(edges) (optional length/kind disambiguate coincident midpoints)"
+      "edges": "array of edge_anchor objects (>= 1): [{ near: [x,y,z], length?: number, kind?: string, hint?: string }] — one per filleted edge, on-curve midpoints from analyze_model(edges) (optional length/kind disambiguate coincident midpoints)",
+      "propagate_tangent": "boolean (optional, default true) — false disables swFeatureFilletPropagate so the fillet only acts on the explicitly selected edges instead of propagating along tangent chains"
     },
     "chamfer": {
       "description": "3D edge chamfer (post-solid; COVERED since v0.5.3 — grown for level-2-2). Same HYBRID edge-anchor reference model as fillet (IR-ADR-008): each anchor's `near` is the target edge's midpoint from the PRE-chamfer geometry (the chamfer consumes those edges), matched against live analyze_model(edges) on the rebuild. Lowers to add_edge_feature(chamfer, edge_indices).",

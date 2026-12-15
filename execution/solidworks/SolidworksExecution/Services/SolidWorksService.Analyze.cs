@@ -711,7 +711,17 @@ namespace SolidworksExecution.Services
 
             // Extrude/cut end-condition + depth (blind) + reverse flag, so a rebuild knows HOW it was made.
             var ex = ReadExtrude(feat, type);
-            if (ex != null) fj["extrude"] = ex;
+            if (ex != null)
+            {
+                fj["extrude"] = ex;
+                if (type == "ICE")
+                {
+                    fj["raw_type"] = "ICE";
+                    string op = ex.Value<string>("operation");
+                    if (op == "boss") fj["effective_type"] = "Boss";
+                    else if (op == "cut") fj["effective_type"] = "Cut";
+                }
+            }
             var revolve = ReadRevolve(feat);
             if (revolve != null) fj["revolve"] = revolve;
 
@@ -1397,27 +1407,34 @@ namespace SolidworksExecution.Services
                 var ej = new JObject();
                 int endc = ed.GetEndCondition(true);
                 ej["end"] = EndConditionName(endc);
+                ej["end_native"] = new JObject
+                {
+                    ["code"] = endc,
+                    ["name"] = EndConditionNativeName(endc)
+                };
                 if (endc == (int)swEndConditions_e.swEndCondBlind)
                     ej["depth"] = R6(ed.GetDepth(true));
-                // `reversed` is normalized against the CANONICAL plane axis, not the raw flag: for a
-                // boss the direction = profile-sketch normal ⊕ ReverseDirection, and a sketch's OWN
-                // normal depends on how it was authored (a Front-Plane sketch drawn "from behind"
-                // carries a -Z normal). Found live on 1-1: Boss-Extrude2 read "not reversed" (raw
-                // flag false) yet the wall was built toward -Z — a recipe replay via create_sketch
-                // (which always sketches with the canonical +axis normal) then extruded the mirror.
-                // Non-axis-aligned sketch planes (sign unknown) keep the native-operation-normalized flag.
-                // Creation passes Dir=!reverse to FeatureCut4/FeatureCutThin2, whereas a boss passes
-                // reverse directly. The saved cut ReverseDirection follows the native Dir convention:
-                // a successful default cut (reverse=false) reads back true. Normalize cuts back to the
-                // MCP/IR reverse contract BEFORE canonical sketch-normal normalization. ICE is the
-                // native GetTypeName2 value observed for an ordinary cut-extrude on SW2024.
-                bool isCut = featureType == "Cut" || featureType == "CutThin" || featureType == "ICE";
+                var ed2 = feat.GetDefinition() as IExtrudeFeatureData2;
+                // v0.3.7: Instant3D extrusions report GetTypeName2() == "ICE" for BOTH bosses and cuts!
+                // Query IExtrudeFeatureData2.IsBossFeature() authoritatively instead of assuming ICE == Cut.
+                bool isCut;
+                if (ed2 != null)
+                {
+                    bool isBoss = true;
+                    try { isBoss = ed2.IsBossFeature(); }
+                    catch { isBoss = !(featureType == "Cut" || featureType == "CutThin"); }
+                    isCut = !isBoss;
+                }
+                else
+                {
+                    isCut = featureType == "Cut" || featureType == "CutThin" || featureType == "ICE";
+                }
+                ej["operation"] = isCut ? "cut" : "boss";
                 bool rev = ed.ReverseDirection;
                 if (isCut) rev = !rev;
                 if (ProfileSketchNormalSign(feat) < 0) rev = !rev;
                 // Preserve an explicit false for cuts so automatic IR can disable direction recovery.
                 if (rev || isCut) ej["reversed"] = rev;
-                var ed2 = feat.GetDefinition() as IExtrudeFeatureData2;
                 if (ed2 != null && ed2.IsThinFeature())
                 {
                     int thinType = ed2.ThinWallType;
@@ -1426,7 +1443,15 @@ namespace SolidworksExecution.Services
                 }
                 if (ed2 != null)
                 {
-                    try { if (!isCut && !ed2.Merge) ej["merge_result"] = false; } catch { }
+                    try
+                    {
+                        if (!isCut)
+                        {
+                            ej["is_merge"] = ed2.Merge;
+                            if (!ed2.Merge) ej["merge_result"] = false;
+                        }
+                    }
+                    catch { }
                     try { if (isCut && ed2.FlipSideToCut) ej["flip_side_to_cut"] = true; } catch { }
                     try
                     {
@@ -1522,7 +1547,27 @@ namespace SolidworksExecution.Services
             if (e == (int)swEndConditions_e.swEndCondOffsetFromSurface) return "offset_from_surface";
             if (e == (int)swEndConditions_e.swEndCondUpToBody) return "up_to_body";
             if (e == (int)swEndConditions_e.swEndCondMidPlane) return "mid_plane";
+            if (e == (int)swEndConditions_e.swEndCondThroughAllBoth) return "through_all_both";
+            if (e == 10) return "up_to_selection";
             return "end_" + e;
+        }
+
+        private static string EndConditionNativeName(int e)
+        {
+            switch (e)
+            {
+                case 0: return "swEndCondBlind";
+                case 1: return "swEndCondThroughAll";
+                case 2: return "swEndCondThroughNext";
+                case 3: return "swEndCondUpToVertex";
+                case 4: return "swEndCondUpToSurface";
+                case 5: return "swEndCondOffsetFromSurface";
+                case 6: return "swEndCondMidPlane";
+                case 7: return "swEndCondUpToBody";
+                case 9: return "swEndCondThroughAllBoth";
+                case 10: return "swEndCondUpToSelection";
+                default: return "swEndCondUnknown_" + e;
+            }
         }
 
         // Sketch plane/face in MODEL space — origin + normal — so a rebuild knows WHICH plane/face a
@@ -1844,17 +1889,18 @@ namespace SolidworksExecution.Services
                         if (emin != null) { ej["x2"] = R6(emin.X); ej["y2"] = R6(emin.Y); }
                         break;
                     case 3:
-                        // Spline: best-effort through-points (x,y or x,y,z for 3D sketches).
+                        // Spline: through-points (x,y or x,y,z for 3D sketches). When a 2-point bezier-style
+                        // spline only exposes its 2 endpoints via GetPoints2(), uniformly sample the underlying
+                        // ICurve so callers never silently reconstruct a straight line.
                         ej["kind"] = "spline";
                         var sp = seg as ISketchSpline;
                         try
                         {
-                            // GetPoints2 returns an array of ISketchPoint COM objects (the spline's
-                            // through/interpolation points), NOT a flat double[] — read X,Y[,Z] from each.
-                            var rawArr = sp.GetPoints2() as Array;
+                            var pts = new JArray();
+                            int stride = is3d ? 3 : 2;
+                            var rawArr = sp != null ? sp.GetPoints2() as Array : null;
                             if (rawArr != null && rawArr.Length > 0)
                             {
-                                var pts = new JArray();
                                 foreach (var o in rawArr)
                                 {
                                     var skPt = o as ISketchPoint;
@@ -1863,7 +1909,47 @@ namespace SolidworksExecution.Services
                                     pts.Add(R6(skPt.Y));
                                     if (is3d) pts.Add(R6(skPt.Z));
                                 }
-                                if (pts.Count > 0) ej["points"] = pts;
+                            }
+                            int rawPtCount = pts.Count / stride;
+                            bool sampled = false;
+                            if (rawPtCount <= 2)
+                            {
+                                try
+                                {
+                                    var spCurve = seg.GetCurve() as ICurve;
+                                    if (spCurve != null)
+                                    {
+                                        double t0 = 0.0, t1 = 0.0;
+                                        bool isClosed = false, isPeriodic = false;
+                                        if (spCurve.GetEndParams(out t0, out t1, out isClosed, out isPeriodic) && Math.Abs(t1 - t0) > 1e-12)
+                                        {
+                                            var sampledPts = new JArray();
+                                            const int nSamples = 9;
+                                            for (int si = 0; si < nSamples; si++)
+                                            {
+                                                double t = t0 + (t1 - t0) * si / (nSamples - 1);
+                                                var ev = spCurve.Evaluate2(t, 0) as double[];
+                                                if (ev == null || ev.Length < 3) { sampledPts.Clear(); break; }
+                                                sampledPts.Add(R6(ev[0]));
+                                                sampledPts.Add(R6(ev[1]));
+                                                if (is3d) sampledPts.Add(R6(ev[2]));
+                                            }
+                                            if (sampledPts.Count >= 3 * stride)
+                                            {
+                                                pts = sampledPts;
+                                                sampled = true;
+                                            }
+                                        }
+                                    }
+                                }
+                                catch { }
+                            }
+                            if (pts.Count > 0)
+                            {
+                                ej["points"] = pts;
+                                ej["points_count"] = pts.Count / stride;
+                                if (sampled) ej["sampled"] = true;
+                                if (pts.Count / stride <= 2) ej["is_degenerate_2pt"] = true;
                             }
                         }
                         catch { }
@@ -2235,7 +2321,19 @@ namespace SolidworksExecution.Services
                                         double len = curve.GetLength3(cpd.UMinValue, cpd.UMaxValue);
                                         ej["length"] = R6(len);
                                         if (edgeKind == "circle" && len > 0.0)
+                                        {
                                             ej["radius"] = R6(len / (2.0 * Math.PI));
+                                            try
+                                            {
+                                                var cpar = curve.CircleParams as double[];
+                                                if (cpar != null && cpar.Length >= 7)
+                                                {
+                                                    ej["center"] = new JArray(R6(cpar[0]), R6(cpar[1]), R6(cpar[2]));
+                                                    ej["axis"] = new JArray(R6(cpar[3]), R6(cpar[4]), R6(cpar[5]));
+                                                }
+                                            }
+                                            catch { }
+                                        }
                                     }
                                     catch { }
                                 }

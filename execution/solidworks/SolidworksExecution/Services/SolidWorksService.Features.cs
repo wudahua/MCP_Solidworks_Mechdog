@@ -201,24 +201,25 @@ namespace SolidworksExecution.Services
                 // mid_plane=true ⇒ swEndCondMidPlane: the feature extrudes SYMMETRICALLY about the
                 // sketch plane; depth = the TOTAL width (SolidWorks midplane semantics).
                 bool midPlane = p?.Value<bool?>("mid_plane") ?? false;
+                bool upToNext = p?.Value<bool?>("up_to_next") ?? false;
+                bool throughAllBoth = p?.Value<bool?>("through_all_both") ?? false;
                 if (upToSurface && featureType != "boss" && featureType != "cut")
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "INVALID_PARAMETER", "up_to_face_index is only valid for feature_type 'boss' or 'cut'.");
                 if (upToBody && featureType != "boss")
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "INVALID_PARAMETER", "up_to_body_index currently supports feature_type='boss' only; cut remains an explicit capability gap.");
-                if (midPlane && featureType != "boss" && featureType != "cut")
+                if ((midPlane || upToNext || throughAllBoth) && featureType != "boss" && featureType != "cut")
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                        "INVALID_PARAMETER", "mid_plane is only valid for feature_type 'boss' or 'cut'.");
-                if (midPlane && (throughAll || upToSurface || upToBody))
+                        "INVALID_PARAMETER", "mid_plane/up_to_next/through_all_both are only valid for feature_type 'boss' or 'cut'.");
+                int specialEndCount = (throughAll ? 1 : 0) + (midPlane ? 1 : 0) + (upToSurface ? 1 : 0)
+                    + (upToBody ? 1 : 0) + (upToNext ? 1 : 0) + (throughAllBoth ? 1 : 0);
+                if (specialEndCount > 1)
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                        "INVALID_PARAMETER", "mid_plane conflicts with through/up_to_face_index/up_to_body_index — pick ONE end condition.");
-                if (upToBody && (throughAll || upToSurface))
+                        "INVALID_PARAMETER", "Conflicting end conditions — pick AT MOST ONE of through, mid_plane, up_to_face_index, up_to_body_index, up_to_next, through_all_both.");
+                if ((featureType == "boss" || featureType == "cut") && !throughAll && !upToSurface && !upToBody && !upToNext && !throughAllBoth && (depth == null || depth.Value <= 0))
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                        "INVALID_PARAMETER", "up_to_body_index conflicts with through/up_to_face_index — pick ONE end condition.");
-                if ((featureType == "boss" || featureType == "cut") && !throughAll && !upToSurface && !upToBody && (depth == null || depth.Value <= 0))
-                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                        "MISSING_PARAMETER", "depth (> 0 meters) is required for a blind or mid-plane boss/cut. Pass through=true for a through-all instead.");
+                        "MISSING_PARAMETER", "depth (> 0 meters) is required for a blind or mid-plane boss/cut. Pass through=true, up_to_next=true, or through_all_both=true instead.");
 
                 var modelDoc = _solidWorks.IActiveDoc2 as IModelDoc2;
                 if (modelDoc == null)
@@ -272,11 +273,15 @@ namespace SolidworksExecution.Services
                     ? (int)swEndConditions_e.swEndCondUpToBody
                     : upToSurface
                     ? (int)swEndConditions_e.swEndCondUpToSurface
-                    : midPlane
-                        ? (int)swEndConditions_e.swEndCondMidPlane
-                        : throughAll
-                            ? (int)swEndConditions_e.swEndCondThroughAll
-                            : (int)swEndConditions_e.swEndCondBlind;
+                    : upToNext
+                        ? (int)swEndConditions_e.swEndCondThroughNext
+                        : throughAllBoth
+                            ? (int)swEndConditions_e.swEndCondThroughAllBoth
+                            : midPlane
+                                ? (int)swEndConditions_e.swEndCondMidPlane
+                                : throughAll
+                                    ? (int)swEndConditions_e.swEndCondThroughAll
+                                    : (int)swEndConditions_e.swEndCondBlind;
                 // Through-all ignores depth; a blind boss/cut already validated depth > 0 above.
                 // Default a missing depth to 0 so the API call is safe (e.g. a REST through-cut with no depth).
                 double depthVal = depth ?? 0.0;
@@ -971,11 +976,15 @@ namespace SolidworksExecution.Services
             try
             {
                 conditions = JObject.Parse(json);
-                var allowed = new HashSet<string> { "kind", "axis", "min_length", "max_length", "near", "max_distance" };
+                var allowed = new HashSet<string>
+                {
+                    "kind", "axis", "min_length", "max_length", "near", "max_distance",
+                    "center", "center_tol", "radius", "radius_tol"
+                };
                 foreach (var property in conditions.Properties())
                     if (!allowed.Contains(property.Name))
                     {
-                        error = $"Unsupported edge condition '{property.Name}'. Allowed: kind, axis, min_length, max_length, near, max_distance.";
+                        error = $"Unsupported edge condition '{property.Name}'. Allowed: kind, axis, min_length, max_length, near, max_distance, center, center_tol, radius, radius_tol.";
                         return false;
                     }
                 if (conditions.Count == 0) { error = "edge_conditions_json must contain at least one geometric condition."; return false; }
@@ -987,7 +996,7 @@ namespace SolidworksExecution.Services
                     if (kind != "line" && kind != "circle" && kind != "other")
                     { error = "edge condition kind must be 'line', 'circle', or 'other'."; return false; }
                 }
-                foreach (string key in new[] { "axis", "near" })
+                foreach (string key in new[] { "axis", "near", "center" })
                 {
                     if (conditions[key] == null) continue;
                     var point = conditions[key] as JArray;
@@ -998,7 +1007,7 @@ namespace SolidworksExecution.Services
                     if (key == "axis" && point.Sum(t => Math.Pow(t.Value<double>(), 2)) < 1e-18)
                     { error = "edge condition axis must be a non-zero vector."; return false; }
                 }
-                foreach (string key in new[] { "min_length", "max_length", "max_distance" })
+                foreach (string key in new[] { "min_length", "max_length", "max_distance", "center_tol", "radius", "radius_tol" })
                 {
                     if (conditions[key] == null) continue;
                     var token = conditions[key];
@@ -1010,6 +1019,9 @@ namespace SolidworksExecution.Services
                 double? minLength = conditions.Value<double?>("min_length");
                 double? maxLength = conditions.Value<double?>("max_length");
                 double? maxDistance = conditions.Value<double?>("max_distance");
+                double? radiusVal = conditions.Value<double?>("radius");
+                double? centerTol = conditions.Value<double?>("center_tol");
+                double? radiusTol = conditions.Value<double?>("radius_tol");
                 if (minLength.HasValue && minLength.Value < 0) { error = "min_length must be >= 0 meters."; return false; }
                 if (maxLength.HasValue && maxLength.Value <= 0) { error = "max_length must be > 0 meters."; return false; }
                 if (minLength.HasValue && maxLength.HasValue && maxLength.Value < minLength.Value)
@@ -1017,6 +1029,9 @@ namespace SolidworksExecution.Services
                 if (maxDistance.HasValue != (conditions["near"] != null))
                 { error = "near and max_distance must be provided together; max_distance must be >= 0 meters."; return false; }
                 if (maxDistance.HasValue && maxDistance.Value < 0) { error = "max_distance must be >= 0 meters."; return false; }
+                if (radiusVal.HasValue && radiusVal.Value <= 0) { error = "radius must be > 0 meters."; return false; }
+                if (centerTol.HasValue && centerTol.Value < 0) { error = "center_tol must be >= 0 meters."; return false; }
+                if (radiusTol.HasValue && radiusTol.Value < 0) { error = "radius_tol must be >= 0 meters."; return false; }
                 return true;
             }
             catch (Exception ex)
@@ -1039,16 +1054,47 @@ namespace SolidworksExecution.Services
             if (kind == "circle" && !isCircle) return false;
             if (kind == "other" && (isLine || isCircle)) return false;
 
+            double[] circleParams = null;
+            if (isCircle && (c["center"] != null || c["radius"] != null || c["axis"] != null))
+                circleParams = curve.CircleParams as double[];
+
+            if (c["center"] != null)
+            {
+                if (!isCircle || circleParams == null || circleParams.Length < 7) return false;
+                var want = (JArray)c["center"];
+                double tol = c.Value<double?>("center_tol") ?? 1e-4;
+                double dx = circleParams[0] - want[0].Value<double>();
+                double dy = circleParams[1] - want[1].Value<double>();
+                double dz = circleParams[2] - want[2].Value<double>();
+                if (Math.Sqrt(dx * dx + dy * dy + dz * dz) > tol + 1e-9) return false;
+            }
+            if (c["radius"] != null)
+            {
+                if (!isCircle || circleParams == null || circleParams.Length < 7) return false;
+                double wantR = c.Value<double>("radius");
+                double tolR = c.Value<double?>("radius_tol") ?? 1e-4;
+                if (Math.Abs(circleParams[6] - wantR) > tolR + 1e-9) return false;
+            }
+
             var cp = edge.GetCurveParams2() as double[];
             if (cp == null || cp.Length < 8) return false;
             if (c["axis"] != null)
             {
-                if (!isLine) return false;
                 var a = (JArray)c["axis"];
-                double dx = cp[3] - cp[0], dy = cp[4] - cp[1], dz = cp[5] - cp[2];
-                double dl = Math.Sqrt(dx * dx + dy * dy + dz * dz);
                 double al = Math.Sqrt(a.Sum(t => Math.Pow(t.Value<double>(), 2)));
-                if (dl < 1e-12 || al < 1e-12) return false;
+                if (al < 1e-12) return false;
+                double dx, dy, dz;
+                if (isLine)
+                {
+                    dx = cp[3] - cp[0]; dy = cp[4] - cp[1]; dz = cp[5] - cp[2];
+                }
+                else if (isCircle && circleParams != null && circleParams.Length >= 6)
+                {
+                    dx = circleParams[3]; dy = circleParams[4]; dz = circleParams[5];
+                }
+                else return false;
+                double dl = Math.Sqrt(dx * dx + dy * dy + dz * dz);
+                if (dl < 1e-12) return false;
                 double dot = Math.Abs((dx * a[0].Value<double>() + dy * a[1].Value<double>() + dz * a[2].Value<double>()) / (dl * al));
                 if (dot < 0.999999) return false;
             }
@@ -1091,6 +1137,40 @@ namespace SolidworksExecution.Services
                 if (distance > c.Value<double>("max_distance") + 1e-9) return false;
             }
             return true;
+        }
+
+        private static JObject DescribeEdgeCompact(IEdge edge, int index)
+        {
+            var obj = new JObject { ["i"] = index };
+            try
+            {
+                var curve = edge.IGetCurve();
+                bool isLine = curve != null && curve.IsLine();
+                bool isCircle = !isLine && curve != null && curve.IsCircle();
+                obj["kind"] = isLine ? "line" : isCircle ? "circle" : "other";
+                var cp = edge.GetCurveParams2() as double[];
+                if (cp != null && cp.Length >= 8)
+                {
+                    double len = isLine
+                        ? Math.Sqrt(Math.Pow(cp[3] - cp[0], 2) + Math.Pow(cp[4] - cp[1], 2) + Math.Pow(cp[5] - cp[2], 2))
+                        : (curve != null ? curve.GetLength3(cp[6], cp[7]) : 0.0);
+                    obj["length"] = Math.Round(len, 6);
+                    var eval = curve != null ? curve.Evaluate2((cp[6] + cp[7]) / 2.0, 0) as double[] : null;
+                    if (eval != null && eval.Length >= 3)
+                        obj["mid"] = new JArray(Math.Round(eval[0], 6), Math.Round(eval[1], 6), Math.Round(eval[2], 6));
+                }
+                if (isCircle && curve != null)
+                {
+                    var cpar = curve.CircleParams as double[];
+                    if (cpar != null && cpar.Length >= 7)
+                    {
+                        obj["center"] = new JArray(Math.Round(cpar[0], 6), Math.Round(cpar[1], 6), Math.Round(cpar[2], 6));
+                        obj["radius"] = Math.Round(cpar[6], 6);
+                    }
+                }
+            }
+            catch { }
+            return obj;
         }
 
         public ExecutionResponse AddEdgeFeature(ToolRequest request)
@@ -1293,13 +1373,64 @@ namespace SolidworksExecution.Services
                         $"The selection set contains {selectionSetCount} item(s), but {requiredCount} edge(s) were requested.",
                         stage: "select_edges", selectedCount: selectionSetCount, requiredCount: requiredCount);
 
+                // v0.3.7: resolve_only mode — inspect resolved edges without creating any feature or bumping state.
+                bool resolveOnly = p?.Value<bool?>("resolve_only") ?? false;
+                if (resolveOnly)
+                {
+                    var resolvedEdges = new JArray();
+                    if (selectedEdgeIndices.Count > 0 && allEdges.Count > 0)
+                    {
+                        foreach (int ei in selectedEdgeIndices)
+                        {
+                            if (ei >= 0 && ei < allEdges.Count)
+                                resolvedEdges.Add(DescribeEdgeCompact(allEdges[ei], ei));
+                        }
+                    }
+                    else if (selectionMgr != null)
+                    {
+                        for (int s = 1; s <= selectionSetCount; s++)
+                        {
+                            var ed = selectionMgr.GetSelectedObject6(s, -1) as IEdge;
+                            if (ed != null) resolvedEdges.Add(DescribeEdgeCompact(ed, s - 1));
+                        }
+                    }
+                    modelDoc.ClearSelection2(true);
+                    var resolvePayload = new JObject
+                    {
+                        ["resolve_only"] = true,
+                        ["selection_mode"] = selectionMode,
+                        ["resolved_count"] = selectionSetCount,
+                        ["resolved_indices"] = new JArray(selectedEdgeIndices),
+                        ["edges"] = resolvedEdges
+                    };
+                    return new ExecutionResponse
+                    {
+                        OperationId = request.OperationId,
+                        Status = "COMPLETED",
+                        Verified = true,
+                        StateVersion = _guard.GetCurrentStateVersion(),
+                        CadState = new CadState
+                        {
+                            StateVersion = _guard.GetCurrentStateVersion(),
+                            ActiveDocument = modelDoc.GetTitle(),
+                            DocumentType = "PART",
+                            ActiveSketch = null,
+                            Features = new List<string> { resolvePayload.ToString(Newtonsoft.Json.Formatting.None) },
+                            Dimensions = new List<string>()
+                        },
+                        Error = null
+                    };
+                }
+
+                bool propagateTangent = p?.Value<bool?>("propagate_tangent") ?? true;
                 IFeature feature;
                 if (featureType == "fillet")
                 {
                     // Options must include swFeatureFilletUniformRadius (2) for a constant-radius fillet;
-                    // Propagate (1) alone left R1 unapplied and FeatureFillet3 returned null on SW2026.
-                    int filletOpts = (int)(swFeatureFilletOptions_e.swFeatureFilletPropagate
-                                         | swFeatureFilletOptions_e.swFeatureFilletUniformRadius);
+                    // Propagate (1) is now controlled by propagate_tangent (default true for backward compatibility).
+                    int filletOpts = (int)swFeatureFilletOptions_e.swFeatureFilletUniformRadius;
+                    if (propagateTangent)
+                        filletOpts |= (int)swFeatureFilletOptions_e.swFeatureFilletPropagate;
                     feature = modelDoc.FeatureManager.FeatureFillet3(
                         filletOpts,
                         radiusOrDist.Value,   // R1
@@ -1311,7 +1442,7 @@ namespace SolidworksExecution.Services
                         null, null, null,     // Radii, Dist2Arr, RhoArr
                         null, null, null, null // SetBackDistances, PointRadiusArray, PointDist2Array, PointRhoArray
                     ) as IFeature;
-                    ExecLog.Write($"add_edge_feature fillet: opts={filletOpts} r={radiusOrDist.Value} -> {(feature == null ? "NULL" : feature.Name)}");
+                    ExecLog.Write($"add_edge_feature fillet: opts={filletOpts} propagate={propagateTangent} r={radiusOrDist.Value} -> {(feature == null ? "NULL" : feature.Name)}");
                 }
                 else // chamfer
                 {
@@ -1321,8 +1452,6 @@ namespace SolidworksExecution.Services
                     //   (second-face setback, DistanceDistance). Enum values are compile-time constants,
                     //   inlined by the C# compiler -> no runtime swconst load (ADR-018):
                     //   swChamferAngleDistance=1, swChamferDistanceDistance=2, swFeatureChamferFlipDirection=1.
-                    // A DistanceDistance chamfer is directional (which face gets D1 vs D2) — a wrong side is
-                    // corrected by chamfer_flip (the FlipDirection option), same idea as rib/extrude reverse.
                     string chamferType = (p?.Value<string>("chamfer_type") ?? "distance_angle").ToLowerInvariant();
                     bool chamferFlip = p?.Value<bool?>("chamfer_flip") ?? false;
                     int chamferOpts = chamferFlip ? (int)swFeatureChamferOption_e.swFeatureChamferFlipDirection : 0;
@@ -1351,16 +1480,60 @@ namespace SolidworksExecution.Services
                             radiusOrDist.Value,                          // Width (setback distance, D1)
                             chamferAngle,                                // angle in radians
                             0.0, 0.0, 0.0, 0.0) as IFeature;
+                        // v0.3.7: On SW2026 InsertFeatureChamfer can ignore swFeatureChamferFlipDirection for
+                        // AngleDistance; verify per-edge via IChamferFeatureData2.GetIsFlipped/SetIsFlipped.
+                        if (feature != null && chamferFlip)
+                        {
+                            try
+                            {
+                                var cfd = feature.GetDefinition() as IChamferFeatureData2;
+                                if (cfd != null && cfd.AccessSelections(modelDoc, null))
+                                {
+                                    bool modified = false;
+                                    var chEdges = cfd.Edges as Array;
+                                    if (chEdges != null)
+                                    {
+                                        foreach (var edgeObj in chEdges)
+                                        {
+                                            if (edgeObj == null) continue;
+                                            if (!cfd.GetIsFlipped(edgeObj))
+                                            {
+                                                cfd.SetIsFlipped(edgeObj, true);
+                                                modified = true;
+                                            }
+                                        }
+                                    }
+                                    if (modified)
+                                        feature.ModifyDefinition(cfd, modelDoc, null);
+                                    else
+                                        cfd.ReleaseSelectionAccess();
+                                }
+                            }
+                            catch { }
+                        }
                         ExecLog.Write($"add_edge_feature chamfer(dist-angle): dist={radiusOrDist.Value} angle={angleDeg} flip={chamferFlip} -> {(feature == null ? "NULL" : feature.Name)}");
                     }
                 }
 
                 if (feature == null)
+                {
+                    string edgeDiag = "";
+                    if (selectedEdgeIndices.Count > 0 && allEdges.Count > 0)
+                    {
+                        var diagItems = new List<string>();
+                        foreach (int ei in selectedEdgeIndices.Take(12))
+                        {
+                            if (ei >= 0 && ei < allEdges.Count)
+                                diagItems.Add(DescribeEdgeCompact(allEdges[ei], ei).ToString(Newtonsoft.Json.Formatting.None));
+                        }
+                        edgeDiag = $" selected_edges=[{string.Join(", ", diagItems)}]";
+                    }
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "FEATURE_CREATION_FAILED",
-                        $"add_edge_feature '{featureType}' returned null after selection succeeded. " +
-                        "This is now a geometry/kernel failure, not a silent selection miss; check radius vs local geometry.",
+                        $"add_edge_feature '{featureType}' returned null after selection succeeded (propagate_tangent={propagateTangent}). " +
+                        "This is a geometry/kernel failure, not a silent selection miss; check radius vs local geometry or try propagate_tangent=false." + edgeDiag,
                         stage: "create_edge_feature", selectedCount: selectionSetCount, requiredCount: requiredCount);
+                }
                 if (!modelDoc.EditRebuild3())
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "REBUILD_FAILED", $"Edge feature '{feature.Name}' was created, but the post-feature rebuild returned false.",
@@ -1370,6 +1543,8 @@ namespace SolidworksExecution.Services
                 resultGeometry["selection_mode"] = selectionMode;
                 resultGeometry["selected_count"] = selectionSetCount;
                 resultGeometry["selected_edge_indices"] = new JArray(selectedEdgeIndices);
+                if (featureType == "fillet")
+                    resultGeometry["propagate_tangent"] = propagateTangent;
                 // v0.3.2: Echo newly created chamfer/fillet faces (normal, area, bbox) so asymmetric chamfers
                 // (e.g. 0.5mm x 88deg) immediately reveal which face absorbed D1 without a separate faces read.
                 try
