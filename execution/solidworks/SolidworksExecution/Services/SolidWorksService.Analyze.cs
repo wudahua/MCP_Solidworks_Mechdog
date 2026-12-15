@@ -2691,6 +2691,9 @@ namespace SolidworksExecution.Services
         {
             public double[] Start, End, Mid;
             public double Len;      // chord (open) / circumference (closed) — identity + size hint
+            public string Kind;     // line | circle | arc | other
+            public double? Radius;  // circle edges only
+            public double[] Center; // circle edges only
             public bool Matched;
         }
 
@@ -2769,8 +2772,46 @@ namespace SolidworksExecution.Services
                                     if (mid != null && mid.Length >= 3) snap.Mid = new[] { mid[0], mid[1], mid[2] };
                                 }
                                 try { snap.Len = curve.GetLength3(cp[6], cp[7]); } catch { }
+                                try
+                                {
+                                    if (curve.IsCircle())
+                                    {
+                                        snap.Kind = "circle";
+                                        var cpar = curve.CircleParams as double[];
+                                        if (cpar != null && cpar.Length >= 7)
+                                        {
+                                            snap.Center = new[] { cpar[0], cpar[1], cpar[2] };
+                                            snap.Radius = cpar[6];
+                                        }
+                                    }
+                                    else
+                                    {
+                                        snap.Kind = "other";
+                                    }
+                                }
+                                catch { }
                             }
                             if (snap.Mid == null) snap.Mid = snap.Start;
+                        }
+                        if (snap.Kind == null)
+                        {
+                            try
+                            {
+                                var c = edge.IGetCurve();
+                                if (c != null && c.IsLine()) snap.Kind = "line";
+                                else if (c != null && c.IsCircle())
+                                {
+                                    snap.Kind = "arc";
+                                    var cpar = c.CircleParams as double[];
+                                    if (cpar != null && cpar.Length >= 7)
+                                    {
+                                        snap.Center = new[] { cpar[0], cpar[1], cpar[2] };
+                                        snap.Radius = cpar[6];
+                                    }
+                                }
+                                else snap.Kind = "other";
+                            }
+                            catch { snap.Kind = "other"; }
                         }
                         edges.Add(snap);
                     }
@@ -2842,7 +2883,13 @@ namespace SolidworksExecution.Services
                     if (startSurvives && endSurvives) break;
                 }
                 if (!startSurvives && !endSurvives)
-                    consumed.Add(new JObject { ["mid"] = Pt6(pe.Mid), ["len"] = R6(pe.Len) });
+                {
+                    var ceObj = new JObject { ["mid"] = Pt6(pe.Mid), ["len"] = R6(pe.Len) };
+                    if (!string.IsNullOrEmpty(pe.Kind)) ceObj["kind"] = pe.Kind;
+                    if (pe.Radius.HasValue) ceObj["radius"] = R6(pe.Radius.Value);
+                    if (pe.Center != null) ceObj["center"] = Pt6(pe.Center);
+                    consumed.Add(ceObj);
+                }
             }
             if (consumed.Count > 0) entry["consumed_edges"] = consumed;
 

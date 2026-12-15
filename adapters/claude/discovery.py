@@ -66,6 +66,7 @@ TOOL_CATEGORIES: dict[str, str] = {
     "add_sketch_entity": "sketch",
     "add_3d_sketch_entity": "sketch",
     "add_sketch_entities": "sketch",
+    "delete_sketch_entity": "sketch",
     "add_sketch_constraint": "sketch",
     "add_dimension": "sketch",
     "modify_dimension": "sketch",

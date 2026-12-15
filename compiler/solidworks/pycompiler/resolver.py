@@ -156,16 +156,74 @@ def resolve_face_by_anchor(port, state_version, anchor, node_id=None):
 
     if face_index is not None:
         selected = next((f for f in faces if f.get("i") == face_index), None)
-        n, p = (selected or {}).get("normal"), (selected or {}).get("point")
-        if (selected is None or not selected.get("planar") or
-                not (isinstance(n, list) and isinstance(p, list) and len(n) >= 3 and len(p) >= 3)):
-            raise FeatureError("face_index %r did not resolve to a planar face with complete geometry"
+        if selected is None:
+            raise FeatureError("face_index %r not found in analyze_model(faces)"
                                % (face_index,), code="REFERENCE_UNRESOLVED", node_id=node_id, step=step)
-        return int(face_index), _face_resolution(selected, "face_index")
+        n, p = selected.get("normal"), selected.get("point")
+        if selected.get("planar"):
+            if not (isinstance(n, list) and isinstance(p, list) and len(n) >= 3 and len(p) >= 3):
+                raise FeatureError("face_index %r did not resolve to a planar face with complete geometry"
+                                   % (face_index,), code="REFERENCE_UNRESOLVED", node_id=node_id, step=step)
+            return int(face_index), _face_resolution(selected, "face_index")
+        # v0.4.2: Allow non-planar faces (e.g. cylinder for up_to_surface) via explicit face_index.
+        return int(face_index), {
+            "method": "face_index",
+            "face_index": int(face_index),
+            "kind": selected.get("kind") or "non_planar",
+            "radius": selected.get("radius"),
+            "axis": selected.get("axis"),
+            "area": selected.get("area"),
+        }
 
     if not (isinstance(near, (list, tuple)) and len(near) >= 3):
         raise FeatureError("face anchor requires exactly one of face_index or near",
                            code="REFERENCE_UNRESOLVED", node_id=node_id, step=step)
+    want_kind = str(anchor.get("kind") or "").strip().lower() if isinstance(anchor, dict) else ""
+
+    # v0.4.2: Cylindrical face anchor support (explicit kind='cylinder', or fallback when no planar face matches).
+    def _match_cylinders():
+        cyl_hits = []
+        want_r = anchor.get("radius") if isinstance(anchor, dict) else None
+        for f in faces:
+            if f.get("kind") != "cylinder":
+                continue
+            origin = f.get("point") or f.get("origin")
+            axis = f.get("axis")
+            rad = f.get("radius")
+            if not (isinstance(origin, list) and len(origin) >= 3
+                    and isinstance(axis, list) and len(axis) >= 3
+                    and isinstance(rad, (int, float))):
+                continue
+            if want_r is not None and abs(float(rad) - float(want_r)) > _PLANE_TOL * 2.0:
+                continue
+            d_axis = _point_axis_distance(near, origin, axis)
+            rad_err = abs(d_axis - float(rad))
+            if rad_err <= _PLANE_TOL:
+                cyl_hits.append((rad_err, int(f.get("i", -1)), f))
+        return cyl_hits
+
+    if want_kind == "cylinder":
+        cyl_hits = _match_cylinders()
+        if not cyl_hits:
+            raise FeatureError("no cylindrical face matched anchor %s within %g m"
+                               % (list(near), _PLANE_TOL),
+                               code="REFERENCE_UNRESOLVED", node_id=node_id, step=step)
+        cyl_hits.sort(key=lambda x: x[0])
+        if len(cyl_hits) > 1 and abs(cyl_hits[0][0] - cyl_hits[1][0]) < 1e-6:
+            cands = [x[1] for x in cyl_hits]
+            raise FeatureError("cylinder face anchor %s matched %d faces (candidate_face_indices=%s) — ambiguous"
+                               % (list(near), len(cyl_hits), cands),
+                               code="REFERENCE_AMBIGUOUS", node_id=node_id, step=step)
+        best_c = cyl_hits[0]
+        return best_c[1], {
+            "method": "near_cylinder",
+            "face_index": best_c[1],
+            "kind": "cylinder",
+            "radius": best_c[2].get("radius"),
+            "axis": best_c[2].get("axis"),
+            "radial_error": best_c[0],
+        }
+
     matches = []  # (euclidean_dist_to_point, face_index, plane_key, plane_distance, face)
     for f in faces:
         if not f.get("planar"):
@@ -181,13 +239,27 @@ def resolve_face_by_anchor(port, state_version, anchor, node_id=None):
             matches.append((_dist3(near, p), int(f.get("i", -1)), (nn, d), plane_dist, f))
 
     if not matches:
+        # Fallback: try cylindrical face when kind was not forced to 'plane'
+        if want_kind != "plane":
+            cyl_hits = _match_cylinders()
+            if len(cyl_hits) == 1:
+                best_c = cyl_hits[0]
+                return best_c[1], {
+                    "method": "near_cylinder",
+                    "face_index": best_c[1],
+                    "kind": "cylinder",
+                    "radius": best_c[2].get("radius"),
+                    "axis": best_c[2].get("axis"),
+                    "radial_error": best_c[0],
+                }
         raise FeatureError("no planar face's plane contains the anchor point %s — the up-to face "
                            "could not be resolved" % (list(near),),
                            code="REFERENCE_UNRESOLVED", node_id=node_id, step=step)
     distinct_planes = set(m[2] for m in matches)
     if len(distinct_planes) > 1:
-        raise FeatureError("face anchor %s matches faces on %d DISTINCT planes — ambiguous"
-                           % (list(near), len(distinct_planes)),
+        cand_ids = [m[1] for m in matches]
+        raise FeatureError("face anchor %s matches faces on %d DISTINCT planes (candidate_face_indices=%s) — ambiguous; pass face_index to disambiguate"
+                           % (list(near), len(distinct_planes), cand_ids),
                            code="REFERENCE_AMBIGUOUS", node_id=node_id, step=step)
     matches.sort(key=lambda m: m[0])
     match = matches[0]

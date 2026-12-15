@@ -1016,6 +1016,14 @@ namespace SolidworksExecution.Services
                 if (mateName != null) features.Add($"mate={mateName}");
                 features.Add($"type={MateTypeName(mateTypeInt)}");
                 features.Add($"error_status={errStat}");
+                features.Add($"created={(mate != null).ToString().ToLowerInvariant()}");
+                string solverStatus = errStat == 1 ? "ok"
+                    : errStat == 2 ? "overdefined"
+                    : errStat == 3 ? "incorrect_selections"
+                    : errStat == 4 ? "incorrect_mate_type"
+                    : errStat == 5 ? "warning_or_alignment"
+                    : $"code_{errStat}";
+                features.Add($"solver_status={solverStatus}");
                 var compA = FindComponentByName(asm, aComp);
                 var compB = FindComponentByName(asm, bComp);
                 var ta = compA != null ? TransformJson(compA) : null;

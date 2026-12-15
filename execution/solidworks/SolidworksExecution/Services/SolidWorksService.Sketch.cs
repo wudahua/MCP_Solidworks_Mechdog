@@ -331,6 +331,23 @@ namespace SolidworksExecution.Services
                         xm.Value, ym.Value, 0);
                     createdSeg = arc as ISketchSegment;
                     created = arc != null;
+                    // v0.4.2: Check shallow 3-point arc fit residual against requested (xm, ym) and log warning.
+                    if (arc is ISketchArc skArc)
+                    {
+                        try
+                        {
+                            var cp = skArc.IGetCenterPoint2();
+                            double rActual = skArc.GetRadius();
+                            if (cp != null && rActual > 0)
+                            {
+                                double dMid = Math.Sqrt(Math.Pow(xm.Value - cp.X, 2) + Math.Pow(ym.Value - cp.Y, 2));
+                                double residual = Math.Abs(dMid - rActual);
+                                if (residual > 1e-5)
+                                    ExecLog.Write($"WARNING shallow_arc_fit_residual_m={residual:E3} r_actual={rActual:G9} — recommend entity_type='arc_center' when exact center/radius is known.");
+                            }
+                        }
+                        catch { }
+                    }
                     break;
                 }
                 case "arc_center":
@@ -680,6 +697,103 @@ namespace SolidworksExecution.Services
             {
                 return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                     "COM_ERROR", ex.Message);
+            }
+            catch (Exception ex)
+            {
+                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                    "UNEXPECTED_ERROR", ex.Message);
+            }
+        }
+
+        // v0.4.2: delete_sketch_entity — remove a single segment by 0-based index or clear all segments
+        // in the active sketch without deleting the sketch feature itself.
+        public ExecutionResponse DeleteSketchEntity(ToolRequest request)
+        {
+            if (_guard.IsDuplicate(request.OperationId))
+                return _guard.GetDuplicate(request.OperationId);
+
+            if (!_guard.IsStateVersionValid(request.StateVersion))
+                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                    "INVALID_STATE_VERSION", "Incoming state_version does not match current state.");
+
+            if (!EnsureConnected())
+                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                    "COM_ATTACH_FAILED", "SolidWorks process not found or COM not registered.");
+
+            try
+            {
+                var p = request.Params as JObject;
+                int entityIndex = p?.Value<int?>("entity_index") ?? -1;
+                bool clearAll = p?.Value<bool?>("clear_all") ?? false;
+                if (!clearAll && entityIndex < 0)
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "MISSING_PARAMETER", "Provide entity_index (>= 0) or clear_all=true.");
+
+                var modelDoc = _solidWorks.IActiveDoc2 as IModelDoc2;
+                if (modelDoc == null)
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "NO_ACTIVE_DOCUMENT", "No active document found in SolidWorks.");
+
+                var activeSketch = modelDoc.SketchManager.ActiveSketch as ISketch;
+                if (activeSketch == null)
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "NO_ACTIVE_SKETCH", "delete_sketch_entity requires an active sketch in edit mode.");
+
+                var rawSegs = activeSketch.GetSketchSegments() as object[];
+                var segs = new List<ISketchSegment>();
+                if (rawSegs != null)
+                    foreach (var s in rawSegs) if (s is ISketchSegment ss) segs.Add(ss);
+
+                if (segs.Count == 0)
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "SKETCH_EMPTY", "Active sketch has no sketch segments to delete.");
+
+                modelDoc.ClearSelection2(true);
+                int toDelete = 0;
+                if (clearAll)
+                {
+                    foreach (var s in segs)
+                        if (s.Select4(true, null)) toDelete++;
+                }
+                else
+                {
+                    if (entityIndex >= segs.Count)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "INDEX_OUT_OF_RANGE", $"entity_index {entityIndex} out of range (active sketch has {segs.Count} segments).");
+                    if (segs[entityIndex].Select4(false, null)) toDelete = 1;
+                }
+
+                bool deleted = toDelete > 0 && modelDoc.Extension.DeleteSelection2(0);
+                if (!deleted)
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "DELETE_FAILED", "Failed to delete selected sketch segment(s).");
+
+                int remaining = (activeSketch.GetSketchSegments() as object[])?.Length ?? 0;
+                int sv = _guard.GetCurrentStateVersion() + 1;
+                var response = new ExecutionResponse
+                {
+                    OperationId = request.OperationId,
+                    Status = "COMPLETED",
+                    Verified = true,
+                    StateVersion = sv,
+                    CadState = new CadState
+                    {
+                        StateVersion = sv,
+                        ActiveDocument = modelDoc.GetTitle(),
+                        DocumentType = GetDocTypeString(modelDoc),
+                        ActiveSketch = (activeSketch as IFeature)?.Name,
+                        Features = new List<string> { $"deleted={toDelete}", $"remaining={remaining}" },
+                        Dimensions = new List<string>()
+                    },
+                    Error = null
+                };
+                _guard.RegisterCompleted(request.OperationId, response);
+                return response;
+            }
+            catch (COMException ex)
+            {
+                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                    "COM_ERROR", ex.Message, hresult: ex.HResult);
             }
             catch (Exception ex)
             {

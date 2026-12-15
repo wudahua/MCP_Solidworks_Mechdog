@@ -319,22 +319,49 @@ def insert_component(
 # Tools: batch component insertion + post-insert state correction
 # ---------------------------------------------------------------------------
 @mcp.tool(structured_output=False)
-def insert_components(components_json: str) -> str:
+def insert_components(components_json: str = "", components_file: str = "") -> str:
     """Insert ONE OR MORE components into the ACTIVE assembly via IAssemblyDoc.AddComponents3.
-    components_json: JSON array STRING; each item is {
-        file_path: absolute part/assembly path (required),
-        x/y/z: optional insertion translation in METERS (identity rotation/scale by default),
-        transform_json: optional JSON STRING of EXACTLY 13 numbers in the analyze_assembly
-            layout (row-major 3x3 rotation + translation xyz + scale; overrides x/y/z),
-        config: optional referenced configuration name,
-        fixed: optional boolean,
-        coordinate_system: optional user coordinate-system name, default ''.
-    }.
-    The adapter does not transpose silently: the execution layer converts 13→16 explicitly.
-    Every input is validated before insertion. After the forced rebuild, every occurrence's
-    transform, fixed state and requested config are read back. Returns runtime Name2 values.
-    Failure reports stage and inserted_count/required_count; partial insertions may remain."""
-    return _call("insert_components", {"components_json": components_json})
+    Provide EITHER components_json (JSON array string) OR components_file (path to a local JSON
+    file containing the array — recommended for large batches of 20+ instances to avoid JSON
+    double-escaping). Each item is:
+        {file_path, x?, y?, z?, transform_json?, transform?, config?, fixed?, coordinate_system?}
+    Every item is pre-validated with per-index field errors before AddComponents3 runs."""
+    raw_json = components_json
+    if components_file and components_file.strip():
+        fpath = os.path.abspath(components_file.strip())
+        if not os.path.isfile(fpath):
+            _fail(f"FAILED | FILE_NOT_FOUND | components_file not found: {fpath}")
+        try:
+            with open(fpath, "r", encoding="utf-8-sig") as fh:
+                raw_json = fh.read()
+        except OSError as ex:
+            _fail(f"FAILED | FILE_UNREADABLE | components_file could not be read: {ex}")
+    if not raw_json or not raw_json.strip():
+        _fail("FAILED | MISSING_PARAMETER | provide components_json or components_file")
+    try:
+        parsed = json.loads(raw_json)
+    except Exception as ex:
+        _fail(f"FAILED | INVALID_PARAMETER | components JSON parse error: {ex}")
+    if not isinstance(parsed, list) or len(parsed) == 0:
+        _fail("FAILED | INVALID_PARAMETER | components payload must be a non-empty JSON array")
+    for idx, item in enumerate(parsed):
+        if not isinstance(item, dict):
+            _fail(f"FAILED | INVALID_PARAMETER | components[{idx}] must be a JSON object")
+        if not isinstance(item.get("file_path"), str) or not item["file_path"].strip():
+            _fail(f"FAILED | MISSING_PARAMETER | components[{idx}].file_path is required")
+        tr = item.get("transform")
+        if tr is not None:
+            if not isinstance(tr, list) or len(tr) != 13 or not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in tr):
+                _fail(f"FAILED | INVALID_PARAMETER | components[{idx}].transform must have 13 numbers")
+        tr_json = item.get("transform_json")
+        if tr_json is not None and tr_json != "":
+            try:
+                tr_parsed = json.loads(tr_json) if isinstance(tr_json, str) else tr_json
+            except Exception as ex:
+                _fail(f"FAILED | INVALID_PARAMETER | components[{idx}].transform_json parse error: {ex}")
+            if not isinstance(tr_parsed, list) or len(tr_parsed) != 13 or not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in tr_parsed):
+                _fail(f"FAILED | INVALID_PARAMETER | components[{idx}].transform_json must have 13 numbers")
+    return _call("insert_components", {"components_json": json.dumps(parsed, ensure_ascii=False)})
 
 
 @mcp.tool(structured_output=False)
@@ -3046,7 +3073,26 @@ def _collect_parameters(node, out: list, feature_name: str = "") -> None:
 
 
 @mcp.tool(structured_output=False)
-def save_analysis(file_path: str) -> str:
+def delete_sketch_entity(
+    entity_index: int = -1,
+    clear_all: bool = False,
+) -> str:
+    """Delete a single sketch segment by 0-based index (or clear all segments) in the ACTIVE sketch
+    without deleting the sketch feature itself.
+    entity_index: 0-based index in the active sketch's segment list (ignored if clear_all=True).
+    clear_all: True deletes every segment in the active sketch."""
+    params: dict = {}
+    if clear_all:
+        params["clear_all"] = True
+    else:
+        if entity_index < 0:
+            _fail("FAILED | INVALID_PARAMETER | entity_index must be >= 0 when clear_all=False")
+        params["entity_index"] = entity_index
+    return _call("delete_sketch_entity", params)
+
+
+@mcp.tool(structured_output=False)
+def save_analysis(file_path: str, auto_exit_sketch: bool = False) -> str:
     """Analyze a part FILE and persist its analysis ARTIFACT — the entry tool of the analysis
     pipeline. Opens the part (activates it if already open), runs the standard reads (features
     recipe + mass_properties + geometry), computes the file's sha256, and writes
@@ -3090,8 +3136,14 @@ def save_analysis(file_path: str) -> str:
     if is_assembly:
         return _save_assembly_analysis(src, sha)
 
+    notes = []
     try:
         verify_resp = _call_raw("verify_state", {})
+        if auto_exit_sketch and ((verify_resp.get("cadState") or {}).get("activeSketch")):
+            active_sk = (verify_resp.get("cadState") or {}).get("activeSketch")
+            _call_raw("exit_sketch", {})
+            notes.append(f"auto_exited_sketch={active_sk}")
+            verify_resp = _call_raw("verify_state", {})
         features_resp = _call_raw("analyze_model", {"analysis_type": "features", "name": ""})
         mass_resp = _call_raw("analyze_model", {"analysis_type": "mass_properties", "name": ""})
         geometry_resp = _call_raw("analyze_model", {"analysis_type": "geometry", "name": ""})
@@ -3100,8 +3152,6 @@ def save_analysis(file_path: str) -> str:
         geometry = _kv_dict(_analysis_items(geometry_resp))
     except RuntimeError as ex:
         _fail(f"FAILED | ANALYZE_FAILED | {ex}")
-
-    notes = []
     if not features_items:
         _fail("FAILED | NO_PAYLOAD | analyze_model(features) returned an empty payload")
     try:
@@ -3595,6 +3645,22 @@ def compare_parts(doc_a: str, doc_b: str, detail: str = "") -> str:
             f"cg_distance={fmt(cg_dist)} m | reference=A ({doc_a})\n"
             f"documents: {_compare_document_evidence(identity_a, identity_b)}")
 
+    # v0.4.2: Report inertia tensor comparison whenever both sides provide Ixx/Iyy/Izz.
+    if all(isinstance(m.get(k), (int, float)) for m in (mass_a, mass_b) for k in ("Ixx", "Iyy", "Izz")):
+        diag_pcts = [
+            abs(_delta_pct(mass_a[k], mass_b[k]))
+            for k in ("Ixx", "Iyy", "Izz")
+            if _delta_pct(mass_a[k], mass_b[k]) is not None
+        ]
+        max_diag = max(diag_pcts) if diag_pcts else None
+        prod_diffs = [
+            abs(float(mass_b[k]) - float(mass_a[k]))
+            for k in ("Ixy", "Ixz", "Iyz")
+            if isinstance(mass_a.get(k), (int, float)) and isinstance(mass_b.get(k), (int, float))
+        ]
+        max_prod = max(prod_diffs) if prod_diffs else None
+        line += f"\ninertia: max_diag={fmt(max_diag, '.4f')}% max_prod={fmt(max_prod, '.3e')} kg*m^2"
+
     if want_faces:
         missing, extra = _diff_faces(faces_a, faces_b)
         line += (f"\nfaces: matched={len(faces_a) - len(missing)} "
@@ -3798,6 +3864,7 @@ def compare_assemblies(doc_a: str, doc_b: str, name_map_json: str = "") -> str:
 
     # Transform comparison over nearest-pose paired instances within each (basename, config) group.
     max_rot = max_pos = 0.0
+    mismatch_pairs = []
     transforms_ok = set_exact
     if set_exact:
         for k in sorted(groups_a.keys()):
@@ -3832,6 +3899,8 @@ def compare_assemblies(doc_a: str, doc_b: str, name_map_json: str = "") -> str:
                 paired += 1
                 max_rot = max(max_rot, rot)
                 max_pos = max(max_pos, pos)
+                if rot > 1e-6 or pos > 1e-6:
+                    mismatch_pairs.append((pos, rot, ga[i].get("name") or f"A[{i}]", gb[j].get("name") or f"B[{j}]"))
                 if paired == len(ga):
                     break
             if paired != len(ga):
@@ -3859,12 +3928,17 @@ def compare_assemblies(doc_a: str, doc_b: str, name_map_json: str = "") -> str:
         if set_exact
         else "transforms=SKIPPED (component set differs)"
     )
+    mismatch_line = ""
+    if mismatch_pairs:
+        mismatch_pairs.sort(key=lambda x: (x[0], x[1]), reverse=True)
+        top_str = "; ".join(f"{na}<->{nb}(dpos={pos:.6g}m,drot={rot:.3g})" for pos, rot, na, nb in mismatch_pairs[:5])
+        mismatch_line = f"\nmismatch_top: {top_str}"
     return (f"COMPLETED | verified_criteria={'PASS' if verified else 'FAIL'} | "
             f"components A={len(comps_a)} B={len(comps_b)} set={'EXACT' if set_exact else 'DIFFER'} | "
             f"{tf_summary} | "
             f"mates A={len(mates_a)} B={len(mates_b)} types={'MATCH' if types_a == types_b else 'DIFFER'} | "
             f"volume dV={fmt(dv, '.4f')}% area dA={fmt(da, '.4f')}% | reference=A ({doc_a})\n"
-            f"documents: {_compare_document_evidence(identity_a, identity_b)}")
+            f"documents: {_compare_document_evidence(identity_a, identity_b)}{mismatch_line}")
 
 
 def _load_validation_engine():

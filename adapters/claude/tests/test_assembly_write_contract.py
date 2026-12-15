@@ -18,7 +18,8 @@ class AssemblyWriteContractTests(unittest.TestCase):
     def test_new_tools_have_the_expected_parameter_surface(self):
         tools = {t.name: t for t in asyncio.run(server.mcp.list_tools())}
         self.assertEqual(
-            set(tools["insert_components"].input_schema["properties"]), {"components_json"})
+            set(tools["insert_components"].input_schema["properties"]),
+            {"components_json", "components_file"})
         self.assertEqual(
             set(tools["set_component_transform"].input_schema["properties"]),
             {"component_name", "transform_json"})

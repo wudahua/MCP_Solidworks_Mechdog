@@ -65,6 +65,18 @@
     },
     "output": "→ see execution-response.json — ActiveSketch=null; a real exit increments state_version"
   },
+  "delete_sketch_entity": {
+    "description": "Deletes a single sketch segment by 0-based entity_index or clears all segments (clear_all=true) in the currently active sketch.",
+    "input": {
+      "operation_id": "string (required, unique idempotency key)",
+      "state_version": "integer (required, must match current execution state)",
+      "params": {
+        "entity_index": "integer (optional, default -1 — 0-based index of the segment in ActiveSketch.GetSketchSegments() to delete; required when clear_all=false)",
+        "clear_all": "boolean (optional, default false — true deletes all segments in the active sketch)"
+      }
+    },
+    "output": "→ see execution-response.json — CadState.Features[0] = 'deleted=<n> remaining=<m>'"
+  },
   "add_sketch_entity": {
     "description": "Adds a sketch entity to the active sketch. Supported types: 'rectangle' (x1,y1,x2,y2), 'circle' (cx,cy,radius), 'line' (x1,y1,x2,y2), 'arc' (x1,y1 start, x2,y2 end, xm,ym mid-arc point), 'arc_center' (cx,cy exact center, x1,y1 start, x2,y2 end, direction +1 CCW/-1 CW — radius-exact, stable for shallow arcs; created with SketchManager.AddToDB=true so SW input inference/snapping cannot skew the radius), 'ellipse' (cx,cy center, x1,y1 major-axis point, x2,y2 minor-axis point), 'spline' (points=[x1,y1,...] through-points), 'fillet' (vx,vy vertex to round, radius), 'chamfer' (vx,vy vertex to cut, distance). Mirror of analyze_model's sketch-segment output (every emitted segment kind maps to an entity_type here). On COMPLETED the response carries result_geometry: the REAL created geometry read back from SW (not the input) for in-band self-verification. New entity types are added at the execution layer without changing this schema.",
     "input": {
@@ -771,7 +783,8 @@
       "operation_id": "n/a at this level — each underlying read carries its own operation_id (uuid4) on /api/tool/execute",
       "state_version": "n/a at this level — the underlying calls thread the adapter's tracked state_version (one-shot resync-retry on INVALID_STATE_VERSION)",
       "params": {
-        "file_path": "string (required — absolute path of the .SLDPRT to analyze; v0 is parts-only, drawing/assembly artifacts arrive with later pipeline steps)"
+        "file_path": "string (required — absolute path of the .SLDPRT to analyze; v0 is parts-only, drawing/assembly artifacts arrive with later pipeline steps)",
+        "auto_exit_sketch": "boolean (optional, default false — if true and an active sketch is open in edit mode, automatically exit_sketch before reading mass properties)"
       }
     },
     "output": "Token-frugal summary string: artifact path + feature/parameter counts + topology counts + linked-drawing count + hash prefix. Thin-mapping attempts also report ir=unverified|failed and ir_nodes. The artifact JSON itself stays on disk — read it from there when the full content is needed."
@@ -958,7 +971,8 @@
       "operation_id": "string (required, unique idempotency key)",
       "state_version": "integer (required, must match current execution state)",
       "params": {
-        "components_json": "string (required — JSON array of {file_path, x?, y?, z?, transform_json?, config?, fixed?, coordinate_system?}; transform_json is exactly 13 numbers, row-major rotation + translation meters + scale)"
+        "components_json": "string (optional if components_file is set — JSON array of {file_path, x?, y?, z?, transform?, transform_json?, config?, fixed?, coordinate_system?}; transform is 13 numbers, row-major rotation + translation meters + scale)",
+        "components_file": "string (optional — path to a local UTF-8 JSON file containing the components array, avoiding huge inline JSON payloads)"
       }
     },
     "output": "-> execution-response.json; error includes stage, selected_count (inserted count), required_count; partial insertions may remain"

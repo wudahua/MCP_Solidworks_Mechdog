@@ -159,8 +159,15 @@
   - **`submit_feature_graph` / `rebuild_from_ir` 透传 `close_previous=True`**：批量 IR 建模可自动关闭前序未保存临时文档，避免 15+ 文档累积导致 COM 不稳定。
   - **切除失败包围盒相交诊断（`SolidWorksService.Features.cs`）**：`EXTRUSION_FAILED`（cut）自动附带 `part_bbox`、`sketch_bbox` 与 `bbox_overlaps_part=true|false`，直观定位极薄/偏移面轮廓是否未与实体相交。
   - **运行约束与 IR 定位明文化**：明确声明执行层为**单客户端串行设计**（不支持多客户端并发操作同一 SolidWorks）；`operation_id` 幂等缓存为 `MCP_Solidworks_Mechdog.exe` **进程内内存字典**（直连 `/api/tool/execute` 时务必每次生成 `UUIDv4`）；Feature Graph IR 草图默认面向**精确几何复刻（冻结坐标）**，参数化尺寸/约束请配合 `add_dimension` / `add_sketch_constraint` / `modify_dimension`。
+- `v0.4.2` A 组高 ROI 逆向与诊断补齐（**77 工具**）：
+  - **IR `up_to_surface` 圆柱面锚点与逃生口（`resolver.py`）**：`resolve_face_by_anchor` 新增 `kind="cylinder"`（含圆柱面隐式兜底）与非平面 `face_index` 逃生口；多面歧义 `REFERENCE_AMBIGUOUS` 显式回传 `candidate_face_indices=[...]`。
+  - **`add_mate` 求解状态语义化（`SolidWorksService.Assembly.cs`）**：回执新增 `created=true|false` 与 `solver_status=ok|overdefined|incorrect_selections|incorrect_mate_type|warning_or_alignment|code_N`，区分“配合未创建”与“已创建但过定义/警告”。
+  - **`compare_parts` 惯性张量比对 & `compare_assemblies` Top-5 超差清单**：`compare_parts` 自动比较质心惯性张量并输出 `inertia: max_diag=...% max_prod=... kg*m^2`；`compare_assemblies` 输出最多 5 个超差实例 `mismatch_top: ...`。
+  - **`analyze_model(feature_map)` `consumed_edges[]` 几何类型丰富**：每条消耗边补充 `kind`（`line`/`circle`/`arc`/`ellipse`/`spline`/`other`）及圆弧/整圆的 `radius`/`center`。
+  - **新增 `delete_sketch_entity`（第 77 工具）+ 浅弧拟合残差告警**：支持按 `entity_index` 单删或 `clear_all=True` 清空当前草图图元；`Create3PointArc` 读回拟合圆弧偏差 `> 1e-5 m` 时在响应 `warning` 中显式告警。
+  - **`insert_components` 本地文件模式 & `save_analysis` 自动退草图**：`insert_components` 新增 `components_file` 读取本地 JSON 清单并逐项校验字段；`save_analysis` 新增 `auto_exit_sketch=True` 避免草图编辑态阻塞质量读取。
 
-上述修改已通过全量离线测试（含 `test_schema_contract.py`），跨版本核心能力已在 **SolidWorks 2024 SP4 / SolidWorks 2025 SP5 / SolidWorks 2026 SP0** 三版本实测验证。`v0.4.1`（76 个 MCP 工具）离线契约 **76 工具 + 14 资源 + 2 模板 + VERSION=0.4.1 同步**，Release 校验清单同时包含执行层 ZIP 与 `execution/MCP_Solidworks_Mechdog.exe` 单文件 SHA-256。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
+上述修改已通过全量离线测试（含 `test_schema_contract.py`），跨版本核心能力已在 **SolidWorks 2024 SP4 / SolidWorks 2025 SP5 / SolidWorks 2026 SP0** 三版本实测验证。`v0.4.2`（77 个 MCP 工具）离线契约 **77 工具 + 14 资源 + 2 模板 + VERSION=0.4.2 同步**，Release 校验清单同时包含执行层 ZIP 与 `execution/MCP_Solidworks_Mechdog.exe` 单文件 SHA-256。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
 
 2026-12-06，`v0.1.0` 已在 SolidWorks 2024 SP4 上通过新零件、文档比较、索引边圆角、装配批量写入、up_to_body、圆形几何阵列、抽壳和 15 实例输送机只读实机回归。
 

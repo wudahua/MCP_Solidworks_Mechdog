@@ -170,6 +170,7 @@ namespace SolidworksExecution.Controllers
                 case "add_sketch_entity":      return _service.AddSketchEntity(request);
                 case "add_3d_sketch_entity":   return _service.Add3DSketchEntity(request);
                 case "add_sketch_entities":    return _service.AddSketchEntities(request);
+                case "delete_sketch_entity":   return _service.DeleteSketchEntity(request);
                 case "create_helix":           return _service.CreateHelix(request);
                 case "surface_feature":        return _service.SurfaceFeature(request);
                 case "surface_finish_feature": return _service.SurfaceFinishFeature(request);
