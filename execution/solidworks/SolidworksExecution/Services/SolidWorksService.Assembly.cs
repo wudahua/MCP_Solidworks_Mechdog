@@ -304,7 +304,11 @@ namespace SolidworksExecution.Services
                     try
                     {
                         int children = comp.IGetChildrenCount();
-                        if (children > 0) cj["children"] = children;
+                        if (children > 0)
+                        {
+                            cj["children"] = children;
+                            cj["is_subassembly"] = true;
+                        }
                     }
                     catch { }
                     var t = TransformJson(comp);

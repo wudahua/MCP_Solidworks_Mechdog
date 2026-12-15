@@ -783,16 +783,37 @@ def validate(graph, *, require_sketch_frame=False):
                                       % (label, fid, "/".join(sorted(FEATURE_PRODUCERS))))
 
         elif ntype == "component":
-            # Component occurrence: references its part FILE (path + hash — the V1 cache
-            # discipline extends, ADR-047b). `transform` (13 numbers: 3x3 rotation row-major +
-            # translation + scale — exactly the reader's layout) is REQUIRED: it is the
-            # PLACEMENT input for a fixed component and the initial placement + verification
-            # ground truth for a floating one (mates do the constraining).
+            # Component occurrence: accepts EITHER:
+            #   - source: {path: '<.SLDPRT or .SLDASM>', hash?: 'sha256:...'}
+            #   - subassembly_graph: inline nested assembly Feature Graph IR (v0.5.1 Track B2)
+            #   - subassembly_artifact: path to a subassembly *.analysis.json whose ir.graph is built recursively
             src = node.get("source")
-            if not isinstance(src, dict) or not isinstance(src.get("path"), str) or not src.get("path"):
-                errors.append("%s: 'source' must be {path: '<part file>', hash?: 'sha256:...'}." % label)
-            elif src.get("hash") is not None and not isinstance(src.get("hash"), str):
-                errors.append("%s: source.hash must be a string when present." % label)
+            sub_graph = node.get("subassembly_graph")
+            sub_art = node.get("subassembly_artifact")
+            src_modes = sum(1 for x in (src, sub_graph, sub_art) if x is not None)
+            if src_modes == 0:
+                errors.append("%s: component requires one of 'source', 'subassembly_graph', or 'subassembly_artifact'." % label)
+            elif src_modes > 1:
+                errors.append("%s: 'source', 'subassembly_graph', and 'subassembly_artifact' are mutually exclusive." % label)
+            elif src is not None:
+                if not isinstance(src, dict) or not isinstance(src.get("path"), str) or not src.get("path"):
+                    errors.append("%s: 'source' must be {path: '<part or subassembly file>', hash?: 'sha256:...'}." % label)
+                elif src.get("hash") is not None and not isinstance(src.get("hash"), str):
+                    errors.append("%s: source.hash must be a string when present." % label)
+            elif sub_graph is not None:
+                if not isinstance(sub_graph, dict):
+                    errors.append("%s: 'subassembly_graph' must be a Feature Graph IR object." % label)
+                else:
+                    sub_errs = validate(sub_graph, require_sketch_frame=require_sketch_frame)
+                    for se in sub_errs:
+                        errors.append("%s.subassembly_graph: %s" % (label, se))
+            elif sub_art is not None:
+                if not isinstance(sub_art, str) or not sub_art.strip():
+                    errors.append("%s: 'subassembly_artifact' must be a non-empty file path string." % label)
+            if node.get("save_as") is not None and (not isinstance(node.get("save_as"), str) or not node.get("save_as").strip()):
+                errors.append("%s: 'save_as' must be a non-empty .SLDASM path string." % label)
+            if node.get("children") is not None and (not isinstance(node.get("children"), int) or isinstance(node.get("children"), bool) or node.get("children") < 0):
+                errors.append("%s: 'children' must be an integer >= 0." % label)
             tr = node.get("transform")
             if (not isinstance(tr, list) or len(tr) != 13
                     or not all(_is_number(v) for v in tr)):

@@ -8,6 +8,11 @@ feature-level error. The caller (the adapter tool) resyncs state_version afterwa
 Public API (consumed by pycompiler/__init__.py and the adapter):
     compile_and_run(port, graph) -> CompileResult
 """
+import hashlib
+import json
+import os
+import re
+import tempfile
 import time
 
 from . import lowering
@@ -73,7 +78,110 @@ class CompileResult(object):
                    self.nodes_completed, self.nodes_total, last_done))
 
 
-def compile_and_run(port, graph, *, require_sketch_frame=False):
+_MAX_SUBASSEMBLY_DEPTH = 8
+
+
+def _build_subassembly(port, node, sv, subassembly_cache, depth, require_sketch_frame, rec):
+    """Bottom-up recursive subassembly builder (v0.5.1 Track B2).
+    Builds a component's subassembly_graph or subassembly_artifact into a saved .SLDASM
+    (deduplicated within one compile run by content hash), closes the subassembly window,
+    reactivates the parent assembly, and returns (saved_path, refreshed_sv, extra_exec_calls)."""
+    nid = node.get("id") or "subasm"
+    if depth >= _MAX_SUBASSEMBLY_DEPTH:
+        raise FeatureError(
+            "nested subassembly exceeded max recursion depth (%d)" % _MAX_SUBASSEMBLY_DEPTH,
+            code="SUBASSEMBLY_MAX_DEPTH", node_id=nid, step="build_subassembly",
+        )
+    sub_graph = node.get("subassembly_graph")
+    if sub_graph is None:
+        art_path = os.path.abspath(str(node.get("subassembly_artifact") or ""))
+        if not os.path.isfile(art_path):
+            raise FeatureError(
+                "subassembly_artifact not found: %s" % art_path,
+                code="SUBASSEMBLY_ARTIFACT_NOT_FOUND", node_id=nid, step="build_subassembly",
+            )
+        try:
+            with open(art_path, "r", encoding="utf-8-sig") as fh:
+                art_obj = json.load(fh)
+        except Exception as ex:
+            raise FeatureError(
+                "failed to read subassembly_artifact '%s': %s" % (art_path, ex),
+                code="SUBASSEMBLY_ARTIFACT_INVALID", node_id=nid, step="build_subassembly",
+            )
+        sub_graph = (art_obj.get("ir") or {}).get("graph") if isinstance(art_obj, dict) else None
+        if not isinstance(sub_graph, dict):
+            raise FeatureError(
+                "subassembly_artifact '%s' has no ir.graph" % art_path,
+                code="SUBASSEMBLY_IR_MISSING", node_id=nid, step="build_subassembly",
+            )
+
+    canonical = json.dumps(sub_graph, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    cache_key = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    explicit_save = node.get("save_as")
+    if explicit_save:
+        cache_key = cache_key + "|" + os.path.abspath(explicit_save)
+
+    if cache_key in subassembly_cache:
+        cached_path = subassembly_cache[cache_key]
+        if rec is not None:
+            rec["subassembly_reused"] = cached_path
+        return cached_path, sv, 0
+
+    exec_calls = 0
+    vs = port.execute("verify_state", {}, sv)
+    exec_calls += 1
+    parent_doc = (vs.get("cadState") or {}).get("activeDocument")
+
+    opened = port.execute("open_new_assembly", {"close_previous": False}, sv)
+    exec_calls += 1
+    sv = _advance(opened, sv, nid, "component", lowering.Op("open_new_assembly", {}, "open child subassembly"))
+    child_doc = (opened.get("cadState") or {}).get("activeDocument")
+
+    sub_res = compile_and_run(
+        port, sub_graph,
+        require_sketch_frame=require_sketch_frame,
+        _subassembly_cache=subassembly_cache,
+        _depth=depth + 1,
+    )
+    exec_calls += sub_res.exec_calls
+    if sub_res.status != "COMPLETED":
+        err = sub_res.error or {}
+        raise FeatureError(
+            "nested subassembly '%s' build failed: %s: %s" % (nid, err.get("code"), err.get("message")),
+            code="SUBASSEMBLY_BUILD_FAILED", node_id=nid, step="build_subassembly",
+        )
+    sv = port.get_state()
+
+    if explicit_save:
+        save_path = os.path.abspath(explicit_save)
+    else:
+        sub_dir = os.path.join(tempfile.gettempdir(), "mechdog_subassemblies")
+        os.makedirs(sub_dir, exist_ok=True)
+        safe_id = re.sub(r"[^A-Za-z0-9._-]+", "_", str(nid))[:40] or "subasm"
+        save_path = os.path.join(sub_dir, "%s_%s.SLDASM" % (safe_id, cache_key[:10]))
+    saved = port.execute("save_document", {"file_path": save_path}, sv)
+    exec_calls += 1
+    sv = _advance(saved, sv, nid, "component", lowering.Op("save_document", {"file_path": save_path}, "save child subassembly"))
+    saved_doc = (saved.get("cadState") or {}).get("activeDocument") or child_doc
+
+    if saved_doc and saved_doc != parent_doc:
+        closed = port.execute("close_document", {"title": saved_doc}, sv)
+        exec_calls += 1
+        if closed.get("status") == "COMPLETED":
+            sv = _advance(closed, sv, nid, "component", lowering.Op("close_document", {"title": saved_doc}, "close child subassembly"))
+    if parent_doc:
+        act = port.execute("activate_document", {"title": parent_doc}, sv)
+        exec_calls += 1
+        sv = _advance(act, sv, nid, "component", lowering.Op("activate_document", {"title": parent_doc}, "reactivate parent assembly"))
+    sv = port.get_state()
+
+    subassembly_cache[cache_key] = save_path
+    if rec is not None:
+        rec["subassembly_built"] = save_path
+    return save_path, sv, exec_calls
+
+
+def compile_and_run(port, graph, *, require_sketch_frame=False, _subassembly_cache=None, _depth=0):
     t_run_start = time.monotonic()
     result = CompileResult()
 
@@ -102,6 +210,7 @@ def compile_and_run(port, graph, *, require_sketch_frame=False):
     node_features = {}
     node_defs = {}
     component_entity_cache = {}
+    subassembly_cache = {} if _subassembly_cache is None else _subassembly_cache
     for node in nodes:
         nid = node.get("id")
         ntype = node.get("type")
@@ -110,9 +219,16 @@ def compile_and_run(port, graph, *, require_sketch_frame=False):
         rec = {"id": nid, "type": ntype, "status": "PENDING", "ops": []}
         t_node_start = time.monotonic()
         try:
+            resolved_subasm_path = None
+            if ntype == "component" and (node.get("subassembly_graph") is not None or node.get("subassembly_artifact") is not None):
+                resolved_subasm_path, sv, sub_calls = _build_subassembly(
+                    port, node, sv, subassembly_cache, _depth, require_sketch_frame, rec
+                )
+                result.exec_calls += sub_calls
             ops = _plan_node(port, node, sv, node_features, rec,
                              component_entity_cache=component_entity_cache,
-                             node_defs=node_defs)  # may do a live (read-only) resolve
+                             node_defs=node_defs,
+                             resolved_subasm_path=resolved_subasm_path)  # may do a live (read-only) resolve
             if node is nodes[-1] and ntype == "sketch":
                 # Only a TRAILING standalone sketch needs an explicit close. Intermediate sketches
                 # stay active for their consuming feature, and loft profiles retain historical behavior.
@@ -234,7 +350,7 @@ def compile_and_run(port, graph, *, require_sketch_frame=False):
     return result
 
 
-def _plan_node(port, node, state_version, node_features, rec=None, component_entity_cache=None, node_defs=None):
+def _plan_node(port, node, state_version, node_features, rec=None, component_entity_cache=None, node_defs=None, resolved_subasm_path=None):
     ntype = node["type"]
     if ntype == "box":
         return lowering.lower_box(node)
@@ -377,7 +493,7 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
             names.append(nm)
         return lowering.lower_mirror(node, names)
     if ntype == "component":
-        return lowering.lower_component(node)
+        return lowering.lower_component(node, resolved_source_path=resolved_subasm_path)
     if ntype == "mate":
         # Each side: the component's RUNTIME Name2 comes from node_features (insert_component's
         # response — instance-numbered by SolidWorks, never guessed), and the COMPONENT-LOCAL

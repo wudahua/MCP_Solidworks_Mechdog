@@ -715,19 +715,17 @@ def lower_mirror(node, feature_names):
                "mirror %s about %s" % (feature_names, _PLANE[d]))]
 
 
-def lower_component(node):
+def lower_component(node, resolved_source_path=None):
     """component -> ONE insert_component with the FULL transform (13 numbers, the reader's
-    layout) as a JSON-array STRING (ADR-022). The transform is the placement input for a fixed
-    component and the best deterministic initial placement for a floating one (mates then
-    constrain it — starting at the original's final position keeps the solve trivial and the
-    stop-check comparable). `fixed` is always sent explicitly (deterministic state, C7 spirit)."""
-    src = node["source"]
-    params = {"file_path": src["path"],
+    layout) as a JSON-array STRING (ADR-022). Supports .SLDPRT, pre-existing .SLDASM, or
+    recursively compiled subassembly .SLDASM via resolved_source_path (v0.5.1 Track B2)."""
+    path = resolved_source_path or (node.get("source") or {}).get("path") or ""
+    params = {"file_path": path,
               "transform_json": json.dumps([float(v) for v in node["transform"]]),
               "fixed": node.get("fixed") is True}
     if node.get("config"):
         params["config"] = node["config"]
-    name = src["path"].replace("\\", "/").rsplit("/", 1)[-1]
+    name = path.replace("\\", "/").rsplit("/", 1)[-1]
     return [Op("insert_component", params,
                "component %s%s" % (name, " (fixed)" if node.get("fixed") is True else ""))]
 

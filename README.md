@@ -176,8 +176,12 @@
   - **B1-3 `shell.remove_faces` 几何面锚点选择器（`pycompiler` + `ir_schema.py`）**：`remove_faces[]` 在兼容整数 `face_index` 的同时支持几何面锚点 `{near:[x,y,z], kind?, radius?}`，经 `resolve_face_by_anchor` 实时解析。
   - **B4-1 根治面草图切除削平前序凸台 + `ReadExtrude` 基体拉伸误报（SW2024 SP4 实机验证 `零件5.SLDPRT` `1-14-28-16` EXACT PASS）**：将 `cut` 的 `allowDirectionRecovery`（`!dir` 方向重试）提前到 `ISketchRegion("all")` 之前，防止面草图 `GetSketchRegions()` 将邻接凸台底圆纳入并沿外向削平；修复 `ReadExtrude` 对首个基体拉伸（`type="Extrusion"`，`IsBossFeature()==false`）误报 `operation="cut"` 的缺陷。
   - **B4-2 `EnsureReady` 冷启动无 ROT 僵死实例自动恢复**：冷启动 `CreateInstance` 后若 45s 内未见 ROT，先直连 RCW 探测；若仍无响应且为本次自启的无窗口僵死进程，自动清理该进程并单次干净重拉（绝不触碰用户既有 `SLDWORKS.exe`）。
+- `v0.5.1` Track B2 嵌套子装配（`children > 0`）递归 IR 重建（77 工具，SW2024 SP4 实机 `ROVER` 嵌套子装配验证 PASS）：
+  - **IR `component` 节点原生支持嵌套子装配**：除既有 `source`（支持 `.SLDPRT` 与既有 `.SLDASM`）外，新增 `subassembly_graph`（内联子装配 IR）与 `subassembly_artifact`（子装配 `.analysis.json` 路径）及可选 `save_as`，突破 `children > 0` 限制。
+  - **自底向上递归编译 + 内容哈希去重缓存（`compiler.py`）**：同一次编译内相同子装配仅构建保存一次（如 `scissor assem 1-1/-2` 复用同一已保存 `.SLDASM`），完成后自动切回父装配并按精确 13 元 `transform` 插入，支持任意多层嵌套（上限 8 层防循环）。
+  - **`analyze_assembly(components)` 补齐 `is_subassembly: true`**：明确标识 `children > 0` 的子装配节点。
 
-上述修改已通过全量离线测试（含 `test_schema_contract.py`），跨版本核心能力已在 **SolidWorks 2024 SP4 / SolidWorks 2025 SP5 / SolidWorks 2026 SP0** 三版本实测验证。`v0.5.0`（77 个 MCP 工具）离线契约 **77 工具 + 14 资源 + 2 模板 + VERSION=0.5.0 同步**，Release 校验清单同时包含执行层 ZIP 与 `execution/MCP_Solidworks_Mechdog.exe` 单文件 SHA-256。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
+上述修改已通过全量离线测试（含 `test_schema_contract.py`），跨版本核心能力已在 **SolidWorks 2024 SP4 / SolidWorks 2025 SP5 / SolidWorks 2026 SP0** 三版本实测验证。`v0.5.1`（77 个 MCP 工具）离线契约 **77 工具 + 14 资源 + 2 模板 + VERSION=0.5.1 同步**，Release 校验清单同时包含执行层 ZIP 与 `execution/MCP_Solidworks_Mechdog.exe` 单文件 SHA-256。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
 
 2026-12-06，`v0.1.0` 已在 SolidWorks 2024 SP4 上通过新零件、文档比较、索引边圆角、装配批量写入、up_to_body、圆形几何阵列、抽壳和 15 实例输送机只读实机回归。
 
