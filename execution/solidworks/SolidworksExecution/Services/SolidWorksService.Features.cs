@@ -790,12 +790,63 @@ namespace SolidworksExecution.Services
                     // the B-rep is intact. Rebuild before returning so subsequent reads do not misreport
                     // the surviving solid as an empty document. No silent geometry retry occurs here.
                     if (featureType == "cut") modelDoc.EditRebuild3();
+                    string cutBboxDiag = "";
+                    if (featureType == "cut")
+                    {
+                        try
+                        {
+                            var bodySum = BuildBodySummary(modelDoc);
+                            var pb = bodySum["bounding_box"] as JObject;
+                            if (pb != null)
+                            {
+                                cutBboxDiag = $" part_bbox=[({pb["min_x"]},{pb["min_y"]},{pb["min_z"]})..({pb["max_x"]},{pb["max_y"]},{pb["max_z"]})]";
+                            }
+                            if (!string.IsNullOrEmpty(activeProfileSketchName))
+                            {
+                                var skFeat = FindFeatureByName(modelDoc, activeProfileSketchName, null);
+                                var skObj = skFeat?.GetSpecificFeature2() as ISketch;
+                                var skPts = skObj?.GetSketchPoints2() as object[];
+                                var invXf = skObj?.ModelToSketchTransform?.Inverse() as MathTransform;
+                                var mathUtil = _solidWorks.IGetMathUtility();
+                                if (skPts != null && skPts.Length > 0 && invXf != null && mathUtil != null)
+                                {
+                                    double sMinX = double.MaxValue, sMinY = double.MaxValue, sMinZ = double.MaxValue;
+                                    double sMaxX = double.MinValue, sMaxY = double.MinValue, sMaxZ = double.MinValue;
+                                    foreach (var ptObj in skPts)
+                                    {
+                                        var sp = ptObj as ISketchPoint;
+                                        if (sp == null) continue;
+                                        var mp = mathUtil.CreatePoint(new double[] { sp.X, sp.Y, sp.Z }) as MathPoint;
+                                        mp = mp?.MultiplyTransform(invXf) as MathPoint;
+                                        var arr = mp?.ArrayData as double[];
+                                        if (arr == null || arr.Length < 3) continue;
+                                        sMinX = Math.Min(sMinX, arr[0]); sMaxX = Math.Max(sMaxX, arr[0]);
+                                        sMinY = Math.Min(sMinY, arr[1]); sMaxY = Math.Max(sMaxY, arr[1]);
+                                        sMinZ = Math.Min(sMinZ, arr[2]); sMaxZ = Math.Max(sMaxZ, arr[2]);
+                                    }
+                                    if (sMinX <= sMaxX)
+                                    {
+                                        cutBboxDiag += $" sketch_bbox=[({Math.Round(sMinX, 6)},{Math.Round(sMinY, 6)},{Math.Round(sMinZ, 6)})..({Math.Round(sMaxX, 6)},{Math.Round(sMaxY, 6)},{Math.Round(sMaxZ, 6)})]";
+                                        if (pb != null)
+                                        {
+                                            const double tol = 1e-4;
+                                            bool overlap = sMaxX >= pb.Value<double>("min_x") - tol && sMinX <= pb.Value<double>("max_x") + tol
+                                                        && sMaxY >= pb.Value<double>("min_y") - tol && sMinY <= pb.Value<double>("max_y") + tol
+                                                        && sMaxZ >= pb.Value<double>("min_z") - tol && sMinZ <= pb.Value<double>("max_z") + tol;
+                                            cutBboxDiag += $" bbox_overlaps_part={overlap.ToString().ToLowerInvariant()}";
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        catch { }
+                    }
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "EXTRUSION_FAILED",
                         $"Feature creation returned null for feature_type '{featureType}' (profile_sketch='{activeProfileSketchName ?? "<none>"}'). Check the profile is valid and direction hits material. " +
                         (upToBody
                             ? $"UpToBody target index={upToBodyIndex}; UseFeatScope=false was used. If the target lies on the opposite sketch-normal side, flip reverse once. Partial geometry may remain."
-                            : "For cuts, ensure a solid body exists and the direction hits existing material."),
+                            : "For cuts, ensure a solid body exists and the direction hits existing material.") + cutBboxDiag,
                         stage: upToBody ? "create_up_to_body" : "create_feature");
                 }
 

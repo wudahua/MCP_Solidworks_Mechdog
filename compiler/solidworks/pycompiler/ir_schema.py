@@ -101,7 +101,7 @@ def _is_face_anchor(v):
     return has_near != has_index and ("near" in v) == has_near and ("face_index" in v) == has_index
 
 
-def validate(graph):
+def validate(graph, *, require_sketch_frame=False):
     """Return a list of human-readable error strings ([] == structurally valid)."""
     errors = []
     if not isinstance(graph, dict):
@@ -110,6 +110,11 @@ def validate(graph):
     if graph.get("units") != "meters":
         errors.append("units must be 'meters' (got %r)." % graph.get("units"))
 
+    strict_frame = bool(
+        require_sketch_frame
+        or graph.get("require_sketch_frame") is True
+        or str(graph.get("source_mode") or "").strip().lower() == "reverse"
+    )
     nodes = graph.get("nodes")
     if not isinstance(nodes, list) or len(nodes) == 0:
         errors.append("graph.nodes must be a non-empty array.")
@@ -178,6 +183,14 @@ def validate(graph):
                 for j, prim in enumerate(profile):
                     _check_profile_prim(prim, "%s.profile[%d]" % (label, j), errors)
             frame = node.get("frame")
+            if frame is None and isinstance(node.get("ref"), dict):
+                frame = node["ref"].get("frame")
+            if strict_frame and frame is None:
+                errors.append(
+                    "%s: MISSING_SKETCH_FRAME — reverse/strict mode requires sketch.frame "
+                    "{origin, xdir, ydir} from analyze_model(sketch).plane.frame to prevent mirrored/flipped geometry."
+                    % label
+                )
             if frame is not None:
                 if (not isinstance(frame, dict)
                         or not all(_is_point3(frame.get(k)) for k in ("origin", "xdir", "ydir"))):

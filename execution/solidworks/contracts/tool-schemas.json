@@ -783,7 +783,8 @@
       "state_version": "n/a at this level — the adapter resyncs its local state_version from GET /state after the run",
       "params": {
         "artifact_path": "string (required — absolute path of the <file>.analysis.json artifact whose ir.graph to rebuild)",
-        "fresh_document": "boolean (optional, default true — open a NEW blank part before the rebuild; the normal round-trip flow)"
+        "fresh_document": "boolean (optional, default true — open a NEW blank part before the rebuild; the normal round-trip flow)",
+        "close_previous": "boolean (optional, default false — when fresh_document=true, safely close previous active document ONLY if unsaved)"
       }
     },
     "output": "The compiler's per-node summary string: COMPLETED n/n nodes (+ artifact name, + source_stale flag when the source file changed since analysis) or FAILED with the feature-level error and how far it got (partial geometry may remain — CAD ops are not transactional)."
@@ -795,7 +796,8 @@
       "state_version": "n/a at this level — the adapter resyncs its local state_version from GET /state after the run",
       "params": {
         "graph": "string (required — JSON Feature Graph IR per cad-planner/contracts/feature-graph.schema.json; lengths in METERS, angles in RADIANS)",
-        "fresh_document": "boolean (optional, default true — open a new blank document first: part graphs a part, assembly graphs an assembly; false = build into the current active document)"
+        "fresh_document": "boolean (optional, default true — open a new blank document first: part graphs a part, assembly graphs an assembly; false = build into the current active document)",
+        "close_previous": "boolean (optional, default false — when fresh_document=true, safely close previous active document ONLY if unsaved)"
       }
     },
     "output": "Per-node report string: COMPLETED (nodes built) or FAILED (feature-level error + how far it got). Partial geometry may remain on failure (CAD ops are not transactional). Not itself in the state_version/idempotency envelope; its sub-ops are."

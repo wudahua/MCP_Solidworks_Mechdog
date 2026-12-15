@@ -3328,7 +3328,7 @@ def _save_assembly_analysis(src: str, sha: str) -> str:
 # Tool: rebuild_from_ir  (adapter-only — the analysis pipeline's IR door, IR-ADR-005)
 # ---------------------------------------------------------------------------
 @mcp.tool(structured_output=False)
-def rebuild_from_ir(artifact_path: str, fresh_document: bool = True) -> str:
+def rebuild_from_ir(artifact_path: str, fresh_document: bool = True, close_previous: bool = False) -> str:
     """Rebuild a part from its analysis artifact's Feature Graph IR — the verification half of
     the round-trip ("the LLM proposes, the round-trip decides", IR-ADR-006). Reads
     `<...>.analysis.json`, takes `ir.graph`, and executes it through the SAME deterministic
@@ -3380,7 +3380,7 @@ def rebuild_from_ir(artifact_path: str, fresh_document: bool = True) -> str:
         if current != recorded:
             source_stale = " | source_stale=true (file changed since analysis — regenerate the artifact)"
 
-    text, ok, _sv = _run_graph(graph, fresh_document)
+    text, ok, _sv = _run_graph(graph, fresh_document, close_previous=close_previous)
     if not ok or text.startswith("FAILED"):
         _fail(text)
     return text + f" | artifact={os.path.basename(path)}{source_stale}"
@@ -4593,7 +4593,7 @@ def _resync_state_version() -> int:
     return _state_version
 
 
-def _run_graph(graph_obj, fresh_document):
+def _run_graph(graph_obj, fresh_document, *, close_previous: bool = False):
     """The ONE path from a Feature Graph to live geometry — shared by every IR door.
 
     IR-ADR-005 forbids FORKING the compiler, not having several doors into it. There are three
@@ -4602,6 +4602,7 @@ def _run_graph(graph_obj, fresh_document):
     choice, the compiler entry point and the post-run resync cannot diverge between them.
 
     Returns (text, ok, state_version). On failure `text` is already a complete FAILED line."""
+    opened_doc_title = None
     if fresh_document:
         # The graph type picks the document: an assembly graph (component/mate nodes) needs an
         # assembly, a part graph a part.
@@ -4609,11 +4610,13 @@ def _run_graph(graph_obj, fresh_document):
         is_assembly_graph = any(isinstance(n, dict) and n.get("type") in ("component", "mate")
                                 for n in nodes)
         new_tool = "open_new_assembly" if is_assembly_graph else "open_new_part"
-        opened = _call_raw(new_tool, {})
+        open_params = {"close_previous": True} if close_previous else {}
+        opened = _call_raw(new_tool, open_params)
         if opened.get("status") != "COMPLETED":
             err = opened.get("error") or {}
             return (f"FAILED | {new_tool.upper()}_FAILED | {err.get('code')}: {err.get('message')}",
                     False, _state_version)
+        opened_doc_title = (opened.get("cadState") or {}).get("activeDocument")
 
     # Lazy import: a missing compiler tree degrades to a clean tool error instead of killing the
     # whole MCP server at startup.
@@ -4630,11 +4633,17 @@ def _run_graph(graph_obj, fresh_document):
         sv = _resync_state_version()
         return (f"FAILED | UNEXPECTED | {type(ex).__name__}: {ex} | state_version resynced to {sv}",
                 False, sv)
+    if opened_doc_title and not result.active_document:
+        result.active_document = opened_doc_title
+    elif opened_doc_title and result.active_document and opened_doc_title.casefold() != result.active_document.casefold():
+        result.warnings.append(
+            f"active_document drifted during compile: opened='{opened_doc_title}', final='{result.active_document}'"
+        )
     return result.summary(), True, _resync_state_version()
 
 
 @mcp.tool(structured_output=False)
-def submit_feature_graph(graph: str, fresh_document: bool = True) -> str:
+def submit_feature_graph(graph: str, fresh_document: bool = True, close_previous: bool = False) -> str:
     """Build a part (or assembly) from a Feature Graph IR in ONE call — the deterministic
     compiler lowers each IR node to the right low-level tool sequence and resolves references
     (geometric anchors, runtime feature names) against live geometry.
@@ -4674,7 +4683,7 @@ def submit_feature_graph(graph: str, fresh_document: bool = True) -> str:
     except Exception as ex:  # noqa: BLE001
         _fail(f"FAILED | INVALID_JSON | the graph is not valid JSON: {ex}")
 
-    text, ok, sv = _run_graph(graph_obj, fresh_document)
+    text, ok, sv = _run_graph(graph_obj, fresh_document, close_previous=close_previous)
     if not ok or text.startswith("FAILED"):
         _fail(text)
     return text + f" | state_version={sv}"

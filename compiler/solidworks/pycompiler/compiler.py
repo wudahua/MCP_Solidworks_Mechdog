@@ -8,6 +8,8 @@ feature-level error. The caller (the adapter tool) resyncs state_version afterwa
 Public API (consumed by pycompiler/__init__.py and the adapter):
     compile_and_run(port, graph) -> CompileResult
 """
+import time
+
 from . import lowering
 from .errors import FeatureError
 from .ir_schema import validate
@@ -24,8 +26,11 @@ class CompileResult(object):
         self.nodes_total = 0
         self.nodes_completed = 0
         self.exec_calls = 0                # state-bumping ops actually executed
-        self.node_log = []                 # [{id, type, status, ops:[{tool, note, state_version}]}]
+        self.node_log = []                 # [{id, type, status, elapsed_s, ops:[{tool, note, state_version}]}]
         self.final_state_version = None
+        self.active_document = None        # last observed SolidWorks activeDocument title
+        self.elapsed_s = 0.0
+        self.warnings = []
         self.error = None                  # {code, message, [node_id, node_type, step]}
 
     def to_dict(self):
@@ -35,15 +40,20 @@ class CompileResult(object):
             "nodes_completed": self.nodes_completed,
             "exec_calls": self.exec_calls,
             "final_state_version": self.final_state_version,
+            "active_document": self.active_document,
+            "elapsed_s": self.elapsed_s,
+            "warnings": self.warnings,
             "error": self.error,
             "node_log": self.node_log,
         }
 
     def summary(self):
         """One-line human-readable summary for the MCP result string."""
+        doc_part = (" | document=%s" % self.active_document) if self.active_document else ""
+        warn_part = (" | warnings=%d (%s)" % (len(self.warnings), "; ".join(self.warnings[:3]))) if self.warnings else ""
         if self.status == "COMPLETED":
-            return ("COMPLETED | IR built %d/%d nodes | exec_calls=%d"
-                    % (self.nodes_completed, self.nodes_total, self.exec_calls))
+            return ("COMPLETED | IR built %d/%d nodes | exec_calls=%d%s | elapsed=%.2fs%s"
+                    % (self.nodes_completed, self.nodes_total, self.exec_calls, doc_part, self.elapsed_s, warn_part))
         err = self.error or {}
         if err.get("code") == "VALIDATION_FAILED":
             return "FAILED | VALIDATION_FAILED | %s | no execution performed" % err.get("message")
@@ -63,14 +73,16 @@ class CompileResult(object):
                    self.nodes_completed, self.nodes_total, last_done))
 
 
-def compile_and_run(port, graph):
+def compile_and_run(port, graph, *, require_sketch_frame=False):
+    t_run_start = time.monotonic()
     result = CompileResult()
 
     # 1) Structural validation. If it fails, NO execution call is made.
-    errors = validate(graph)
+    errors = validate(graph, require_sketch_frame=require_sketch_frame)
     if errors:
         result.status = "FAILED"
         result.error = {"code": "VALIDATION_FAILED", "message": "; ".join(errors)}
+        result.elapsed_s = round(time.monotonic() - t_run_start, 3)
         return result
 
     nodes = graph["nodes"]
@@ -96,6 +108,7 @@ def compile_and_run(port, graph):
         if nid:
             node_defs[nid] = node
         rec = {"id": nid, "type": ntype, "status": "PENDING", "ops": []}
+        t_node_start = time.monotonic()
         try:
             ops = _plan_node(port, node, sv, node_features, rec,
                              component_entity_cache=component_entity_cache,
@@ -115,7 +128,10 @@ def compile_and_run(port, graph):
                 result.exec_calls += 1
                 sv = _advance(resp, sv, nid, ntype, op)
                 last_resp = resp
-                feats = ((resp.get("cadState") or {}).get("features")) or []
+                cad_state = resp.get("cadState") or {}
+                if cad_state.get("activeDocument"):
+                    result.active_document = cad_state["activeDocument"]
+                feats = cad_state.get("features") or []
                 if nid and feats and feats[0] and op.tool not in ("add_sketch_entity", "add_3d_sketch_entity"):
                     node_features[nid] = feats[0]
                 if op.tool in ("create_sketch", "create_3d_sketch"):
@@ -144,13 +160,24 @@ def compile_and_run(port, graph):
                             code="FRAME_UNAVAILABLE", node_id=nid, node_type=ntype,
                             step=op.tool)
                     frame_fn, frame_mirror = _sketch_frame_transform(src_frame, measured)
+                elif _echoes_frame(op) and ntype == "sketch" and not src_frame:
+                    ref_obj = node.get("ref") if isinstance(node.get("ref"), dict) else {}
+                    if ref_obj.get("offset") or ref_obj.get("face"):
+                        warn = (
+                            f"node {nid}: sketch on offset/face omitted 'frame'; 2D coords used verbatim "
+                            "(pass frame from analyze_model(sketch).plane.frame for reverse reconstruction)"
+                        )
+                        result.warnings.append(warn)
+                        rec.setdefault("warnings", []).append(warn)
                 rec["ops"].append({"tool": op.tool, "note": op.note, "state_version": sv})
             if nid and nid in node_features:
                 rec["feature_name"] = node_features[nid]
+            rec["elapsed_s"] = round(time.monotonic() - t_node_start, 3)
             rec["status"] = "COMPLETED"
             result.node_log.append(rec)
             result.nodes_completed += 1
         except FeatureError as fe:
+            rec["elapsed_s"] = round(time.monotonic() - t_node_start, 3)
             rec["status"] = "FAILED"
             result.node_log.append(rec)
             result.status = "FAILED"
@@ -159,14 +186,17 @@ def compile_and_run(port, graph):
                 "node_id": fe.node_id or nid, "node_type": ntype, "step": fe.step,
             }
             result.final_state_version = sv
+            result.elapsed_s = round(time.monotonic() - t_run_start, 3)
             return result
         except Exception as ex:  # never let a bug crash the host; report it as a clean failure
+            rec["elapsed_s"] = round(time.monotonic() - t_node_start, 3)
             rec["status"] = "FAILED"
             result.node_log.append(rec)
             result.status = "FAILED"
             result.error = {"code": "NODE_UNEXPECTED", "message": str(ex),
                             "node_id": nid, "node_type": ntype}
             result.final_state_version = sv
+            result.elapsed_s = round(time.monotonic() - t_run_start, 3)
             return result
 
     # 4) Graph-level material (v0.7.0) — document state, applied AFTER the geometry so a
@@ -200,6 +230,7 @@ def compile_and_run(port, graph):
             return result
 
     result.final_state_version = sv
+    result.elapsed_s = round(time.monotonic() - t_run_start, 3)
     return result
 
 
