@@ -60,7 +60,22 @@ namespace SolidworksExecution.Services
 
         private bool EnsureConnected()
         {
-            if (_solidWorks != null) return true;
+            if (_solidWorks != null)
+            {
+                try
+                {
+                    // v0.5.3: Detect dead COM proxy (e.g. RPC 0x800706BE after SolidWorks crash/restart)
+                    // and transparently reset + re-attach via ROT without restarting the execution server.
+                    _solidWorks.RevisionNumber();
+                    return true;
+                }
+                catch
+                {
+                    ExecLog.Write("EnsureConnected: stale COM proxy detected (RPC failure); resetting and re-attaching via ROT...");
+                    _solidWorks = null;
+                    IsConnected = false;
+                }
+            }
             return Connect();
         }
 

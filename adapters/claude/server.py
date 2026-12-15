@@ -255,6 +255,9 @@ def analyze_assembly(
     analysis_type: Literal["components", "components_flat", "mates", "faces", "edges", "geometry"],
     component: str = "",
     document: str = "",
+    include_children: bool = False,
+    offset: Annotated[int, Field(ge=0, description="0-based pagination offset for components/mates on large assemblies")] = 0,
+    limit: Annotated[int, Field(ge=0, description="Max items to return for components/mates (0 = all)")] = 0,
 ) -> str:
     """Analyze an ASSEMBLY document (read-only, does NOT change state).
     document: optional title or full path of an open assembly document (defaults to active).
@@ -281,6 +284,12 @@ def analyze_assembly(
         params["component"] = component
     if document:
         params["document"] = document
+    if include_children:
+        params["include_children"] = True
+    if offset > 0:
+        params["offset"] = offset
+    if limit > 0:
+        params["limit"] = limit
     return _call("analyze_assembly", params)
 
 
@@ -3103,7 +3112,7 @@ def delete_sketch_entity(
 
 
 @mcp.tool(structured_output=False)
-def save_analysis(file_path: str, auto_exit_sketch: bool = False) -> str:
+def save_analysis(file_path: str, auto_exit_sketch: bool = False, recursive: bool = False) -> str:
     """Analyze a part FILE and persist its analysis ARTIFACT — the entry tool of the analysis
     pipeline. Opens the part (activates it if already open), runs the standard reads (features
     recipe + mass_properties + geometry), computes the file's sha256, and writes
@@ -3145,7 +3154,7 @@ def save_analysis(file_path: str, auto_exit_sketch: bool = False) -> str:
             _fail(f"FAILED | OPEN_FAILED | {err.get('code')}: {err.get('message')}")
 
     if is_assembly:
-        return _save_assembly_analysis(src, sha)
+        return _save_assembly_analysis(src, sha, recursive=recursive)
 
     notes = []
     try:
@@ -3182,6 +3191,15 @@ def save_analysis(file_path: str, auto_exit_sketch: bool = False) -> str:
         "surface_area_m2": mass_kv.get("surface_area"),
         "cg": {"x": mass_kv.get("cx"), "y": mass_kv.get("cy"), "z": mass_kv.get("cz")},
     }
+    if mass_kv.get("mass") is not None:
+        mass["mass_kg"] = mass_kv.get("mass")
+    if mass_kv.get("density") is not None:
+        mass["density_kg_m3"] = mass_kv.get("density")
+    if all(mass_kv.get(k) is not None for k in ("Ixx", "Iyy", "Izz")):
+        mass["inertia_com_kg_m2"] = {
+            k: mass_kv.get(k) for k in ("Ixx", "Iyy", "Izz", "Ixy", "Ixz", "Iyz")
+            if mass_kv.get(k) is not None
+        }
 
     parameters: list = []
     _collect_parameters(features, parameters)
@@ -3195,6 +3213,8 @@ def save_analysis(file_path: str, auto_exit_sketch: bool = False) -> str:
             detail = verification.get("detail") or {}
             notes.append("automatic extrude/revolve IR failed closed: %s — %s" % (
                 detail.get("reason"), "; ".join(detail.get("missing") or [])))
+    else:
+        notes.append("AUTO_IR_NOT_ELIGIBLE: no revolve/thin feature (ordinary extrude-only parts keep ir=null; use AI/IR pass)")
 
     # V1 relationships: drawing files next to the part whose stem is the part's stem, optionally
     # followed by a suffix word (e.g. 'part-1 drawing.SLDDRW' for 'part-1.SLDPRT').
@@ -3315,17 +3335,27 @@ def save_analysis(file_path: str, auto_exit_sketch: bool = False) -> str:
             f"drawings_linked={len(drawings)} | hash=sha256:{sha[:12]}" + ir_summary)
 
 
-def _save_assembly_analysis(src: str, sha: str) -> str:
-    """The .SLDASM branch of save_analysis (Phase B): components (tree order, full transforms)
-    + mates (creation order, enum types, entity anchors) + assembly mass properties. Component
-    source files get their own sha256 in relationships so staleness is loud per part
-    (ADR-047b: the assembly references part FILES — their artifacts live separately)."""
+def _save_assembly_analysis(src: str, sha: str, *, recursive: bool = False, _visited: set | None = None) -> str:
+    """The .SLDASM branch of save_analysis (Phase B + v0.5.3): components (tree order, full transforms)
+    + mates (creation order, enum types, entity anchors) + assembly mass properties (graceful null if
+    GetMassProperties2 fails on lightweight/large assemblies). With recursive=True, also recursively
+    analyzes unique child .SLDASM subassemblies and records relationships.subassembly_artifacts."""
+    visited = set() if _visited is None else _visited
+    visited.add(os.path.normcase(os.path.abspath(src)))
+    notes = []
     try:
-        comp_items = _analysis_items(_call_raw("analyze_assembly", {"analysis_type": "components"}))
+        comp_params = {"analysis_type": "components"}
+        if recursive:
+            comp_params["include_children"] = True
+        comp_items = _analysis_items(_call_raw("analyze_assembly", comp_params))
         mate_items = _analysis_items(_call_raw("analyze_assembly", {"analysis_type": "mates"}))
-        mass_kv = _kv_dict(_analysis_items(_call_raw("analyze_model", {"analysis_type": "mass_properties", "name": ""})))
     except RuntimeError as ex:
         _fail(f"FAILED | ANALYZE_FAILED | {ex}")
+    mass_kv = None
+    try:
+        mass_kv = _kv_dict(_analysis_items(_call_raw("analyze_model", {"analysis_type": "mass_properties", "name": ""})))
+    except RuntimeError as ex:
+        notes.append(f"mass_properties unavailable: {ex}")
     try:
         components = json.loads(comp_items[0]) if comp_items else {}
         mates = json.loads(mate_items[0]) if mate_items else {}
@@ -3333,6 +3363,7 @@ def _save_assembly_analysis(src: str, sha: str) -> str:
         _fail(f"FAILED | PAYLOAD_UNPARSEABLE | {ex}")
 
     part_files = []
+    subassembly_artifacts = []
     seen_paths = set()
     for c in components.get("components", []):
         p = c.get("path")
@@ -3346,6 +3377,47 @@ def _save_assembly_analysis(src: str, sha: str) -> str:
         else:
             entry["missing"] = True
         part_files.append(entry)
+
+        if recursive and p.lower().endswith(".sldasm") and os.path.isfile(p):
+            norm_child = os.path.normcase(os.path.abspath(p))
+            if norm_child not in visited:
+                try:
+                    sub_open = _call_raw("open_document", {"file_path": p})
+                    if sub_open.get("status") == "FAILED":
+                        _call_raw("activate_document", {"title": os.path.basename(p)})
+                    with open(p, "rb") as fh:
+                        sub_sha = hashlib.sha256(fh.read()).hexdigest()
+                    sub_summary = _save_assembly_analysis(p, sub_sha, recursive=True, _visited=visited)
+                    sub_art_path = os.path.join(os.path.dirname(os.path.abspath(p)), ".solidpilot", os.path.basename(p) + ".analysis.json")
+                    subassembly_artifacts.append({"source_path": p, "artifact_path": sub_art_path, "summary": sub_summary})
+                except Exception as sub_ex:  # noqa: BLE001
+                    notes.append(f"subassembly save_analysis failed for '{p}': {sub_ex}")
+                finally:
+                    try:
+                        _call_raw("activate_document", {"title": os.path.basename(src)})
+                    except Exception:  # noqa: BLE001
+                        pass
+
+    mass_obj = None
+    if isinstance(mass_kv, dict):
+        mass_obj = {
+            "volume_m3": mass_kv.get("volume"),
+            "surface_area_m2": mass_kv.get("surface_area"),
+            "cg": {"x": mass_kv.get("cx"), "y": mass_kv.get("cy"), "z": mass_kv.get("cz")},
+        }
+        if mass_kv.get("mass") is not None:
+            mass_obj["mass_kg"] = mass_kv.get("mass")
+        if mass_kv.get("density") is not None:
+            mass_obj["density_kg_m3"] = mass_kv.get("density")
+        if all(mass_kv.get(k) is not None for k in ("Ixx", "Iyy", "Izz")):
+            mass_obj["inertia_com_kg_m2"] = {
+                k: mass_kv.get(k) for k in ("Ixx", "Iyy", "Izz", "Ixy", "Ixz", "Iyz")
+                if mass_kv.get(k) is not None
+            }
+
+    relationships = {"part_files": part_files, "category": None, "cluster_signals": {}}
+    if subassembly_artifacts:
+        relationships["subassembly_artifacts"] = subassembly_artifacts
 
     artifact = {
         "identity": {
@@ -3361,16 +3433,12 @@ def _save_assembly_analysis(src: str, sha: str) -> str:
         "recipe": {
             "components": components,
             "mates": mates,
-            "mass_properties": {
-                "volume_m3": mass_kv.get("volume"),
-                "surface_area_m2": mass_kv.get("surface_area"),
-                "cg": {"x": mass_kv.get("cx"), "y": mass_kv.get("cy"), "z": mass_kv.get("cz")},
-            },
+            "mass_properties": mass_obj,
         },
         "parameters": [],
         "ir": None,
-        "relationships": {"part_files": part_files, "category": None, "cluster_signals": {}},
-        "notes": [],
+        "relationships": relationships,
+        "notes": notes,
     }
 
     out_dir = os.path.join(os.path.dirname(src), ".solidpilot")
@@ -3734,8 +3802,16 @@ def _faces_compatible(fa: dict, fb: dict) -> bool:
         parallel = sum(x * y for x, y in zip(aa, ab)) > 0.999
         return parallel and abs(float(fa.get("radius", 0)) - float(fb.get("radius", 0))) <= _FACE_RAD_TOL
     pa, pb = fa.get("point"), fb.get("point")
-    if isinstance(pa, list) and isinstance(pb, list):
-        return all(abs(float(x) - float(y)) <= _FACE_POS_TOL for x, y in zip(pa, pb))
+    if isinstance(pa, list) and isinstance(pb, list) and len(pa) >= 3 and len(pb) >= 3:
+        if all(abs(float(x) - float(y)) <= _FACE_POS_TOL for x, y in zip(pa[:3], pb[:3])):
+            return True
+        # v0.5.3: Torus/sphere/cone surfaces may pick different representative UV points;
+        # pair when points are within 2 mm AND areas agree within 1%.
+        aa, ab = fa.get("area"), fb.get("area")
+        if isinstance(aa, (int, float)) and isinstance(ab, (int, float)) and aa > 0:
+            dist = sum((float(x) - float(y)) ** 2 for x, y in zip(pa[:3], pb[:3])) ** 0.5
+            if dist <= 2e-3 and abs(float(aa) - float(ab)) / float(aa) <= 0.01:
+                return True
     return False
 
 
@@ -4743,6 +4819,27 @@ def _run_graph(graph_obj, fresh_document, *, close_previous: bool = False,
                 checkpoint_path=ckpt_clean or None,
                 resume=resume,
             )
+            # v0.5.3: Automatic one-shot reconnect + checkpoint resume on COM/transport disconnect.
+            if result.status == "FAILED" and ckpt_clean and os.path.isfile(ckpt_clean):
+                err = result.error or {}
+                err_code = str(err.get("code") or "")
+                err_msg = str(err.get("message") or "")
+                is_disconnect = (
+                    err_code in ("COM_ATTACH_FAILED", "NODE_UNEXPECTED")
+                    and any(tok in err_msg for tok in ("0x800706BE", "0x800706BA", "COM", "ConnectError", "ReadTimeout", "disconnect", "Connection"))
+                )
+                if is_disconnect:
+                    try:
+                        _ensure_ready()
+                        retry_res = run_feature_graph(
+                            graph_obj,
+                            checkpoint_path=ckpt_clean,
+                            resume=True,
+                        )
+                        retry_res.warnings.append("auto_reconnected_and_resumed_from_checkpoint")
+                        result = retry_res
+                    except Exception:  # noqa: BLE001
+                        pass
         else:
             result = run_feature_graph(graph_obj)
     except Exception as ex:  # noqa: BLE001

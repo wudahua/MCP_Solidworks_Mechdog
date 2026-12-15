@@ -31,7 +31,7 @@ class AssemblyReaderSourceTests(unittest.TestCase):
         self.assertIn('cj["suppression_state"] = "suppressed"', source)
         self.assertIn('cj["suppression_state"] = "lightweight"', source)
         self.assertIn('cj["suppression_state"] = "resolved"', source)
-        self.assertEqual(source.count("var cj = ComponentJson(comp, idx++)"), 2)
+        self.assertGreaterEqual(source.count("var cj = ComponentJson(comp, idx"), 2)
 
     def test_local_curve_pattern_is_not_an_accepted_component_branch(self):
         with open(_SOURCE, encoding="utf-8") as fh:

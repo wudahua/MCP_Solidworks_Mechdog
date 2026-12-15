@@ -788,7 +788,8 @@
       "state_version": "n/a at this level — the underlying calls thread the adapter's tracked state_version (one-shot resync-retry on INVALID_STATE_VERSION)",
       "params": {
         "file_path": "string (required — absolute path of the .SLDPRT to analyze; v0 is parts-only, drawing/assembly artifacts arrive with later pipeline steps)",
-        "auto_exit_sketch": "boolean (optional, default false — if true and an active sketch is open in edit mode, automatically exit_sketch before reading mass properties)"
+        "auto_exit_sketch": "boolean (optional, default false — if true and an active sketch is open in edit mode, automatically exit_sketch before reading mass properties)",
+        "recursive": "boolean (optional, default false — for .SLDASM assemblies, recursively run save_analysis on unique child .SLDASM subassemblies and record relationships.subassembly_artifacts)"
       }
     },
     "output": "Token-frugal summary string: artifact path + feature/parameter counts + topology counts + linked-drawing count + hash prefix. Thin-mapping attempts also report ir=unverified|failed and ir_nodes. The artifact JSON itself stays on disk — read it from there when the full content is needed."
@@ -951,7 +952,10 @@
       "params": {
         "analysis_type": "string (required): 'components' | 'components_flat' (leaf occurrences across nesting levels, root-space transforms — wrapper flattening) | 'mates' | 'faces' | 'edges' | 'geometry'",
         "component": "string (required for faces/edges - the component's Name2, e.g. 'Shaft-1')",
-        "document": "string (optional - title or full path of an open assembly document)"
+        "document": "string (optional - title or full path of an open assembly document)",
+        "include_children": "boolean (optional, default false — for analysis_type='components', recursively populate children_tree[] for nested subassemblies)",
+        "offset": "integer (optional, default 0 — 0-based pagination offset for components/mates on large assemblies)",
+        "limit": "integer (optional, default 0 — max items to return for components/mates; 0 = all)"
       }
     },
     "output": "-> see execution-response.json - CadState.Features[0] = one consolidated JSON string"

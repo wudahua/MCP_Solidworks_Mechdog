@@ -183,8 +183,13 @@
 - `v0.5.2` Track B3 超大件（600–760 面）分片读取防 120s 假死 & 节点级 Checkpoint 断点续跑（77 工具，SW2024 SP4 实机 `Excavator`/`wheel03` 验证 PASS）：
   - **`analyze_model(features/faces/edges)` 分片读取（`offset` / `limit`）**：在 C# 遍历阶段跳过窗口外高开销 COM 查询，返回 `total_features` / `total_face_count` / `total_edge_count`、`offset`、`limit`、`has_more`，消除 600–760 面大件单次读超时。
   - **`submit_feature_graph` / `rebuild_from_ir` 节点级 Checkpoint + 断点续跑（`checkpoint_path` / `resume`）**：每完成一个节点原子落盘 `{graph_sha256, active_document, completed_nodes, node_features, last_completed_id, state_version}`；中途断连或失败后返回 `checkpoint=... | resume_from_node=...`，配合 `resume=True` 校验图哈希后在原文档从断点继续执行（自动保持 `fresh_document=False`）。
+- `v0.5.3` 装配体大件稳健性、递归子装配分析、COM 崩溃自动重连与断点自动续跑（77 工具）：
+  - **`analyze_assembly` 递归子树 + 分页**：`components` 新增 `include_children=True` 递归展开 `children_tree[]`；`components` / `mates` 支持 `offset` / `limit` 分页防大装配体超时。
+  - **`save_analysis` 递归子装配 + 惯性张量 + 容错与原因标记**：`.SLDASM` 新增 `recursive=True` 递归生成子装配 artifact；大/轻化装配体 `mass_properties` 失败时优雅降级为 `null` + `notes` 不再阻断落盘；零件/装配体 `mass_properties` 持久化惯性张量 `Ixx..Iyz` / 质量 / 密度；普通拉伸件 `ir=null` 时在 `notes` 记录机器可读 `AUTO_IR_NOT_ELIGIBLE`。
+  - **COM 断连自愈 + Checkpoint 自动重连续跑**：`EnsureConnected()` 每次探活 `_solidWorks.RevisionNumber()`，检测 `RPC 0x800706BE` 死代理后自动经 ROT 重连无需重启执行层；`_run_graph` 带 `checkpoint_path` 遇 COM/传输断连时自动单次 `_ensure_ready()` + `resume=True` 无感续跑。
+  - **`compare_parts(detail="faces")` 曲面配对增强**：对 `torus`/`sphere`/`cone` 放宽 UV 代表点偏移（点距 `≤ 2 mm` 且面积差 `≤ 1%`），消除相同圆环面/球面的假 `MISSING/EXTRA`。
 
-上述修改已通过全量离线测试（含 `test_schema_contract.py`），跨版本核心能力已在 **SolidWorks 2024 SP4 / SolidWorks 2025 SP5 / SolidWorks 2026 SP0** 三版本实测验证。`v0.5.2`（77 个 MCP 工具）离线契约 **77 工具 + 14 资源 + 2 模板 + VERSION=0.5.2 同步**，Release 校验清单同时包含执行层 ZIP 与 `execution/MCP_Solidworks_Mechdog.exe` 单文件 SHA-256。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
+上述修改已通过全量离线测试（含 `test_schema_contract.py`），跨版本核心能力已在 **SolidWorks 2024 SP4 / SolidWorks 2025 SP5 / SolidWorks 2026 SP0** 三版本实测验证。`v0.5.3`（77 个 MCP 工具）离线契约 **77 工具 + 14 资源 + 2 模板 + VERSION=0.5.3 同步**，Release 校验清单同时包含执行层 ZIP 与 `execution/MCP_Solidworks_Mechdog.exe` 单文件 SHA-256。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
 
 2026-12-06，`v0.1.0` 已在 SolidWorks 2024 SP4 上通过新零件、文档比较、索引边圆角、装配批量写入、up_to_body、圆形几何阵列、抽壳和 15 实例输送机只读实机回归。
 

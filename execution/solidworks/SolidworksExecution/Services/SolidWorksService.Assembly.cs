@@ -290,17 +290,51 @@ namespace SolidworksExecution.Services
         // source path, config, fixed/suppressed flags, FULL Transform2 (the verification ground
         // truth, ADR-047). A component with children is a SUBASSEMBLY — out of scope first round
         // (ADR-047d): still reported (with child count) so the IR step can record the gap loudly.
-        private JObject ReadComponents(IModelDoc2 modelDoc, IAssemblyDoc asm)
+        private JArray BuildChildrenTree(IComponent2 parentComp, int depth)
+        {
+            var tree = new JArray();
+            if (depth >= 8) return tree;
+            object[] rawChildren = null;
+            try { rawChildren = parentComp.GetChildren() as object[]; } catch { }
+            if (rawChildren == null) return tree;
+            int cidx = 0;
+            foreach (var chObj in rawChildren)
+            {
+                var ch = chObj as IComponent2;
+                if (ch == null) continue;
+                var cj = ComponentJson(ch, cidx++);
+                try
+                {
+                    int grandChildren = ch.IGetChildrenCount();
+                    if (grandChildren > 0)
+                    {
+                        cj["children"] = grandChildren;
+                        cj["is_subassembly"] = true;
+                        cj["children_tree"] = BuildChildrenTree(ch, depth + 1);
+                    }
+                }
+                catch { }
+                var t = TransformJson(ch);
+                if (t != null) cj["transform"] = t;
+                tree.Add(cj);
+            }
+            return tree;
+        }
+
+        private JObject ReadComponents(IModelDoc2 modelDoc, IAssemblyDoc asm, bool includeChildren = false, int offset = 0, int limit = 0)
         {
             var root = new JObject();
             var arr = new JArray();
             int idx = 0;
+            bool paged = offset > 0 || limit > 0;
+            int endIdx = limit > 0 ? offset + limit : int.MaxValue;
             var comps = ComponentsInTreeOrder(modelDoc, asm);
+            foreach (var comp in comps)
             {
-                foreach (var comp in comps)
+                if (comp == null) continue;
+                if (!paged || (idx >= offset && idx < endIdx))
                 {
-                    if (comp == null) continue;
-                    var cj = ComponentJson(comp, idx++);
+                    var cj = ComponentJson(comp, idx);
                     try
                     {
                         int children = comp.IGetChildrenCount();
@@ -308,6 +342,8 @@ namespace SolidworksExecution.Services
                         {
                             cj["children"] = children;
                             cj["is_subassembly"] = true;
+                            if (includeChildren)
+                                cj["children_tree"] = BuildChildrenTree(comp, 1);
                         }
                     }
                     catch { }
@@ -315,8 +351,16 @@ namespace SolidworksExecution.Services
                     if (t != null) cj["transform"] = t;
                     arr.Add(cj);
                 }
+                idx++;
             }
             root["component_count"] = arr.Count;
+            if (paged)
+            {
+                root["total_component_count"] = idx;
+                root["offset"] = offset;
+                if (limit > 0) root["limit"] = limit;
+                root["has_more"] = (offset + arr.Count) < idx;
+            }
             root["components"] = arr;
             return root;
         }
@@ -552,7 +596,10 @@ namespace SolidworksExecution.Services
                 var results = new List<string>();
                 if (analysisType == "components")
                 {
-                    results.Add(ReadComponents(modelDoc, asm).ToString(Newtonsoft.Json.Formatting.None));
+                    bool includeChildren = p?.Value<bool?>("include_children") ?? false;
+                    int offset = Math.Max(0, p?.Value<int?>("offset") ?? 0);
+                    int limit = Math.Max(0, p?.Value<int?>("limit") ?? 0);
+                    results.Add(ReadComponents(modelDoc, asm, includeChildren, offset, limit).ToString(Newtonsoft.Json.Formatting.None));
                 }
                 else if (analysisType == "components_flat")
                 {
@@ -570,7 +617,24 @@ namespace SolidworksExecution.Services
                 }
                 else if (analysisType == "mates")
                 {
-                    results.Add(ReadMates(modelDoc).ToString(Newtonsoft.Json.Formatting.None));
+                    int offset = Math.Max(0, p?.Value<int?>("offset") ?? 0);
+                    int limit = Math.Max(0, p?.Value<int?>("limit") ?? 0);
+                    var matesObj = ReadMates(modelDoc);
+                    if (offset > 0 || limit > 0)
+                    {
+                        var allMates = matesObj["mates"] as JArray ?? new JArray();
+                        int total = allMates.Count;
+                        var sliced = new JArray();
+                        int end = limit > 0 ? Math.Min(total, offset + limit) : total;
+                        for (int m = offset; m < end; m++) sliced.Add(allMates[m]);
+                        matesObj["mate_count"] = sliced.Count;
+                        matesObj["total_mate_count"] = total;
+                        matesObj["offset"] = offset;
+                        if (limit > 0) matesObj["limit"] = limit;
+                        matesObj["has_more"] = (offset + sliced.Count) < total;
+                        matesObj["mates"] = sliced;
+                    }
+                    results.Add(matesObj.ToString(Newtonsoft.Json.Formatting.None));
                 }
                 else if (analysisType == "faces" || analysisType == "edges")
                 {
