@@ -50,10 +50,23 @@ namespace SolidworksExecution.Services
                         "INVALID_PARAMETER", "precision must be an integer from 6 to 12 decimal places.");
                 _analysisPrecision = precision;
 
-                var modelDoc = _solidWorks.IActiveDoc2 as IModelDoc2;
-                if (modelDoc == null)
-                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                        "NO_ACTIVE_DOCUMENT", "No active document found in SolidWorks.");
+                string docRef = p?.Value<string>("document");
+                IModelDoc2 modelDoc;
+                if (!string.IsNullOrWhiteSpace(docRef))
+                {
+                    string findCode, findMsg;
+                    modelDoc = FindOpenDocument(docRef, out findCode, out findMsg);
+                    if (modelDoc == null)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            findCode, findMsg, stage: "resolve_document");
+                }
+                else
+                {
+                    modelDoc = _solidWorks.IActiveDoc2 as IModelDoc2;
+                    if (modelDoc == null)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "NO_ACTIVE_DOCUMENT", "No active document found in SolidWorks.");
+                }
 
                 var results = new List<string>();
 

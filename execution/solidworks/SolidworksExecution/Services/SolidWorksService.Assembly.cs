@@ -522,15 +522,28 @@ namespace SolidworksExecution.Services
             {
                 var p = request.Params as JObject;
                 string analysisType = (p?.Value<string>("analysis_type") ?? "components").ToLowerInvariant();
+                string docRef = p?.Value<string>("document");
 
-                var modelDoc = _solidWorks.IActiveDoc2 as IModelDoc2;
-                if (modelDoc == null)
-                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                        "NO_ACTIVE_DOCUMENT", "No active document found in SolidWorks.");
+                IModelDoc2 modelDoc;
+                if (!string.IsNullOrWhiteSpace(docRef))
+                {
+                    string findCode, findMsg;
+                    modelDoc = FindOpenDocument(docRef, out findCode, out findMsg);
+                    if (modelDoc == null)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            findCode, findMsg, stage: "resolve_document");
+                }
+                else
+                {
+                    modelDoc = _solidWorks.IActiveDoc2 as IModelDoc2;
+                    if (modelDoc == null)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "NO_ACTIVE_DOCUMENT", "No active document found in SolidWorks.");
+                }
                 var asm = modelDoc as IAssemblyDoc;
                 if (asm == null)
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                        "WRONG_DOCUMENT_TYPE", "analyze_assembly requires an ASSEMBLY document to be active.");
+                        "WRONG_DOCUMENT_TYPE", "analyze_assembly requires an ASSEMBLY document.");
 
                 var results = new List<string>();
                 if (analysisType == "components")
@@ -568,11 +581,40 @@ namespace SolidworksExecution.Services
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(), errCode, errMsg);
                     results.Add(res.ToString(Newtonsoft.Json.Formatting.None));
                 }
+                else if (analysisType == "geometry")
+                {
+                    // v0.3.6: assembly-level bounding box (SI meters) + top-level/leaf component counts.
+                    double[] box = asm.GetBox(0) as double[];
+                    if (box == null)
+                    {
+                        var rawBox = asm.GetBox(0) as object[];
+                        if (rawBox != null && rawBox.Length >= 6)
+                            box = System.Array.ConvertAll(rawBox, o => System.Convert.ToDouble(o));
+                    }
+                    int topCount = ComponentsInTreeOrder(modelDoc, asm).Count;
+                    var geoObj = new JObject
+                    {
+                        ["component_count"] = topCount
+                    };
+                    if (box != null && box.Length >= 6)
+                    {
+                        geoObj["bbox_min_x"] = System.Math.Round(box[0], 6);
+                        geoObj["bbox_min_y"] = System.Math.Round(box[1], 6);
+                        geoObj["bbox_min_z"] = System.Math.Round(box[2], 6);
+                        geoObj["bbox_max_x"] = System.Math.Round(box[3], 6);
+                        geoObj["bbox_max_y"] = System.Math.Round(box[4], 6);
+                        geoObj["bbox_max_z"] = System.Math.Round(box[5], 6);
+                        geoObj["bbox_dx"] = System.Math.Round(box[3] - box[0], 6);
+                        geoObj["bbox_dy"] = System.Math.Round(box[4] - box[1], 6);
+                        geoObj["bbox_dz"] = System.Math.Round(box[5] - box[2], 6);
+                    }
+                    results.Add(geoObj.ToString(Newtonsoft.Json.Formatting.None));
+                }
                 else
                 {
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "UNSUPPORTED_ANALYSIS_TYPE",
-                        $"analysis_type '{analysisType}' is not supported. Supported: components, components_flat, mates, faces, edges.");
+                        $"analysis_type '{analysisType}' is not supported. Supported: components, components_flat, mates, faces, edges, geometry.");
                 }
 
                 // Read-only — no state bump (same pattern as AnalyzeModel).
@@ -624,6 +666,7 @@ namespace SolidworksExecution.Services
             {
                 var p = request.Params as JObject;
                 string templatePath = p != null ? p.Value<string>("template_path") : null;
+                ClosePreviousUnsavedDocumentIfRequested(p);
 
                 if (string.IsNullOrEmpty(templatePath))
                 {

@@ -80,17 +80,54 @@ class CompareGuardTests(unittest.TestCase):
                 server.compare_parts(str(path), "disk")
             self.assertIn("FAILED | AMBIGUOUS_DOCUMENT_REFERENCE", str(ctx.exception))
 
-    def test_same_stem_paths_in_different_directories_are_rejected(self):
+    def test_same_stem_paths_in_different_directories_use_sequential_close_and_pass(self):
         with tempfile.TemporaryDirectory() as tmp:
             a = Path(tmp) / "a" / "disk.SLDPRT"
             b = Path(tmp) / "b" / "disk.SLDPRT"
             a.parent.mkdir()
             b.parent.mkdir()
-            a.write_bytes(b"a")
-            b.write_bytes(b"b")
-            with self.assertRaises(ToolError) as ctx:
-                server.compare_parts(str(a), str(b))
-            self.assertIn("FAILED | AMBIGUOUS_DOCUMENT_REFERENCE", str(ctx.exception))
+            a.write_bytes(b"a-bytes")
+            b.write_bytes(b"b-bytes")
+            calls = []
+            active_path = {"val": ""}
+
+            def fake_call(tool, params):
+                calls.append((tool, dict(params)))
+                if tool == "open_document":
+                    active_path["val"] = params["file_path"]
+                    return {"status": "COMPLETED", "cadState": {"activeDocument": "disk.SLDPRT"}}
+                if tool == "close_document":
+                    active_path["val"] = ""
+                    return {"status": "COMPLETED", "cadState": {}}
+                if tool == "verify_state":
+                    return {
+                        "status": "COMPLETED",
+                        "cadState": {
+                            "activeDocument": "disk.SLDPRT",
+                            "activeDocumentPath": active_path["val"],
+                        },
+                    }
+                if tool == "analyze_model" and params.get("analysis_type") == "geometry":
+                    return {"status": "COMPLETED", "cadState": {"features": ["bodies=1", "faces=6", "edges=12", "vertices=8"]}}
+                if tool == "analyze_model" and params.get("analysis_type") == "mass_properties":
+                    return {"status": "COMPLETED", "cadState": {"features": ["volume=0.001", "surface_area=0.06", "cx=0", "cy=0", "cz=0"]}}
+                raise AssertionError(f"unexpected call: {tool} {params}")
+
+            original = server._call_raw
+            server._call_raw = fake_call
+            try:
+                result = server.compare_parts(str(a), str(b))
+            finally:
+                server._call_raw = original
+            self.assertIn("verified_criteria=PASS", result)
+            self.assertIn(str(a), result)
+            self.assertIn(str(b), result)
+            # Confirm A was closed before B was opened
+            close_idx = [i for i, (t, _p) in enumerate(calls) if t == "close_document"]
+            open_idx = [i for i, (t, _p) in enumerate(calls) if t == "open_document"]
+            self.assertEqual(len(open_idx), 2)
+            self.assertEqual(len(close_idx), 1)
+            self.assertTrue(open_idx[0] < close_idx[0] < open_idx[1])
 
     def test_open_failure_never_falls_back_to_basename_activation(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -130,9 +130,9 @@ def ensure_ready() -> str:
     global _state_version
     body = _ensure_ready()
     if not body.get("comAttached"):
-        raise RuntimeError(
-            "SolidWorks is not ready | "
-            f"launch_error={body.get('launchError') or body.get('ensureError')}"
+        _fail(
+            "FAILED | SOLIDWORKS_NOT_READY | "
+            f"launch_error={body.get('launchError') or body.get('ensureError') or body.get('comError') or 'unknown'}"
         )
     sv = body.get("stateVersion")
     if sv is not None:
@@ -188,11 +188,24 @@ def server_info() -> str:
 # Tool: open_new_part
 # ---------------------------------------------------------------------------
 @mcp.tool(structured_output=False)
-def open_new_part(template_path: str = "") -> str:
-    """Open a new SolidWorks part document."""
+def list_documents() -> str:
+    """List all currently open SolidWorks documents (read-only, does NOT change state).
+    Returns JSON with count, active_document, active_document_path, and documents[]
+    (title, path, type, is_active, dirty, configuration). Use before save_document or
+    close_document in multi-document sessions to avoid saving or closing the wrong document."""
+    return _call("list_documents", {})
+
+
+@mcp.tool(structured_output=False)
+def open_new_part(template_path: str = "", close_previous: bool = False) -> str:
+    """Open a new SolidWorks part document.
+    close_previous=True: safely closes the previous active document ONLY if it is an unsaved
+    temporary document (empty disk path), preventing open-document buildup in batch builds."""
     params = {}
     if template_path:
         params["template_path"] = template_path
+    if close_previous:
+        params["close_previous"] = True
     return _call("open_new_part", params)
 
 
@@ -221,13 +234,16 @@ def open_document(file_path: str, as_assembly: bool = False) -> str:
 # Tool: open_new_assembly  (Phase B, ADR-047)
 # ---------------------------------------------------------------------------
 @mcp.tool(structured_output=False)
-def open_new_assembly(template_path: str = "") -> str:
+def open_new_assembly(template_path: str = "", close_previous: bool = False) -> str:
     """Open a new blank SolidWorks ASSEMBLY document (the twin of open_new_part).
     Use before insert_component / add_mate. template_path: optional .asmdot template
-    (default: the user-configured assembly template)."""
+    (default: the user-configured assembly template).
+    close_previous=True: safely closes the previous active document ONLY if unsaved."""
     params = {}
     if template_path:
         params["template_path"] = template_path
+    if close_previous:
+        params["close_previous"] = True
     return _call("open_new_assembly", params)
 
 
@@ -236,10 +252,12 @@ def open_new_assembly(template_path: str = "") -> str:
 # ---------------------------------------------------------------------------
 @mcp.tool(structured_output=False)
 def analyze_assembly(
-    analysis_type: Literal["components", "components_flat", "mates", "faces", "edges"],
+    analysis_type: Literal["components", "components_flat", "mates", "faces", "edges", "geometry"],
     component: str = "",
+    document: str = "",
 ) -> str:
-    """Analyze the active ASSEMBLY document (read-only, does NOT change state).
+    """Analyze an ASSEMBLY document (read-only, does NOT change state).
+    document: optional title or full path of an open assembly document (defaults to active).
     analysis_type='components': top-level component occurrences in FEATURE-TREE order — per
         instance: name (instance-numbered, e.g. 'Shaft-1'), source file path, config, fixed flag,
         suppression_state ('suppressed' / 'lightweight' / 'resolved'; lightweight is NOT suppressed),
@@ -255,10 +273,14 @@ def analyze_assembly(
         space (location + direction + radii).
     analysis_type='faces' / 'edges': ONE component's face/edge list with stable indices — feeds
         add_mate's index-based entity selection. Requires `component` (the Name2 from
-        'components'). Coordinates are COMPONENT-LOCAL (the payload carries the transform)."""
+        'components'). Coordinates are COMPONENT-LOCAL (the payload carries the transform).
+    analysis_type='geometry': assembly-level bounding box (bbox_min/max/dx/dy/dz in meters)
+        plus top-level component_count."""
     params = {"analysis_type": analysis_type}
     if component:
         params["component"] = component
+    if document:
+        params["document"] = document
     return _call("analyze_assembly", params)
 
 
@@ -1451,14 +1473,18 @@ def verify_state(allow_empty: bool = False) -> str:
 # Tool: close_document
 # ---------------------------------------------------------------------------
 @mcp.tool(structured_output=False)
-def close_document(save: bool = False, close_all: bool = False) -> str:
-    """Close the active SolidWorks document. Set save=True to save before closing.
+def close_document(save: bool = False, close_all: bool = False, document: str = "") -> str:
+    """Close a SolidWorks document. Set save=True to save before closing.
+    document: optional title or full path of a specific open document to close without closing
+    other open documents (ignored when close_all=True). Defaults to the active document.
     close_all=True closes ALL open documents (incl. invisibly-loaded component docs that a
     per-document close loop can never reach), DISCARDING unsaved changes — use to fully reset
     the document space between assembly jobs."""
     params = {"save": save}
     if close_all:
         params["close_all"] = True
+    if document:
+        params["document"] = document
     return _call("close_document", params)
 
 
@@ -1466,13 +1492,19 @@ def close_document(save: bool = False, close_all: bool = False) -> str:
 # Tool: save_document
 # ---------------------------------------------------------------------------
 @mcp.tool(structured_output=False)
-def save_document(file_path: str = "") -> str:
-    """Save the active SolidWorks document to disk.
+def save_document(file_path: str = "", document: str = "") -> str:
+    """Save a SolidWorks document to disk.
     file_path: full output path including the document extension
     (.sldprt for parts, .sldasm for assemblies, .slddrw for drawings).
     If omitted, saves in place (only works if the document was saved before).
+    document: optional title or full path of the specific open document to save (recommended in
+    multi-document sessions to guarantee the intended document is saved even if the foreground
+    window changed). Fails closed with DOCUMENT_NOT_FOUND if that document is not open.
     A part must be saved to disk before it can be referenced by a drawing view."""
-    return _call("save_document", {"file_path": file_path})
+    params = {"file_path": file_path}
+    if document:
+        params["document"] = document
+    return _call("save_document", params)
 
 
 # ---------------------------------------------------------------------------
@@ -1488,6 +1520,7 @@ def analyze_model(
     k: int = 0,
     axis: str = "",
     precision: Annotated[int, Field(ge=6, le=12, description="Decimal places for geometry reads; default 6, strict reconstruction typically 9")] = 6,
+    document: str = "",
 ) -> str:
     """Analyze the active SolidWorks PART or ASSEMBLY document (read-only, does NOT change state).
     analysis_type='mass_properties': returns volume, surface_area, center of gravity (cx, cy, cz).
@@ -1553,10 +1586,16 @@ def analyze_model(
     precision (default 6, range 6–12): decimal places for sketch/face/edge/feature_map geometry.
         Use precision=9 for strict reconstruction. Planar faces additionally return the plane
         constant d for n·x=d, computed from RAW normal + RAW on-plane point before final rounding.
+    document: optional title or full path of an open document to analyze (defaults to active).
     Does NOT increment state_version."""
-    return _call("analyze_model", {"analysis_type": analysis_type, "name": name,
-                                   "from_feature": from_feature, "to_feature": to_feature,
-                                   "near": near, "k": k, "axis": axis, "precision": precision})
+    params = {
+        "analysis_type": analysis_type, "name": name,
+        "from_feature": from_feature, "to_feature": to_feature,
+        "near": near, "k": k, "axis": axis, "precision": precision,
+    }
+    if document:
+        params["document"] = document
+    return _call("analyze_model", params)
 
 
 # ---------------------------------------------------------------------------
@@ -3251,21 +3290,32 @@ def _compare_reference(value: str, label: str) -> dict:
             "title_key": _compare_title_key(path)}
 
 
-def _compare_references(doc_a: str, doc_b: str):
+def _compare_references(doc_a: str, doc_b: str, *, allow_same_stem_paths: bool = False):
     a = _compare_reference(doc_a, "A")
     b = _compare_reference(doc_b, "B")
+    same_stem_distinct_paths = False
     if a["kind"] == b["kind"] == "path":
         pa = os.path.normcase(os.path.normpath(a["path"]))
         pb = os.path.normcase(os.path.normpath(b["path"]))
         if pa == pb:
             raise RuntimeError(f"SAME_DOCUMENT | both inputs resolve to {pa}")
+        if a["title_key"] == b["title_key"]:
+            if allow_same_stem_paths:
+                same_stem_distinct_paths = True
+            else:
+                raise RuntimeError(
+                    "AMBIGUOUS_DOCUMENT_REFERENCE | both inputs have the same SolidWorks title stem "
+                    f"'{a['title_key']}'. Rename the rebuilt document or pass its actual unique title; "
+                    "SolidWorks cannot safely disambiguate same-title documents in one session.")
     elif a["kind"] == b["kind"] == "title" and a["title_key"] == b["title_key"]:
         raise RuntimeError(f"SAME_DOCUMENT | both inputs resolve to title '{a['input']}'")
-    if a["title_key"] == b["title_key"]:
+    elif a["title_key"] == b["title_key"]:
         raise RuntimeError(
             "AMBIGUOUS_DOCUMENT_REFERENCE | both inputs have the same SolidWorks title stem "
             f"'{a['title_key']}'. Rename the rebuilt document or pass its actual unique title; "
             "SolidWorks cannot safely disambiguate same-title documents in one session.")
+    a["same_stem_sequential"] = same_stem_distinct_paths
+    b["same_stem_sequential"] = same_stem_distinct_paths
     return a, b
 
 
@@ -3314,11 +3364,21 @@ def _read_compare_identity(ref: dict, label: str) -> dict:
             "title_key": _compare_title_key(title), "sha256": sha}
 
 
-def _assert_distinct_compare_documents(a: dict, b: dict) -> None:
+def _assert_distinct_compare_documents(a: dict, b: dict, *, allow_same_stem_paths: bool = False) -> None:
     same_path = (a["path"] != "UNSAVED" and b["path"] != "UNSAVED"
                  and os.path.normcase(os.path.normpath(a["path"]))
                  == os.path.normcase(os.path.normpath(b["path"])))
-    if same_path or a["title_key"] == b["title_key"]:
+    if same_path:
+        raise RuntimeError(
+            f"SAME_DOCUMENT | A resolved to {a['title']} <{a['path']}>; "
+            f"B resolved to {b['title']} <{b['path']}>")
+    if allow_same_stem_paths:
+        if a["path"] == "UNSAVED" or b["path"] == "UNSAVED":
+            raise RuntimeError(
+                f"SAME_DOCUMENT | same-stem sequential compare requires both inputs on disk; "
+                f"A={a['title']} <{a['path']}>, B={b['title']} <{b['path']}>")
+        return
+    if a["title_key"] == b["title_key"]:
         raise RuntimeError(
             f"SAME_DOCUMENT | A resolved to {a['title']} <{a['path']}>; "
             f"B resolved to {b['title']} <{b['path']}>")
@@ -3369,10 +3429,20 @@ def compare_parts(doc_a: str, doc_b: str, detail: str = "") -> str:
 
     want_faces = detail == "faces"
     try:
-        ref_a, ref_b = _compare_references(doc_a, doc_b)
+        ref_a, ref_b = _compare_references(doc_a, doc_b, allow_same_stem_paths=True)
+        sequential_same_stem = bool(ref_a.get("same_stem_sequential"))
         geo_a, mass_a, faces_a, identity_a = _read(ref_a, "A", want_faces)
+        if sequential_same_stem:
+            # SolidWorks cannot hold two different directories' same-stem .SLDPRT open at once;
+            # close A right after sampling so B opens cleanly from its own distinct disk path.
+            close_resp = _call_raw("close_document", {"document": identity_a["title"], "save": False})
+            if close_resp.get("status") != "COMPLETED":
+                err = close_resp.get("error") or {}
+                raise RuntimeError(
+                    f"DOC_A_CLOSE_FAILED | could not close '{identity_a['title']}' before opening same-stem B | "
+                    f"{err.get('code')}: {err.get('message')}")
         geo_b, mass_b, faces_b, identity_b = _read(ref_b, "B", want_faces)
-        _assert_distinct_compare_documents(identity_a, identity_b)
+        _assert_distinct_compare_documents(identity_a, identity_b, allow_same_stem_paths=sequential_same_stem)
     except RuntimeError as ex:
         _fail(f"FAILED | {ex}")
 
@@ -3508,8 +3578,26 @@ def _face_desc(f: dict) -> str:
 # ---------------------------------------------------------------------------
 # Tool: compare_assemblies  (adapter-only — the assembly round-trip verifier, ADR-047 B4)
 # ---------------------------------------------------------------------------
+_ASM_DEFAULT_CONFIG_ALIASES = frozenset({"default", "默认", "по умолчанию"})
+
+
+def _normalize_asm_config(cfg: str) -> str:
+    s = (cfg or "").strip()
+    if s.casefold() in _ASM_DEFAULT_CONFIG_ALIASES:
+        return "<default>"
+    return s.casefold()
+
+
+def _pose_delta(ta, tb):
+    if not (isinstance(ta, list) and isinstance(tb, list) and len(ta) >= 12 and len(tb) >= 12):
+        return None
+    rot = max(abs(float(ta[i]) - float(tb[i])) for i in range(9))
+    pos = max(abs(float(ta[i]) - float(tb[i])) for i in range(9, 12))
+    return rot, pos
+
+
 @mcp.tool(structured_output=False)
-def compare_assemblies(doc_a: str, doc_b: str) -> str:
+def compare_assemblies(doc_a: str, doc_b: str, name_map_json: str = "") -> str:
     """Objectively diff two ASSEMBLY documents against the RATIFIED verified criteria
     (ADR-047): component set EXACT (source file + config + instance counts) AND every
     component transform within tolerance (position <= 1µm, rotation <= 1e-6) AND mate
@@ -3519,10 +3607,13 @@ def compare_assemblies(doc_a: str, doc_b: str) -> str:
         (e.g. 'Assem2' for an unsaved rebuild). doc_a is the REFERENCE (the original). Both
         references are read back; same-title ambiguity and resolved A==B fail closed, never PASS.
         The result reports each resolved title, full path when saved, and file-hash prefix.
+    name_map_json (optional): JSON object mapping rebuilt component basenames to source
+        basenames (e.g. '{"r1_shaft.sldprt":"shaft.sldprt"}'), or '{"strip_prefix":"R1_"}'
+        when rebuilt parts carry a uniform prefix.
 
-    Components are paired by (source basename, instance ordinal in tree order) — instance
-    numbering may legitimately differ between original and rebuild. The verdict is a REPORT;
-    writing ir.verification into the artifact stays the caller's job. doc_b is left active."""
+    Multiple instances of the same component are paired by nearest pose (order-independent);
+    locale default configurations ('Default' / '默认' / 'По умолчанию') are treated as equivalent.
+    The verdict is a REPORT; writing ir.verification into the artifact stays the caller's job."""
     def _read(ref: dict, label: str):
         identity = _read_compare_identity(ref, label)
         comps = json.loads(_analysis_items(_call_raw("analyze_assembly", {"analysis_type": "components"}))[0])
@@ -3530,41 +3621,102 @@ def compare_assemblies(doc_a: str, doc_b: str) -> str:
         mass = _kv_dict(_analysis_items(_call_raw("analyze_model", {"analysis_type": "mass_properties", "name": ""})))
         return comps.get("components", []), mates.get("mates", []), mass, identity
 
+    name_map: dict = {}
+    strip_prefix = ""
+    if name_map_json and name_map_json.strip():
+        try:
+            raw_map = json.loads(name_map_json)
+            if not isinstance(raw_map, dict):
+                _fail("FAILED | INVALID_PARAMETER | name_map_json must be a JSON object")
+            strip_prefix = str(raw_map.get("strip_prefix") or "")
+            name_map = {
+                str(k).strip().lower(): str(v).strip().lower()
+                for k, v in raw_map.items()
+                if k != "strip_prefix" and isinstance(v, str)
+            }
+        except Exception as ex:
+            _fail(f"FAILED | INVALID_PARAMETER | name_map_json is invalid JSON: {ex}")
+
     try:
-        ref_a, ref_b = _compare_references(doc_a, doc_b)
+        ref_a, ref_b = _compare_references(doc_a, doc_b, allow_same_stem_paths=True)
+        sequential_same_stem = bool(ref_a.get("same_stem_sequential"))
         comps_a, mates_a, mass_a, identity_a = _read(ref_a, "A")
+        if sequential_same_stem:
+            close_resp = _call_raw("close_document", {"document": identity_a["title"], "save": False})
+            if close_resp.get("status") != "COMPLETED":
+                err = close_resp.get("error") or {}
+                raise RuntimeError(
+                    f"DOC_A_CLOSE_FAILED | could not close '{identity_a['title']}' before opening same-stem B | "
+                    f"{err.get('code')}: {err.get('message')}")
         comps_b, mates_b, mass_b, identity_b = _read(ref_b, "B")
-        _assert_distinct_compare_documents(identity_a, identity_b)
+        _assert_distinct_compare_documents(identity_a, identity_b, allow_same_stem_paths=sequential_same_stem)
     except (RuntimeError, ValueError, IndexError) as ex:
         _fail(f"FAILED | {ex}")
 
-    def _key_seq(comps):
-        counters: dict = {}
-        out = []
+    def _norm_base(path_val: str, is_b: bool) -> str:
+        base = os.path.basename(path_val or "").lower()
+        if is_b:
+            if base in name_map:
+                base = name_map[base]
+            elif strip_prefix and base.startswith(strip_prefix.lower()):
+                base = base[len(strip_prefix):]
+        return base
+
+    def _group(comps, is_b: bool):
+        groups: dict = {}
         for c in comps:
-            base = os.path.basename(c.get("path") or "").lower()
-            cfg = c.get("config") or ""
-            n = counters.get((base, cfg), 0) + 1
-            counters[(base, cfg)] = n
-            out.append(((base, cfg, n), c))
-        return dict(out), sorted(k for k, _c in out)
+            key = (_norm_base(c.get("path") or "", is_b), _normalize_asm_config(c.get("config") or ""))
+            groups.setdefault(key, []).append(c)
+        return groups
 
-    map_a, keys_a = _key_seq(comps_a)
-    map_b, keys_b = _key_seq(comps_b)
-    set_exact = keys_a == keys_b
+    groups_a = _group(comps_a, False)
+    groups_b = _group(comps_b, True)
+    set_exact = (
+        set(groups_a.keys()) == set(groups_b.keys())
+        and all(len(groups_a[k]) == len(groups_b[k]) for k in groups_a)
+    )
 
-    # Transform comparison over the paired components (rotation elements vs 1e-6; translation
-    # meters vs 1µm). Only meaningful when the sets pair up.
+    # Transform comparison over nearest-pose paired instances within each (basename, config) group.
     max_rot = max_pos = 0.0
     transforms_ok = set_exact
     if set_exact:
-        for k in keys_a:
-            ta, tb = map_a[k].get("transform"), map_b[k].get("transform")
-            if not (isinstance(ta, list) and isinstance(tb, list) and len(ta) >= 12 and len(tb) >= 12):
+        for k in sorted(groups_a.keys()):
+            ga = groups_a[k]
+            gb = groups_b[k]
+            used_b = [False] * len(gb)
+            # Build all candidate pairs sorted by pose cost (translation + 0.1 * rotation)
+            # so closest instances always claim each other first regardless of tree order.
+            candidates = []
+            valid_all = True
+            for i, ca in enumerate(ga):
+                for j, cb in enumerate(gb):
+                    delta = _pose_delta(ca.get("transform"), cb.get("transform"))
+                    if delta is None:
+                        valid_all = False
+                        break
+                    rot, pos = delta
+                    candidates.append((pos + 0.1 * rot, rot, pos, i, j))
+                if not valid_all:
+                    break
+            if not valid_all:
                 transforms_ok = False
                 break
-            max_rot = max(max_rot, max(abs(ta[i] - tb[i]) for i in range(9)))
-            max_pos = max(max_pos, max(abs(ta[i] - tb[i]) for i in range(9, 12)))
+            candidates.sort(key=lambda item: item[0])
+            used_a = [False] * len(ga)
+            paired = 0
+            for _cost, rot, pos, i, j in candidates:
+                if used_a[i] or used_b[j]:
+                    continue
+                used_a[i] = True
+                used_b[j] = True
+                paired += 1
+                max_rot = max(max_rot, rot)
+                max_pos = max(max_pos, pos)
+                if paired == len(ga):
+                    break
+            if paired != len(ga):
+                transforms_ok = False
+                break
         transforms_ok = transforms_ok and max_rot <= 1e-6 and max_pos <= 1e-6
 
     types_a = sorted(m.get("type") or "" for m in mates_a)
@@ -3582,10 +3734,14 @@ def compare_assemblies(doc_a: str, doc_b: str) -> str:
 
     verified = set_exact and transforms_ok and mates_ok and mass_ok
     fmt = lambda v, spec=".6g": ("?" if v is None else format(v, spec))  # noqa: E731
+    tf_summary = (
+        f"transforms max_rot={fmt(max_rot, '.3g')} max_pos={fmt(max_pos, '.3g')} m {'OK' if transforms_ok else 'FAIL'}"
+        if set_exact
+        else "transforms=SKIPPED (component set differs)"
+    )
     return (f"COMPLETED | verified_criteria={'PASS' if verified else 'FAIL'} | "
             f"components A={len(comps_a)} B={len(comps_b)} set={'EXACT' if set_exact else 'DIFFER'} | "
-            f"transforms max_rot={fmt(max_rot, '.3g')} max_pos={fmt(max_pos, '.3g')} m "
-            f"{'OK' if transforms_ok else 'FAIL'} | "
+            f"{tf_summary} | "
             f"mates A={len(mates_a)} B={len(mates_b)} types={'MATCH' if types_a == types_b else 'DIFFER'} | "
             f"volume dV={fmt(dv, '.4f')}% area dA={fmt(da, '.4f')}% | reference=A ({doc_a})\n"
             f"documents: {_compare_document_evidence(identity_a, identity_b)}")

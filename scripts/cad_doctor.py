@@ -106,6 +106,8 @@ def _probe_python_packages(python_exe: str) -> dict[str, Any]:
         [python_exe, "-c", probe_code],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=15,
         check=False,
     )
@@ -472,6 +474,8 @@ def _inspect_sldworks_processes() -> list[dict[str, Any]]:
         ["powershell", "-NoProfile", "-Command", ps_script],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=10,
         check=False,
     )
@@ -484,12 +488,38 @@ def _inspect_sldworks_processes() -> list[dict[str, Any]]:
     return parsed if isinstance(parsed, list) else []
 
 
+def _probe_sldworks_rot() -> Optional[bool]:
+    """Read-only probe of whether SldWorks.Application is reachable via COM ROT."""
+    if sys.platform != "win32":
+        return None
+    ps_script = (
+        "$ErrorActionPreference='Stop'; "
+        "try { $null = [Runtime.InteropServices.Marshal]::GetActiveObject('SldWorks.Application'); 'OK' } "
+        "catch { 'UNAVAILABLE' }"
+    )
+    try:
+        proc = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", ps_script],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=6,
+            check=False,
+        )
+        out = (proc.stdout or "").strip().splitlines()
+        return bool(out and out[-1].strip() == "OK")
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def check_sldworks_processes_and_uac(
     *,
     _procs_fn: Callable[[], list[dict[str, Any]]] = _inspect_sldworks_processes,
     _elevated_fn: Callable[[], Optional[bool]] = _is_current_process_elevated,
+    _rot_probe_fn: Optional[Callable[[], Optional[bool]]] = None,
 ) -> tuple[CheckResult, CheckResult]:
-    """D6 (process / zombie check) and D7 (UAC privilege parity check)."""
+    """D6 (process / zombie / ROT check) and D7 (UAC privilege parity check)."""
     procs = _procs_fn()
     shell_elevated = _elevated_fn()
 
@@ -510,6 +540,7 @@ def check_sldworks_processes_and_uac(
         )
         return d6, d7
 
+    rot_ok = _rot_probe_fn() if _rot_probe_fn is not None else (_probe_sldworks_rot() if _procs_fn is _inspect_sldworks_processes else True)
     zombies = [p for p in procs if int(p.get("hwnd") or 0) == 0]
     if zombies:
         d6 = CheckResult(
@@ -517,7 +548,7 @@ def check_sldworks_processes_and_uac(
             name="SLDWORKS.exe Process Health",
             status=STATUS_WARN,
             summary=f"Detected {len(zombies)} headless/zombie SLDWORKS.exe (MainWindowHandle=0) out of {len(procs)} total",
-            details={"count": len(procs), "zombies": zombies, "processes": procs},
+            details={"count": len(procs), "zombies": zombies, "processes": procs, "rot_available": rot_ok},
             remediation="Close SolidWorks cleanly or terminate zombie PID(s) so COM ROT / journal file is not locked.",
         )
     elif len(procs) > 1:
@@ -526,8 +557,20 @@ def check_sldworks_processes_and_uac(
             name="SLDWORKS.exe Process Health",
             status=STATUS_WARN,
             summary=f"Multiple ({len(procs)}) SLDWORKS.exe instances running; COM attaches to the first ROT entry",
-            details={"count": len(procs), "processes": procs},
+            details={"count": len(procs), "processes": procs, "rot_available": rot_ok},
             remediation="Keep a single SolidWorks window open for deterministic COM attachment.",
+        )
+    elif rot_ok is False:
+        d6 = CheckResult(
+            id="D6",
+            name="SLDWORKS.exe Process Health",
+            status=STATUS_WARN,
+            summary=(
+                f"Single SLDWORKS.exe running (PID={procs[0].get('pid')}) but COM ROT is unavailable "
+                "(MK_E_UNAVAILABLE — cold-start deadlock or UAC mismatch)"
+            ),
+            details={"count": 1, "processes": procs, "rot_available": False},
+            remediation="Close this SLDWORKS.exe instance and launch SolidWorks at the same elevation as your MCP host.",
         )
     else:
         d6 = CheckResult(
@@ -535,7 +578,7 @@ def check_sldworks_processes_and_uac(
             name="SLDWORKS.exe Process Health",
             status=STATUS_OK,
             summary=f"Single healthy SLDWORKS.exe running (PID={procs[0].get('pid')})",
-            details={"count": 1, "processes": procs},
+            details={"count": 1, "processes": procs, "rot_available": rot_ok},
         )
 
     inaccessible = [p for p in procs if p.get("access") == "inaccessible_or_higher_uac"]
@@ -564,10 +607,13 @@ def check_sldworks_processes_and_uac(
 
 def _default_mcp_client_configs() -> list[tuple[str, str]]:
     home = os.path.expanduser("~")
+    appdata = os.environ.get("APPDATA") or os.path.join(home, "AppData", "Roaming")
     return [
         ("workbuddy", os.path.join(home, ".workbuddy", "mcp.json")),
         ("cursor", os.path.join(home, ".cursor", "mcp.json")),
         ("claude", os.path.join(home, ".claude.json")),
+        ("claude-desktop", os.path.join(appdata, "Claude", "claude_desktop_config.json")),
+        ("codex", os.path.join(home, ".codex", "mcp.json")),
     ]
 
 
@@ -576,21 +622,23 @@ def check_client_exe_overrides(
     *,
     config_paths: Optional[list[tuple[str, str]]] = None,
 ) -> CheckResult:
-    """D8: Detect client mcp.json EXECUTION_EXE_PATH overrides pointing away from bin/Release."""
+    """D8: Detect client mcp.json EXECUTION_EXE_PATH / EXECUTION_BASE_URL overrides or parse errors."""
     expected_exe = os.path.normcase(
         os.path.abspath(os.path.join(release_dir, "MCP_Solidworks_Mechdog.exe"))
     )
     configs = config_paths if config_paths is not None else _default_mcp_client_configs()
     mismatches: list[dict[str, Any]] = []
+    parse_errors: list[dict[str, Any]] = []
     inspected: list[dict[str, Any]] = []
 
     for client_name, cfg_path in configs:
         if not os.path.isfile(cfg_path):
             continue
         try:
-            with open(cfg_path, "r", encoding="utf-8") as fh:
+            with open(cfg_path, "r", encoding="utf-8-sig") as fh:
                 data = json.load(fh)
-        except Exception:  # noqa: BLE001
+        except Exception as ex:  # noqa: BLE001
+            parse_errors.append({"client": client_name, "config_path": cfg_path, "error": str(ex)})
             continue
         servers = data.get("mcpServers") if isinstance(data, dict) else None
         entry = servers.get("MCP_Solidworks_Mechdog") if isinstance(servers, dict) else None
@@ -598,10 +646,12 @@ def check_client_exe_overrides(
             continue
         env = entry.get("env") if isinstance(entry.get("env"), dict) else {}
         override = (env.get("EXECUTION_EXE_PATH") or "").strip()
+        base_url = (env.get("EXECUTION_BASE_URL") or "").strip()
         rec: dict[str, Any] = {
             "client": client_name,
             "config_path": cfg_path,
             "execution_exe_path": override or None,
+            "execution_base_url": base_url or None,
             "discovery": env.get("MECHDOG_MCP_DISCOVERY") or "full(default)",
         }
         inspected.append(rec)
@@ -610,20 +660,36 @@ def check_client_exe_overrides(
             if norm_override != expected_exe:
                 rec["exists"] = os.path.isfile(override)
                 rec["size_bytes"] = os.path.getsize(override) if rec["exists"] else None
+                rec["reason"] = "EXECUTION_EXE_PATH_MISMATCH"
                 mismatches.append(rec)
+        if base_url and base_url.rstrip("/").lower() not in ("http://localhost:5001", "http://127.0.0.1:5001"):
+            mismatches.append({
+                **rec,
+                "reason": "EXECUTION_BASE_URL_OVERRIDE",
+            })
 
-    if mismatches:
-        first = mismatches[0]
+    if mismatches or parse_errors:
+        parts = []
+        if mismatches:
+            first = mismatches[0]
+            parts.append(
+                f"{len(mismatches)} client config override(s) detected "
+                f"(e.g. {first['client']}: {first.get('reason')})"
+            )
+        if parse_errors:
+            parts.append(f"{len(parse_errors)} unreadable/malformed client config(s)")
         return CheckResult(
             id="D8",
             name="Client MCP EXE Override Parity",
             status=STATUS_WARN,
-            summary=(
-                f"{len(mismatches)} client config(s) override EXECUTION_EXE_PATH away from bin/Release "
-                f"(e.g. {first['client']}: {first['execution_exe_path']})"
-            ),
-            details={"expected_release_exe": expected_exe, "mismatches": mismatches, "inspected": inspected},
-            remediation="Remove stale EXECUTION_EXE_PATH from your client mcp.json or re-run `scripts/register_mcp.ps1` so the Release EXE is used.",
+            summary="; ".join(parts),
+            details={
+                "expected_release_exe": expected_exe,
+                "mismatches": mismatches,
+                "parse_errors": parse_errors,
+                "inspected": inspected,
+            },
+            remediation="Fix malformed mcp.json or remove stale EXECUTION_EXE_PATH / EXECUTION_BASE_URL overrides and re-run `scripts/register_mcp.ps1`.",
         )
 
     return CheckResult(

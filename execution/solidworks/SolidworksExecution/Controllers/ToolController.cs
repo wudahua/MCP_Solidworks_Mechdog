@@ -192,6 +192,7 @@ namespace SolidworksExecution.Controllers
                 case "extrude_feature":        return _service.ExtrudeFeature(request);
                 case "create_hole_wizard":     return _service.CreateHoleWizard(request);
                 case "verify_state":           return _service.VerifyState(request);
+                case "list_documents":         return _service.ListDocuments(request);
                 case "close_document":         return _service.CloseDocument(request);
                 case "analyze_model":          return _service.AnalyzeModel(request);
                 case "capture_reference_evidence": return _service.CaptureReferenceEvidence(request);

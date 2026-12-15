@@ -251,6 +251,7 @@ namespace SolidworksExecution.Services
             {
                 var p = request.Params as JObject;
                 string templatePath = p != null ? p.Value<string>("template_path") : null;
+                ClosePreviousUnsavedDocumentIfRequested(p);
 
                 if (string.IsNullOrEmpty(templatePath))
                 {
@@ -595,6 +596,190 @@ namespace SolidworksExecution.Services
             }
         }
 
+        // v0.3.6: shared multi-document helpers for save_document, close_document, analyze_model,
+        // analyze_assembly, list_documents, and open_new_part/assembly(close_previous).
+        private IModelDoc2 FindOpenDocument(string documentRef, out string errCode, out string errMsg)
+        {
+            errCode = null;
+            errMsg = null;
+            if (string.IsNullOrWhiteSpace(documentRef))
+                return _solidWorks.IActiveDoc2 as IModelDoc2;
+
+            string query = documentRef.Trim();
+            var openDocs = _solidWorks.GetDocuments() as Array;
+            var all = new List<IModelDoc2>();
+            if (openDocs != null)
+            {
+                foreach (var obj in openDocs)
+                {
+                    var d = obj as IModelDoc2;
+                    if (d != null) all.Add(d);
+                }
+            }
+
+            bool looksLikePath = query.Contains("\\") || query.Contains("/") || System.IO.Path.IsPathRooted(query);
+            if (looksLikePath)
+            {
+                string normQuery = System.IO.Path.GetFullPath(query);
+                foreach (var d in all)
+                {
+                    string dp = d.GetPathName();
+                    if (!string.IsNullOrEmpty(dp) &&
+                        string.Equals(System.IO.Path.GetFullPath(dp), normQuery, StringComparison.OrdinalIgnoreCase))
+                        return d;
+                }
+                errCode = "DOCUMENT_NOT_FOUND";
+                errMsg = $"No open SolidWorks document matches path '{normQuery}'. Call list_documents to inspect currently open documents.";
+                return null;
+            }
+
+            var exactTitle = new List<IModelDoc2>();
+            var stemMatches = new List<IModelDoc2>();
+            string queryStem = System.IO.Path.GetFileNameWithoutExtension(query);
+            foreach (var d in all)
+            {
+                string title = d.GetTitle() ?? "";
+                if (string.Equals(title, query, StringComparison.OrdinalIgnoreCase))
+                    exactTitle.Add(d);
+                else if (string.Equals(System.IO.Path.GetFileNameWithoutExtension(title), queryStem, StringComparison.OrdinalIgnoreCase))
+                    stemMatches.Add(d);
+            }
+            if (exactTitle.Count == 1) return exactTitle[0];
+            if (exactTitle.Count > 1)
+            {
+                errCode = "AMBIGUOUS_DOCUMENT_REFERENCE";
+                errMsg = $"Multiple open documents match title '{query}'. Pass the full file path instead.";
+                return null;
+            }
+            if (stemMatches.Count == 1) return stemMatches[0];
+            if (stemMatches.Count > 1)
+            {
+                errCode = "AMBIGUOUS_DOCUMENT_REFERENCE";
+                errMsg = $"Multiple open documents share title stem '{queryStem}'. Pass the exact title or full file path.";
+                return null;
+            }
+
+            errCode = "DOCUMENT_NOT_FOUND";
+            errMsg = $"No open SolidWorks document matches '{query}'. Call list_documents to inspect currently open documents.";
+            return null;
+        }
+
+        private void ClosePreviousUnsavedDocumentIfRequested(JObject p)
+        {
+            bool closePrevious = p != null && (p.Value<bool?>("close_previous") ?? false);
+            if (!closePrevious) return;
+            var prev = _solidWorks.IActiveDoc2 as IModelDoc2;
+            if (prev == null) return;
+            // Safety guard: ONLY auto-close UNSAVED temporary documents (empty GetPathName).
+            // Never silently discard a saved document on disk.
+            if (!string.IsNullOrEmpty(prev.GetPathName())) return;
+            string prevTitle = prev.GetTitle();
+            if (!string.IsNullOrEmpty(prevTitle))
+            {
+                ExecLog.Write($"close_previous: closing unsaved temporary doc '{prevTitle}'");
+                _solidWorks.CloseDoc(prevTitle);
+            }
+        }
+
+        private static string GetDocTypeString(IModelDoc2 doc)
+        {
+            if (doc == null) return null;
+            if (doc is IDrawingDoc) return "DRAWING";
+            if (doc is IAssemblyDoc) return "ASSEMBLY";
+            if (doc is IPartDoc) return "PART";
+            return "UNKNOWN";
+        }
+
+        public ExecutionResponse ListDocuments(ToolRequest request)
+        {
+            if (_guard.IsDuplicate(request.OperationId))
+                return _guard.GetDuplicate(request.OperationId);
+
+            if (!_guard.IsStateVersionValid(request.StateVersion))
+                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                    "INVALID_STATE_VERSION", "Incoming state_version does not match current state.");
+
+            if (!EnsureConnected())
+                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                    "COM_ATTACH_FAILED", "SolidWorks process not found or COM not registered.");
+
+            try
+            {
+                var activeDoc = _solidWorks.IActiveDoc2 as IModelDoc2;
+                var openDocs = _solidWorks.GetDocuments() as Array;
+                var docsArray = new JArray();
+                if (openDocs != null)
+                {
+                    foreach (var obj in openDocs)
+                    {
+                        var doc = obj as IModelDoc2;
+                        if (doc == null) continue;
+                        bool isActive = false;
+                        try
+                        {
+                            isActive = activeDoc != null && _solidWorks.IsSame(activeDoc, doc) == (int)swObjectEquality.swObjectSame;
+                        }
+                        catch
+                        {
+                            isActive = activeDoc != null &&
+                                string.Equals(activeDoc.GetTitle(), doc.GetTitle(), StringComparison.OrdinalIgnoreCase);
+                        }
+                        string cfgName = null;
+                        try { cfgName = doc.ConfigurationManager?.ActiveConfiguration?.Name; } catch { }
+                        bool? dirty = null;
+                        try { dirty = doc.GetSaveFlag(); } catch { }
+                        docsArray.Add(new JObject
+                        {
+                            ["title"] = doc.GetTitle() ?? "",
+                            ["path"] = doc.GetPathName() ?? "",
+                            ["type"] = GetDocTypeString(doc),
+                            ["is_active"] = isActive,
+                            ["dirty"] = dirty,
+                            ["configuration"] = cfgName
+                        });
+                    }
+                }
+
+                var payload = new JObject
+                {
+                    ["count"] = docsArray.Count,
+                    ["active_document"] = activeDoc?.GetTitle(),
+                    ["active_document_path"] = activeDoc?.GetPathName(),
+                    ["documents"] = docsArray
+                };
+
+                // Read-only — no state bump (same pattern as VerifyState/AnalyzeModel).
+                return new ExecutionResponse
+                {
+                    OperationId = request.OperationId,
+                    Status = "COMPLETED",
+                    Verified = true,
+                    StateVersion = _guard.GetCurrentStateVersion(),
+                    CadState = new CadState
+                    {
+                        StateVersion = _guard.GetCurrentStateVersion(),
+                        ActiveDocument = activeDoc?.GetTitle(),
+                        ActiveDocumentPath = activeDoc?.GetPathName(),
+                        DocumentType = GetDocTypeString(activeDoc),
+                        ActiveSketch = null,
+                        Features = new List<string> { payload.ToString(Newtonsoft.Json.Formatting.None) },
+                        Dimensions = new List<string>()
+                    },
+                    Error = null
+                };
+            }
+            catch (COMException ex)
+            {
+                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                    "COM_ERROR", ex.Message);
+            }
+            catch (Exception ex)
+            {
+                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                    "UNEXPECTED_ERROR", ex.Message);
+            }
+        }
+
         public ExecutionResponse CloseDocument(ToolRequest request)
         {
             if (_guard.IsDuplicate(request.OperationId))
@@ -613,6 +798,8 @@ namespace SolidworksExecution.Services
                 var p = request.Params as JObject;
                 bool save = p != null && (p.Value<bool?>("save") ?? false);
                 bool closeAll = p != null && (p.Value<bool?>("close_all") ?? false);
+                string docRef = p?.Value<string>("document");
+                string closedTitle = null;
 
                 if (closeAll)
                 {
@@ -625,15 +812,28 @@ namespace SolidworksExecution.Services
                 }
                 else
                 {
-                    var modelDoc = _solidWorks.IActiveDoc2 as IModelDoc2;
-                    if (modelDoc == null)
-                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                            "NO_ACTIVE_DOCUMENT", "No active document found in SolidWorks.");
+                    IModelDoc2 modelDoc;
+                    if (!string.IsNullOrWhiteSpace(docRef))
+                    {
+                        string findCode, findMsg;
+                        modelDoc = FindOpenDocument(docRef, out findCode, out findMsg);
+                        if (modelDoc == null)
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                findCode, findMsg, stage: "resolve_document");
+                    }
+                    else
+                    {
+                        modelDoc = _solidWorks.IActiveDoc2 as IModelDoc2;
+                        if (modelDoc == null)
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "NO_ACTIVE_DOCUMENT", "No active document found in SolidWorks.");
+                    }
 
                     // IModelDoc2.Close() is not implemented in the interop (throws NotImplementedException);
                     // close via ISldWorks.CloseDoc(title). CloseDoc discards unsaved changes silently, so
                     // when save=true we must persist first. GetTitle() works for unsaved docs too (e.g. "Part2").
                     string docTitle = modelDoc.GetTitle();
+                    closedTitle = docTitle;
                     if (save)
                     {
                         int saveErrors = 0, saveWarnings = 0;
@@ -641,6 +841,11 @@ namespace SolidworksExecution.Services
                     }
                     _solidWorks.CloseDoc(docTitle);
                 }
+
+                var remainingActive = _solidWorks.IActiveDoc2 as IModelDoc2;
+                var closedFeatures = new List<string>();
+                if (!string.IsNullOrEmpty(closedTitle))
+                    closedFeatures.Add($"closed={closedTitle}");
 
                 var response = new ExecutionResponse
                 {
@@ -651,10 +856,11 @@ namespace SolidworksExecution.Services
                     CadState = new CadState
                     {
                         StateVersion = _guard.GetCurrentStateVersion() + 1,
-                        ActiveDocument = null,
-                        DocumentType = null,
+                        ActiveDocument = remainingActive?.GetTitle(),
+                        ActiveDocumentPath = remainingActive?.GetPathName(),
+                        DocumentType = GetDocTypeString(remainingActive),
                         ActiveSketch = null,
-                        Features = new List<string>(),
+                        Features = closedFeatures,
                         Dimensions = new List<string>()
                     },
                     Error = null
@@ -692,11 +898,24 @@ namespace SolidworksExecution.Services
             {
                 var p = request.Params as JObject;
                 string filePath = p?.Value<string>("file_path");
+                string docRef = p?.Value<string>("document");
 
-                var modelDoc = _solidWorks.IActiveDoc2 as IModelDoc2;
-                if (modelDoc == null)
-                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                        "NO_ACTIVE_DOCUMENT", "No active document found in SolidWorks.");
+                IModelDoc2 modelDoc;
+                if (!string.IsNullOrWhiteSpace(docRef))
+                {
+                    string findCode, findMsg;
+                    modelDoc = FindOpenDocument(docRef, out findCode, out findMsg);
+                    if (modelDoc == null)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            findCode, findMsg, stage: "resolve_document");
+                }
+                else
+                {
+                    modelDoc = _solidWorks.IActiveDoc2 as IModelDoc2;
+                    if (modelDoc == null)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "NO_ACTIVE_DOCUMENT", "No active document found in SolidWorks.");
+                }
 
                 int saveErrors = 0, saveWarnings = 0;
                 bool success;

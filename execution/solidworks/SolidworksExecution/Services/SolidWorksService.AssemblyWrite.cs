@@ -123,6 +123,45 @@ namespace SolidworksExecution.Services
             return response;
         }
 
+        private static bool IsDefaultConfigAlias(string cfg)
+        {
+            if (string.IsNullOrWhiteSpace(cfg)) return true;
+            string norm = cfg.Trim().ToLowerInvariant();
+            return norm == "default" || norm == "默认" || norm == "по умолчанию";
+        }
+
+        private static bool ConfigMatchesOrDefaultAlias(string actual, string expected)
+        {
+            if (string.IsNullOrEmpty(expected)) return true;
+            if (string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase)) return true;
+            return IsDefaultConfigAlias(actual) && IsDefaultConfigAlias(expected);
+        }
+
+        private static bool RollbackInsertedComponents(IModelDoc2 modelDoc, List<IComponent2> inserted)
+        {
+            if (modelDoc == null || inserted == null || inserted.Count == 0) return true;
+            try
+            {
+                modelDoc.ClearSelection2(true);
+                int selected = 0;
+                foreach (var comp in inserted)
+                {
+                    if (comp == null) continue;
+                    if (comp.Select4(true, null, false))
+                        selected++;
+                }
+                if (selected == 0) return false;
+                bool deleted = modelDoc.Extension.DeleteSelection2(
+                    (int)swDeleteSelectionOptions_e.swDelete_Absorbed);
+                modelDoc.EditRebuild3();
+                return deleted;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         public ExecutionResponse InsertComponents(ToolRequest request)
         {
             if (_guard.IsDuplicate(request.OperationId)) return _guard.GetDuplicate(request.OperationId);
@@ -219,44 +258,58 @@ namespace SolidworksExecution.Services
 
                 // New occurrences may not expose a usable Transform2 until the first forced rebuild.
                 modelDoc.ForceRebuild3(true);
+                var insertedNames = string.Join(", ", inserted.Select(c => c.Name2));
                 for (int i = 0; i < inserted.Count; i++)
                 {
                     var comp = inserted[i];
                     if (!string.IsNullOrEmpty(configs[i]) &&
-                        !string.Equals(comp.ReferencedConfiguration, configs[i], StringComparison.OrdinalIgnoreCase))
+                        !ConfigMatchesOrDefaultAlias(comp.ReferencedConfiguration, configs[i]))
                         comp.ReferencedConfiguration = configs[i];
                     if (fixedFlags[i].HasValue)
                     {
                         string stateError = ApplyFixedState(modelDoc, asm, comp, fixedFlags[i].Value);
                         if (stateError != null)
+                        {
+                            bool rb = RollbackInsertedComponents(modelDoc, inserted);
                             return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                                "FIXED_STATE_FAILED", stateError + " Partial insertions may remain.",
+                                "FIXED_STATE_FAILED",
+                                $"{stateError} rolled_back={rb} inserted_names=[{insertedNames}]",
                                 stage: "set_fixed", selectedCount: insertedCount, requiredCount: requiredCount);
+                        }
                     }
                 }
                 modelDoc.EditRebuild3();
 
                 var features = new List<string>();
-                var insertedNames = string.Join(", ", inserted.Select(c => c.Name2));
                 for (int i = 0; i < inserted.Count; i++)
                 {
                     var comp = inserted[i];
                     var actual = TransformJson(comp);
                     if (!TransformMatches(actual, expected[i]))
+                    {
+                        bool rb = RollbackInsertedComponents(modelDoc, inserted);
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                             "TRANSFORM_READBACK_MISMATCH",
-                            $"Component '{comp.Name2}' transform differs from the requested value; inserted components remain for inspection. inserted=[{insertedNames}]",
+                            $"Component '{comp.Name2}' transform differs from the requested value; rolled_back={rb} inserted_names=[{insertedNames}]",
                             stage: "readback", selectedCount: insertedCount, requiredCount: requiredCount);
+                    }
                     if (fixedFlags[i].HasValue && comp.IsFixed() != fixedFlags[i].Value)
+                    {
+                        bool rb = RollbackInsertedComponents(modelDoc, inserted);
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                            "FIXED_STATE_READBACK_MISMATCH", $"Component '{comp.Name2}' fixed={comp.IsFixed()}.",
+                            "FIXED_STATE_READBACK_MISMATCH",
+                            $"Component '{comp.Name2}' fixed={comp.IsFixed()}, expected={fixedFlags[i].Value}; rolled_back={rb} inserted_names=[{insertedNames}]",
                             stage: "readback", selectedCount: insertedCount, requiredCount: requiredCount);
+                    }
                     if (!string.IsNullOrEmpty(configs[i]) &&
-                        !string.Equals(comp.ReferencedConfiguration, configs[i], StringComparison.OrdinalIgnoreCase))
+                        !ConfigMatchesOrDefaultAlias(comp.ReferencedConfiguration, configs[i]))
+                    {
+                        bool rb = RollbackInsertedComponents(modelDoc, inserted);
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                             "CONFIG_READBACK_MISMATCH",
-                            $"Component '{comp.Name2}' config='{comp.ReferencedConfiguration}', expected='{configs[i]}'.",
+                            $"Component '{comp.Name2}' config='{comp.ReferencedConfiguration}', expected='{configs[i]}'; rolled_back={rb} inserted_names=[{insertedNames}]",
                             stage: "readback", selectedCount: insertedCount, requiredCount: requiredCount);
+                    }
                     features.Add(comp.Name2);
                     features.Add($"fixed={comp.IsFixed()}");
                     features.Add($"config={comp.ReferencedConfiguration}");

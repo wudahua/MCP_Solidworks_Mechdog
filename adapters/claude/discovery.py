@@ -43,6 +43,7 @@ TOOL_CATEGORIES: dict[str, str] = {
     "export_document": "bootstrap",
     "batch_export": "bootstrap",
     "verify_state": "bootstrap",
+    "list_documents": "bootstrap",
     # IR mainline, validation, repair, capability & Stage 4 governance (13)
     "submit_feature_graph": "ir_primary",
     "rebuild_from_ir": "ir_primary",

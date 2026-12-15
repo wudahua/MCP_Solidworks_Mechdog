@@ -287,7 +287,7 @@ CAPABILITY_MATRIX: list[dict[str, Any]] = [
         "evidence": "R05 read-only",
     },
     {
-        "capability": "component_pattern_and_curve_pattern",
+        "capability": "component_pattern",
         "mcp_surface": "read_only",
         "mcp_tools": ["analyze_assembly"],
         "stages": {
@@ -299,6 +299,20 @@ CAPABILITY_MATRIX: list[dict[str, Any]] = [
             "validate": "not_applicable",
         },
         "evidence": "R05 read-only",
+    },
+    {
+        "capability": "curve_pattern",
+        "mcp_surface": "exposed",
+        "mcp_tools": ["create_pattern", "analyze_model", "submit_feature_graph", "rebuild_from_ir"],
+        "stages": {
+            "extract": "verified_sw2026",
+            "normalize": "verified",
+            "ir": "verified",
+            "compile": "verified",
+            "execute": "verified_sw2026",
+            "validate": "verified",
+        },
+        "evidence": "v0.2.8/v0.3.0/v0.3.5 SW2024+SW2026 live verified",
     },
 ]
 

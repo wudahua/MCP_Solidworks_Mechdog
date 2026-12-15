@@ -71,7 +71,20 @@ _BOILERPLATE_FEATURE_TYPES = frozenset({
     "LiveSectionFolder",
     "EqnFolder",
     "MateGroup",
+    "AnnotationViewFeat",
+    "NativeConfigurationTableFeature",
+    "LightSource",
+    "AmbientLight",
+    "DirectionLight",
 })
+
+_DEFAULT_CONFIG_ALIASES = frozenset({"default", "默认", "по умолчанию"})
+
+
+def _normalize_config_name(cfg: Any) -> Any:
+    if isinstance(cfg, str) and cfg.strip().casefold() in _DEFAULT_CONFIG_ALIASES:
+        return "<default>"
+    return cfg
 
 
 def canonical_snapshot_sha256(obj: Any) -> str:
@@ -510,12 +523,12 @@ def validate_roundtrip_evidence(
                 "sha256_integrity", {"source_path": src_path}, policy_version,
             ))
 
-    # Configuration check when both sides report configuration
+    # Configuration check when both sides report configuration (locale-aware default equivalence)
     src_cfg = (src_evidence.get("document") or {}).get("configuration")
     act_cfg = act_doc.get("configuration")
     if src_cfg is not None:
         metrics.append(_eval_exact(
-            "configuration_match", src_cfg, act_cfg,
+            "configuration_match", _normalize_config_name(src_cfg), _normalize_config_name(act_cfg),
             "configuration_binding", {"source": src_cfg, "actual": act_cfg}, policy_version,
         ))
 
@@ -634,8 +647,8 @@ def validate_against_spec(
 
     if "configuration" in expected:
         metrics.append(_eval_exact(
-            "configuration_match", expected["configuration"], act_doc.get("configuration"),
-            "configuration_binding", {"actual": act_doc.get("configuration")}, pv,
+            "configuration_match", _normalize_config_name(expected["configuration"]), _normalize_config_name(act_doc.get("configuration")),
+            "configuration_binding", {"expected": expected["configuration"], "actual": act_doc.get("configuration")}, pv,
         ))
     if "source_sha256" in expected:
         metrics.append(_eval_exact(
