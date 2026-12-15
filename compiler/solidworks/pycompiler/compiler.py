@@ -341,8 +341,22 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                 elif _echoes_frame(op) and ntype == "sketch" and not src_frame:
                     ref_obj = node.get("ref") if isinstance(node.get("ref"), dict) else {}
                     if ref_obj.get("offset") or ref_obj.get("face"):
+                        measured = ((resp.get("result_geometry") or {}).get("frame"))
+                        frame_note = ""
+                        if isinstance(measured, dict):
+                            xd = measured.get("xdir")
+                            yd = measured.get("ydir")
+                            flipped = (
+                                (isinstance(xd, list) and len(xd) >= 3 and min(xd) < -0.5)
+                                or (isinstance(yd, list) and len(yd) >= 3 and min(yd) < -0.5)
+                            )
+                            frame_note = " | measured_frame=%s%s" % (
+                                json.dumps(measured, separators=(",", ":")),
+                                " (axis_flipped=true!)" if flipped else "",
+                            )
                         warn = (
-                            f"node {nid}: sketch on offset/face omitted 'frame'; 2D coords used verbatim "
+                            f"node {nid}: sketch on offset/face omitted 'frame'; 2D coords used verbatim"
+                            f"{frame_note} "
                             "(pass frame from analyze_model(sketch).plane.frame for reverse reconstruction)"
                         )
                         result.warnings.append(warn)
@@ -457,6 +471,10 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
     if ntype == "helix":
         return lowering.lower_helix(node)
     if ntype == "extrude":
+        if node.get("end") == "mid_plane" and node.get("reversed") is True and rec is not None:
+            rec.setdefault("warnings", []).append(
+                f"node {node.get('id')}: 'reversed' is ignored for end='mid_plane' (symmetric extrusion)"
+            )
         if node.get("end") == "up_to_surface":
             face_anchor = ((node.get("up_to") or {}).get("face") or {})
             face_index, info = resolve_face_by_anchor(port, state_version, face_anchor,

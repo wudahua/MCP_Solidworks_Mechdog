@@ -57,9 +57,9 @@ class AssemblyWriteContractTests(unittest.TestCase):
         ):
             self.assertIn(expected, source)
         # Three native axis vectors are the transpose of the MCP row-major matrix.
-        self.assertIn("native[1] = mcp[3]", source)
-        self.assertIn("native[3] = mcp[1]", source)
-        self.assertIn("native[6] = mcp[2]", source)
+        self.assertIn("double[] c0 = { mcp[0], mcp[3], mcp[6] };", source)
+        self.assertIn("double[] c1 = { mcp[1], mcp[4], mcp[7] };", source)
+        self.assertIn("double[] c2 = { mcp[2], mcp[5], mcp[8] };", source)
 
     def test_transform_readback_transposes_native_axes_to_mcp_rows(self):
         path = os.path.join(

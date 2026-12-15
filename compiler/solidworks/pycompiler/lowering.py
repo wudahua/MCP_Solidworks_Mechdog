@@ -720,8 +720,13 @@ def lower_component(node, resolved_source_path=None):
     layout) as a JSON-array STRING (ADR-022). Supports .SLDPRT, pre-existing .SLDASM, or
     recursively compiled subassembly .SLDASM via resolved_source_path (v0.5.1 Track B2)."""
     path = resolved_source_path or (node.get("source") or {}).get("path") or ""
+    tr = [float(v) for v in node["transform"]]
+    if node.get("rotation_order") == "column_major":
+        # Transpose 3x3 rotation block from column-major (SolidWorks Transform2.ArrayData / TXT 8.4)
+        # to MCP row-major layout while keeping translation + scale intact.
+        tr = [tr[0], tr[3], tr[6], tr[1], tr[4], tr[7], tr[2], tr[5], tr[8], tr[9], tr[10], tr[11], tr[12]]
     params = {"file_path": path,
-              "transform_json": json.dumps([float(v) for v in node["transform"]]),
+              "transform_json": json.dumps(tr),
               "fixed": node.get("fixed") is True}
     if node.get("config"):
         params["config"] = node["config"]

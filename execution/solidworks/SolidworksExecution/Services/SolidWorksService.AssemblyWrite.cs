@@ -60,10 +60,50 @@ namespace SolidworksExecution.Services
 
             // MCP: row-major R. Native ArrayData: three consecutive axis vectors (column-major R),
             // then translation, scale, and three trailing zeros.
+            double[] c0 = { mcp[0], mcp[3], mcp[6] };
+            double[] c1 = { mcp[1], mcp[4], mcp[7] };
+            double[] c2 = { mcp[2], mcp[5], mcp[8] };
+
+            // v0.5.4: Validate near-orthonormality (reject shear/degenerate matrices) and apply
+            // Gram-Schmidt orthonormalization so 4-decimal TXT rotation matrices (~3e-5 drift)
+            // match SolidWorks' internal normalization without triggering TRANSFORM_READBACK_MISMATCH.
+            double n0 = Math.Sqrt(c0[0] * c0[0] + c0[1] * c0[1] + c0[2] * c0[2]);
+            double n1 = Math.Sqrt(c1[0] * c1[0] + c1[1] * c1[1] + c1[2] * c1[2]);
+            double n2 = Math.Sqrt(c2[0] * c2[0] + c2[1] * c2[1] + c2[2] * c2[2]);
+            if (Math.Abs(n0 - 1.0) > 0.05 || Math.Abs(n1 - 1.0) > 0.05 || Math.Abs(n2 - 1.0) > 0.05)
+            {
+                error = $"transform_json rotation columns are not unit-length (norms={n0:F4},{n1:F4},{n2:F4}).";
+                return null;
+            }
+            c0[0] /= n0; c0[1] /= n0; c0[2] /= n0;
+            double dot01 = c0[0] * c1[0] + c0[1] * c1[1] + c0[2] * c1[2];
+            if (Math.Abs(dot01) > 0.05)
+            {
+                error = $"transform_json rotation columns 0 and 1 are not orthogonal (dot={dot01:F4}).";
+                return null;
+            }
+            c1[0] -= dot01 * c0[0]; c1[1] -= dot01 * c0[1]; c1[2] -= dot01 * c0[2];
+            double n1o = Math.Sqrt(c1[0] * c1[0] + c1[1] * c1[1] + c1[2] * c1[2]);
+            if (n1o < 1e-6) { error = "transform_json rotation matrix is singular."; return null; }
+            c1[0] /= n1o; c1[1] /= n1o; c1[2] /= n1o;
+
+            // Right-handed third axis c0 x c1; verify it aligns with input c2 (det > 0).
+            double[] c2o = {
+                c0[1] * c1[2] - c0[2] * c1[1],
+                c0[2] * c1[0] - c0[0] * c1[2],
+                c0[0] * c1[1] - c0[1] * c1[0]
+            };
+            double dot2 = c2o[0] * (c2[0] / n2) + c2o[1] * (c2[1] / n2) + c2o[2] * (c2[2] / n2);
+            if (dot2 < 0.95)
+            {
+                error = $"transform_json rotation matrix is not right-handed orthonormal (c2 alignment={dot2:F4}).";
+                return null;
+            }
+
             var native = new double[16];
-            native[0] = mcp[0]; native[1] = mcp[3]; native[2] = mcp[6];
-            native[3] = mcp[1]; native[4] = mcp[4]; native[5] = mcp[7];
-            native[6] = mcp[2]; native[7] = mcp[5]; native[8] = mcp[8];
+            native[0] = c0[0]; native[1] = c0[1]; native[2] = c0[2];
+            native[3] = c1[0]; native[4] = c1[1]; native[5] = c1[2];
+            native[6] = c2o[0]; native[7] = c2o[1]; native[8] = c2o[2];
             native[9] = mcp[9]; native[10] = mcp[10]; native[11] = mcp[11];
             native[12] = mcp[12];
             return native;

@@ -188,8 +188,13 @@
   - **`save_analysis` 递归子装配 + 惯性张量 + 容错与原因标记**：`.SLDASM` 新增 `recursive=True` 递归生成子装配 artifact；大/轻化装配体 `mass_properties` 失败时优雅降级为 `null` + `notes` 不再阻断落盘；零件/装配体 `mass_properties` 持久化惯性张量 `Ixx..Iyz` / 质量 / 密度；普通拉伸件 `ir=null` 时在 `notes` 记录机器可读 `AUTO_IR_NOT_ELIGIBLE`。
   - **COM 断连自愈 + Checkpoint 自动重连续跑**：`EnsureConnected()` 每次探活 `_solidWorks.RevisionNumber()`，检测 `RPC 0x800706BE` 死代理后自动经 ROT 重连无需重启执行层；`_run_graph` 带 `checkpoint_path` 遇 COM/传输断连时自动单次 `_ensure_ready()` + `resume=True` 无感续跑。
   - **`compare_parts(detail="faces")` 曲面配对增强**：对 `torus`/`sphere`/`cone` 放宽 UV 代表点偏移（点距 `≤ 2 mm` 且面积差 `≤ 1%`），消除相同圆环面/球面的假 `MISSING/EXTRA`。
+- `v0.5.4` 旋转矩阵自动正交归一化、列优先转置、草图实测坐标系回显与失败自动清理（77 工具）：
+  - **装配变换 Gram-Schmidt 自动正交归一化（`SolidWorksService.AssemblyWrite.cs`）**：校验 3×3 旋转块接近正交（拒绝畸变/剪切矩阵）后自动执行 Gram-Schmidt 正交归一化并以此作 readback 比对，彻底消除 4 位小数 TXT 旋转矩阵触发 `TRANSFORM_READBACK_MISMATCH`。
+  - **IR `component` 新增 `rotation_order: "row_major" | "column_major"`**：传入 `"column_major"` 自动按 `[0,3,6,1,4,7,2,5,8]` 转置，直接兼容 TXT 8.4 / `Transform2.ArrayData` 列优先矩阵。
+  - **偏移/面草图缺 `frame` 告警附带 `measured_frame` 与翻转标示**：在 warning 中直接回显 SolidWorks 实测 `{origin, xdir, ydir}` 并在轴向翻转时标出 `axis_flipped=true!`；`mid_plane` 收到 `reversed: true` 时显式输出 warning。
+  - **`submit_feature_graph` / `rebuild_from_ir` 新增 `discard_on_failure=True`**：`fresh_document=True` 且中途失败时自动关闭丢弃未保存半成品文档，避免后续批量插入产生命名污染。
 
-上述修改已通过全量离线测试（含 `test_schema_contract.py`），跨版本核心能力已在 **SolidWorks 2024 SP4 / SolidWorks 2025 SP5 / SolidWorks 2026 SP0** 三版本实测验证。`v0.5.3`（77 个 MCP 工具）离线契约 **77 工具 + 14 资源 + 2 模板 + VERSION=0.5.3 同步**，Release 校验清单同时包含执行层 ZIP 与 `execution/MCP_Solidworks_Mechdog.exe` 单文件 SHA-256。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
+上述修改已通过全量离线测试（含 `test_schema_contract.py`），跨版本核心能力已在 **SolidWorks 2024 SP4 / SolidWorks 2025 SP5 / SolidWorks 2026 SP0** 三版本实测验证。`v0.5.4`（77 个 MCP 工具）离线契约 **77 工具 + 14 资源 + 2 模板 + VERSION=0.5.4 同步**，Release 校验清单同时包含执行层 ZIP 与 `execution/MCP_Solidworks_Mechdog.exe` 单文件 SHA-256。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
 
 2026-12-06，`v0.1.0` 已在 SolidWorks 2024 SP4 上通过新零件、文档比较、索引边圆角、装配批量写入、up_to_body、圆形几何阵列、抽壳和 15 实例输送机只读实机回归。
 

@@ -823,6 +823,9 @@ def validate(graph, *, require_sketch_frame=False):
                 errors.append("%s: 'fixed' must be a boolean." % label)
             if node.get("config") is not None and not isinstance(node.get("config"), str):
                 errors.append("%s: 'config' must be a string (referenced configuration name)." % label)
+            rot_order = node.get("rotation_order")
+            if rot_order is not None and rot_order not in ("row_major", "column_major"):
+                errors.append("%s: 'rotation_order' must be 'row_major' or 'column_major' (got %r)." % (label, rot_order))
             if seen_mate:
                 errors.append("%s: components must come BEFORE all mates (components in tree "
                               "order, then mates in creation order)." % label)

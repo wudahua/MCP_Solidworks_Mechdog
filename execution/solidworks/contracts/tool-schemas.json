@@ -804,7 +804,8 @@
         "fresh_document": "boolean (optional, default true — open a NEW blank part before the rebuild; the normal round-trip flow)",
         "close_previous": "boolean (optional, default false — when fresh_document=true, safely close previous active document ONLY if unsaved)",
         "checkpoint_path": "string (optional — file path to atomically persist node-level compile checkpoints for crash/disconnect recovery)",
-        "resume": "boolean (optional, default false — resume from checkpoint_path in the active document, skipping already-completed nodes after verifying graph hash)"
+        "resume": "boolean (optional, default false — resume from checkpoint_path in the active document, skipping already-completed nodes after verifying graph hash)",
+        "discard_on_failure": "boolean (optional, default false — when fresh_document=true and compilation fails, automatically close and discard the newly opened unsaved document to avoid partial geometry / naming pollution)"
       }
     },
     "output": "The compiler's per-node summary string: COMPLETED n/n nodes (+ artifact name, + source_stale flag when the source file changed since analysis) or FAILED with the feature-level error and how far it got (partial geometry may remain — CAD ops are not transactional)."
@@ -819,7 +820,8 @@
         "fresh_document": "boolean (optional, default true — open a new blank document first: part graphs a part, assembly graphs an assembly; false = build into the current active document)",
         "close_previous": "boolean (optional, default false — when fresh_document=true, safely close previous active document ONLY if unsaved)",
         "checkpoint_path": "string (optional — file path to atomically persist node-level compile checkpoints for crash/disconnect recovery)",
-        "resume": "boolean (optional, default false — resume from checkpoint_path in the active document, skipping already-completed nodes after verifying graph hash)"
+        "resume": "boolean (optional, default false — resume from checkpoint_path in the active document, skipping already-completed nodes after verifying graph hash)",
+        "discard_on_failure": "boolean (optional, default false — when fresh_document=true and compilation fails, automatically close and discard the newly opened unsaved document to avoid partial geometry / naming pollution)"
       }
     },
     "output": "Per-node report string: COMPLETED (nodes built) or FAILED (feature-level error + how far it got). Partial geometry may remain on failure (CAD ops are not transactional). Not itself in the state_version/idempotency envelope; its sub-ops are."

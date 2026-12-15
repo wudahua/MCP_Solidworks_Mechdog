@@ -3463,6 +3463,7 @@ def rebuild_from_ir(
     close_previous: bool = False,
     checkpoint_path: str = "",
     resume: bool = False,
+    discard_on_failure: bool = False,
 ) -> str:
     """Rebuild a part from its analysis artifact's Feature Graph IR — the verification half of
     the round-trip ("the LLM proposes, the round-trip decides", IR-ADR-006). Reads
@@ -3520,6 +3521,7 @@ def rebuild_from_ir(
         close_previous=close_previous,
         checkpoint_path=checkpoint_path,
         resume=resume,
+        discard_on_failure=discard_on_failure,
     )
     if not ok or text.startswith("FAILED"):
         _fail(text)
@@ -4775,7 +4777,8 @@ def _resync_state_version() -> int:
 
 
 def _run_graph(graph_obj, fresh_document, *, close_previous: bool = False,
-               checkpoint_path: str = "", resume: bool = False):
+               checkpoint_path: str = "", resume: bool = False,
+               discard_on_failure: bool = False):
     """The ONE path from a Feature Graph to live geometry — shared by every IR door.
 
     IR-ADR-005 forbids FORKING the compiler, not having several doors into it. There are three
@@ -4852,7 +4855,14 @@ def _run_graph(graph_obj, fresh_document, *, close_previous: bool = False,
         result.warnings.append(
             f"active_document drifted during compile: opened='{opened_doc_title}', final='{result.active_document}'"
         )
-    return result.summary(), True, _resync_state_version()
+    summary = result.summary()
+    if discard_on_failure and fresh_document and opened_doc_title and result.status != "COMPLETED":
+        try:
+            _call_raw("close_document", {"title": opened_doc_title})
+            summary += f" | discarded_failed_document={opened_doc_title}"
+        except Exception:  # noqa: BLE001
+            pass
+    return summary, True, _resync_state_version()
 
 
 @mcp.tool(structured_output=False)
@@ -4862,6 +4872,7 @@ def submit_feature_graph(
     close_previous: bool = False,
     checkpoint_path: str = "",
     resume: bool = False,
+    discard_on_failure: bool = False,
 ) -> str:
     """Build a part (or assembly) from a Feature Graph IR in ONE call — the deterministic
     compiler lowers each IR node to the right low-level tool sequence and resolves references
@@ -4907,6 +4918,7 @@ def submit_feature_graph(
         close_previous=close_previous,
         checkpoint_path=checkpoint_path,
         resume=resume,
+        discard_on_failure=discard_on_failure,
     )
     if not ok or text.startswith("FAILED"):
         _fail(text)
