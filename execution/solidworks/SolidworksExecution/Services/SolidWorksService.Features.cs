@@ -862,6 +862,31 @@ namespace SolidworksExecution.Services
                             }
                         }
                     }
+                    // v0.5.9: For up_to_surface targeting a closed surrounding cylinder (e.g. spoke -> rim inner cylinder),
+                    // FeatureExtrusion3 can ignore the initial Dir/reverse flag and pick the default side.
+                    // Enforce requested ReverseDirection via IExtrudeFeatureData2.ModifyDefinition when mismatched.
+                    if (feature != null && upToSurface)
+                    {
+                        try
+                        {
+                            var extDef = feature.GetDefinition() as IExtrudeFeatureData2;
+                            if (extDef != null && extDef.ReverseDirection != reverse)
+                            {
+                                if (extDef.AccessSelections(modelDoc, null))
+                                {
+                                    extDef.ReverseDirection = reverse;
+                                    bool modOk = feature.ModifyDefinition(extDef, modelDoc, null);
+                                    ExecLog.Write($"extrude up_to_surface enforce ReverseDirection={reverse} -> mod={modOk}");
+                                    if (!modOk)
+                                        try { extDef.ReleaseSelectionAccess(); } catch { }
+                                }
+                            }
+                        }
+                        catch (Exception exRev)
+                        {
+                            ExecLog.Write($"extrude up_to_surface ReverseDirection check warning: {exRev.Message}");
+                        }
+                    }
                 }
 
                 if (feature == null)

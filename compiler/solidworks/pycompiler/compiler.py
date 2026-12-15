@@ -625,7 +625,13 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
                                    "(it must be an earlier feature-producing node)" % fid,
                                    code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
             names.append(nm)
-        return lowering.lower_mirror(node, names)
+        pface = (node.get("plane") or {}).get("face")
+        plane_face_index = None
+        if pface is not None:
+            plane_face_index, f_ev = resolve_face_by_anchor(port, state_version, pface, node_id=node.get("id"))
+            if rec is not None:
+                rec["mirror_plane_face"] = f_ev
+        return lowering.lower_mirror(node, names, plane_face_index=plane_face_index)
     if ntype == "component":
         return lowering.lower_component(node, resolved_source_path=resolved_subasm_path)
     if ntype == "mate":

@@ -354,6 +354,7 @@ namespace SolidworksExecution.Services
                 idx++;
             }
             root["component_count"] = arr.Count;
+            root["rotation_order"] = "row_major";
             if (paged)
             {
                 root["total_component_count"] = idx;
@@ -612,6 +613,7 @@ namespace SolidworksExecution.Services
                     foreach (var comp in ComponentsInTreeOrder(modelDoc, asm))
                         CollectLeafComponents(comp, arr, ref idx, null);
                     root["component_count"] = arr.Count;
+            root["rotation_order"] = "row_major";
                     root["components"] = arr;
                     results.Add(root.ToString(Newtonsoft.Json.Formatting.None));
                 }

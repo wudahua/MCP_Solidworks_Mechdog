@@ -708,10 +708,17 @@ def lower_move_copy_body(node, body_names):
                "move/copy %d body(ies) copy=%s" % (len(body_names), params["copy"]))]
 
 
-def lower_mirror(node, feature_names):
+def lower_mirror(node, feature_names, plane_face_index=None):
     """mirror -> ONE create_pattern(mirror) over the referenced nodes' RUNTIME feature names
     (resolved by the compiler from node_features — localization/numbering-proof, same principle
-    as circular_pattern's seed / loft's profiles). Serialized as a JSON-array STRING (ADR-022)."""
+    as circular_pattern's seed / loft's profiles). Serialized as a JSON-array STRING (ADR-022).
+    v0.5.9: supports planar face mirror via plane_face_index in addition to canonical datum."""
+    if plane_face_index is not None:
+        return [Op("create_pattern",
+                   {"pattern_type": "mirror",
+                    "features_json": json.dumps(feature_names),
+                    "plane_face_index": int(plane_face_index)},
+                   "mirror %s about face #%d" % (feature_names, int(plane_face_index)))]
     d = node["plane"]["datum"]
     return [Op("create_pattern",
                {"pattern_type": "mirror",

@@ -187,7 +187,9 @@ def resolve_face_by_anchor(port, state_version, anchor, node_id=None):
         for f in faces:
             if f.get("kind") != "cylinder":
                 continue
-            origin = f.get("point") or f.get("origin")
+            # v0.5.9: Analyze.cs emits cylinder axis origin under 'origin' and an on-surface
+            # representative point under 'point'. Always prefer 'origin' (axis point) over 'point'!
+            origin = f.get("origin") or f.get("point")
             axis = f.get("axis")
             rad = f.get("radius")
             if not (isinstance(origin, list) and len(origin) >= 3

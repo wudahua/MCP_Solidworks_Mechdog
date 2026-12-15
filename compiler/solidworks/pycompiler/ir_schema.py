@@ -767,8 +767,14 @@ def validate(graph, *, require_sketch_frame=False):
         elif ntype == "mirror":
             plane = node.get("plane")
             datum = plane.get("datum") if isinstance(plane, dict) else None
-            if datum not in DATUMS:
-                errors.append("%s: plane.datum must be one of %s (got %r)."
+            pface = plane.get("face") if isinstance(plane, dict) else None
+            if pface is not None:
+                if datum is not None:
+                    errors.append("%s: plane.datum and plane.face are mutually exclusive." % label)
+                if not _is_face_anchor(pface):
+                    errors.append("%s: plane.face must be a valid face anchor ({near:[x,y,z]} or {face_index:N})." % label)
+            elif datum not in DATUMS:
+                errors.append("%s: plane.datum must be one of %s (or provide plane.face anchor; got %r)."
                               % (label, sorted(DATUMS), datum))
             feats = node.get("features")
             if not isinstance(feats, list) or len(feats) == 0:

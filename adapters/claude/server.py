@@ -3156,29 +3156,87 @@ def save_analysis(file_path: str, auto_exit_sketch: bool = True, recursive: bool
     if is_assembly:
         return _save_assembly_analysis(src, sha, recursive=recursive)
 
+    import time
     notes = []
+    stage = "verify_state"
+    t_stage = time.monotonic()
     try:
         verify_resp = _call_raw("verify_state", {})
         if auto_exit_sketch and ((verify_resp.get("cadState") or {}).get("activeSketch")):
             active_sk = (verify_resp.get("cadState") or {}).get("activeSketch")
+            stage = f"exit_sketch({active_sk})"
+            t_stage = time.monotonic()
             _call_raw("exit_sketch", {})
             notes.append(f"auto_exited_sketch={active_sk}")
             verify_resp = _call_raw("verify_state", {})
-        features_resp = _call_raw("analyze_model", {"analysis_type": "features", "name": ""})
+
+        # v0.5.9: Page analyze_model(features) in chunks (limit=25) so 600-800+ face parts
+        # never hit the 120s single-request HTTP timeout.
+        page_limit = 25
+        page_offset = 0
+        merged_features: list = []
+        merged_equations: list = []
+        features_resp = None
+        got_any_payload = False
+        features_raw_fallback = None
+        while True:
+            stage = f"analyze_model(features, offset={page_offset}, limit={page_limit})"
+            t_stage = time.monotonic()
+            page_resp = _call_raw("analyze_model", {
+                "analysis_type": "features",
+                "name": "",
+                "offset": page_offset,
+                "limit": page_limit,
+            })
+            features_resp = page_resp
+            page_items = _analysis_items(page_resp)
+            if not page_items:
+                break
+            got_any_payload = True
+            try:
+                page_obj = json.loads(page_items[0])
+            except (ValueError, TypeError):
+                features_raw_fallback = page_items
+                break
+            if not isinstance(page_obj, dict):
+                features_raw_fallback = page_items
+                break
+            chunk = page_obj.get("features") or []
+            merged_features.extend(chunk)
+            if page_offset == 0 and isinstance(page_obj.get("equations"), list):
+                merged_equations = page_obj.get("equations") or []
+            has_more = bool(page_obj.get("has_more"))
+            if not has_more or not chunk:
+                break
+            page_offset += len(chunk)
+
+        if not got_any_payload:
+            _fail("FAILED | NO_PAYLOAD | analyze_model(features) returned an empty payload")
+        if features_raw_fallback is not None:
+            features = {"raw": features_raw_fallback}
+            notes.append("features payload was not parseable JSON — stored raw (reader refinement pending)")
+        else:
+            features = {
+                "feature_count": len(merged_features),
+                "features": merged_features,
+                "equations": merged_equations,
+            }
+            if page_offset > 0:
+                notes.append(f"features_paged=true(total={len(merged_features)}, page_limit={page_limit})")
+
+        stage = "analyze_model(mass_properties)"
+        t_stage = time.monotonic()
         mass_resp = _call_raw("analyze_model", {"analysis_type": "mass_properties", "name": ""})
+        stage = "analyze_model(geometry)"
+        t_stage = time.monotonic()
         geometry_resp = _call_raw("analyze_model", {"analysis_type": "geometry", "name": ""})
-        features_items = _analysis_items(features_resp)
         mass_kv = _kv_dict(_analysis_items(mass_resp))
         geometry = _kv_dict(_analysis_items(geometry_resp))
-    except RuntimeError as ex:
-        _fail(f"FAILED | ANALYZE_FAILED | {ex}")
-    if not features_items:
-        _fail("FAILED | NO_PAYLOAD | analyze_model(features) returned an empty payload")
-    try:
-        features = json.loads(features_items[0])
-    except (ValueError, TypeError):
-        features = {"raw": features_items}
-        notes.append("features payload was not parseable JSON — stored raw (reader refinement pending)")
+    except ToolError:
+        raise
+    except Exception as ex:
+        elapsed_s = time.monotonic() - t_stage
+        _fail(f"FAILED | ANALYZE_FAILED | stage={stage} elapsed={elapsed_s:.1f}s | {ex}")
 
     bbox_keys = ("min_x", "min_y", "min_z", "max_x", "max_y", "max_z", "dx", "dy", "dz")
     bbox_dict = None

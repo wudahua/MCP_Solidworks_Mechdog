@@ -30,7 +30,10 @@
     },
     "position": "string — semantic position on the referenced entity: 'center' (v0.5: only 'center')",
     "face_anchor": {
-      "near": "[x, y, z] — a 3D point (meters) ON the target face's plane, from the ORIGINAL part's analyze_model(faces) representative point. Resolved by plane-containment match (|(near-point)·normal| <= tol) with nearest-representative-point tiebreak among coplanar faces.",
+      "near": "[x, y, z] — a 3D point (meters) ON the target face (plane or cylinder), from analyze_model(faces) representative point. Mutually exclusive with face_index.",
+      "kind": "string (optional — e.g. 'cylinder' to match cylindrical faces by axis origin + radius; default matches planar faces with cylindrical fallback)",
+      "radius": "number > 0 meters (optional — cylinder radius filter when kind='cylinder')",
+      "face_index": "integer >= 0 (optional escape hatch, mutually exclusive with near — direct 0-based index from analyze_model(faces))",
       "hint": "string (optional — semantic description for P1.3 data collection, e.g. 'top of the 3mm base plate'; NOT read by the compiler)"
     },
     "edge_anchor": {
@@ -487,8 +490,8 @@
       "fixed": "{ near: [x,y,z], hint?: string } — a 3D point (meters) ON the sheet face, on the SIDE that must stay put, in the PRE-bend geometry (the state the rebuild is in when the bend executes). Passed straight through as the tool's fixed_x/y/z coordinate pick (no index resolution — the point IS the side selector)."
     },
     "mirror": {
-      "description": "Feature mirror about a canonical datum plane (MirrorPattern; COVERED since v0.5.5 — grown for 4-1's Mirror1, which mirrors its two edge flanges about Right Plane). Lowers to create_pattern(mirror) with the referenced nodes' RUNTIME feature names (node_feature mechanism, localization-proof). NOTE (live-verified): SolidWorks refuses to mirror a bare SM3dBend sketched bend — mirror flanges/cuts/bosses; 4-1 mirrors edge flanges.",
-      "plane": "{ datum: 'front' | 'top' | 'right' } — the mirror plane (canonical; the compiler passes the canonical English name, resolved language-independently)",
+      "description": "Feature mirror about a canonical datum plane OR a planar solid face (v0.5.9: plane.face anchor -> plane_face_index). Lowers to create_pattern(mirror) with the referenced nodes' RUNTIME feature names (node_feature mechanism, localization-proof). NOTE (live-verified): SolidWorks refuses to mirror a bare SM3dBend sketched bend — mirror flanges/cuts/bosses.",
+      "plane": "{ datum: 'front' | 'top' | 'right' } OR { face: <face_anchor> } (v0.5.9 — planar face anchor {near:[x,y,z]} or {face_index:N} resolved to plane_face_index)",
       "features": "array of >= 1 earlier feature-producing node ids — the features to mirror, in tree order"
     },
     "edge_flange": {

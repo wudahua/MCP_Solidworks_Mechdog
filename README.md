@@ -209,8 +209,14 @@
 - `v0.5.8` `closed_corner` 实机根治 + 官方 9 项 SolidWorks 真机冒烟门禁（77 工具，SW2024 SP4 实机 9/9 PASS）：
   - **修复 `closed_corner` 选面标记与特征类型回读（`SolidWorksService.SheetMetal.cs`）**：按 SolidWorks 官方 API 规范为延伸面/匹配面设置 `Mark=1` / `Mark=1073741824`（`0x40000000`，单面或回退 `Mark=1`），并兼容 `"ClosedCorner"` / `"CornerFeat"` / `"SMClosedCorner"` 特征类型名，彻底打通钣金三原语最后一块真机闭环（SW2024 SP4 实测创建 `闭合角1`）。
   - **新增官方真机冒烟门禁脚本 `scripts/live_smoke_suite.py`**：一键覆盖 `split_body`、钣金三原语（`convert_to_sheet_metal` / `miter_flange` / `closed_corner`）、弧边 `selected_edges[].mid` 对齐、`rectangle(cx,cy)` 外部轴旋转、偏移面翻轴自动补偿、分片读取 + `discard_on_failure`、以及 4 位小数旋转矩阵 Gram-Schmidt + 线性组件阵列共 9 项真机测试（支持 `--only` 与 `--json-out`），杜绝“离线 mock 绿但真机不可用”。
+- `v0.5.9` `save_analysis` 大件自动分页、圆柱面锚点根治、`up_to_surface` 方向强制写回与 IR 面镜像（77 工具）：
+  - **`save_analysis` 内部自动分页读取 `features`（`limit=25`）+ 结构化阶段报错（`server.py`）**：彻底解决 685–761 面大件（如 `Excavator` / `wheel03`）在 `save_analysis` 入口单次请求触发 120s 超时的问题；任一阶段失败均返回 `stage=... elapsed=...s`，不再裸报 `Error executing tool`。
+  - **修复圆柱面 `face_anchor` 轴心字段误读（`resolver.py`）**：修正 `origin = f.get("origin") or f.get("point")`（原代码误先取柱面表面点 `point` 导致所有圆柱面锚点均报 `REFERENCE_UNRESOLVED`），并同步 `feature-graph.schema.json` `face_anchor` 的 `kind`/`radius`/`face_index` 契约。
+  - **强制写回 `up_to_surface` 拉伸方向（`SolidWorksService.Features.cs`）**：针对草图被整圆柱面双向包围时的 `up_to_surface`，若 `FeatureExtrusion3` 忽略初始 `reverse`，自动经 `IExtrudeFeatureData2.ModifyDefinition` 强制写回 `ReverseDirection = reverse`。
+  - **IR `mirror` 支持平面面镜像（`plane.face` → `plane_face_index`）**：`ir_schema.py` / `lowering.py` / `compiler.py` / `feature-graph.schema.json` 全面支持 `mirror.plane: {"face": <face_anchor>}`。
+  - **`analyze_assembly(components)` 显式回显 `"rotation_order": "row_major"`**（`SolidWorksService.Assembly.cs`）。
 
-上述修改已通过全量离线测试（含 `test_schema_contract.py`），跨版本核心能力已在 **SolidWorks 2024 SP4 / SolidWorks 2025 SP5 / SolidWorks 2026 SP0** 三版本实测验证。`v0.5.8`（77 个 MCP 工具）离线契约 **77 工具 + 14 资源 + 2 模板 + VERSION=0.5.8 同步**，Release 校验清单同时包含执行层 ZIP 与 `execution/MCP_Solidworks_Mechdog.exe` 单文件 SHA-256。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
+上述修改已通过全量离线测试（含 `test_schema_contract.py`），跨版本核心能力已在 **SolidWorks 2024 SP4 / SolidWorks 2025 SP5 / SolidWorks 2026 SP0** 三版本实测验证。`v0.5.9`（77 个 MCP 工具）离线契约 **77 工具 + 14 资源 + 2 模板 + VERSION=0.5.9 同步**，Release 校验清单同时包含执行层 ZIP 与 `execution/MCP_Solidworks_Mechdog.exe` 单文件 SHA-256。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
 
 2026-12-06，`v0.1.0` 已在 SolidWorks 2024 SP4 上通过新零件、文档比较、索引边圆角、装配批量写入、up_to_body、圆形几何阵列、抽壳和 15 实例输送机只读实机回归。
 
