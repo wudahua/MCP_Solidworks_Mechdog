@@ -1321,16 +1321,55 @@ namespace SolidworksExecution.Services
                 bool isLine = curve != null && curve.IsLine();
                 bool isCircle = !isLine && curve != null && curve.IsCircle();
                 obj["kind"] = isLine ? "line" : isCircle ? "circle" : "other";
-                var cp = edge.GetCurveParams2() as double[];
-                if (cp != null && cp.Length >= 8)
+                // v0.5.6: Use GetCurveParams3() + IEdge.Evaluate2((UMinValue+UMaxValue)/2, 0) —
+                // the EXACT same on-edge parameter domain as Analyze.cs — so curved/arc edges
+                // never report an off-arc midpoint from untrimmed ICurve.Evaluate2.
+                bool gotMid = false;
+                double len = 0.0;
+                try
                 {
-                    double len = isLine
-                        ? Math.Sqrt(Math.Pow(cp[3] - cp[0], 2) + Math.Pow(cp[4] - cp[1], 2) + Math.Pow(cp[5] - cp[2], 2))
-                        : (curve != null ? curve.GetLength3(cp[6], cp[7]) : 0.0);
-                    obj["length"] = Math.Round(len, 6);
-                    var eval = curve != null ? curve.Evaluate2((cp[6] + cp[7]) / 2.0, 0) as double[] : null;
-                    if (eval != null && eval.Length >= 3)
-                        obj["mid"] = new JArray(Math.Round(eval[0], 6), Math.Round(eval[1], 6), Math.Round(eval[2], 6));
+                    var cpd = edge.GetCurveParams3();
+                    var sp = cpd?.StartPoint as double[];
+                    var ep = cpd?.EndPoint as double[];
+                    if (cpd != null && sp != null && sp.Length >= 3 && ep != null && ep.Length >= 3)
+                    {
+                        double chord = Math.Sqrt(Math.Pow(ep[0] - sp[0], 2) + Math.Pow(ep[1] - sp[1], 2) + Math.Pow(ep[2] - sp[2], 2));
+                        len = isLine ? chord : (curve != null ? curve.GetLength3(cpd.UMinValue, cpd.UMaxValue) : chord);
+                        obj["length"] = Math.Round(len, 6);
+                        if (isLine && chord > 1e-9)
+                        {
+                            obj["mid"] = new JArray(
+                                Math.Round((sp[0] + ep[0]) / 2.0, 6),
+                                Math.Round((sp[1] + ep[1]) / 2.0, 6),
+                                Math.Round((sp[2] + ep[2]) / 2.0, 6));
+                            gotMid = true;
+                        }
+                        else
+                        {
+                            double uMid = (cpd.UMinValue + cpd.UMaxValue) / 2.0;
+                            var emid = edge.Evaluate2(uMid, 0) as double[];
+                            if (emid != null && emid.Length >= 3)
+                            {
+                                obj["mid"] = new JArray(Math.Round(emid[0], 6), Math.Round(emid[1], 6), Math.Round(emid[2], 6));
+                                gotMid = true;
+                            }
+                        }
+                    }
+                }
+                catch { }
+                if (!gotMid)
+                {
+                    var cp = edge.GetCurveParams2() as double[];
+                    if (cp != null && cp.Length >= 8)
+                    {
+                        len = isLine
+                            ? Math.Sqrt(Math.Pow(cp[3] - cp[0], 2) + Math.Pow(cp[4] - cp[1], 2) + Math.Pow(cp[5] - cp[2], 2))
+                            : (curve != null ? curve.GetLength3(cp[6], cp[7]) : 0.0);
+                        obj["length"] = Math.Round(len, 6);
+                        var eval = edge.Evaluate2((cp[6] + cp[7]) / 2.0, 0) as double[];
+                        if (eval != null && eval.Length >= 3)
+                            obj["mid"] = new JArray(Math.Round(eval[0], 6), Math.Round(eval[1], 6), Math.Round(eval[2], 6));
+                    }
                 }
                 if (isCircle && curve != null)
                 {
@@ -1340,6 +1379,32 @@ namespace SolidworksExecution.Services
                         obj["center"] = new JArray(Math.Round(cpar[0], 6), Math.Round(cpar[1], 6), Math.Round(cpar[2], 6));
                         obj["radius"] = Math.Round(cpar[6], 6);
                     }
+                }
+                // v0.5.6: Estimate minimum adjacent face width (area / edge_length) to help diagnose narrow-face fillet failures.
+                if (len > 1e-9)
+                {
+                    try
+                    {
+                        var adj = edge.GetTwoAdjacentFaces2() as object[];
+                        if (adj != null)
+                        {
+                            double minW = double.MaxValue;
+                            foreach (var fo in adj)
+                            {
+                                var face = fo as IFace2;
+                                if (face == null) continue;
+                                double area = face.GetArea();
+                                if (area > 0)
+                                {
+                                    double wEst = area / len;
+                                    if (wEst < minW) minW = wEst;
+                                }
+                            }
+                            if (minW < double.MaxValue)
+                                obj["min_adj_face_width_est"] = Math.Round(minW, 6);
+                        }
+                    }
+                    catch { }
                 }
             }
             catch { }
@@ -1795,6 +1860,8 @@ namespace SolidworksExecution.Services
                         var diagItems = new List<string>();
                         double minLen = double.MaxValue;
                         int minLenIdx = -1;
+                        double minAdjW = double.MaxValue;
+                        int minAdjWIdx = -1;
                         for (int k = 0; k < selectedEdgeIndices.Count; k++)
                         {
                             int ei = selectedEdgeIndices[k];
@@ -1806,17 +1873,28 @@ namespace SolidworksExecution.Services
                                 minLen = lval.Value;
                                 minLenIdx = ei;
                             }
+                            double? wval = desc.Value<double?>("min_adj_face_width_est");
+                            if (wval.HasValue && wval.Value > 0 && wval.Value < minAdjW)
+                            {
+                                minAdjW = wval.Value;
+                                minAdjWIdx = ei;
+                            }
                             if (k < 12)
                                 diagItems.Add(desc.ToString(Newtonsoft.Json.Formatting.None));
                         }
                         if (minLenIdx >= 0)
                             edgeDiag += $" min_edge_length={Math.Round(minLen, 6)}m(edge={minLenIdx})";
+                        if (minAdjWIdx >= 0)
+                            edgeDiag += $" min_adjacent_face_width_est={Math.Round(minAdjW, 6)}m(edge={minAdjWIdx})";
                         edgeDiag += $" selected_edges=[{string.Join(", ", diagItems)}]";
                     }
+                    string hint = propagateTangent
+                        ? "check radius vs local geometry/adjacent-face width or try propagate_tangent=false."
+                        : "propagate_tangent is already false; check radius vs local adjacent-face width, curvature, or conflicting neighbor edges.";
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "FEATURE_CREATION_FAILED",
                         $"add_edge_feature '{featureType}' returned null after selection succeeded (propagate_tangent={propagateTangent}). " +
-                        "This is a geometry/kernel failure, not a silent selection miss; check radius vs local geometry or try propagate_tangent=false." + edgeDiag,
+                        "This is a geometry/kernel failure, not a silent selection miss; " + hint + edgeDiag,
                         stage: "create_edge_feature", selectedCount: selectionSetCount, requiredCount: requiredCount);
                 }
                 if (!modelDoc.EditRebuild3())

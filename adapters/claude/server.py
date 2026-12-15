@@ -3112,7 +3112,7 @@ def delete_sketch_entity(
 
 
 @mcp.tool(structured_output=False)
-def save_analysis(file_path: str, auto_exit_sketch: bool = False, recursive: bool = False) -> str:
+def save_analysis(file_path: str, auto_exit_sketch: bool = True, recursive: bool = False) -> str:
     """Analyze a part FILE and persist its analysis ARTIFACT — the entry tool of the analysis
     pipeline. Opens the part (activates it if already open), runs the standard reads (features
     recipe + mass_properties + geometry), computes the file's sha256, and writes
@@ -3737,7 +3737,9 @@ def compare_parts(doc_a: str, doc_b: str, detail: str = "") -> str:
             f"cg_distance={fmt(cg_dist)} m | reference=A ({doc_a})\n"
             f"documents: {_compare_document_evidence(identity_a, identity_b)}")
 
-    # v0.4.2: Report inertia tensor comparison whenever both sides provide Ixx/Iyy/Izz.
+    # v0.4.2 / v0.5.6: Report inertia tensor comparison (informational — not part of verified_criteria).
+    # When both sides report positive density and differ, also report density-normalized inertia
+    # so identical geometry with unmatched material density is not mistaken for a geometric error.
     if all(isinstance(m.get(k), (int, float)) for m in (mass_a, mass_b) for k in ("Ixx", "Iyy", "Izz")):
         diag_pcts = [
             abs(_delta_pct(mass_a[k], mass_b[k]))
@@ -3751,7 +3753,25 @@ def compare_parts(doc_a: str, doc_b: str, detail: str = "") -> str:
             if isinstance(mass_a.get(k), (int, float)) and isinstance(mass_b.get(k), (int, float))
         ]
         max_prod = max(prod_diffs) if prod_diffs else None
-        line += f"\ninertia: max_diag={fmt(max_diag, '.4f')}% max_prod={fmt(max_prod, '.3e')} kg*m^2"
+        dens_a = mass_a.get("density")
+        dens_b = mass_b.get("density")
+        dens_str = ""
+        norm_str = ""
+        if isinstance(dens_a, (int, float)) and isinstance(dens_b, (int, float)) and dens_a > 0 and dens_b > 0:
+            dens_str = f" density A={fmt(dens_a, '.6g')} B={fmt(dens_b, '.6g')}"
+            ratio = float(dens_a) / float(dens_b)
+            if abs(ratio - 1.0) > 1e-4:
+                norm_pcts = [
+                    abs(_delta_pct(mass_a[k], float(mass_b[k]) * ratio))
+                    for k in ("Ixx", "Iyy", "Izz")
+                    if _delta_pct(mass_a[k], float(mass_b[k]) * ratio) is not None
+                ]
+                norm_max = max(norm_pcts) if norm_pcts else None
+                norm_str = f" norm_max_diag={fmt(norm_max, '.4f')}% (density_ratio={ratio:.4f})"
+        line += (
+            f"\ninertia: max_diag={fmt(max_diag, '.4f')}% "
+            f"max_prod={fmt(max_prod, '.3e')} kg*m^2{dens_str}{norm_str} [informational]"
+        )
 
     if want_faces:
         missing, extra = _diff_faces(faces_a, faces_b)
@@ -3761,11 +3781,24 @@ def compare_parts(doc_a: str, doc_b: str, detail: str = "") -> str:
             sum(float(f.get("area") or 0.0) for f in missing if isinstance(f.get("area"), (int, float)))
             + sum(float(f.get("area") or 0.0) for f in extra if isinstance(f.get("area"), (int, float)))
         )
-        area_ratio_str = ""
-        if total_area_a + total_area_b > 0:
-            area_ratio_str = f" unmatched_area_ratio={unmatched_area / (total_area_a + total_area_b) * 100.0:.2f}%"
+        near_zero_count = sum(
+            1 for f in (missing + extra)
+            if isinstance(f.get("area"), (int, float)) and abs(float(f.get("area"))) < 1e-10
+        )
+        area_ratio = (unmatched_area / (total_area_a + total_area_b) * 100.0) if (total_area_a + total_area_b) > 0 else None
+        area_ratio_str = f" unmatched_area_ratio={area_ratio:.2f}%" if area_ratio is not None else ""
+        zero_str = f" near_zero_area_faces={near_zero_count}" if near_zero_count > 0 else ""
+        geom_eq_str = ""
+        if (
+            not topology_exact
+            and dv is not None and abs(dv) <= 1.0
+            and da is not None and abs(da) <= 1.0
+            and area_ratio is not None and area_ratio <= 0.5
+        ):
+            geom_eq_str = " geometry_equivalent=true(face_segmentation_only)"
         line += (f"\nfaces: matched={len(faces_a) - len(missing)} "
-                 f"MISSING(in A only)={len(missing)} EXTRA(in B only)={len(extra)}{area_ratio_str}")
+                 f"MISSING(in A only)={len(missing)} EXTRA(in B only)={len(extra)}"
+                 f"{area_ratio_str}{zero_str}{geom_eq_str}")
 
         def _list(faces, cap=20):
             shown = "; ".join(_face_desc(f) for f in faces[:cap])

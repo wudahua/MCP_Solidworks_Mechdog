@@ -1333,10 +1333,33 @@ namespace SolidworksExecution.Services
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                             "SPLIT_BODY_FAILED", "PreSplitBody2 returned no resulting bodies; verify trim tool intersects the solid body.");
 
-                    var bodiesToMark = new bool[splitBodies.Length];
-                    for (int i = 0; i < bodiesToMark.Length; i++) bodiesToMark[i] = true;
-                    createdFeat = featureMgr.PostSplitBody2(bodiesToMark, consumeCut, null, null, "") as IFeature;
-                    ExecLog.Write($"split_body: tools={selTools} resulting={splitBodies.Length} consume={consumeCut} -> {(createdFeat == null ? "NULL" : createdFeat.Name)}");
+                    // v0.5.6: PostSplitBody2 requires DispatchWrapper[] of resulting IBody2 objects,
+                    // matching-length DispatchWrapper[] of IMathPoint origins, and matching-length string[] savePaths.
+                    int nSplit = splitBodies.Length;
+                    var wrappedBodies = new System.Runtime.InteropServices.DispatchWrapper[nSplit];
+                    var wrappedOrigins = new System.Runtime.InteropServices.DispatchWrapper[nSplit];
+                    var savePaths = new string[nSplit];
+                    var mathUtil = _solidWorks.IGetMathUtility();
+                    for (int i = 0; i < nSplit; i++)
+                    {
+                        wrappedBodies[i] = new System.Runtime.InteropServices.DispatchWrapper(splitBodies[i]);
+                        savePaths[i] = "";
+                        double[] pt = new double[] { 0.0, 0.0, 0.0 };
+                        try
+                        {
+                            var b = splitBodies[i] as IBody2;
+                            var box = b?.GetBodyBox() as double[];
+                            if (box != null && box.Length >= 6)
+                                pt = new double[] { (box[0] + box[3]) / 2.0, (box[1] + box[4]) / 2.0, (box[2] + box[5]) / 2.0 };
+                        }
+                        catch { }
+                        var mp = mathUtil?.CreatePoint(pt);
+                        wrappedOrigins[i] = new System.Runtime.InteropServices.DispatchWrapper(mp);
+                    }
+                    createdFeat = featureMgr.PostSplitBody2(wrappedBodies, consumeCut, wrappedOrigins, savePaths, "") as IFeature;
+                    if (createdFeat == null)
+                        createdFeat = featureMgr.PostSplitBody2(wrappedBodies, consumeCut, null, savePaths, "") as IFeature;
+                    ExecLog.Write($"split_body: tools={selTools} resulting={nSplit} consume={consumeCut} -> {(createdFeat == null ? "NULL" : createdFeat.Name)}");
                 }
                 else
                 {

@@ -58,10 +58,12 @@ def _offset(node):
     return float(ref.get("offset") or 0.0)
 
 
-def _rectangle_op(width, height, note, construction=False):
+def _rectangle_op(width, height, note, construction=False, cx=0.0, cy=0.0):
+    cx_f = float(cx or 0.0)
+    cy_f = float(cy or 0.0)
     w = float(width) / 2.0
     h = float(height) / 2.0
-    params = {"entity_type": "rectangle", "x1": -w, "y1": -h, "x2": w, "y2": h}
+    params = {"entity_type": "rectangle", "x1": cx_f - w, "y1": cy_f - h, "x2": cx_f + w, "y2": cy_f + h}
     if construction:
         params["construction"] = True
     return Op("add_sketch_entity", params, note)
@@ -112,7 +114,10 @@ def _profile_op(prim):
     kind = prim.get("kind")
     construction = prim.get("construction") is True
     if kind == "rectangle":
-        return _rectangle_op(prim["width"], prim["height"], "rectangle", construction)
+        return _rectangle_op(
+            prim["width"], prim["height"], "rectangle", construction,
+            cx=prim.get("cx"), cy=prim.get("cy"),
+        )
     if kind == "circle":
         params = {"entity_type": "circle",
                   "cx": float(prim.get("cx") or 0.0), "cy": float(prim.get("cy") or 0.0),

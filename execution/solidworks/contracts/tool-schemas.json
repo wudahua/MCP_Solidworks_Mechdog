@@ -788,7 +788,7 @@
       "state_version": "n/a at this level — the underlying calls thread the adapter's tracked state_version (one-shot resync-retry on INVALID_STATE_VERSION)",
       "params": {
         "file_path": "string (required — absolute path of the .SLDPRT to analyze; v0 is parts-only, drawing/assembly artifacts arrive with later pipeline steps)",
-        "auto_exit_sketch": "boolean (optional, default false — if true and an active sketch is open in edit mode, automatically exit_sketch before reading mass properties)",
+        "auto_exit_sketch": "boolean (optional, default true — if true and an active sketch is open in edit mode, automatically exit_sketch before reading mass properties)",
         "recursive": "boolean (optional, default false — for .SLDASM assemblies, recursively run save_analysis on unique child .SLDASM subassemblies and record relationships.subassembly_artifacts)"
       }
     },
@@ -1183,7 +1183,7 @@
       "operation_id": "string (required)",
       "state_version": "integer (required)",
       "params": {
-        "operation": "string (required: 'knit', 'thicken', 'mirror_body', 'combine', 'trim', or 'move_copy_body')",
+        "operation": "string (required: 'knit', 'thicken', 'mirror_body', 'combine', 'trim', 'move_copy_body', or 'split_body')",
         "surface_bodies": "string (JSON array of surface body names; knit)",
         "try_to_form_solid": "boolean (optional, default false; knit)",
         "merge_entities": "boolean (optional, default true; knit)",

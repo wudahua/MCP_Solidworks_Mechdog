@@ -1189,6 +1189,9 @@ def _check_profile_prim(prim, label, errors):
         for k in ("width", "height"):
             if not _is_pos_number(prim.get(k)):
                 errors.append("%s: rectangle '%s' must be a positive number." % (label, k))
+        for k in ("cx", "cy"):
+            if prim.get(k) is not None and not _is_number(prim.get(k)):
+                errors.append("%s: rectangle '%s' must be a number." % (label, k))
     elif kind == "circle":
         if not _is_pos_number(prim.get("diameter")):
             errors.append("%s: circle 'diameter' must be a positive number." % label)

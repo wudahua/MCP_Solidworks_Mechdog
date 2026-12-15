@@ -69,10 +69,12 @@ namespace SolidworksExecution.Services
 
                 if (featureType != "base_flange" && featureType != "edge_flange" && featureType != "flat_pattern"
                     && featureType != "sketched_bend" && featureType != "edge_flange_sketch"
-                    && featureType != "edge_flange_finish" && featureType != "hem")
+                    && featureType != "edge_flange_finish" && featureType != "hem"
+                    && featureType != "miter_flange" && featureType != "closed_corner"
+                    && featureType != "convert_to_sheet_metal")
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "MISSING_PARAMETER",
-                        "feature_type is required: 'base_flange', 'edge_flange', 'edge_flange_sketch', 'edge_flange_finish', 'hem', 'flat_pattern', or 'sketched_bend'.");
+                        "feature_type is required: 'base_flange', 'edge_flange', 'edge_flange_sketch', 'edge_flange_finish', 'hem', 'flat_pattern', 'sketched_bend', 'miter_flange', 'closed_corner', or 'convert_to_sheet_metal'.");
 
                 var modelDoc = _solidWorks.IActiveDoc2 as IModelDoc2;
                 if (modelDoc == null)
@@ -729,8 +731,9 @@ namespace SolidworksExecution.Services
 
                     modelDoc.ClearSelection2(true);
                     var selMgr = modelDoc.SelectionManager as ISelectionMgr;
+                    // v0.5.6: InsertConvertToSheetMetal2 requires Mark=0 for fixed face and Mark=1 for bend edges.
                     var sdFace = selMgr?.CreateSelectData();
-                    if (sdFace != null) sdFace.Mark = 1;
+                    if (sdFace != null) sdFace.Mark = 0;
                     (allFaces[fixedFaceIdx] as IEntity)?.Select4(false, sdFace);
 
                     string bendEdgesJson = p?.Value<string>("bend_edge_indices");
@@ -738,7 +741,7 @@ namespace SolidworksExecution.Services
                     {
                         var allEdges = CollectSolidEdges(modelDoc);
                         var sdEdge = selMgr?.CreateSelectData();
-                        if (sdEdge != null) sdEdge.Mark = 2;
+                        if (sdEdge != null) sdEdge.Mark = 1;
                         foreach (var tok in JArray.Parse(bendEdgesJson))
                         {
                             int ei = tok.Value<int>();
@@ -757,7 +760,7 @@ namespace SolidworksExecution.Services
                     bool convOk = modelDoc.FeatureManager.InsertConvertToSheetMetal2(
                         thickness, reverseThick, findBends, bendRadius, gapDist,
                         (int)swSheetMetalReliefTypes_e.swSheetMetalReliefRectangular,
-                        reliefRatio, 0, 1.0, keepBody);
+                        reliefRatio, 1, 0.5, keepBody);
                     modelDoc.EditRebuild3();
                     if (convOk)
                     {

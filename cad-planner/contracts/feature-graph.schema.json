@@ -270,7 +270,9 @@
           "kind": "rectangle",
           "width": "number (m)",
           "height": "number (m)",
-          "_note": "centred on the sketch origin"
+          "cx": "number (m, optional, default 0 — rectangle center X in sketch coordinates)",
+          "cy": "number (m, optional, default 0 — rectangle center Y in sketch coordinates)",
+          "_note": "centred on (cx, cy); defaults to sketch origin (0, 0)"
         },
         "circle": {
           "kind": "circle",
@@ -365,13 +367,17 @@
       "region_indices": "string | array<integer> (optional, boss/cut — 'all' or 0-based region indices [0,1,...] for ISketchRegion::Select2 on multi-contour / self-tangent sketches)"
     },
     "sweep": {
-      "description": "Swept solid (boss or cut) along a path (2D sketch, 3D sketch, or helix). Stage S2 adds optional guide_curves (Mark=2), circular_diameter (native CircularProfile pipe sweep without a separate profile sketch), and merge_result. v0.2.7 adds operation='cut' via InsertCutSwept5.",
+      "description": "Swept solid or thin-wall feature (boss or cut) along a path (2D sketch, 3D sketch, or helix). Stage S2 adds optional guide_curves (Mark=2), circular_diameter (native CircularProfile pipe sweep without a separate profile sketch), and merge_result. v0.2.7 adds operation='cut' via InsertCutSwept5; v0.4.0 adds thin-wall sweep (thin/thin_type/thin_thickness/thin_thickness2).",
       "operation": "string (optional, default 'boss') — 'boss' | 'cut'",
       "sketch": "string (required unless circular_diameter > 0) — id of the immediately preceding PROFILE sketch node",
       "path": "string — id of an EARLIER sketch, sketch_3d, or helix node holding the sweep path",
       "guide_curves": "array of earlier sketch / sketch_3d node ids (optional, Mark=2)",
       "circular_diameter": "number > 0 meters (optional) — native circular pipe sweep diameter; when set, 'sketch' must be omitted",
-      "merge_result": "boolean (optional, default true)"
+      "merge_result": "boolean (optional, default true)",
+      "thin": "boolean (optional, default false) — enable thin-wall sweep",
+      "thin_type": "one_direction | opposite_direction | mid_plane | two_direction (optional, default one_direction); mid_plane thickness is TOTAL",
+      "thin_thickness": "number > 0 meters — required when thin=true",
+      "thin_thickness2": "number > 0 meters — required only for two_direction; forbidden for every other thin_type"
     },
     "sketch_3d": {
       "description": "3D spatial curve sketch (Stage S1: Insert3DSketch). Emits create_3d_sketch -> add_3d_sketch_entity* -> exit_sketch and records its runtime name in node_features for downstream sweep/loft paths and guide curves.",

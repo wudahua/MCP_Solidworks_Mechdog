@@ -25,7 +25,8 @@ param(
     [string]$Version = "latest",
     [string]$Repo = "wudahua/MCP_Solidworks_Mechdog",
     [switch]$SkipGitPull,
-    [switch]$SkipDoctor
+    [switch]$SkipDoctor,
+    [switch]$AllowVersionMismatch
 )
 
 $ErrorActionPreference = "Stop"
@@ -196,7 +197,7 @@ try {
     }
 
     if (-not $SkipDoctor) {
-        Write-Step "6/6 Running scripts\cad_doctor.py"
+        Write-Step "6/6 Running scripts\cad_doctor.py & version-consistency check"
         $VenvPython = Join-Path $RepoRoot ".venv\Scripts\python.exe"
         $PythonExe = if (Test-Path $VenvPython) { $VenvPython } else { "python" }
         $DoctorScript = Join-Path $RepoRoot "scripts\cad_doctor.py"
@@ -206,7 +207,28 @@ try {
             Write-Host "scripts\cad_doctor.py not found; skipping."
         }
     } else {
-        Write-Step "6/6 Skipping cad_doctor.py (-SkipDoctor)"
+        Write-Step "6/6 Skipping cad_doctor.py (-SkipDoctor); running version-consistency check"
+    }
+
+    # v0.5.6: Guard against mixed-version installs (new execution EXE + old Python adapter/compiler).
+    $VersionFile = Join-Path $RepoRoot "VERSION"
+    $TargetVer = $Tag.TrimStart("v")
+    if (Test-Path $VersionFile) {
+        $LocalVer = (Get-Content -Path $VersionFile -Encoding UTF8 | Select-Object -First 1).Trim()
+        if ($LocalVer -ne $TargetVer) {
+            $mismatchMsg = (
+                "VERSION MISMATCH: Execution binaries were upgraded to $Tag, but local Python source " +
+                "(VERSION=$LocalVer) is NOT synchronized. Sync adapters/claude/, compiler/solidworks/pycompiler/, " +
+                "cad-planner/contracts/, and execution/solidworks/contracts/ (via git pull/merge or source tarball) " +
+                "to avoid mixed-version failures."
+            )
+            Write-Warning $mismatchMsg
+            if (-not $AllowVersionMismatch) {
+                throw "$mismatchMsg Re-run with -AllowVersionMismatch if you intentionally keep local Python sources."
+            }
+        } else {
+            Write-Host "Version consistency OK: VERSION=$LocalVer matches $Tag" -ForegroundColor Green
+        }
     }
 
     Write-Host ""
