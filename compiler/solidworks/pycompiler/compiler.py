@@ -342,25 +342,64 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                     ref_obj = node.get("ref") if isinstance(node.get("ref"), dict) else {}
                     if ref_obj.get("offset") or ref_obj.get("face"):
                         measured = ((resp.get("result_geometry") or {}).get("frame"))
-                        frame_note = ""
-                        if isinstance(measured, dict):
-                            xd = measured.get("xdir")
-                            yd = measured.get("ydir")
-                            flipped = (
-                                (isinstance(xd, list) and len(xd) >= 3 and min(xd) < -0.5)
-                                or (isinstance(yd, list) and len(yd) >= 3 and min(yd) < -0.5)
+                        datum_key = ref_obj.get("datum")
+                        auto_compensated = False
+                        if (
+                            isinstance(measured, dict)
+                            and isinstance(measured.get("origin"), list)
+                            and isinstance(measured.get("xdir"), list)
+                            and isinstance(measured.get("ydir"), list)
+                            and not ref_obj.get("face")
+                            and datum_key in _CANONICAL_DATUM_BASIS
+                            and ref_obj.get("offset")
+                        ):
+                            canon_frame = _canonical_datum_frame(datum_key, float(ref_obj["offset"]))
+                            fn, mir = _sketch_frame_transform(canon_frame, measured)
+                            if fn is not None:
+                                frame_fn, frame_mirror = fn, mir
+                                auto_compensated = True
+                                rec["frame_compensation"] = {
+                                    "code": "SKETCH_AXIS_FLIPPED_COMPENSATED",
+                                    "datum": datum_key,
+                                    "offset": float(ref_obj["offset"]),
+                                    "canonical_frame": canon_frame,
+                                    "measured_frame": measured,
+                                    "mirrored": mir,
+                                }
+                                warn = (
+                                    f"node {nid}: sketch on offset datum '{datum_key}' omitted 'frame' and "
+                                    f"measured_frame differed from canonical '{datum_key}'; auto-compensated 2D coords "
+                                    f"(mirrored={str(mir).lower()}) | code=SKETCH_AXIS_FLIPPED_COMPENSATED | "
+                                    f"measured_frame={json.dumps(measured, separators=(',', ':'))}"
+                                    f"{' (axis_flipped=true!)' if mir else ''}"
+                                )
+                                result.warnings.append(warn)
+                                rec.setdefault("warnings", []).append(warn)
+                        if not auto_compensated:
+                            frame_note = ""
+                            if isinstance(measured, dict):
+                                xd = measured.get("xdir")
+                                yd = measured.get("ydir")
+                                flipped = (
+                                    (isinstance(xd, list) and len(xd) >= 3 and min(xd) < -0.5)
+                                    or (isinstance(yd, list) and len(yd) >= 3 and min(yd) < -0.5)
+                                )
+                                frame_note = " | measured_frame=%s%s" % (
+                                    json.dumps(measured, separators=(",", ":")),
+                                    " (axis_flipped=true!)" if flipped else "",
+                                )
+                                if flipped:
+                                    rec["frame_warning"] = {
+                                        "code": "SKETCH_AXIS_FLIPPED",
+                                        "measured_frame": measured,
+                                    }
+                            warn = (
+                                f"node {nid}: sketch on offset/face omitted 'frame'; 2D coords used verbatim"
+                                f"{frame_note} "
+                                "(pass frame from analyze_model(sketch).plane.frame for reverse reconstruction)"
                             )
-                            frame_note = " | measured_frame=%s%s" % (
-                                json.dumps(measured, separators=(",", ":")),
-                                " (axis_flipped=true!)" if flipped else "",
-                            )
-                        warn = (
-                            f"node {nid}: sketch on offset/face omitted 'frame'; 2D coords used verbatim"
-                            f"{frame_note} "
-                            "(pass frame from analyze_model(sketch).plane.frame for reverse reconstruction)"
-                        )
-                        result.warnings.append(warn)
-                        rec.setdefault("warnings", []).append(warn)
+                            result.warnings.append(warn)
+                            rec.setdefault("warnings", []).append(warn)
                 rec["ops"].append({"tool": op.tool, "note": op.note, "state_version": sv})
             if nid and nid in node_features:
                 rec["feature_name"] = node_features[nid]
@@ -769,6 +808,19 @@ def _echoes_frame(op):
         return True
     return (op.tool == "sheet_metal_feature"
             and (op.params or {}).get("feature_type") == "edge_flange_sketch")
+
+
+_CANONICAL_DATUM_BASIS = {
+    "front": ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]),
+    "top":   ([1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]),
+    "right": ([0.0, 0.0, -1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
+}
+
+
+def _canonical_datum_frame(datum, offset):
+    xdir, ydir, normal = _CANONICAL_DATUM_BASIS[datum]
+    origin = [normal[i] * offset for i in range(3)]
+    return {"origin": origin, "xdir": list(xdir), "ydir": list(ydir)}
 
 
 def _sketch_frame_transform(declared, measured):
