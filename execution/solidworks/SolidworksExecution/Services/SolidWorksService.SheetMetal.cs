@@ -654,36 +654,54 @@ namespace SolidworksExecution.Services
                             "MISSING_PARAMETER", "closed_corner requires face_indices (JSON array of planar thickness face indices to extend).");
                     var fArr = JArray.Parse(faceIndicesJson);
                     var allFaces = CollectSolidFaces(modelDoc);
-                    modelDoc.ClearSelection2(true);
-                    var selMgr = modelDoc.SelectionManager as ISelectionMgr;
-                    var sd = selMgr?.CreateSelectData();
-                    if (sd != null) sd.Mark = 0;
-                    foreach (var tok in fArr)
-                    {
-                        int fi = tok.Value<int>();
-                        if (fi < 0 || fi >= allFaces.Count)
-                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                                "FACE_NOT_FOUND", $"closed_corner face index {fi} out of range (0..{allFaces.Count - 1}).");
-                        (allFaces[fi] as IEntity)?.Select4(true, sd);
-                    }
-
                     var beforeNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                     var preFeats = modelDoc.FeatureManager.GetFeatures(true) as object[];
                     if (preFeats != null)
                         foreach (var f in preFeats) if (f is IFeature ft) beforeNames.Add(ft.Name);
 
-                    modelDoc.InsertSheetMetalClosedCorner();
-                    var postFeats = modelDoc.FeatureManager.GetFeatures(true) as object[];
-                    if (postFeats != null)
+                    var faceList = new List<int>();
+                    for (int k = 0; k < fArr.Count; k++)
                     {
-                        foreach (var f in postFeats)
+                        int fi = fArr[k].Value<int>();
+                        if (fi < 0 || fi >= allFaces.Count)
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "FACE_NOT_FOUND", $"closed_corner face index {fi} out of range (0..{allFaces.Count - 1}).");
+                        faceList.Add(fi);
+                    }
+
+                    // v0.5.8: Official SolidWorks API marks for InsertSheetMetalClosedCorner:
+                    // Face 0 (Faces to Extend) = Mark 1, Face 1+ (Faces to Match) = Mark 1073741824 (0x40000000).
+                    // If single face or Mark 1/0x40000000 yields no feature, fallback to all Mark=1.
+                    var selMgr = modelDoc.SelectionManager as ISelectionMgr;
+                    int[][] markPasses = faceList.Count >= 2
+                        ? new[] { new[] { 1, 1073741824 }, new[] { 1, 1 } }
+                        : new[] { new[] { 1, 1 } };
+                    foreach (var marks in markPasses)
+                    {
+                        modelDoc.ClearSelection2(true);
+                        for (int k = 0; k < faceList.Count; k++)
                         {
-                            if (f is IFeature ft && !beforeNames.Contains(ft.Name) && ft.GetTypeName2() == "SMClosedCorner")
+                            var sd = selMgr?.CreateSelectData();
+                            if (sd != null) sd.Mark = k == 0 ? marks[0] : marks[1];
+                            (allFaces[faceList[k]] as IEntity)?.Select4(k > 0, sd);
+                        }
+                        modelDoc.InsertSheetMetalClosedCorner();
+                        modelDoc.EditRebuild3();
+                        var postFeats = modelDoc.FeatureManager.GetFeatures(true) as object[];
+                        if (postFeats != null)
+                        {
+                            foreach (var f in postFeats)
                             {
-                                feature = ft;
-                                break;
+                                if (f is IFeature ft && !beforeNames.Contains(ft.Name))
+                                {
+                                    string tn = ft.GetTypeName2() ?? "";
+                                    ExecLog.Write($"closed_corner new feature: name='{ft.Name}' type='{tn}' marks={marks[0]}/{marks[1]}");
+                                    if (tn == "SMClosedCorner" || tn == "ClosedCorner" || tn == "CornerFeat" || feature == null)
+                                        feature = ft;
+                                }
                             }
                         }
+                        if (feature != null) break;
                     }
                     if (feature != null)
                     {

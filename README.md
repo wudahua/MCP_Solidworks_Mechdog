@@ -206,8 +206,11 @@
 - `v0.5.7` 规范基准面偏移草图轴翻转自动补偿（纯 Python `pycompiler` 增量，零 C# 改动，沿用 `v0.5.6` 实机验证执行层 EXE）：
   - **自动补偿偏移基准面翻轴（`compiler.py`）**：当 `sketch.ref` 指定规范基准面与偏移量（`{"datum": "front"|"top"|"right", "offset": d}`）且省略 `frame`，而 SolidWorks 回传的 `measured_frame` 因吸附至反向实体面或负偏移发生翻轴（如 `front` 吸附 `-Z` 面导致 `xdir=[-1,0,0]`）时，编译器自动调用 `_sketch_frame_transform(canonical_datum_frame, measured_frame)` 统一补偿所有图元（line / arc / circle / rectangle / spline / ellipse，镜像自动翻转圆弧方向），并在节点日志写入结构化 `frame_compensation`（`code="SKETCH_AXIS_FLIPPED_COMPENSATED"`），彻底消除静默反侧过切。
   - **任意面锚点草图结构化告警**：无 `datum` 的 `ref.face` 草图缺 `frame` 且 `axis_flipped=true` 时，同步写入结构化 `rec["frame_warning"] = {"code": "SKETCH_AXIS_FLIPPED", "measured_frame": ...}`（`source_mode="reverse"` / `require_sketch_frame=true` 仍保持 fail-closed）。
+- `v0.5.8` `closed_corner` 实机根治 + 官方 9 项 SolidWorks 真机冒烟门禁（77 工具，SW2024 SP4 实机 9/9 PASS）：
+  - **修复 `closed_corner` 选面标记与特征类型回读（`SolidWorksService.SheetMetal.cs`）**：按 SolidWorks 官方 API 规范为延伸面/匹配面设置 `Mark=1` / `Mark=1073741824`（`0x40000000`，单面或回退 `Mark=1`），并兼容 `"ClosedCorner"` / `"CornerFeat"` / `"SMClosedCorner"` 特征类型名，彻底打通钣金三原语最后一块真机闭环（SW2024 SP4 实测创建 `闭合角1`）。
+  - **新增官方真机冒烟门禁脚本 `scripts/live_smoke_suite.py`**：一键覆盖 `split_body`、钣金三原语（`convert_to_sheet_metal` / `miter_flange` / `closed_corner`）、弧边 `selected_edges[].mid` 对齐、`rectangle(cx,cy)` 外部轴旋转、偏移面翻轴自动补偿、分片读取 + `discard_on_failure`、以及 4 位小数旋转矩阵 Gram-Schmidt + 线性组件阵列共 9 项真机测试（支持 `--only` 与 `--json-out`），杜绝“离线 mock 绿但真机不可用”。
 
-上述修改已通过全量离线测试（含 `test_schema_contract.py`），跨版本核心能力已在 **SolidWorks 2024 SP4 / SolidWorks 2025 SP5 / SolidWorks 2026 SP0** 三版本实测验证。`v0.5.7`（77 个 MCP 工具）离线契约 **77 工具 + 14 资源 + 2 模板 + VERSION=0.5.7 同步**，Release 校验清单同时包含执行层 ZIP 与 `execution/MCP_Solidworks_Mechdog.exe` 单文件 SHA-256。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
+上述修改已通过全量离线测试（含 `test_schema_contract.py`），跨版本核心能力已在 **SolidWorks 2024 SP4 / SolidWorks 2025 SP5 / SolidWorks 2026 SP0** 三版本实测验证。`v0.5.8`（77 个 MCP 工具）离线契约 **77 工具 + 14 资源 + 2 模板 + VERSION=0.5.8 同步**，Release 校验清单同时包含执行层 ZIP 与 `execution/MCP_Solidworks_Mechdog.exe` 单文件 SHA-256。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
 
 2026-12-06，`v0.1.0` 已在 SolidWorks 2024 SP4 上通过新零件、文档比较、索引边圆角、装配批量写入、up_to_body、圆形几何阵列、抽壳和 15 实例输送机只读实机回归。
 
