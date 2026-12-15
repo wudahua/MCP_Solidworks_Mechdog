@@ -10,6 +10,8 @@
     "schema_version": "string (required — IR schema version this graph targets)",
     "units": "string (fixed: 'meters' — all lengths are SI meters, matching execution layer)",
     "nodes": "array of feature nodes (ordered; order defines build sequence — tree order is law, recipe.md C1)",
+    "source_mode": "string (optional — pass 'reverse' to fail closed with MISSING_SKETCH_FRAME when an offset/face sketch omits an explicit 3D frame)",
+    "require_sketch_frame": "boolean (optional, default false — explicit equivalent of source_mode='reverse' for strict sketch-frame enforcement)",
     "material": "object (optional, PART graphs only — {name: 'exact library material name, e.g. 1060 Alloy', library?: 'material database, default SolidWorks Materials'}. Material is DOCUMENT state, not a tree feature, so it lives at graph level, never as a node; the compiler applies it via ONE set_part_material call AFTER the last node. Rejected on assembly graphs.)",
     "_params": "object (optional, additive, IGNORED by the compiler — the lifted parameter map {param_name: {node, field, value_si}} per recipe.md C3)"
   },
@@ -343,11 +345,14 @@
       "region_indices": "string | array<integer> (optional, boss/cut — 'all' or 0-based region indices [0,1,...] for ISketchRegion::Select2 on multi-contour / self-tangent sketches)"
     },
     "revolve": {
-      "description": "Boss or cut, solid or thin-wall revolution of the referenced sketch node. MechDog 0.8.0 adds operation=boss|cut through FeatureRevolve2.IsCut. Thin-wall creation/lowering passed R08; R09 verifies normalized thin-parameter readback and IR validation/lowering. R10 verifies save_analysis's deterministic mapping and fresh rebuild for the covered thin-feature slice. R11 extends that closed loop to ordinary non-reversed one-direction revolves, including full/partial angles and boss/cut chains. Mid-plane/two-direction/reversed revolves fail closed; general complete-tree automatic mapping remains outside it. The profile sketch should contain the axis segment (typically the construction centerline).",
+      "description": "Boss or cut, solid or thin-wall revolution of the referenced sketch node. MechDog 0.8.0+ supports operation=boss|cut (FeatureRevolve2.IsCut), revolve_type (one_direction|mid_plane|two_direction) with angle2, merge_result (multi-body), and external reference axes via axis_ref (v0.5.0: Mark=4 axis name, 'X'|'Y'|'Z', or {datums:[d1,d2]}) in addition to in-sketch axis segments.",
       "sketch": "string — id of a sketch node (must be the immediately preceding node — the revolve consumes the ACTIVE sketch)",
       "operation": "string (optional, default 'boss') — 'boss' | 'cut'; cut maps to FeatureRevolve2.IsCut.",
-      "axis": "{ x1, y1, x2, y2 } — the axis SEGMENT's exact 2D sketch coordinates (meters), from analyze_model(sketch); normally the sketch's construction centerline",
+      "axis": "{ x1, y1, x2, y2 } (required unless axis_ref is set) — the in-sketch axis SEGMENT's exact 2D sketch coordinates (meters), from analyze_model(sketch); normally the sketch's construction centerline",
+      "axis_ref": "string | { datums: [d1, d2] } (optional, mutually exclusive with axis — v0.5.0 external reference axis selected at Mark=4: explicit axis feature name e.g. 'Axis1', canonical 'X'|'Y'|'Z', or two distinct canonical datums whose intersection defines the axis)",
       "angle": "number — RADIANS (default 6.283185 = 360°, matching the recipe's SI dimension; the compiler converts to the tool boundary's degrees, C4)",
+      "revolve_type": "string (optional, default 'one_direction') — 'one_direction' | 'mid_plane' | 'two_direction'",
+      "angle2": "number > 0 RADIANS (optional — required for revolve_type='two_direction', forbidden otherwise)",
       "thin": "boolean (optional, default false) — enable thin-wall revolution through FeatureRevolve2.IsThin",
       "thin_type": "one_direction | opposite_direction | mid_plane | two_direction (optional, default one_direction); mid_plane thickness is TOTAL",
       "thin_thickness": "number > 0 meters — required when thin=true",
@@ -395,17 +400,19 @@
       "is_norm_to_sketch": "boolean (optional, default false — false = extrusion parallel to the sketch, the classic line rib)"
     },
     "linear_pattern": {
-      "description": "Linear feature pattern along a canonical axis (COVERED since v0.7.0 — forward-vocabulary session, IR-ADR-017). Lowers to create_pattern(linear); the seed is an earlier feature-producing node whose RUNTIME feature name the compiler substitutes (node_feature, same as circular_pattern). SINGLE direction by design: the execution tool's documented count2/spacing2 second direction was never wired in C# (no D2 entity is selected — recorded tool-surface gap); a GRID composes as a pattern OF a pattern (linear_pattern seeding on an earlier linear_pattern node).",
-      "feature": "string — id of an earlier feature-producing node: the pattern seed",
+      "description": "Linear feature or solid-body pattern along a canonical axis. Lowers to create_pattern(linear); feature mode resolves the seed's RUNTIME feature name (node_feature), while body mode (v0.5.0 `bodies`, Mark=256) patterns solid bodies directly for merge_result=false multi-body parts. SINGLE direction by design; a GRID composes as a pattern OF a pattern.",
+      "feature": "string (mutually exclusive with bodies) — id of an earlier feature-producing node: the pattern seed",
+      "bodies": "array of >= 1 non-negative integers (0-based body indices) or body name strings (optional, v0.5.0, mutually exclusive with feature — patterns solid bodies at Mark=256)",
       "direction": "string — 'x' | 'y' | 'z' (canonical model axis; the tool selects the default plane whose normal is that axis)",
       "spacing": "number — meters (> 0): distance between adjacent instances",
       "count": "integer >= 2 — total instances incl. the seed",
       "flip": "boolean (optional, default false — pattern toward the NEGATIVE axis; exposed v0.7.0 via FeatureLinearPattern3's FlipDir1)"
     },
     "circular_pattern": {
-      "description": "Circular feature pattern with one or multiple seeds. MechDog 0.8.0 adds features[] and geometry_pattern through the actual C# call; the compiler resolves every seed's runtime name and creates the axis from two datum planes.",
-      "feature": "string — single-seed back-compat form; id of an earlier feature-producing node; mutually exclusive with features",
-      "features": "array of >= 1 earlier feature-producing node ids — multi-seed form; the compiler substitutes every runtime feature name",
+      "description": "Circular feature or solid-body pattern with one/multiple feature seeds or solid bodies (v0.5.0 `bodies`, Mark=256). MechDog 0.8.0+ supports features[], geometry_pattern, and bodies[]; the compiler resolves runtime seed names and creates the axis from two datum planes.",
+      "feature": "string — single-seed back-compat form; id of an earlier feature-producing node; mutually exclusive with features and bodies",
+      "features": "array of >= 1 earlier feature-producing node ids — multi-seed form; mutually exclusive with feature and bodies",
+      "bodies": "array of >= 1 non-negative integers (0-based body indices) or body name strings (optional, v0.5.0, mutually exclusive with feature/features — patterns solid bodies at Mark=256)",
       "geometry_pattern": "boolean (optional, default false) — true maps to FeatureCircularPattern4.GeometryPattern; useful for context-dependent seeds such as up_to_body",
       "axis": "{ datums: [d1, d2] } — two DISTINCT canonical datums ('front'|'top'|'right') whose intersection is the pattern axis (front∩right = the Y axis, etc.); the compiler creates the reference axis and threads its runtime name",
       "count": "integer >= 2 — total instances incl. the seed",
@@ -413,10 +420,10 @@
       "equal_spacing": "boolean (default true)"
     },
     "shell": {
-      "description": "Shell an existing solid body through shell_feature/InsertFeatureShell. Supports inward/outward thickness and replay face indices to remove; indices are not durable across upstream edits.",
+      "description": "Shell an existing solid body through shell_feature/InsertFeatureShell. Supports inward/outward thickness and removing faces by 0-based face_index or geometric face anchors (v0.5.0, resolved at compile time via resolve_face_by_anchor).",
       "thickness": "number > 0 — wall thickness in meters",
       "outward": "boolean (optional, default false) — false=inward, true=outward",
-      "remove_faces": "array of integers >= 0 (optional, default []) — face indices from analyze_model(faces), selected at mark=1"
+      "remove_faces": "array of integers >= 0 OR face_anchor objects ({ near: [x,y,z], kind?: 'plane'|'cylinder'|'cone'|'sphere'|'torus'|'bspline', radius?: number, hint?: string } or { face_index: N }) (optional, default []) — selected at mark=1"
     },
     "hole": {
       "description": "Parametric hole. Encapsulates sketch+cut; the compiler expands it (resolve top face -> create_sketch(on_face, face_index) -> circle at centre -> through cut).",
@@ -668,13 +675,17 @@
     ]
   },
   "assembly_types_v06": {
-    "_note": "ASSEMBLY sub-vocabulary (v0.6.0 — Phase B, ADR-047). An assembly graph contains ONLY these types: components first (tree order), then mates (creation order). Components reference part FILES by path+hash (the V1 cache discipline extends) — part IRs are NEVER embedded. Out of scope first round (each hit = VOCABULARY_GAP, C5): in-context features, flexible subassemblies, component patterns, configurations beyond the referenced one.",
+    "_note": "ASSEMBLY sub-vocabulary (v0.6.0 — Phase B, ADR-047; extended in v0.5.1–v0.5.4). An assembly graph contains ONLY these types: components first (tree order), then mates (creation order). Components reference part/subassembly FILES by source={path, hash?} OR build nested subassemblies recursively bottom-up via subassembly_graph / subassembly_artifact (with SHA-256 content-hash dedup across repeated instances). Out of scope (each hit = VOCABULARY_GAP, C5): in-context features, flexible subassemblies, configurations beyond the referenced one, suppressed components.",
     "component": {
-      "description": "One component OCCURRENCE (instance). Lowers to insert_component (AddComponent5) with the FULL transform; `fixed` is always sent explicitly (deterministic state).",
-      "source": "{ path: '<part file>', hash?: 'sha256:...' } — the part FILE this occurrence references; hash makes staleness loud (ADR-040)",
+      "description": "One component OCCURRENCE (instance) — either a part/existing subassembly file (`source`) or a recursively built nested subassembly (`subassembly_graph` / `subassembly_artifact`, v0.5.1). Lowers to insert_component (AddComponent5) with the FULL transform (auto-orthonormalized via Gram-Schmidt in C#, v0.5.4); `fixed` is always sent explicitly (deterministic state).",
+      "source": "{ path: '<part or .SLDASM file>', hash?: 'sha256:...' } (exactly one of source / subassembly_graph / subassembly_artifact is required) — the CAD file this occurrence references; hash makes staleness loud (ADR-040)",
+      "subassembly_graph": "object (optional, v0.5.1, mutually exclusive with source/subassembly_artifact) — inline nested assembly IR graph; compiled bottom-up into a saved .SLDASM (deduplicated by content hash within the run) and inserted into the parent assembly",
+      "subassembly_artifact": "string (optional, v0.5.1, mutually exclusive with source/subassembly_graph) — path to a subassembly .analysis.json artifact (from save_analysis(recursive=True)) whose ir.graph is compiled bottom-up",
+      "save_as": "string (optional, v0.5.1 — used with subassembly_graph/subassembly_artifact) — explicit output .SLDASM path for the built subassembly",
       "config": "string (optional) — referenced configuration name",
       "fixed": "boolean (optional, default false) — fixed occurrences take `transform` as their authoritative PLACEMENT; floating ones use it as the initial placement + verification ground truth (mates do the constraining)",
-      "transform": "REQUIRED — 13 numbers: 3x3 rotation row-major + translation xyz (meters) + scale — exactly analyze_assembly(components)' reported layout"
+      "transform": "REQUIRED — 13 numbers: 3x3 rotation + translation xyz (meters) + scale — row-major by default (exactly analyze_assembly(components)' reported layout); execution layer applies Gram-Schmidt orthonormalization on near-orthogonal 4-decimal inputs",
+      "rotation_order": "string (optional, v0.5.4, default 'row_major') — 'row_major' | 'column_major'; pass 'column_major' for column-major rotation matrices (e.g. SolidWorks Transform2.ArrayData) so the compiler transposes indices [0,3,6,1,4,7,2,5,8] automatically"
     },
     "mate": {
       "description": "One mate between two component occurrences. Lowers to add_mate (AddMate5) with INDEX-first entity selection: each side's COMPONENT-LOCAL anchor resolves to a face/edge index via analyze_assembly(faces|edges, component) (KNOWN-LIMITATIONS #6). Read the original's type/alignment/value from the ENUMS verbatim (C7) — display names are localized and unreliable; never derive them from resulting positions.",

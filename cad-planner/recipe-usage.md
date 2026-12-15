@@ -86,10 +86,10 @@ original — these rules replace the readback discipline there. C1–C5 still ap
   those exist for verbatim replay); `material {name, library?}` at graph level; a GRID as a
   pattern OF a pattern (a `linear_pattern` seeding on an earlier `linear_pattern` — the tool
   has no second direction).
-- **Know what is NOT expressible** (state it, don't improvise a lookalike): sweep/revolve/loft
-  are BOSS-only; revolve supports boss|cut; shell is supported; no draft/dome/wrap/hole-wizard/thread; `linear_pattern` is
-  single-direction (+`flip`); mirror planes are canonical datums only. If the intent needs one
-  of these, report the gap (C5).
+- **Know what IS and is NOT expressible** (state gaps honestly, don't improvise a lookalike):
+  - **Supported (`v0.5.0`–`v0.5.4`):** `extrude` (boss/cut, `up_to_next`, `through_all_both`, `draft_angle`, `depth2`, `region_indices`, `merge_result`), `revolve` (boss/cut, `axis` or external `axis_ref`, `revolve_type`, `angle2`, `merge_result`), `sweep` (boss/cut, `circular_diameter`, `guide_curves`, `thin`), `shell` (`remove_faces` accepts face indices OR geometric face anchors `{near, kind?, radius?}`), `linear_pattern`/`circular_pattern` (feature seeds OR multi-body `bodies` at `Mark=256`), `fillet` (`propagate_tangent: false` disables tangent-chain propagation), sheet metal (`base_flange`, `edge_flange`, `hem`, `sketch_bend`), and nested subassemblies (`subassembly_graph` / `subassembly_artifact`).
+  - **Large-part & safety features:** use `analyze_model(offset, limit)` on 500+ face parts; pass `checkpoint_path` + `resume=True` on long graphs; pass `discard_on_failure=True` with `fresh_document=True` to auto-discard failed partial documents; inspect `measured_frame` (`axis_flipped=true!`) in sketch warnings when `frame` is omitted.
+  - **Not yet in IR (report as `VOCABULARY_GAP`, C5):** `loft` is boss-only; `linear_pattern` is single-direction (+`flip`); no dome/wrap/hole-wizard/thread nodes in IR.
 - **Self-verify without an original:** before submitting, COMPUTE the expected outcome from
   intent — volume by hand (πr²·L for a swept tube, π·a·b·h for an elliptic prism,
   plate−n·holes for patterns), face/edge counts, CG shifts for asymmetric removals. After
@@ -97,8 +97,9 @@ original — these rules replace the readback discipline there. C1–C5 still ap
   rounding is the forward equivalent of the round-trip verdict. Splines are the exception:
   through-point recreation is visually equivalent, never exact — check bounds, not equality.
 - **Failure model:** CAD ops are not transactional — a failed run leaves partial geometry
-  (reported, never hidden). Fix the graph and resubmit with `fresh_document=true` rather than
-  patching the partial document.
+  unless `discard_on_failure=True` is passed with `fresh_document=True` (recommended for batch
+  runs). Otherwise fix the graph and resubmit with `fresh_document=true` rather than patching
+  the partial document.
 
 ## mapping — Core mapping steps (recipe → IR)
 
@@ -256,11 +257,19 @@ separately).
   (C1 extends). Node ids `n1..nN` in that order (C2).
 - **`component` node — copy the reader VERBATIM (C7):** `source.path` = the reader's component
   path, `source.hash` from `relationships.part_files`; `config` when reported; `fixed` exactly
-  as read; `transform` = ALL 13 numbers exactly as reported (3×3 rotation row-major +
-  translation meters + scale). The transform is the authoritative placement for a fixed
+  as read; `transform` = ALL 13 numbers (3×3 rotation + translation meters + scale). By default
+  `transform` uses row-major rotation (matching `analyze_assembly(components)`); if your source
+  matrix is column-major (e.g. `Transform2.ArrayData`), set `rotation_order: "column_major"` so
+  the compiler transposes it automatically. Near-orthogonal 4-decimal matrices are auto-orthonormalized
+  via Gram-Schmidt in the execution layer. The transform is the authoritative placement for a fixed
   component and the initial placement + verification ground truth for a floating one (mates do
-  the constraining; inserting at the final transform keeps the solve trivial). A component with
-  `children` (a subassembly) or a suppressed component is a recorded `VOCABULARY_GAP` — stop (C5).
+  the constraining; inserting at the final transform keeps the solve trivial).
+  - **Nested subassemblies (`children > 0`, `is_subassembly: true`):** supported since `v0.5.1`–`v0.5.3`.
+    Use `save_analysis(recursive=True)` / `analyze_assembly(include_children=True, offset/limit)` to
+    inspect subassembly trees, and emit either `source: {path: "<existing .SLDASM>"}` or recursive
+    `subassembly_graph` / `subassembly_artifact` (+ optional `save_as`). Repeated identical
+    subassemblies are automatically deduplicated by content hash and built once bottom-up.
+  - **Suppressed components** remain a recorded `VOCABULARY_GAP` — stop (C5).
 - **`mate` node — type/alignment/value verbatim from the ENUMS (C7):** the reader maps
   `swMateType_e`/`swMateAlign_e` to canonical strings (locale-proof); NEVER derive type or
   alignment from resulting positions, and never touch display names. `value` for distance

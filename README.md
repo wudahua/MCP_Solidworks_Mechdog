@@ -193,8 +193,12 @@
   - **IR `component` 新增 `rotation_order: "row_major" | "column_major"`**：传入 `"column_major"` 自动按 `[0,3,6,1,4,7,2,5,8]` 转置，直接兼容 TXT 8.4 / `Transform2.ArrayData` 列优先矩阵。
   - **偏移/面草图缺 `frame` 告警附带 `measured_frame` 与翻转标示**：在 warning 中直接回显 SolidWorks 实测 `{origin, xdir, ydir}` 并在轴向翻转时标出 `axis_flipped=true!`；`mid_plane` 收到 `reversed: true` 时显式输出 warning。
   - **`submit_feature_graph` / `rebuild_from_ir` 新增 `discard_on_failure=True`**：`fresh_document=True` 且中途失败时自动关闭丢弃未保存半成品文档，避免后续批量插入产生命名污染。
+- `v0.5.5` 契约/Recipe 全面对齐与多机一键安全升级（纯契约/文档/脚本发布，零 C# 改动，沿用 `v0.5.4` 验证执行层 EXE）：
+  - **`feature-graph.schema.json` 全量同步 `v0.5.0`–`v0.5.4` 字段**：补齐顶层 `source_mode`/`require_sketch_frame`、`revolve.axis_ref`/`revolve_type`/`angle2`/`merge_result`、`linear_pattern`/`circular_pattern` 多实体 `bodies`、`shell.remove_faces` 几何面锚点，以及 `component` 的 `subassembly_graph`/`subassembly_artifact`/`save_as`/`rotation_order`。
+  - **`cad-planner/recipe-usage.md`（`recipe://usage/*` & `get_recipe`）同步**：移除 `mapping_assembly` 中过时的“子装配 `children` 属于 `VOCABULARY_GAP`”限制，更新为嵌套子装配递归重建、`rotation_order` 与 Gram-Schmidt 规范，并同步 `forward` 节 `v0.5.0`–`v0.5.4` 全能力与 `checkpoint_path`/`discard_on_failure` 实践。
+  - **新增一键安全升级脚本 `scripts/upgrade_mechdog.ps1`**：自动停止旧进程 → 可选 `git pull --ff-only` → 下载目标/最新 GitHub Release ZIP + `SHA256SUMS.txt` → 强校验 ZIP 与解压后 `MCP_Solidworks_Mechdog.exe` SHA-256 → 清理残留 `SolidWorks.Interop.*.dll` → 运行 `scripts/cad_doctor.py` 自检（兼容 SW2024 / SW2025 / SW2026 与 Windows PowerShell 5.1）。
 
-上述修改已通过全量离线测试（含 `test_schema_contract.py`），跨版本核心能力已在 **SolidWorks 2024 SP4 / SolidWorks 2025 SP5 / SolidWorks 2026 SP0** 三版本实测验证。`v0.5.4`（77 个 MCP 工具）离线契约 **77 工具 + 14 资源 + 2 模板 + VERSION=0.5.4 同步**，Release 校验清单同时包含执行层 ZIP 与 `execution/MCP_Solidworks_Mechdog.exe` 单文件 SHA-256。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
+上述修改已通过全量离线测试（含 `test_schema_contract.py`），跨版本核心能力已在 **SolidWorks 2024 SP4 / SolidWorks 2025 SP5 / SolidWorks 2026 SP0** 三版本实测验证。`v0.5.5`（77 个 MCP 工具）离线契约 **77 工具 + 14 资源 + 2 模板 + VERSION=0.5.5 同步**，Release 校验清单同时包含执行层 ZIP 与 `execution/MCP_Solidworks_Mechdog.exe` 单文件 SHA-256。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
 
 2026-12-06，`v0.1.0` 已在 SolidWorks 2024 SP4 上通过新零件、文档比较、索引边圆角、装配批量写入、up_to_body、圆形几何阵列、抽壳和 15 实例输送机只读实机回归。
 
@@ -239,6 +243,13 @@ WorkBuddy / MCP Host
 3. 从 GitHub Releases 下载对应版本的 `MCP_Solidworks_Mechdog-vX.Y.Z-execution.zip`（自 `v0.1.3` 起已随附全部 8 个 NuGet 运行时 DLL，**不含** `SolidWorks.Interop.*.dll`，启动时自动动态解析本机 SW2024 / SW2026 等版本的 interop）。
    - 将 ZIP 内 `execution/` 目录中的全部文件解压到 `execution\solidworks\SolidworksExecution\bin\Release\`。
    - **升级注意**：若该目录中存在旧版本残留的 `SolidWorks.Interop.*.dll`，请先删除，以免 .NET 优先加载旧副本触发 `HRESULT 0x80131040` 并跳过动态解析器。
+4. **一键安全升级（`v0.5.5+`，推荐用于 SW2024 / SW2025 / SW2026 多机同步）**：
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\scripts\upgrade_mechdog.ps1
+   # 指定版本或跳过 git pull：
+   # powershell -ExecutionPolicy Bypass -File .\scripts\upgrade_mechdog.ps1 -Version v0.5.5 -SkipGitPull
+   ```
+   脚本会自动停止旧执行层、拉取最新源码、下载对应 Release ZIP 与 `SHA256SUMS.txt`、强校验 ZIP 与 `MCP_Solidworks_Mechdog.exe` SHA-256、清理残留 `SolidWorks.Interop.*.dll` 并运行 `cad_doctor.py` 自检。
 
 ### 方式 B：从源码自行构建
 
