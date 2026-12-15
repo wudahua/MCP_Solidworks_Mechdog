@@ -332,6 +332,216 @@ namespace SolidworksExecution.Services
             }
         }
 
+        // v0.4.0: Native Assembly Component Pattern (linear / circular) via CreateDefinition(swFmLocalLPattern / swFmLocalCirPattern).
+        public ExecutionResponse CreateComponentPattern(ToolRequest request)
+        {
+            if (_guard.IsDuplicate(request.OperationId)) return _guard.GetDuplicate(request.OperationId);
+            if (!_guard.IsStateVersionValid(request.StateVersion))
+                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                    "INVALID_STATE_VERSION", "Incoming state_version does not match current state.");
+            if (!EnsureConnected())
+                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                    "COM_ATTACH_FAILED", "SolidWorks process not found or COM not registered.");
+
+            try
+            {
+                var p = request.Params as JObject;
+                string patternType = (p?.Value<string>("pattern_type") ?? "linear").ToLowerInvariant();
+                string compsJson = p?.Value<string>("component_names");
+                if (string.IsNullOrWhiteSpace(compsJson))
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "MISSING_PARAMETER", "component_names (JSON array of occurrence Name2 strings, e.g. '[\"Bolt-1\"]') is required.");
+                JArray compArr;
+                try { compArr = JArray.Parse(compsJson); }
+                catch (Exception ex)
+                {
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "INVALID_PARAMETER", "component_names must be a valid JSON array: " + ex.Message);
+                }
+                if (compArr.Count == 0)
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "MISSING_PARAMETER", "component_names must contain at least one component.");
+
+                var modelDoc = _solidWorks.IActiveDoc2 as IModelDoc2;
+                var asm = modelDoc as IAssemblyDoc;
+                if (asm == null)
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "WRONG_DOCUMENT_TYPE", "create_component_pattern requires an ACTIVE assembly document.");
+
+                var seedComps = new List<IComponent2>();
+                foreach (var tok in compArr)
+                {
+                    string cn = tok.Value<string>();
+                    var comp = FindComponentByName(asm, cn);
+                    if (comp == null)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "COMPONENT_NOT_FOUND", $"Seed component '{cn}' not found in active assembly.");
+                    seedComps.Add(comp);
+                }
+
+                int[] skipArr = null;
+                string skipJson = p?.Value<string>("skip_instances");
+                if (!string.IsNullOrWhiteSpace(skipJson))
+                {
+                    try { skipArr = JArray.Parse(skipJson).Select(t => t.Value<int>()).ToArray(); }
+                    catch (Exception ex)
+                    {
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "INVALID_PARAMETER", "skip_instances must be a JSON array of 1-based integers: " + ex.Message);
+                    }
+                }
+
+                var featureMgr = modelDoc.FeatureManager;
+                IFeature createdFeat = null;
+
+                if (patternType == "linear")
+                {
+                    string dir1 = (p?.Value<string>("direction") ?? "X").Trim();
+                    double spacing1 = p?.Value<double?>("spacing") ?? 0.02;
+                    int count1 = p?.Value<int?>("count") ?? 2;
+                    bool flip1 = p?.Value<bool?>("flip") ?? false;
+                    string dir2 = (p?.Value<string>("direction2") ?? "").Trim();
+                    double spacing2 = p?.Value<double?>("spacing2") ?? 0.0;
+                    int count2 = p?.Value<int?>("count2") ?? 1;
+                    bool flip2 = p?.Value<bool?>("flip2") ?? false;
+                    if (count1 < 2 || spacing1 <= 0)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "INVALID_PARAMETER", "linear component pattern requires count >= 2 and spacing > 0 meters.");
+
+                    modelDoc.ClearSelection2(true);
+                    var selMgr = modelDoc.SelectionManager as ISelectionMgr;
+                    var sdComp = selMgr?.CreateSelectData();
+                    if (sdComp != null) sdComp.Mark = 1;
+                    foreach (var c in seedComps) c.Select4(true, sdComp, false);
+
+                    string dir1Plane = CanonicalAxisToPlane(dir1);
+                    bool d1Sel = SelectPlaneFlexible(modelDoc, dir1Plane, true, 2)
+                              || modelDoc.Extension.SelectByID2(dir1, "AXIS", 0, 0, 0, true, 2, null, 0);
+                    if (!d1Sel)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "DIRECTION_NOT_FOUND", $"Could not select linear direction '{dir1}' (use X/Y/Z, a plane name, or a reference axis).");
+
+                    if (count2 > 1 && spacing2 > 0 && !string.IsNullOrEmpty(dir2))
+                    {
+                        string dir2Plane = CanonicalAxisToPlane(dir2);
+                        bool d2Sel = SelectPlaneFlexible(modelDoc, dir2Plane, true, 4)
+                                  || modelDoc.Extension.SelectByID2(dir2, "AXIS", 0, 0, 0, true, 4, null, 0);
+                        if (!d2Sel)
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "DIRECTION_NOT_FOUND", $"Could not select second linear direction '{dir2}'.");
+                    }
+
+                    // swFmLocalLPattern = 108
+                    var def = featureMgr.CreateDefinition(108) as ILocalLinearPatternFeatureData;
+                    if (def == null)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "PATTERN_FAILED", "CreateDefinition(swFmLocalLPattern) returned null.");
+                    def.D1TotalInstances = count1;
+                    def.D1Spacing = spacing1;
+                    def.D1ReverseDirection = flip1;
+                    if (count2 > 1 && spacing2 > 0 && !string.IsNullOrEmpty(dir2))
+                    {
+                        def.D2TotalInstances = count2;
+                        def.D2Spacing = spacing2;
+                        def.D2ReverseDirection = flip2;
+                    }
+                    if (skipArr != null && skipArr.Length > 0)
+                        def.SkippedItemArray = skipArr;
+                    createdFeat = featureMgr.CreateFeature(def) as IFeature;
+                }
+                else if (patternType == "circular")
+                {
+                    string axisName = (p?.Value<string>("axis_name") ?? "Z").Trim();
+                    int count = p?.Value<int?>("count") ?? 4;
+                    double spacingDeg = p?.Value<double?>("spacing_deg") ?? 360.0;
+                    bool equalSpacing = p?.Value<bool?>("equal_spacing") ?? true;
+                    bool flip = p?.Value<bool?>("flip") ?? false;
+                    if (count < 2 || spacingDeg <= 0)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "INVALID_PARAMETER", "circular component pattern requires count >= 2 and spacing_deg > 0.");
+
+                    modelDoc.ClearSelection2(true);
+                    var selMgr = modelDoc.SelectionManager as ISelectionMgr;
+                    var sdComp = selMgr?.CreateSelectData();
+                    if (sdComp != null) sdComp.Mark = 1;
+                    foreach (var c in seedComps) c.Select4(true, sdComp, false);
+
+                    bool axSel = modelDoc.Extension.SelectByID2(axisName, "AXIS", 0, 0, 0, true, 2, null, 0);
+                    if (!axSel)
+                    {
+                        string plane = CanonicalAxisToPlane(axisName);
+                        axSel = SelectPlaneFlexible(modelDoc, plane, true, 2);
+                    }
+                    if (!axSel)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "AXIS_NOT_FOUND", $"Could not select circular pattern axis '{axisName}'.");
+
+                    // swFmLocalCirPattern = 109
+                    var def = featureMgr.CreateDefinition(109) as ILocalCircularPatternFeatureData;
+                    if (def == null)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "PATTERN_FAILED", "CreateDefinition(swFmLocalCirPattern) returned null.");
+                    def.TotalInstances = count;
+                    def.EqualSpacing = equalSpacing;
+                    def.Spacing = spacingDeg * Math.PI / 180.0;
+                    def.ReverseDirection = flip;
+                    if (skipArr != null && skipArr.Length > 0)
+                        def.SkippedItemArray = skipArr;
+                    createdFeat = featureMgr.CreateFeature(def) as IFeature;
+                }
+                else
+                {
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "INVALID_PARAMETER", $"Unsupported component pattern_type '{patternType}'. Expected 'linear' or 'circular'.");
+                }
+
+                if (createdFeat == null)
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "PATTERN_FAILED", $"create_component_pattern({patternType}) returned null.");
+
+                modelDoc.EditRebuild3();
+                var response = new ExecutionResponse
+                {
+                    OperationId = request.OperationId,
+                    Status = "COMPLETED",
+                    Verified = true,
+                    StateVersion = _guard.GetCurrentStateVersion() + 1,
+                    CadState = new CadState
+                    {
+                        StateVersion = _guard.GetCurrentStateVersion() + 1,
+                        ActiveDocument = modelDoc.GetTitle(),
+                        ActiveDocumentPath = modelDoc.GetPathName(),
+                        DocumentType = "ASSEMBLY",
+                        ActiveSketch = null,
+                        Features = new List<string> { createdFeat.Name, $"pattern_type={patternType}" },
+                        Dimensions = new List<string>()
+                    },
+                    Error = null
+                };
+                _guard.RegisterCompleted(request.OperationId, response);
+                return response;
+            }
+            catch (COMException ex)
+            {
+                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                    "COM_ERROR", ex.Message, hresult: ex.HResult);
+            }
+            catch (Exception ex)
+            {
+                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                    "UNEXPECTED_ERROR", ex.Message);
+            }
+        }
+
+        private static string CanonicalAxisToPlane(string axis)
+        {
+            string u = (axis ?? "").Trim().ToUpperInvariant();
+            if (u == "X") return "Right Plane";
+            if (u == "Y") return "Top Plane";
+            if (u == "Z") return "Front Plane";
+            return axis;
+        }
+
         public ExecutionResponse SetComponentTransform(ToolRequest request)
         {
             if (_guard.IsDuplicate(request.OperationId)) return _guard.GetDuplicate(request.OperationId);

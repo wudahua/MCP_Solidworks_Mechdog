@@ -205,11 +205,13 @@ namespace SolidworksExecution.Controllers
                 case "sheet_metal_feature":    return _service.SheetMetalFeature(request);
                 case "modify_dimension":       return _service.ModifyDimension(request);
                 case "edit_feature":           return _service.EditFeature(request);
+                case "delete_feature":         return _service.DeleteFeature(request);
                 case "activate_document":      return _service.ActivateDocument(request);
                 case "analyze_assembly":       return _service.AnalyzeAssembly(request);
                 case "open_new_assembly":      return _service.OpenNewAssembly(request);
                 case "insert_component":       return _service.InsertComponent(request);
                 case "insert_components":      return _service.InsertComponents(request);
+                case "create_component_pattern": return _service.CreateComponentPattern(request);
                 case "set_component_transform": return _service.SetComponentTransform(request);
                 case "set_component_fixed":    return _service.SetComponentFixed(request);
                 case "add_mate":               return _service.AddMateTool(request);

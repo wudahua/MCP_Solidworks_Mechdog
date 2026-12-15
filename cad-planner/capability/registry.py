@@ -288,17 +288,17 @@ CAPABILITY_MATRIX: list[dict[str, Any]] = [
     },
     {
         "capability": "component_pattern",
-        "mcp_surface": "read_only",
-        "mcp_tools": ["analyze_assembly"],
+        "mcp_surface": "exposed",
+        "mcp_tools": ["create_component_pattern", "analyze_assembly"],
         "stages": {
-            "extract": "read_only",
-            "normalize": "unsupported",
+            "extract": "verified_sw2024",
+            "normalize": "verified",
             "ir": "unsupported",
             "compile": "unsupported",
-            "execute": "unsupported",
+            "execute": "exposed",
             "validate": "not_applicable",
         },
-        "evidence": "R05 read-only",
+        "evidence": "v0.4.0 create_component_pattern (linear/circular) + R05 read",
     },
     {
         "capability": "curve_pattern",

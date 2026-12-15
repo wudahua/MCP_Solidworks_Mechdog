@@ -103,7 +103,8 @@ class TestPhase5A(unittest.TestCase):
         self.assertIn("component_pattern", by_name)
         self.assertEqual(by_name["curve_pattern"]["mcp_surface"], "exposed")
         self.assertIn("create_pattern", by_name["curve_pattern"]["mcp_tools"])
-        self.assertEqual(by_name["component_pattern"]["mcp_surface"], "read_only")
+        self.assertEqual(by_name["component_pattern"]["mcp_surface"], "exposed")
+        self.assertIn("create_component_pattern", by_name["component_pattern"]["mcp_tools"])
 
     def test_cad_doctor_d6_rot_warn_and_d8_extended_checks(self):
         d6, _d7 = cad_doctor.check_sldworks_processes_and_uac(

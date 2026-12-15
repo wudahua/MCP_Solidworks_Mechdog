@@ -739,6 +739,10 @@ namespace SolidworksExecution.Services
             TryReadSurfaceTrim(feat, modelDoc, fj);
             TryReadMoveCopyBody(feat, modelDoc, fj);
             TryReadChamfer(feat, modelDoc, fj);
+            TryReadMiterFlange(feat, fj);
+            TryReadClosedCorner(feat, fj);
+            TryReadConvertToSheetMetal(feat, fj);
+            TryReadSplitBody(feat, fj);
 
             return fj;
         }
@@ -1398,6 +1402,69 @@ namespace SolidworksExecution.Services
         // pocket reads reverse=false yet cuts -Z), so a computed axis would be WRONG for cuts. The sketch
         // plane's offset (≠0 ⇒ a face) already gives the real direction cue. Native cut direction flags are
         // inverted below to match the creation tool; a guaranteed-correct absolute direction is deferred.
+        // v0.4.0 reverse extractors: MiterFlange, ClosedCorner, ConvertToSheetMetal, SplitBody.
+        private void TryReadMiterFlange(IFeature feat, JObject fj)
+        {
+            try
+            {
+                var def = feat.GetDefinition() as IMiterFlangeFeatureData;
+                if (def == null) return;
+                var mj = new JObject();
+                try { mj["use_default_radius"] = def.UseDefaultBendRadius; } catch { }
+                try { mj["bend_radius"] = R6(def.BendRadius); } catch { }
+                try { mj["gap_distance"] = R6(def.GapDistance); } catch { }
+                try { mj["start_offset"] = R6(def.StartOffset); } catch { }
+                try { mj["end_offset"] = R6(def.EndOffset); } catch { }
+                try { mj["trim_side_bends"] = def.UsePositionTrimSideBends; } catch { }
+                fj["miter_flange"] = mj;
+            }
+            catch { }
+        }
+
+        private void TryReadClosedCorner(IFeature feat, JObject fj)
+        {
+            try
+            {
+                var def = feat.GetDefinition() as IClosedCornerFeatureData;
+                if (def == null) return;
+                var cj = new JObject();
+                try
+                {
+                    int ct = def.CornerType;
+                    cj["corner_type"] = ct == 1 ? "overlap" : ct == 2 ? "underlap" : "butt";
+                }
+                catch { }
+                try { cj["gap_distance"] = R6(def.GapDistance); } catch { }
+                try { cj["overlap_ratio"] = R6(def.OverlapUnderlapRatio); } catch { }
+                try { cj["open_bend_region"] = def.OpenBendRegion; } catch { }
+                fj["closed_corner"] = cj;
+            }
+            catch { }
+        }
+
+        private void TryReadConvertToSheetMetal(IFeature feat, JObject fj)
+        {
+            try
+            {
+                if (feat.GetTypeName2() != "SMConvertToSheetMetal" && feat.GetTypeName2() != "ConvertSolid") return;
+                fj["convert_to_sheet_metal"] = new JObject { ["detected"] = true };
+            }
+            catch { }
+        }
+
+        private void TryReadSplitBody(IFeature feat, JObject fj)
+        {
+            try
+            {
+                var def = feat.GetDefinition() as ISplitBodyFeatureData;
+                if (def == null) return;
+                var sj = new JObject();
+                try { sj["consume_cut_bodies"] = def.Consume; } catch { }
+                fj["split_body"] = sj;
+            }
+            catch { }
+        }
+
         private JObject ReadExtrude(IFeature feat, string featureType)
         {
             try

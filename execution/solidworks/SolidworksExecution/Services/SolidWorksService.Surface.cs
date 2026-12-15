@@ -1292,10 +1292,56 @@ namespace SolidworksExecution.Services
                     }
                     ExecLog.Write($"move_copy_body: bodies={bArr.Count} t=({tx},{ty},{tz}) rdeg=({p?.Value<double?>("rot_x_deg") ?? 0},{p?.Value<double?>("rot_y_deg") ?? 0},{p?.Value<double?>("rot_z_deg") ?? 0}) copy={copy} n={numCopies} -> {(createdFeat == null ? "NULL" : createdFeat.Name)}");
                 }
+                else if (operation == "split_body")
+                {
+                    // v0.4.0: Native Split Body via PreSplitBody2 + PostSplitBody2.
+                    // Selects trim tools (planes, sketches, surface bodies) at mark 1, runs PreSplitBody2()
+                    // to compute resulting split bodies, then commits via PostSplitBody2().
+                    string toolsJson = p?.Value<string>("tool_names");
+                    if (string.IsNullOrWhiteSpace(toolsJson))
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "MISSING_PARAMETER", "split_body requires tool_names (JSON array of trim tool names: planes, sketches, or surface bodies).");
+                    JArray tArr;
+                    try { tArr = JArray.Parse(toolsJson); }
+                    catch (Exception ex)
+                    {
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "INVALID_PARAMETER", "tool_names must be a valid JSON array of strings: " + ex.Message);
+                    }
+                    if (tArr.Count == 0)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "MISSING_PARAMETER", "tool_names must contain at least one trim tool.");
+
+                    bool consumeCut = p?.Value<bool?>("consume_cut_bodies") ?? false;
+                    modelDoc.ClearSelection2(true);
+                    int selTools = 0;
+                    for (int i = 0; i < tArr.Count; i++)
+                    {
+                        string tn = tArr[i].Value<string>();
+                        bool sel = SelectPlaneFlexible(modelDoc, tn, i > 0, 1)
+                                || SelectFeatureOrSketchByName(modelDoc, tn, i > 0, 1)
+                                || SelectBodyByName(modelDoc, tn, i > 0, 1, (int)swBodyType_e.swSheetBody);
+                        if (!sel)
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "TOOL_NOT_FOUND", $"split_body trim tool '{tn}' not found (tried plane, feature/sketch, surface body).");
+                        selTools++;
+                    }
+
+                    object rawSplitBodies = featureMgr.PreSplitBody2();
+                    var splitBodies = rawSplitBodies as object[];
+                    if (splitBodies == null || splitBodies.Length == 0)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "SPLIT_BODY_FAILED", "PreSplitBody2 returned no resulting bodies; verify trim tool intersects the solid body.");
+
+                    var bodiesToMark = new bool[splitBodies.Length];
+                    for (int i = 0; i < bodiesToMark.Length; i++) bodiesToMark[i] = true;
+                    createdFeat = featureMgr.PostSplitBody2(bodiesToMark, consumeCut, null, null, "") as IFeature;
+                    ExecLog.Write($"split_body: tools={selTools} resulting={splitBodies.Length} consume={consumeCut} -> {(createdFeat == null ? "NULL" : createdFeat.Name)}");
+                }
                 else
                 {
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                        "INVALID_PARAMETER", $"Unsupported surface finish operation '{operation}'. Expected: knit, thicken, mirror_body, combine, trim, move_copy_body.");
+                        "INVALID_PARAMETER", $"Unsupported surface finish operation '{operation}'. Expected: knit, thicken, mirror_body, combine, trim, move_copy_body, split_body.");
                 }
 
                 if (createdFeat == null)

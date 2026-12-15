@@ -338,6 +338,46 @@ def insert_components(components_json: str) -> str:
 
 
 @mcp.tool(structured_output=False)
+def create_component_pattern(
+    pattern_type: Literal["linear", "circular"],
+    component_names: str,
+    direction: str = "X",
+    spacing: Annotated[float, Field(gt=0, description="Linear spacing in METERS")] = 0.02,
+    count: Annotated[int, Field(ge=2, description="Total instances incl. seed (>= 2)")] = 2,
+    flip: bool = False,
+    direction2: str = "",
+    spacing2: Annotated[float, Field(ge=0, description="Second-direction linear spacing in METERS")] = 0.0,
+    count2: Annotated[int, Field(ge=1, description="Second-direction instances (1 = off)")] = 1,
+    flip2: bool = False,
+    axis_name: str = "Z",
+    spacing_deg: Annotated[float, Field(gt=0, le=360, description="Circular pattern angle/spacing in DEGREES")] = 360.0,
+    equal_spacing: bool = True,
+    skip_instances: str = "[]",
+) -> str:
+    """Create a native assembly component pattern (linear or circular) in the ACTIVE assembly.
+    component_names: JSON array of seed occurrence Name2 strings (e.g. '[\"Bolt-1\"]').
+    pattern_type='linear': repeats along direction ('X'/'Y'/'Z', plane, or axis) with spacing (m) and count;
+        optional 2nd direction via direction2/spacing2/count2/flip2.
+    pattern_type='circular': repeats around axis_name ('X'/'Y'/'Z' or reference axis) with count and spacing_deg.
+    skip_instances: optional JSON array of 1-based instance indices to skip."""
+    params: dict = {
+        "pattern_type": pattern_type,
+        "component_names": component_names,
+        "count": count,
+        "flip": flip,
+    }
+    if pattern_type == "linear":
+        params.update({"direction": direction, "spacing": spacing})
+        if count2 > 1 and spacing2 > 0 and direction2:
+            params.update({"direction2": direction2, "spacing2": spacing2, "count2": count2, "flip2": flip2})
+    else:
+        params.update({"axis_name": axis_name, "spacing_deg": spacing_deg, "equal_spacing": equal_spacing})
+    if skip_instances and skip_instances.strip() not in ("", "[]"):
+        params["skip_instances"] = skip_instances
+    return _call("create_component_pattern", params)
+
+
+@mcp.tool(structured_output=False)
 def set_component_transform(component_name: str, transform_json: str) -> str:
     """Write an EXISTING component occurrence's Transform2, force rebuild and read it back.
     component_name: exact Name2 from analyze_assembly(components).
@@ -740,6 +780,9 @@ def extrude_feature(
     feature_type: Literal["boss", "cut", "revolve", "sweep", "loft"] = "boss",
     angle: Annotated[float, Field(
         gt=0, le=360, description="Revolve angle in DEGREES")] = 360.0,
+    revolve_type: Literal["one_direction", "mid_plane", "two_direction"] = "one_direction",
+    angle2: Annotated[float, Field(
+        ge=0, le=360, description="Second-direction revolve angle in DEGREES (two_direction only)")] = 0.0,
     axis_x1: float = 0.0,
     axis_y1: float = 0.0,
     axis_x2: float = 0.0,
@@ -815,6 +858,8 @@ def extrude_feature(
         "depth": depth,
         "feature_type": feature_type,
         "angle": angle,
+        "revolve_type": revolve_type,
+        "angle2": angle2,
         "axis_x1": axis_x1, "axis_y1": axis_y1,
         "axis_x2": axis_x2, "axis_y2": axis_y2,
         "path_sketch": path_sketch,
@@ -987,7 +1032,7 @@ def surface_feature(
 # ---------------------------------------------------------------------------
 @mcp.tool(structured_output=False)
 def surface_finish_feature(
-    operation: Literal["knit", "thicken", "mirror_body", "combine", "trim", "move_copy_body"],
+    operation: Literal["knit", "thicken", "mirror_body", "combine", "trim", "move_copy_body", "split_body"],
     surface_bodies: str = "",
     try_to_form_solid: bool = False,
     merge_entities: bool = True,
@@ -1022,6 +1067,8 @@ def surface_finish_feature(
     rot_z_deg: float = 0.0,
     copy: bool = False,
     num_copies: Annotated[int, Field(ge=1, description="Number of copies when copy=True (default 1)")] = 1,
+    tool_names: str = "[]",
+    consume_cut_bodies: bool = False,
 ) -> str:
     """Finish surfaces into solids or perform body-level mirror/combine/trim/move_copy_body (Stage S3+).
     operation:
@@ -1085,6 +1132,11 @@ def surface_finish_feature(
             "rot_z_deg": rot_z_deg,
             "copy": copy,
             "num_copies": num_copies,
+        })
+    elif operation == "split_body":
+        params.update({
+            "tool_names": tool_names,
+            "consume_cut_bodies": consume_cut_bodies,
         })
     return _call("surface_finish_feature", params)
 
@@ -2149,6 +2201,7 @@ def create_pattern(
     equal_spacing: bool = True,
     features_json: str = "[]",
     plane: str = "",
+    plane_face_index: int = -1,
     geometry_pattern: bool = False,
     skip_instances: str = "[]",
     curve_name: str = "",
@@ -2206,6 +2259,7 @@ def create_pattern(
             "equal_spacing": equal_spacing,
             "features_json": features_json,
             "plane": plane,
+            "plane_face_index": plane_face_index,
             "geometry_pattern": geometry_pattern,
             "skip_instances": skip_instances,
             "curve_name": curve_name,
@@ -2220,15 +2274,19 @@ def create_pattern(
 # ---------------------------------------------------------------------------
 @mcp.tool(structured_output=False)
 def set_part_material(
-    material_name: str,
+    material_name: str = "",
     library: str = "SolidWorks Materials",
+    density_override: Annotated[float, Field(ge=0.0, description="Optional direct density override in kg/m^3 (0 = disabled; works even without an installed material library)")] = 0.0,
 ) -> str:
-    """Assign a material to the active part document. Applied to all configurations.
-    material_name: exact library name (e.g. '1060 Alloy', 'AISI 1020', 'ABS') — must match the SOLIDWORKS Materials database exactly (e.g. '1060 Alloy', NOT 'Aluminum 1060 Alloy').
+    """Assign a material and/or direct density override to the active part document.
+    material_name: exact library name (e.g. '1060 Alloy', 'AISI 1020', 'ABS') — optional if density_override > 0.
     library: material library name (default 'SolidWorks Materials').
-    The applied material is visible in Mass Properties and the feature tree.
-    Requires an active part document — not a drawing."""
-    return _call("set_part_material", {"material_name": material_name, "library": library})
+    density_override: optional density in kg/m^3 written to swMaterialPropertyDensity so mass & inertia
+    match even when the host lacks a localized material database."""
+    params: dict = {"material_name": material_name, "library": library}
+    if density_override > 0:
+        params["density_override"] = density_override
+    return _call("set_part_material", params)
 
 
 # ---------------------------------------------------------------------------
@@ -2237,7 +2295,8 @@ def set_part_material(
 @mcp.tool(structured_output=False)
 def sheet_metal_feature(
     feature_type: Literal["base_flange", "edge_flange", "edge_flange_sketch", "edge_flange_finish",
-                          "hem", "flat_pattern", "sketched_bend"],
+                          "hem", "flat_pattern", "sketched_bend",
+                          "miter_flange", "closed_corner", "convert_to_sheet_metal"],
     thickness: Annotated[float, Field(
         gt=0, description="Sheet thickness in METERS")] = 0.001,
     bend_radius: Annotated[float, Field(
@@ -2272,6 +2331,17 @@ def sheet_metal_feature(
     relief_ratio: Annotated[float, Field(ge=0.0, description="Custom bend relief ratio (0 = default 0.5)")] = 0.0,
     use_default_relief: bool = True,
     length_type: Literal["", "outer_virtual_sharp", "inner_virtual_sharp", "tangent_bend"] = "",
+    profile_sketch: str = "",
+    trim_side_bends: bool = False,
+    start_offset: float = 0.0,
+    end_offset: float = 0.0,
+    face_indices: str = "[]",
+    corner_type: Literal["butt", "overlap", "underlap"] = "butt",
+    overlap_ratio: float = 1.0,
+    open_bend_region: bool = False,
+    bend_edge_indices: str = "[]",
+    keep_body: bool = False,
+    find_bends: bool = False,
 ) -> str:
     """Create sheet metal features on the active part. Lengths METERS, angles DEGREES.
 
@@ -2348,6 +2418,26 @@ def sheet_metal_feature(
         params["use_default_relief"] = False
     if length_type:
         params["length_type"] = length_type
+    if profile_sketch:
+        params["profile_sketch"] = profile_sketch
+    if trim_side_bends:
+        params["trim_side_bends"] = True
+    if start_offset != 0.0:
+        params["start_offset"] = start_offset
+    if end_offset != 0.0:
+        params["end_offset"] = end_offset
+    if face_indices and face_indices.strip() not in ("", "[]"):
+        params["face_indices"] = face_indices.strip()
+    if feature_type == "closed_corner":
+        params["corner_type"] = corner_type
+        params["overlap_ratio"] = overlap_ratio
+        params["open_bend_region"] = open_bend_region
+    if bend_edge_indices and bend_edge_indices.strip() not in ("", "[]"):
+        params["bend_edge_indices"] = bend_edge_indices.strip()
+    if keep_body:
+        params["keep_body"] = True
+    if find_bends:
+        params["find_bends"] = True
     return _call("sheet_metal_feature", params)
 
 
@@ -2396,6 +2486,26 @@ def edit_feature(
     return _call(
         "edit_feature",
         {"feature_name": feature_name, "action": action, "new_name": new_name},
+    )
+
+
+@mcp.tool(structured_output=False)
+def delete_feature(
+    feature_name: str,
+    delete_absorbed: bool = True,
+    delete_children: bool = False,
+) -> str:
+    """Delete a single named feature from the active document without discarding the whole model.
+    feature_name: exact feature-tree name from analyze_model(features).
+    delete_absorbed: also delete absorbed child sketches (default True).
+    delete_children: also delete dependent downstream features (default False)."""
+    return _call(
+        "delete_feature",
+        {
+            "feature_name": feature_name,
+            "delete_absorbed": delete_absorbed,
+            "delete_children": delete_children,
+        },
     )
 
 

@@ -148,8 +148,13 @@
   - **圆角相切传播控制与选边预检**：`add_edge_feature` 与 IR `fillet` 新增 `propagate_tangent`（默认 `true`，设 `false` 关闭 `swFeatureFilletPropagate` 防止圆角沿整周相切链传播到窄台阶）；新增只读 `resolve_only=True` 模式先解析回报命中边而不建特征；创建失败时附带已选边紧凑摘要。
   - **倒角落面反转 + 圆边选择器 + 整圆锚点增强**：`distance_angle` 倒角支持 `chamfer_flip=True` 后写 `IChamferFeatureData2.SetIsFlipped(true)`；`edge_conditions_json` 新增圆边 `center`/`center_tol`/`radius`/`radius_tol` 与圆轴 `axis`；`analyze_model(edges)` 整圆边附带 `center`/`axis`；`resolver.py` 支持整圆对径/圆周点兜底匹配并在未命中时输出最近 3 条边详情。
   - **逆向提取缺口补齐**：`ICE`（Instant3D）特征通过 `IExtrudeFeatureData2.IsBossFeature()` 精确还原 `Boss`/`Cut`（`raw_type`/`effective_type`/`operation`/`is_merge`）；草图 2 点贝塞尔样条自动沿 `ICurve` 均匀采样 9 点（附 `points_count`/`sampled`/`is_degenerate_2pt`）；拉伸全栈补齐 `up_to_next` 与 `through_all_both`（解开 `end_9`）并输出 `end_native{code, name}`；`thin_ir_mapper` 未知端条件明确报 `UNSUPPORTED_END_CONDITION` 且失败恒定落盘 `partial_nodes`。
+- `v0.4.0` Phase 6 高频原语收官与复杂特征扩展里程碑（**76 工具**）：
+  - **钣金原语收官（`sheet_metal_feature` + 逆向提取器）**：新增 `miter_flange`（斜接法兰 `InsertSheetMetalMiterFlange`）、`closed_corner`（闭合角 `InsertSheetMetalClosedCorner` + `IClosedCornerFeatureData`）与 `convert_to_sheet_metal`（实体转钣金 `InsertConvertToSheetMetal2`），并同步 `TryReadMiterFlange` / `TryReadClosedCorner` / `TryReadConvertToSheetMetal`。
+  - **装配体零部件阵列创建（新增工具 `create_component_pattern`）**：封装 `swFmLocalLPattern`（线性双方向）与 `swFmLocalCirPattern`（圆周）零部件阵列，支持 `skip_instances`，同步更新 `get_capability_registry` `component_pattern` 为 `exposed`。
+  - **实体分割（`surface_finish_feature(operation="split_body")` + `TryReadSplitBody`）**：封装 `PreSplitBody2` + `PostSplitBody2`，支持基准面/草图/曲面体作分割工具与可选消耗切除体。
+  - **复杂特征 IR 与运维增强**：`revolve`（C# + IR + lowering）新增 `revolve_type: one_direction|mid_plane|two_direction` 与 `angle2`；`sweep`（C# + IR + lowering）新增薄壁扫掠 `thin` / `thin_thickness` / `thin_type`；新增单特征删除工具 `delete_feature`；`mirror` 新增 `plane_face_index` 平面面镜像与 `geometry_pattern=true` 失败建议；`set_part_material` 新增 `density_override`（kg/m³ 直接覆写密度，无材料库也能对齐质量与惯性）。
 
-上述修改已通过全量离线测试（含 `test_schema_contract.py`），跨版本核心能力已在 **SolidWorks 2024 SP4 / SolidWorks 2025 SP5 / SolidWorks 2026 SP0** 三版本实测验证。`v0.3.7`（74 个 MCP 工具）离线契约 **74 工具 + 14 资源 + 2 模板 + VERSION=0.3.7 同步**，Release 校验清单同时包含执行层 ZIP 与 `execution/MCP_Solidworks_Mechdog.exe` 单文件 SHA-256。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
+上述修改已通过全量离线测试（含 `test_schema_contract.py`），跨版本核心能力已在 **SolidWorks 2024 SP4 / SolidWorks 2025 SP5 / SolidWorks 2026 SP0** 三版本实测验证。`v0.4.0`（76 个 MCP 工具）离线契约 **76 工具 + 14 资源 + 2 模板 + VERSION=0.4.0 同步**，Release 校验清单同时包含执行层 ZIP 与 `execution/MCP_Solidworks_Mechdog.exe` 单文件 SHA-256。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
 
 2026-12-06，`v0.1.0` 已在 SolidWorks 2024 SP4 上通过新零件、文档比较、索引边圆角、装配批量写入、up_to_body、圆形几何阵列、抽壳和 15 实例输送机只读实机回归。
 

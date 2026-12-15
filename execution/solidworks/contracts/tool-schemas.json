@@ -203,6 +203,8 @@
         "feature_type": "string (optional, default 'boss': 'boss' | 'cut' | 'revolve' | 'sweep' | 'loft')",
         "operation": "string (optional, revolve/sweep only, default 'boss': 'boss' | 'cut'; maps to FeatureRevolve2 IsCut or InsertCutSwept5)",
         "angle": "number (revolve only — revolution angle in DEGREES, default 360 = full revolve)",
+        "revolve_type": "string (revolve only, default 'one_direction': 'one_direction' | 'mid_plane' | 'two_direction')",
+        "angle2": "number (revolve two_direction only — second-direction angle in DEGREES, default 0)",
         "axis_x1": "number (revolve only — X of first endpoint of centerline segment)",
         "axis_y1": "number (revolve only — Y of first endpoint of centerline segment)",
         "axis_x2": "number (revolve only — X of second endpoint of centerline segment)",
@@ -609,7 +611,8 @@
         "skip_instances": "string (linear/circular/curve, optional, default '[]' -- JSON array of 1-based instance indices to skip, e.g. '[2,4]')",
         "curve_name": "string (curve only -- driving sketch or reference curve feature name, e.g. 'Sketch2')",
         "tangent_to_curve": "boolean (curve only, default true -- true aligns instances tangent to curve; false aligns to seed)",
-        "offset_curve": "boolean (curve only, default false -- false uses transform curve; true uses offset curve)"
+        "offset_curve": "boolean (curve only, default false -- false uses transform curve; true uses offset curve)",
+        "plane_face_index": "integer (mirror only, default -1 -- planar face index from analyze_model(faces) to use as mirror plane)"
       }
     },
     "output": "→ see execution-response.json — created pattern feature name in CadState.Features[0]"
@@ -620,8 +623,9 @@
       "operation_id": "string (required, unique idempotency key)",
       "state_version": "integer (required, must match current execution state)",
       "params": {
-        "material_name": "string (required — EXACT library name, e.g. '1060 Alloy' (NOT 'Aluminum 1060 Alloy'), 'AISI 1020', 'ABS', 'Nylon 6/10')",
-        "library": "string (optional, default 'SolidWorks Materials' — material database name)"
+        "material_name": "string (optional when density_override > 0 — EXACT library name, e.g. '1060 Alloy', 'AISI 1020', 'ABS')",
+        "library": "string (optional, default 'SolidWorks Materials' — material database name)",
+        "density_override": "number (optional, default 0 — direct density override in kg/m^3 via swMaterialPropertyDensity; works without a material library)"
       }
     },
     "output": "→ see execution-response.json — applied material and library in CadState.Features"
@@ -661,7 +665,18 @@
         "relief_type": "string (edge_flange/hem, optional -- 'rectangular', 'tear', 'obround', or 'none')",
         "relief_ratio": "number (edge_flange/hem, optional, default 0 -- custom bend relief ratio; 0 uses default 0.5)",
         "use_default_relief": "boolean (edge_flange/hem, optional, default true -- set false to apply custom relief_type/relief_ratio)",
-        "length_type": "string (edge_flange only, optional -- 'outer_virtual_sharp' (default), 'inner_virtual_sharp', or 'tangent_bend'; maps to IEdgeFlangeFeatureData.OffsetDimType)"
+        "length_type": "string (edge_flange only, optional -- 'outer_virtual_sharp' (default), 'inner_virtual_sharp', or 'tangent_bend'; maps to IEdgeFlangeFeatureData.OffsetDimType)",
+        "profile_sketch": "string (miter_flange only, optional -- profile sketch name if not currently active)",
+        "trim_side_bends": "boolean (miter_flange only, default false)",
+        "start_offset": "number (miter_flange only, meters, default 0)",
+        "end_offset": "number (miter_flange only, meters, default 0)",
+        "face_indices": "string (closed_corner only -- JSON array of planar thickness face indices)",
+        "corner_type": "string (closed_corner only, default 'butt': 'butt' | 'overlap' | 'underlap')",
+        "overlap_ratio": "number (closed_corner only, default 1.0)",
+        "open_bend_region": "boolean (closed_corner only, default false)",
+        "bend_edge_indices": "string (convert_to_sheet_metal only -- JSON array of bend edge indices)",
+        "keep_body": "boolean (convert_to_sheet_metal only, default false)",
+        "find_bends": "boolean (convert_to_sheet_metal only, default false)"
       }
     },
     "output": "→ see execution-response.json"
@@ -690,6 +705,19 @@
       }
     },
     "output": "→ see execution-response.json — CadState.Features[0] holds the (possibly renamed) feature name (delete works for any feature type incl. sketches); empty for delete"
+  },
+  "delete_feature": {
+    "description": "Deletes a single named feature from the active document via Extension.DeleteSelection2 without discarding the document. Bumps state_version.",
+    "input": {
+      "operation_id": "string (required, unique idempotency key)",
+      "state_version": "integer (required, must match current execution state)",
+      "params": {
+        "feature_name": "string (required — exact feature-tree name)",
+        "delete_absorbed": "boolean (optional, default true — delete absorbed child sketches)",
+        "delete_children": "boolean (optional, default false — delete dependent downstream features)"
+      }
+    },
+    "output": "→ see execution-response.json — CadState.Features[0] = 'deleted=<name>'"
   },
   "activate_document": {
     "description": "Switches the active SolidWorks document to an already-open one by title. Lifecycle op — does NOT check or increment state_version and does NOT change geometry. Lets a caller read/compare another open document (e.g. activate the original, analyze it, activate the copy).",
@@ -933,6 +961,30 @@
     },
     "output": "-> execution-response.json; error includes stage, selected_count (inserted count), required_count; partial insertions may remain"
   },
+  "create_component_pattern": {
+    "description": "Creates a native linear or circular assembly component pattern via CreateDefinition(swFmLocalLPattern / swFmLocalCirPattern). Bumps state_version.",
+    "input": {
+      "operation_id": "string (required, unique idempotency key)",
+      "state_version": "integer (required, must match current execution state)",
+      "params": {
+        "pattern_type": "string (required: 'linear' | 'circular')",
+        "component_names": "string (required — JSON array of seed occurrence Name2 strings)",
+        "direction": "string (linear only, default 'X' — X/Y/Z, plane, or axis)",
+        "spacing": "number (linear only, meters > 0)",
+        "count": "integer (required >= 2 — total instances incl. seed)",
+        "flip": "boolean (optional, default false)",
+        "direction2": "string (linear optional 2nd direction)",
+        "spacing2": "number (linear optional 2nd spacing in meters)",
+        "count2": "integer (linear optional 2nd count, 1 = off)",
+        "flip2": "boolean (linear optional 2nd flip)",
+        "axis_name": "string (circular only, default 'Z' — axis or X/Y/Z)",
+        "spacing_deg": "number (circular only, degrees, default 360)",
+        "equal_spacing": "boolean (circular only, default true)",
+        "skip_instances": "string (optional — JSON array of 1-based instance indices to skip)"
+      }
+    },
+    "output": "-> execution-response.json; CadState.Features[0] = created pattern feature name"
+  },
   "set_component_transform": {
     "description": "Set an existing component occurrence's Transform2 from the MCP 13-number transform, force rebuild, and verify the readback.",
     "input": {
@@ -1135,7 +1187,9 @@
         "rot_y_deg": "number (move_copy_body only, default 0 -- Y rotation in degrees)",
         "rot_z_deg": "number (move_copy_body only, default 0 -- Z rotation in degrees)",
         "copy": "boolean (move_copy_body only, default false -- true to copy instead of move)",
-        "num_copies": "integer (move_copy_body only, default 1 -- number of copies when copy=true)"
+        "num_copies": "integer (move_copy_body only, default 1 -- number of copies when copy=true)",
+        "tool_names": "string (split_body only -- JSON array of trim tool names: planes, sketches, or surface bodies)",
+        "consume_cut_bodies": "boolean (split_body only, default false)"
       }
     },
     "output": "-> see execution-response.json - cadState.features[0] = new solid/sheet body runtime name"

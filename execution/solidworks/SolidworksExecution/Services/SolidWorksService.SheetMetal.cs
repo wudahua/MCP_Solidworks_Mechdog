@@ -17,6 +17,38 @@ namespace SolidworksExecution.Services
         // -----------------------------------------------------------------------
         // M22 — sheet_metal_feature
         // -----------------------------------------------------------------------
+        private static List<IEdge> CollectSolidEdges(IModelDoc2 modelDoc)
+        {
+            var result = new List<IEdge>();
+            var partDoc = modelDoc as IPartDoc;
+            var bodies = partDoc?.GetBodies2((int)swBodyType_e.swSolidBody, true) as object[];
+            if (bodies == null) return result;
+            foreach (var b in bodies)
+            {
+                var body = b as IBody2;
+                var edges = body?.GetEdges() as object[];
+                if (edges == null) continue;
+                foreach (var e in edges) if (e is IEdge ed) result.Add(ed);
+            }
+            return result;
+        }
+
+        private static List<IFace2> CollectSolidFaces(IModelDoc2 modelDoc)
+        {
+            var result = new List<IFace2>();
+            var partDoc = modelDoc as IPartDoc;
+            var bodies = partDoc?.GetBodies2((int)swBodyType_e.swSolidBody, true) as object[];
+            if (bodies == null) return result;
+            foreach (var b in bodies)
+            {
+                var body = b as IBody2;
+                var faces = body?.GetFaces() as object[];
+                if (faces == null) continue;
+                foreach (var f in faces) if (f is IFace2 fc) result.Add(fc);
+            }
+            return result;
+        }
+
         public ExecutionResponse SheetMetalFeature(ToolRequest request)
         {
             if (_guard.IsDuplicate(request.OperationId))
@@ -556,6 +588,188 @@ namespace SolidworksExecution.Services
                                     "sketched_bend created the bend but could not enforce the requested flip (ModifyDefinition failed).");
                         }
                         modelDoc.EditRebuild3();
+                    }
+                }
+                else if (featureType == "miter_flange")
+                {
+                    // v0.4.0: Miter Flange via InsertSheetMetalMiterFlange.
+                    // Consumes active sketch (or named profile_sketch) + selected propagation edge(s) at mark 1.
+                    bool useDefaultRadius = p?.Value<bool?>("use_default_radius") ?? (p?.Value<double?>("bend_radius") == null);
+                    double bendRadius = p?.Value<double?>("bend_radius") ?? 0.002;
+                    double gapDist = p?.Value<double?>("gap_distance") ?? 0.0005;
+                    bool useDefaultRelief = p?.Value<bool?>("use_default_relief") ?? true;
+                    double reliefRatio = p?.Value<double?>("relief_ratio") ?? 0.5;
+                    bool trimSideBends = p?.Value<bool?>("trim_side_bends") ?? false;
+                    double startOffset = p?.Value<double?>("start_offset") ?? 0.0;
+                    double endOffset = p?.Value<double?>("end_offset") ?? 0.0;
+                    string posStr = (p?.Value<string>("bend_position") ?? "material_inside").ToLowerInvariant();
+                    int flangePos = posStr == "material_outside" ? 2
+                                  : posStr == "bend_outside" ? 3
+                                  : 1; // material_inside
+
+                    string profileSketch = (p?.Value<string>("profile_sketch") ?? "").Trim();
+                    var activeSk = modelDoc.SketchManager.ActiveSketch as IFeature;
+                    if (activeSk != null)
+                    {
+                        if (string.IsNullOrEmpty(profileSketch)) profileSketch = activeSk.Name;
+                        modelDoc.SketchManager.InsertSketch(true);
+                    }
+
+                    string edgeIndicesJson = p?.Value<string>("edge_indices");
+                    var allEdges = CollectSolidEdges(modelDoc);
+                    modelDoc.ClearSelection2(true);
+                    if (!string.IsNullOrEmpty(profileSketch))
+                        modelDoc.Extension.SelectByID2(profileSketch, "SKETCH", 0, 0, 0, false, 1, null, 0);
+                    if (!string.IsNullOrWhiteSpace(edgeIndicesJson))
+                    {
+                        var idxArr = JArray.Parse(edgeIndicesJson);
+                        var selMgr = modelDoc.SelectionManager as ISelectionMgr;
+                        var sd = selMgr?.CreateSelectData();
+                        if (sd != null) sd.Mark = 1;
+                        foreach (var tok in idxArr)
+                        {
+                            int ei = tok.Value<int>();
+                            if (ei < 0 || ei >= allEdges.Count)
+                                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                    "EDGE_NOT_FOUND", $"miter_flange edge index {ei} out of range (0..{allEdges.Count - 1}).");
+                            (allEdges[ei] as IEntity)?.Select4(true, sd);
+                        }
+                    }
+
+                    feature = modelDoc.FeatureManager.InsertSheetMetalMiterFlange(
+                        useDefaultRadius, bendRadius, gapDist,
+                        useDefaultRelief, true, reliefRatio, 0.0, 0.0,
+                        (int)swSheetMetalReliefTypes_e.swSheetMetalReliefRectangular,
+                        trimSideBends, flangePos, startOffset, endOffset, null) as IFeature;
+                    modelDoc.EditRebuild3();
+                }
+                else if (featureType == "closed_corner")
+                {
+                    // v0.4.0: Closed Corner via InsertSheetMetalClosedCorner + IClosedCornerFeatureData.
+                    string faceIndicesJson = p?.Value<string>("face_indices");
+                    if (string.IsNullOrWhiteSpace(faceIndicesJson))
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "MISSING_PARAMETER", "closed_corner requires face_indices (JSON array of planar thickness face indices to extend).");
+                    var fArr = JArray.Parse(faceIndicesJson);
+                    var allFaces = CollectSolidFaces(modelDoc);
+                    modelDoc.ClearSelection2(true);
+                    var selMgr = modelDoc.SelectionManager as ISelectionMgr;
+                    var sd = selMgr?.CreateSelectData();
+                    if (sd != null) sd.Mark = 0;
+                    foreach (var tok in fArr)
+                    {
+                        int fi = tok.Value<int>();
+                        if (fi < 0 || fi >= allFaces.Count)
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "FACE_NOT_FOUND", $"closed_corner face index {fi} out of range (0..{allFaces.Count - 1}).");
+                        (allFaces[fi] as IEntity)?.Select4(true, sd);
+                    }
+
+                    var beforeNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    var preFeats = modelDoc.FeatureManager.GetFeatures(true) as object[];
+                    if (preFeats != null)
+                        foreach (var f in preFeats) if (f is IFeature ft) beforeNames.Add(ft.Name);
+
+                    modelDoc.InsertSheetMetalClosedCorner();
+                    var postFeats = modelDoc.FeatureManager.GetFeatures(true) as object[];
+                    if (postFeats != null)
+                    {
+                        foreach (var f in postFeats)
+                        {
+                            if (f is IFeature ft && !beforeNames.Contains(ft.Name) && ft.GetTypeName2() == "SMClosedCorner")
+                            {
+                                feature = ft;
+                                break;
+                            }
+                        }
+                    }
+                    if (feature != null)
+                    {
+                        string cornerStr = (p?.Value<string>("corner_type") ?? "butt").ToLowerInvariant();
+                        int cornerType = cornerStr == "overlap" ? 1 : cornerStr == "underlap" ? 2 : 0;
+                        double gapDist = p?.Value<double?>("gap_distance") ?? 0.0005;
+                        double overlapRatio = p?.Value<double?>("overlap_ratio") ?? 1.0;
+                        bool openBend = p?.Value<bool?>("open_bend_region") ?? false;
+                        try
+                        {
+                            var cdef = feature.GetDefinition() as IClosedCornerFeatureData;
+                            if (cdef != null && cdef.AccessSelections(modelDoc, null))
+                            {
+                                cdef.CornerType = cornerType;
+                                cdef.GapDistance = gapDist;
+                                cdef.OverlapUnderlapRatio = overlapRatio;
+                                cdef.OpenBendRegion = openBend;
+                                feature.ModifyDefinition(cdef, modelDoc, null);
+                            }
+                        }
+                        catch { }
+                        modelDoc.EditRebuild3();
+                    }
+                }
+                else if (featureType == "convert_to_sheet_metal")
+                {
+                    // v0.4.0: Convert Solid to Sheet Metal via InsertConvertToSheetMetal2.
+                    // Fixed face = mark 1; bend edges = mark 2.
+                    int fixedFaceIdx = p?.Value<int?>("fixed_face_index") ?? -1;
+                    if (fixedFaceIdx < 0)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "MISSING_PARAMETER", "convert_to_sheet_metal requires fixed_face_index (>= 0 from analyze_model(faces)).");
+                    double thickness = p?.Value<double?>("thickness") ?? 0.002;
+                    double bendRadius = p?.Value<double?>("bend_radius") ?? 0.002;
+                    double gapDist = p?.Value<double?>("gap_distance") ?? 0.0005;
+                    double reliefRatio = p?.Value<double?>("relief_ratio") ?? 0.5;
+                    bool reverseThick = p?.Value<bool?>("reverse_thickness") ?? false;
+                    bool keepBody = p?.Value<bool?>("keep_body") ?? false;
+                    bool findBends = p?.Value<bool?>("find_bends") ?? false;
+
+                    var allFaces = CollectSolidFaces(modelDoc);
+                    if (fixedFaceIdx >= allFaces.Count)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "FACE_NOT_FOUND", $"fixed_face_index {fixedFaceIdx} out of range (0..{allFaces.Count - 1}).");
+
+                    modelDoc.ClearSelection2(true);
+                    var selMgr = modelDoc.SelectionManager as ISelectionMgr;
+                    var sdFace = selMgr?.CreateSelectData();
+                    if (sdFace != null) sdFace.Mark = 1;
+                    (allFaces[fixedFaceIdx] as IEntity)?.Select4(false, sdFace);
+
+                    string bendEdgesJson = p?.Value<string>("bend_edge_indices");
+                    if (!string.IsNullOrWhiteSpace(bendEdgesJson))
+                    {
+                        var allEdges = CollectSolidEdges(modelDoc);
+                        var sdEdge = selMgr?.CreateSelectData();
+                        if (sdEdge != null) sdEdge.Mark = 2;
+                        foreach (var tok in JArray.Parse(bendEdgesJson))
+                        {
+                            int ei = tok.Value<int>();
+                            if (ei < 0 || ei >= allEdges.Count)
+                                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                    "EDGE_NOT_FOUND", $"bend_edge_indices entry {ei} out of range (0..{allEdges.Count - 1}).");
+                            (allEdges[ei] as IEntity)?.Select4(true, sdEdge);
+                        }
+                    }
+
+                    var preConvNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    var preConvFeats = modelDoc.FeatureManager.GetFeatures(true) as object[];
+                    if (preConvFeats != null)
+                        foreach (var f in preConvFeats) if (f is IFeature ft) preConvNames.Add(ft.Name);
+
+                    bool convOk = modelDoc.FeatureManager.InsertConvertToSheetMetal2(
+                        thickness, reverseThick, findBends, bendRadius, gapDist,
+                        (int)swSheetMetalReliefTypes_e.swSheetMetalReliefRectangular,
+                        reliefRatio, 0, 1.0, keepBody);
+                    modelDoc.EditRebuild3();
+                    if (convOk)
+                    {
+                        var postConvFeats = modelDoc.FeatureManager.GetFeatures(true) as object[];
+                        if (postConvFeats != null)
+                        {
+                            foreach (var f in postConvFeats)
+                            {
+                                if (f is IFeature ft && !preConvNames.Contains(ft.Name))
+                                    feature = ft;
+                            }
+                        }
                     }
                 }
                 else // flat_pattern

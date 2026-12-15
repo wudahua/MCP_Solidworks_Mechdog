@@ -352,6 +352,7 @@ def lower_sweep(node, guide_names=None):
         params["guide_curves"] = json.dumps(guide_names)
     if node.get("merge_result") is False:
         params["merge_result"] = False
+    params.update(_thin_params(node))
     return [Op("extrude_feature", params, "sweep along path node %s" % node["path"])]
 
 
@@ -400,6 +401,11 @@ def lower_revolve(node):
         params["operation"] = "cut"  # FeatureRevolve2.IsCut at the execution boundary
     if node.get("reversed") is True:
         params["reverse"] = True  # FeatureRevolve2.ReverseDir (v0.3.1)
+    rev_type = node.get("revolve_type")
+    if rev_type in ("one_direction", "mid_plane", "two_direction"):
+        params["revolve_type"] = rev_type
+    if rev_type == "two_direction" and node.get("angle2") is not None:
+        params["angle2"] = round(math.degrees(float(node["angle2"])), 6)
     params.update(_thin_params(node))
     return [Op("extrude_feature", params,
                "revolve %s %.6g rad about (%g,%g)-(%g,%g)"

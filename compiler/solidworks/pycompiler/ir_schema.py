@@ -276,6 +276,12 @@ def validate(graph):
                 errors.append("%s: 'angle' must be a positive number (RADIANS; omit for a full 360°)." % label)
             if node.get("reversed") is not None and not isinstance(node.get("reversed"), bool):
                 errors.append("%s: 'reversed' must be a boolean." % label)
+            rev_type = node.get("revolve_type")
+            if rev_type is not None and rev_type not in ("one_direction", "mid_plane", "two_direction"):
+                errors.append("%s: 'revolve_type' must be 'one_direction', 'mid_plane', or 'two_direction' (got %r)."
+                              % (label, rev_type))
+            if rev_type == "two_direction" and not _is_pos_number(node.get("angle2")):
+                errors.append("%s: revolve_type='two_direction' requires positive 'angle2' (radians)." % label)
             _check_thin(node, label, errors)
 
         elif ntype == "rib":
@@ -392,6 +398,7 @@ def validate(graph):
                             errors.append("%s: guide curve '%s' must reference an earlier sketch or sketch_3d node." % (label, gid))
             if node.get("merge_result") is not None and not isinstance(node.get("merge_result"), bool):
                 errors.append("%s: 'merge_result' must be a boolean." % label)
+            _check_thin(node, label, errors)
 
         elif ntype == "linear_pattern":
             # Linear pattern (v0.7.0): canonical axis direction + flip; SINGLE direction by

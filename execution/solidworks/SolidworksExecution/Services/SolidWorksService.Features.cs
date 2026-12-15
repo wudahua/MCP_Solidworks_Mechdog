@@ -385,14 +385,21 @@ namespace SolidworksExecution.Services
                     if (!string.IsNullOrEmpty(profileSketchName))
                         modelDoc.Extension.SelectByID2(profileSketchName, "SKETCH", 0, 0, 0, false, 0, null, 0);
 
-                    // FeatureRevolve2(SingleDir, IsSolid, IsThin, IsCut, ReverseDir, ..., ThinType,
-                    // ThinThickness1, ThinThickness2, ...). mid_plane thickness is TOTAL;
-                    // SolidWorks applies half on each side. Ordinary revolves keep zero thickness.
-                    // v0.3.1: wire `reverse` into ReverseDir (5th arg) so partial revolves (<360°)
-                    // can sweep in the opposite angular direction.
+                    // FeatureRevolve2(SingleDir, IsSolid, IsThin, IsCut, ReverseDir, BothDirectionUpToSameEntity,
+                    // Dir1Type, Dir2Type, Dir1Angle, Dir2Angle, OffsetReverse1, OffsetReverse2, OffsetDistance1,
+                    // OffsetDistance2, ThinType, ThinThickness1, ThinThickness2, Merge, UseFeatScope, UseAutoSelect).
+                    // v0.4.0: support revolve_type = one_direction (default) | mid_plane | two_direction + angle2.
+                    string revolveType = (p?.Value<string>("revolve_type") ?? "one_direction").ToLowerInvariant();
+                    double angle2Deg = p?.Value<double?>("angle2") ?? 0.0;
+                    double angle2Rad = angle2Deg * Math.PI / 180.0;
+                    bool singleRevDir = revolveType != "two_direction";
+                    int revDir1Type = revolveType == "mid_plane"
+                        ? (int)swEndConditions_e.swEndCondMidPlane
+                        : (int)swEndConditions_e.swEndCondBlind;
+                    int revDir2Type = singleRevDir ? 0 : (int)swEndConditions_e.swEndCondBlind;
                     feature = featureMgr.FeatureRevolve2(
-                        true, true, thin, revolveCut, reverse, false,
-                        0, 0, angle, 0, false, false,
+                        singleRevDir, true, thin, revolveCut, reverse, false,
+                        revDir1Type, revDir2Type, angle, singleRevDir ? 0.0 : angle2Rad, false, false,
                         0.0, 0.0, thin ? thinTypeValue : 0,
                         thin ? thinThickness : 0.0, thin ? thinThickness2 : 0.0,
                         true, true, true) as IFeature;
@@ -453,11 +460,11 @@ namespace SolidworksExecution.Services
 
                     if (sweepCut)
                     {
-                        // v0.2.7 (#5): Sweep Cut via InsertCutSwept5 (supports profile+path, guide_curves, and circular_diameter)
+                        // v0.2.7 (#5) + v0.4.0 thin sweep cut: InsertCutSwept5 supports thin wall parameters.
                         feature = featureMgr.InsertCutSwept5(
                             false, false, 0, false, false,
                             0, 0,
-                            false, 0.0, 0.0, 0, 0,
+                            thin, thin ? thinThickness : 0.0, thin ? thinThickness2 : 0.0, thin ? thinTypeValue : 0, 0,
                             true, true,
                             0.0, false,
                             false, false, false,
@@ -465,10 +472,11 @@ namespace SolidworksExecution.Services
                     }
                     else
                     {
+                        // v0.4.0: wire thin wall parameters into InsertProtrusionSwept4 for hollow pipe elbows.
                         feature = featureMgr.InsertProtrusionSwept4(
                             false, false, 0, false, false,
                             0, 0,
-                            false, 0.0, 0.0, 0, 0,
+                            thin, thin ? thinThickness : 0.0, thin ? thinThickness2 : 0.0, thin ? thinTypeValue : 0, 0,
                             mergeResult, true, true,
                             0.0, false, useCircular, useCircular ? circularDiam.Value : 0.0, 0) as IFeature;
                     }
@@ -2098,13 +2106,32 @@ namespace SolidworksExecution.Services
                                     $"Feature '{nm}' not found for mirror. Names must match the feature tree exactly.");
                         }
 
-                        if (!SelectPlaneFlexible(modelDoc, planeName, true, 2))
+                        int planeFaceIndex = p?.Value<int?>("plane_face_index") ?? -1;
+                        if (planeFaceIndex >= 0)
+                        {
+                            var allFaces = CollectSolidFaces(modelDoc);
+                            if (planeFaceIndex >= allFaces.Count)
+                                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                    "FACE_NOT_FOUND", $"Mirror plane_face_index {planeFaceIndex} out of range (0..{allFaces.Count - 1}).");
+                            var selMgr = modelDoc.SelectionManager as ISelectionMgr;
+                            var sd = selMgr?.CreateSelectData();
+                            if (sd != null) sd.Mark = 2;
+                            if (!((allFaces[planeFaceIndex] as IEntity)?.Select4(true, sd) ?? false))
+                                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                    "FACE_SELECTION_FAILED", $"Failed to select planar face index {planeFaceIndex} as mirror plane.");
+                        }
+                        else if (!SelectPlaneFlexible(modelDoc, planeName, true, 2))
                             return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                                 "PLANE_NOT_FOUND",
-                                $"Mirror plane '{planeName}' not found. Use a default plane name or a created reference plane's name.");
+                                $"Mirror plane '{planeName}' not found. Use a default plane name, a created reference plane's name, or plane_face_index.");
 
                         feature = featureMgr.InsertMirrorFeature2(false, geometryPattern, false, false, 0) as IFeature;
-                        ExecLog.Write($"mirror: features=[{string.Join(",", mirrorNames)}] plane={planeName} rolled={mirrorRolled} -> {(feature == null ? "NULL" : feature.Name)}");
+                        ExecLog.Write($"mirror: features=[{string.Join(",", mirrorNames)}] plane={planeName} faceIdx={planeFaceIndex} geoPat={geometryPattern} rolled={mirrorRolled} -> {(feature == null ? "NULL" : feature.Name)}");
+                        if (feature == null && !geometryPattern)
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "PATTERN_FAILED",
+                                $"InsertMirrorFeature2 returned null for [{string.Join(", ", mirrorNames)}] about '{(planeFaceIndex >= 0 ? $"face#{planeFaceIndex}" : planeName)}'. " +
+                                "When mirroring multi-feature seeds across an offset plane or planar face, retry with geometry_pattern=true.");
                     }
                     finally
                     {
@@ -2415,11 +2442,12 @@ namespace SolidworksExecution.Services
                 var p = request.Params as JObject;
                 string materialName = p?.Value<string>("material_name");
                 string library = p?.Value<string>("library") ?? "SolidWorks Materials";
+                double? densityOverride = p?.Value<double?>("density_override");
 
-                if (string.IsNullOrEmpty(materialName))
+                if (string.IsNullOrEmpty(materialName) && (!densityOverride.HasValue || densityOverride.Value <= 0))
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "MISSING_PARAMETER",
-                        "material_name is required (e.g. 'AISI 1020 Steel (SS)', 'Aluminum 1060 Alloy', 'ABS').");
+                        "Provide material_name (e.g. 'AISI 1020 Steel (SS)') and/or density_override (> 0 kg/m^3).");
 
                 var modelDoc = _solidWorks.IActiveDoc2 as IModelDoc2;
                 if (modelDoc == null)
@@ -2436,15 +2464,34 @@ namespace SolidworksExecution.Services
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "DOCUMENT_CAST_FAILED", "Active document is not castable to IPartDoc.");
 
-                // Apply material — "" config name = all configurations
-                partDoc.SetMaterialPropertyName2("", library, materialName);
-
-                // Verify material was applied
-                string appliedMaterial = partDoc.GetMaterialPropertyName2("", out string appliedDb);
-                if (string.IsNullOrEmpty(appliedMaterial))
-                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                        "MATERIAL_NOT_FOUND",
-                        $"Material '{materialName}' in library '{library}' was not found or could not be applied. Check spelling and ensure the material library is installed.");
+                var featList = new List<string>();
+                if (!string.IsNullOrEmpty(materialName))
+                {
+                    partDoc.SetMaterialPropertyName2("", library, materialName);
+                    string appliedMaterial = partDoc.GetMaterialPropertyName2("", out string appliedDb);
+                    if (string.IsNullOrEmpty(appliedMaterial))
+                    {
+                        if (!densityOverride.HasValue || densityOverride.Value <= 0)
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "MATERIAL_NOT_FOUND",
+                                $"Material '{materialName}' in library '{library}' was not found or could not be applied. Check spelling, ensure the material library is installed, or pass density_override (kg/m^3).");
+                        featList.Add($"material_library_miss={materialName}");
+                    }
+                    else
+                    {
+                        featList.Add($"material={appliedMaterial}");
+                        featList.Add($"library={appliedDb}");
+                    }
+                }
+                if (densityOverride.HasValue && densityOverride.Value > 0)
+                {
+                    modelDoc.SetUserPreferenceDoubleValue(
+                        (int)swUserPreferenceDoubleValue_e.swMaterialPropertyDensity,
+                        densityOverride.Value);
+                    double readBack = modelDoc.GetUserPreferenceDoubleValue(
+                        (int)swUserPreferenceDoubleValue_e.swMaterialPropertyDensity);
+                    featList.Add($"density_override={readBack:G9}");
+                }
 
                 var response = new ExecutionResponse
                 {
@@ -2458,7 +2505,7 @@ namespace SolidworksExecution.Services
                         ActiveDocument = modelDoc.GetTitle(),
                         DocumentType = "PART",
                         ActiveSketch = null,
-                        Features = new List<string> { $"material={appliedMaterial}", $"library={appliedDb}" },
+                        Features = featList,
                         Dimensions = new List<string>()
                     },
                     Error = null
@@ -2591,6 +2638,88 @@ namespace SolidworksExecution.Services
         // bumps state_version. RESOLVER PROBE (P1.3): suppress/delete CHANGE topology, so selectors or
         // coordinates captured earlier may no longer resolve — re-query with analyze_model afterwards.
         // -----------------------------------------------------------------------
+        // v0.4.0: delete_feature — remove a single named feature without discarding the whole document.
+        public ExecutionResponse DeleteFeature(ToolRequest request)
+        {
+            if (_guard.IsDuplicate(request.OperationId))
+                return _guard.GetDuplicate(request.OperationId);
+
+            if (!_guard.IsStateVersionValid(request.StateVersion))
+                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                    "INVALID_STATE_VERSION", "Incoming state_version does not match current state.");
+
+            if (!EnsureConnected())
+                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                    "COM_ATTACH_FAILED", "SolidWorks process not found or COM not registered.");
+
+            try
+            {
+                var p = request.Params as JObject;
+                string featureName = (p?.Value<string>("feature_name") ?? "").Trim();
+                bool deleteAbsorbed = p?.Value<bool?>("delete_absorbed") ?? true;
+                bool deleteChildren = p?.Value<bool?>("delete_children") ?? false;
+                if (string.IsNullOrEmpty(featureName))
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "MISSING_PARAMETER", "feature_name is required (exact feature tree name).");
+
+                var modelDoc = _solidWorks.IActiveDoc2 as IModelDoc2;
+                if (modelDoc == null)
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "NO_ACTIVE_DOCUMENT", "No active document found in SolidWorks.");
+
+                var feat = FindFeatureByName(modelDoc, featureName, null);
+                if (feat == null)
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "FEATURE_NOT_FOUND", $"Feature '{featureName}' not found in active document.");
+
+                modelDoc.ClearSelection2(true);
+                if (!feat.Select2(false, 0))
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "SELECTION_FAILED", $"Could not select feature '{featureName}' for deletion.");
+
+                int delOpts = 0;
+                if (deleteAbsorbed) delOpts |= (int)swDeleteSelectionOptions_e.swDelete_Absorbed;
+                if (deleteChildren) delOpts |= (int)swDeleteSelectionOptions_e.swDelete_Children;
+
+                bool ok = modelDoc.Extension.DeleteSelection2(delOpts);
+                if (!ok)
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "DELETE_FAILED", $"DeleteSelection2 returned false for feature '{featureName}'. If it has child features, pass delete_children=true.");
+
+                modelDoc.EditRebuild3();
+                var response = new ExecutionResponse
+                {
+                    OperationId = request.OperationId,
+                    Status = "COMPLETED",
+                    Verified = true,
+                    StateVersion = _guard.GetCurrentStateVersion() + 1,
+                    CadState = new CadState
+                    {
+                        StateVersion = _guard.GetCurrentStateVersion() + 1,
+                        ActiveDocument = modelDoc.GetTitle(),
+                        ActiveDocumentPath = modelDoc.GetPathName(),
+                        DocumentType = GetDocTypeString(modelDoc),
+                        ActiveSketch = null,
+                        Features = new List<string> { $"deleted={featureName}" },
+                        Dimensions = new List<string>()
+                    },
+                    Error = null
+                };
+                _guard.RegisterCompleted(request.OperationId, response);
+                return response;
+            }
+            catch (COMException ex)
+            {
+                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                    "COM_ERROR", ex.Message, hresult: ex.HResult);
+            }
+            catch (Exception ex)
+            {
+                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                    "UNEXPECTED_ERROR", ex.Message);
+            }
+        }
+
         public ExecutionResponse EditFeature(ToolRequest request)
         {
             if (_guard.IsDuplicate(request.OperationId))

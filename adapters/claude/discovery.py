@@ -81,6 +81,7 @@ TOOL_CATEGORIES: dict[str, str] = {
     "create_hole_wizard": "part_feature",
     "shell_feature": "part_feature",
     "edit_feature": "part_feature",
+    "delete_feature": "part_feature",
     "add_reference_geometry": "part_feature",
     "set_part_material": "part_feature",
     "save_body_as_part": "part_feature",
@@ -89,6 +90,7 @@ TOOL_CATEGORIES: dict[str, str] = {
     # assembly (7)
     "insert_component": "assembly",
     "insert_components": "assembly",
+    "create_component_pattern": "assembly",
     "add_mate": "assembly",
     "set_component_fixed": "assembly",
     "set_component_transform": "assembly",

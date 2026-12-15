@@ -184,7 +184,7 @@ class GeometryFidelityContractTests(unittest.TestCase):
             source = fh.read()
         for expected in (
             "FeatureExtrusionThin2(", "FeatureCutThin2(", "FeatureRevolve2(",
-            "true, true, thin, revolveCut", "thin ? thinTypeValue : 0",
+            "singleRevDir, true, thin, revolveCut", "thin ? thinTypeValue : 0",
             "thin_thickness2 is only valid", "Thin cut on sheet metal requires Normal Cut",
             "FeatureCutThinOnce(featureMgr, !dir", "FeatureExtrusionThinOnce(featureMgr",
             "thickness1, thickness2, 0.0, thinType, 0, false",
