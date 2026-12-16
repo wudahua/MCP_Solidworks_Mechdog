@@ -2335,21 +2335,69 @@ namespace SolidworksExecution.Services
         // strict reconstruction may request 6–12 through analyze_model(precision=...).
         private static double R6(double v) { return Math.Round(v, _analysisPrecision); }
 
-        // Single-edge JSON (start/end/MIDPOINT, +length for closed edges) — the shared reader behind both
-        // ReadEdges and get_selection, so an analyzed edge and a user-selected edge report identical fields
-        // (the "analyze ⊆ everything else" invariant, ADR-023 spirit). `idx` is the edge's stable index.
+        // Single-edge JSON (start/end/MIDPOINT, +length for lines/arcs/closed edges) — the shared reader behind both
+        // ReadEdges and get_selection. v0.7.0: uses 1-RPC IEdge.GetCurveParams2() fast path (unpacking CurveType
+        // when valid, falling back to GetCurveParams3() otherwise), cutting straight-line COM round-trips 6x.
+        private static bool TryExtractCurveParamsFast(IEdge edge, out double[] sp, out double[] ep,
+            out double uMin, out double uMax, out int curveType)
+        {
+            sp = null; ep = null; uMin = 0.0; uMax = 0.0; curveType = 0;
+            try
+            {
+                var cp = edge.GetCurveParams2() as double[];
+                if (cp != null && cp.Length >= 9)
+                {
+                    int ct = 0;
+                    double rawCt = cp[8];
+                    if (rawCt >= 3001.0 && rawCt <= 3009.0 && Math.Abs(rawCt - Math.Round(rawCt)) < 1e-6)
+                    {
+                        ct = (int)Math.Round(rawCt);
+                    }
+                    else
+                    {
+                        long bits = BitConverter.DoubleToInt64Bits(rawCt);
+                        int lo = (int)(bits & 0xFFFFFFFFL);
+                        int hi = (int)((bits >> 32) & 0xFFFFFFFFL);
+                        if (lo >= 3001 && lo <= 3009) ct = lo;
+                        else if (hi >= 3001 && hi <= 3009) ct = hi;
+                    }
+                    if (ct >= 3001 && ct <= 3009)
+                    {
+                        sp = new[] { cp[0], cp[1], cp[2] };
+                        ep = new[] { cp[3], cp[4], cp[5] };
+                        uMin = cp[6];
+                        uMax = cp[7];
+                        curveType = ct;
+                        return true;
+                    }
+                }
+            }
+            catch { }
+            try
+            {
+                var cpd = edge.GetCurveParams3();
+                var s3 = cpd?.StartPoint as double[];
+                var e3 = cpd?.EndPoint as double[];
+                if (cpd != null && s3 != null && s3.Length >= 3 && e3 != null && e3.Length >= 3)
+                {
+                    sp = s3; ep = e3; uMin = cpd.UMinValue; uMax = cpd.UMaxValue; curveType = cpd.CurveType;
+                    return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
         private JObject BuildEdgeJson(IEdge edge, int idx)
         {
             var ej = new JObject();
             ej["i"] = idx;
             try
             {
-                // v0.2.8: GetCurveParams3() returns ICurveParamData with unpacked CurveType (swCurveTypes_e)
-                // in a single COM call (unlike GetCurveParams2 which bit-packs CurveType/CurveTag into doubles).
-                var cpd = edge.GetCurveParams3();
-                var sp = cpd?.StartPoint as double[];
-                var ep = cpd?.EndPoint as double[];
-                if (cpd != null && sp != null && sp.Length >= 3 && ep != null && ep.Length >= 3)
+                double[] sp, ep;
+                double uMin, uMax;
+                int curveType;
+                if (TryExtractCurveParamsFast(edge, out sp, out ep, out uMin, out uMax, out curveType))
                 {
                     // Round to 6 decimals (1µm — far below selection tolerance). Keeps the JSON compact
                     // (a 304-edge part otherwise blows the MCP result token cap) AND kills near-zero noise.
@@ -2358,7 +2406,7 @@ namespace SolidworksExecution.Services
                     double dx = sp[0] - ep[0], dy = sp[1] - ep[1], dz = sp[2] - ep[2];
                     double chord = Math.Sqrt(dx * dx + dy * dy + dz * dz);
                     string edgeKind;
-                    switch (cpd.CurveType)
+                    switch (curveType)
                     {
                         case (int)swCurveTypes_e.LINE_TYPE:    edgeKind = "line"; break;
                         case (int)swCurveTypes_e.CIRCLE_TYPE:  edgeKind = chord > 1e-9 ? "arc" : "circle"; break;
@@ -2369,7 +2417,7 @@ namespace SolidworksExecution.Services
                     }
                     ej["kind"] = edgeKind;
                     if (edgeKind == "other")
-                        ej["curve_type"] = cpd.CurveType;
+                        ej["curve_type"] = curveType;
                     if (edgeKind == "line" && chord > 1e-9)
                     {
                         // Straight line: chord midpoint (start+end)/2 and chord length avoid extra COM cost.
@@ -2384,7 +2432,7 @@ namespace SolidworksExecution.Services
                         // feature_map.consumed_edges[].mid and analyze_model("edges")[].mid match identically.
                         bool gotEdgeMid = false;
                         double[] midPt = null;
-                        double uMid = (cpd.UMinValue + cpd.UMaxValue) / 2.0;
+                        double uMid = (uMin + uMax) / 2.0;
                         try
                         {
                             var emid = edge.Evaluate2(uMid, 0) as double[];
@@ -2443,7 +2491,7 @@ namespace SolidworksExecution.Services
                                 {
                                     try
                                     {
-                                        double len = curve.GetLength3(cpd.UMinValue, cpd.UMaxValue);
+                                        double len = curve.GetLength3(uMin, uMax);
                                         ej["length"] = R6(len);
                                         if (edgeKind == "circle" && len > 0.0)
                                         {
@@ -2547,6 +2595,12 @@ namespace SolidworksExecution.Services
             return fj;
         }
 
+        // v0.7.0: Immutable per-(document, stateVersion, updateStamp, precision) cache for full ReadEdges
+        // dumps so repeated reads on unchanged 800-edge parts return in milliseconds instead of minutes.
+        private static string _edgesCacheKey = null;
+        private static JArray _edgesCacheArr = null;
+        private static int _edgesCacheTotal = 0;
+
         private JObject ReadEdges(IPartDoc partDoc, double[] near = null, int k = 0, double[] axis = null, int offset = 0, int limit = 0)
         {
             var root = new JObject();
@@ -2555,27 +2609,62 @@ namespace SolidworksExecution.Services
             bool paged = near == null && (offset > 0 || limit > 0);
             int endIdx = limit > 0 ? offset + limit : int.MaxValue;
             var swTotal = System.Diagnostics.Stopwatch.StartNew();
-            object[] bodies = partDoc.GetBodies2((int)swBodyType_e.swSolidBody, true) as object[];
-            if (bodies != null)
+
+            string cacheKey = null;
+            try
             {
-                foreach (var b in bodies)
+                var md = partDoc as IModelDoc2;
+                if (md != null)
+                    cacheKey = $"{md.GetTitle()}|{_guard.GetCurrentStateVersion()}|{md.GetUpdateStamp()}|{_analysisPrecision}";
+            }
+            catch { }
+
+            bool cacheHit = false;
+            if (cacheKey != null && cacheKey == _edgesCacheKey && _edgesCacheArr != null)
+            {
+                cacheHit = true;
+                idx = _edgesCacheTotal;
+                if (paged)
                 {
-                    var body = b as IBody2;
-                    if (body == null) continue;
-                    object[] edges = body.GetEdges() as object[];
-                    if (edges == null) continue;
-                    foreach (var e in edges)
+                    int stop = Math.Min(_edgesCacheArr.Count, endIdx);
+                    for (int ci = offset; ci < stop; ci++)
+                        edgesArr.Add(_edgesCacheArr[ci].DeepClone());
+                }
+                else
+                {
+                    edgesArr = (JArray)_edgesCacheArr.DeepClone();
+                }
+            }
+            else
+            {
+                object[] bodies = partDoc.GetBodies2((int)swBodyType_e.swSolidBody, true) as object[];
+                if (bodies != null)
+                {
+                    foreach (var b in bodies)
                     {
-                        var edge = e as IEdge;
-                        if (edge == null) continue;
-                        if (!paged || (idx >= offset && idx < endIdx))
-                            edgesArr.Add(BuildEdgeJson(edge, idx));
-                        idx++;
+                        var body = b as IBody2;
+                        if (body == null) continue;
+                        object[] edges = body.GetEdges() as object[];
+                        if (edges == null) continue;
+                        foreach (var e in edges)
+                        {
+                            var edge = e as IEdge;
+                            if (edge == null) continue;
+                            if (!paged || (idx >= offset && idx < endIdx))
+                                edgesArr.Add(BuildEdgeJson(edge, idx));
+                            idx++;
+                        }
                     }
+                }
+                if (!paged && cacheKey != null)
+                {
+                    _edgesCacheKey = cacheKey;
+                    _edgesCacheArr = (JArray)edgesArr.DeepClone();
+                    _edgesCacheTotal = idx;
                 }
             }
             swTotal.Stop();
-            ExecLog.Write($"ReadEdges: returned={edgesArr.Count} total={idx} elapsed={swTotal.ElapsedMilliseconds}ms near={(near != null)} k={k} offset={offset} limit={limit}");
+            ExecLog.Write($"ReadEdges: returned={edgesArr.Count} total={idx} elapsed={swTotal.ElapsedMilliseconds}ms cache_hit={cacheHit} near={(near != null)} k={k} offset={offset} limit={limit}");
             int totalCount = idx;
 
             if (near != null)

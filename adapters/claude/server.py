@@ -5061,6 +5061,21 @@ def _run_graph(graph_obj, fresh_document, *, close_previous: bool = False,
             summary += f" | discarded_failed_document={opened_doc_title}"
         except Exception:  # noqa: BLE001
             pass
+    elif fresh_document and result.status == "COMPLETED":
+        # v0.7.0: Warn when > 10 SolidWorks documents accumulate (prevents 2.5x rebuild slowdown).
+        try:
+            ld_resp = _call_raw("list_documents", {})
+            ld_items = _analysis_items(ld_resp) if isinstance(ld_resp, dict) and ld_resp.get("status") == "COMPLETED" else []
+            if ld_items:
+                ld_obj = json.loads(ld_items[0])
+                open_cnt = int(ld_obj.get("count", len(ld_obj.get("documents") or [])))
+                if open_cnt > 10:
+                    summary += (
+                        f" | open_docs={open_cnt}"
+                        " | WARNING=OPEN_DOCUMENTS_HIGH(pass close_previous=True or close_document to prevent SW slowdown)"
+                    )
+        except Exception:  # noqa: BLE001
+            pass
     return summary, True, _resync_state_version()
 
 

@@ -15,6 +15,10 @@ namespace SolidworksExecution.Controllers
         // Process-unique execution server identity for cross-request evidence binding.
         public static readonly string ServerInstanceId = Guid.NewGuid().ToString("D");
 
+        // v0.7.0: Cached last COM health snapshot for non-blocking GET /health when STA thread is busy.
+        private static readonly object _healthCacheLock = new object();
+        private static Dictionary<string, object> _lastComHealth = null;
+
         private readonly SolidWorksService _service;
         private readonly IOperationGuard _guard;
 
@@ -40,10 +44,10 @@ namespace SolidworksExecution.Controllers
             });
         }
 
-        // Health endpoint (P0.6). `~/` escapes the api/tool prefix → GET /health. Reports the server is
-        // up, the current state_version, and whether SolidWorks COM is currently attachable (probed on the
-        // STA thread — COM_ATTACH is lazy/per-request, so this is a fresh attach attempt) plus the active
-        // document. Never 500s: a COM probe failure is reported as comAttached=false, not an error status.
+        // Health endpoint (P0.6 + v0.7.0 non-blocking). `~/` escapes the api/tool prefix → GET /health.
+        // If the single STA thread is busy executing a long CAD call, returns 200 OK immediately with
+        // busy=true, busy_tool, busy_elapsed_s, queue_depth, and the cached COM snapshot instead of
+        // queueing behind the long call and timing out.
         [HttpGet]
         [Route("~/health")]
         public HttpResponseMessage Health()
@@ -55,9 +59,38 @@ namespace SolidworksExecution.Controllers
                 ["server_instance"] = ServerInstanceId,
                 ["serverTimeUtc"] = DateTime.UtcNow.ToString("o"),
             };
+            string busyTool;
+            double busyElapsed;
+            int queueDepth;
+            if (StaExecutor.Instance.TryGetBusyStatus(out busyTool, out busyElapsed, out queueDepth))
+            {
+                info["busy"] = true;
+                info["busy_tool"] = busyTool;
+                info["busy_elapsed_s"] = Math.Round(busyElapsed, 2);
+                info["queue_depth"] = queueDepth;
+                lock (_healthCacheLock)
+                {
+                    if (_lastComHealth != null)
+                    {
+                        foreach (var kv in _lastComHealth) info[kv.Key] = kv.Value;
+                    }
+                    else
+                    {
+                        info["comAttached"] = true;
+                    }
+                }
+                ExecLog.Write($"<- health UP busy=True tool={busyTool} elapsed={info["busy_elapsed_s"]}s queue={queueDepth}");
+                return Request.CreateResponse(HttpStatusCode.OK, info);
+            }
+            info["busy"] = false;
+            info["queue_depth"] = queueDepth;
             try
             {
-                var com = StaExecutor.Instance.Run(() => _service.GetHealthInfo());
+                var com = StaExecutor.Instance.Run(() => _service.GetHealthInfo(), "health");
+                lock (_healthCacheLock)
+                {
+                    _lastComHealth = new Dictionary<string, object>(com);
+                }
                 foreach (var kv in com) info[kv.Key] = kv.Value;
             }
             catch (Exception ex)
@@ -67,7 +100,7 @@ namespace SolidworksExecution.Controllers
             }
             object attached;
             info.TryGetValue("comAttached", out attached);
-            ExecLog.Write($"<- health UP comAttached={attached}");
+            ExecLog.Write($"<- health UP busy=False comAttached={attached}");
             return Request.CreateResponse(HttpStatusCode.OK, info);
         }
 
@@ -90,7 +123,11 @@ namespace SolidworksExecution.Controllers
             };
             try
             {
-                var com = StaExecutor.Instance.Run(() => _service.EnsureReady());
+                var com = StaExecutor.Instance.Run(() => _service.EnsureReady(), "ensure_ready");
+                lock (_healthCacheLock)
+                {
+                    _lastComHealth = new Dictionary<string, object>(com);
+                }
                 foreach (var kv in com) info[kv.Key] = kv.Value;
             }
             catch (Exception ex)
@@ -121,7 +158,11 @@ namespace SolidworksExecution.Controllers
             {
                 // All COM-touching work runs on the single dedicated STA thread (P0.1) — OWIN request
                 // threads are MTA, which made sheet-metal calls return null and add_edge_feature deadlock.
-                response = StaExecutor.Instance.Run(() => Dispatch(request));
+                string opLabel = request.Tool;
+                var pObj = request.Params as Newtonsoft.Json.Linq.JObject;
+                string atype = pObj?.Value<string>("analysis_type");
+                if (!string.IsNullOrEmpty(atype)) opLabel = $"{request.Tool}({atype})";
+                response = StaExecutor.Instance.Run(() => Dispatch(request), opLabel);
             }
             catch (System.Exception ex)
             {

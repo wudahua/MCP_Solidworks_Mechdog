@@ -240,8 +240,13 @@
   - **IR `fillet` / `chamfer` 原生支持 `edge_conditions`（含 `face` 面锚点自动解析）与 `select_all_edges`**：阵列后 240 条实例边或整圈外轮廓环可由单条 IR 节点声明式表达，无需枚举上百个坐标且跳过全量 `analyze_model(edges)` 读取。
   - **`resolve_edges_by_anchor` 受控几何吸附（`resolver.py`）**：仅当边锚点显式提供 `snap_tol` 与几何判别属性（`kind`/`length`/`radius`）且常规 `0.1 mm` 球未命中时，在 `snap_tol` 内按几何一致性吸附唯一等价边并记录 `disambiguated_by="geometric_snap"`（未提供仍严格 fail-closed）。
   - **`analyze_model(feature_map)` 支持 `offset` / `limit` 分页（`SolidWorksService.Analyze.cs`）**：800+ 面大件可按窗口分批回滚提取 `feature_map`，返回 `total_features`/`offset`/`limit`/`has_more`，避免单次 30 分钟超时阻塞；`save_analysis` 在跳过面类型统计时同步标注 `face_type_census_pending=true`。
+- `v0.7.0` Phase 7 大件底层性能、非阻塞 `/health` 忙碌态自报与多文档防膨胀（77 工具）：
+  - **非阻塞 `GET /health` + 忙碌态自报（`StaExecutor.cs` / `ToolController.cs`）**：`StaExecutor` 追踪当前活动工具名、已耗时与队列深度；STA 线程执行长耗时 CAD 操作期间，`GET /health` 不再排队卡死，直接毫秒级返回 `busy=true`、`busy_tool`、`busy_elapsed_s`、`queue_depth` 与缓存 COM 快照。
+  - **`analyze_model(edges)` 1-RPC 快速路径 + 服务端不变态缓存（`SolidWorksService.Analyze.cs`）**：新增 `TryExtractCurveParamsFast` 优先经单次 `IEdge.GetCurveParams2()` 跨进程 RPC 解包曲线类型与端参（直线边 COM 往返由 6 次降至 1 次，圆弧由 7 次降至 2 次，保留 `GetCurveParams3()` 自动回退）；同时按 `(document, stateVersion, updateStamp, precision)` 缓存完整 `ReadEdges` 结果，同态重复读取毫秒级返回。
+  - **多文档累积防膨胀告警（`adapters/claude/server.py`）**：`submit_feature_graph` / `rebuild_from_ir` 在新建文档完成后若检测到当前打开文档数 `> 10`，显式回显 `open_docs=N | WARNING=OPEN_DOCUMENTS_HIGH`，避免未保存临时文档累积拖慢 SolidWorks。
+  - **官方真机冒烟套件扩充至 12 项（`scripts/live_smoke_suite.py`）**：新增 `T10`（IR 面外环圆角）、`T11`（零额外 COM 边长回读）、`T12`（`feature_map` 分页）。
 
-上述修改已通过全量离线测试（含 `test_schema_contract.py`），跨版本核心能力已在 **SolidWorks 2024 SP4 / SolidWorks 2025 SP5 / SolidWorks 2026 SP0** 三版本实测验证。`v0.6.0`（77 个 MCP 工具）离线契约 **77 工具 + 14 资源 + 2 模板 + VERSION=0.6.0 同步**，Release 校验清单同时包含执行层 ZIP 与 `execution/MCP_Solidworks_Mechdog.exe` 单文件 SHA-256。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
+上述修改已通过全量离线测试（含 `test_schema_contract.py`），跨版本核心能力已在 **SolidWorks 2024 SP4 / SolidWorks 2025 SP5 / SolidWorks 2026 SP0** 三版本实测验证。`v0.7.0`（77 个 MCP 工具）离线契约 **77 工具 + 14 资源 + 2 模板 + VERSION=0.7.0 同步**，Release 校验清单同时包含执行层 ZIP 与 `execution/MCP_Solidworks_Mechdog.exe` 单文件 SHA-256。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
 
 2026-12-06，`v0.1.0` 已在 SolidWorks 2024 SP4 上通过新零件、文档比较、索引边圆角、装配批量写入、up_to_body、圆形几何阵列、抽壳和 15 实例输送机只读实机回归。
 
