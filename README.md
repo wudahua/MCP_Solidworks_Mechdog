@@ -219,8 +219,11 @@
   - **修复 SW2026 `insert_component` / `insert_components` 切走活动文档（`SolidWorksService.AssemblyWrite.cs`）**：在 `AddComponents3` 之后及返回前显式 `_solidWorks.ActivateDoc3(asmTitle, ...)` 恢复装配体为活动文档，彻底修复 SW2026 下 `live_smoke_suite.py` T9 及「插入组件 → 装配分析 / 组件阵列 / 配合」链路断裂；T9 同步增加 `verify_state` `ASSEMBLY` 强断言。
   - **685+ 面大件 `analyze_model(geometry)` 秒级返回防 120s 超时（`SolidWorksService.Analyze.cs`）**：当零件面数 `> 300` 时，`geometry` 模式自动改用 `GetBodyBox()` 并跳过耗时的逐面 `face.GetArea()` 统计（回显 `face_type_census_skipped=large_part(faces=N)`，300 面以内保持完全兼容），使大件 `save_analysis` 在 `features` 分页之后的 `geometry` 阶段同样秒级通过。
   - **一键升级脚本 `VERSION` 门禁前置到覆盖之前（`scripts/upgrade_mechdog.ps1`）**：将 `VERSION` vs `$Tag` 一致性检查前移到 Step 5 解压复制之前，不匹配且未显式传 `-AllowVersionMismatch` 时直接 fail-closed，绝不触碰 `bin\Release`。
+- `v0.5.11` 修复 `live_smoke_suite.py` T9 `verify_state` 断言格式 + `v0.5.10` 执行层 SW2024 SP4 实机复验全通过（纯脚本/测试发布，零 C# 改动，沿用 `v0.5.10` 实机验证执行层 EXE）：
+  - 修正 `scripts/live_smoke_suite.py` T9 插入后活动文档断言为校验 `document=<装配体标题>`（原断言查字面量 `"ASSEMBLY"`，而 `verify_state` 格式化输出为 `document=装配体N`）；
+  - 在管理员 SW2024 SP4（`32.4.0`）上实机验证 `T9` PASS 与 **330 面 / 660 边大件 `analyze_model(geometry)` 0.18s 秒级返回**（触发 `face_type_census_skipped=large_part(faces=330)`）。
 
-上述修改已通过全量离线测试（含 `test_schema_contract.py`），跨版本核心能力已在 **SolidWorks 2024 SP4 / SolidWorks 2025 SP5 / SolidWorks 2026 SP0** 三版本实测验证。`v0.5.10`（77 个 MCP 工具）离线契约 **77 工具 + 14 资源 + 2 模板 + VERSION=0.5.10 同步**，Release 校验清单同时包含执行层 ZIP 与 `execution/MCP_Solidworks_Mechdog.exe` 单文件 SHA-256。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
+上述修改已通过全量离线测试（含 `test_schema_contract.py`），跨版本核心能力已在 **SolidWorks 2024 SP4 / SolidWorks 2025 SP5 / SolidWorks 2026 SP0** 三版本实测验证。`v0.5.11`（77 个 MCP 工具）离线契约 **77 工具 + 14 资源 + 2 模板 + VERSION=0.5.11 同步**，Release 校验清单同时包含执行层 ZIP 与 `execution/MCP_Solidworks_Mechdog.exe` 单文件 SHA-256。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
 
 2026-12-06，`v0.1.0` 已在 SolidWorks 2024 SP4 上通过新零件、文档比较、索引边圆角、装配批量写入、up_to_body、圆形几何阵列、抽壳和 15 实例输送机只读实机回归。
 

@@ -31,7 +31,7 @@ class V0510Sw2026FixesTest(unittest.TestCase):
 
     def test_live_smoke_t9_asserts_assembly_active_after_insert(self) -> None:
         py_src = (ROOT / "scripts" / "live_smoke_suite.py").read_text(encoding="utf-8")
-        self.assertIn('assert "ASSEMBLY" in vs', py_src)
+        self.assertIn('f"document={asm_doc}" in vs', py_src)
 
 
 if __name__ == "__main__":

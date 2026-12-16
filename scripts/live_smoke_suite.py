@@ -315,7 +315,9 @@ def t9_assembly_gram_schmidt_and_pattern() -> dict:
         server.extrude_feature(depth=0.010, feature_type="boss")
         server.save_document(part_path)
 
-        server.open_new_assembly(close_previous=True)
+        open_asm = server.open_new_assembly(close_previous=True)
+        m_doc = re.search(r"document=([^|\s]+)", open_asm)
+        asm_doc = m_doc.group(1) if m_doc else ""
         # 4-decimal rounded rotation matrix (same class as SW2026 gripper feedback)
         transform_4dec = [
             0.0, -0.9327, -0.3607,
@@ -325,9 +327,11 @@ def t9_assembly_gram_schmidt_and_pattern() -> dict:
         ]
         ins = server.insert_component(part_path, transform_json=json.dumps(transform_4dec), fixed=True)
         assert "COMPLETED" in ins, ins
-        # v0.5.10: Assert active document remains ASSEMBLY after insert_component (guards SW2026 AddComponents3 doc drift).
+        # v0.5.10: Assert active document remains the assembly after insert_component (guards SW2026 AddComponents3 doc drift).
         vs = server.verify_state()
-        assert "ASSEMBLY" in vs, f"Active document drifted away from ASSEMBLY after insert_component: {vs}"
+        assert asm_doc and f"document={asm_doc}" in vs, (
+            f"Active document drifted away from assembly '{asm_doc}' after insert_component: {vs}"
+        )
         comps = _parse_json_feature(server.analyze_assembly("components"))
         comp_name = comps["components"][0]["name"]
         pat = server.create_component_pattern(
