@@ -293,13 +293,14 @@ class IrToolTests(unittest.TestCase):
         line = {"kind": "line", "x1": 0.01, "y1": 0.0, "x2": 0.01, "y2": 0.01}
         axis = {"kind": "line", "x1": 0.0, "y1": 0.0, "x2": 0.0, "y2": 0.01,
                 "construction": True}
-        for revolve_type, reversed_flag in (
-                ("mid_plane", False), ("two_direction", False), ("one_direction", True)):
-            with self.subTest(revolve_type=revolve_type, reversed=reversed_flag):
-                block = {"operation": "boss", "angle": 3.141593,
-                         "revolve_type": revolve_type}
-                if reversed_flag:
-                    block["reversed"] = True
+        # v0.8.0: mid_plane / two_direction (with angle2) / reversed are now supported;
+        # unknown revolve_type or two_direction without angle2 must still fail closed.
+        bad_cases = [
+            ({"operation": "boss", "angle": 3.141593, "revolve_type": "unknown_mode"}, "VOCABULARY_GAP"),
+            ({"operation": "boss", "angle": 3.141593, "revolve_type": "two_direction"}, "RESOLVER_GAP"),
+        ]
+        for block, expected_reason in bad_cases:
+            with self.subTest(block=block):
                 features = {"features": [_sketch_feature(), {
                     "name": "旋转1", "type": "Revolution", "revolve": block}]}
                 ir = server.thin_ir_mapper.build_auto_ir(
@@ -307,9 +308,7 @@ class IrToolTests(unittest.TestCase):
                     server._ir_validation_errors)
                 self.assertIsNone(ir["graph"])
                 self.assertEqual(ir["verification"]["status"], "failed")
-                self.assertEqual(ir["verification"]["detail"]["reason"], "VOCABULARY_GAP")
-                self.assertIn("only non-reversed one-direction",
-                              ir["verification"]["detail"]["missing"][0])
+                self.assertEqual(ir["verification"]["detail"]["reason"], expected_reason)
 
     def test_save_analysis_persists_complete_unverified_thin_ir(self):
         line = {"kind": "line", "x1": -0.02, "y1": 0.0, "x2": 0.02, "y2": 0.0}
@@ -336,10 +335,9 @@ class IrToolTests(unittest.TestCase):
         self.assertEqual(verification["detail"]["reason"], "VOCABULARY_GAP")
         self.assertIn("圆角1", verification["detail"]["missing"][0])
 
-        ordinary = {"features": [_sketch_feature(), {
-            "name": "拉伸1", "type": "Extrusion",
-            "extrude": {"end": "blind", "depth": 0.02}}]}
-        result, artifact, calls = _run_save_analysis(ordinary, {})
+        # v0.8.0: Imported / non-parametric parts (no mappable feature block) stay ir=null with 0 sketch reads.
+        imported = {"features": [{"name": "输入1", "type": "Stock"}]}
+        result, artifact, calls = _run_save_analysis(imported, {})
         self.assertNotIn("ir=", result)
         self.assertIsNone(artifact["ir"])
         self.assertFalse(any(call[1].get("analysis_type") == "sketch" for call in calls))

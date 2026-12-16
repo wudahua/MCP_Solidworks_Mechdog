@@ -3274,13 +3274,13 @@ def save_analysis(file_path: str, auto_exit_sketch: bool = True, recursive: bool
     if auto_ir is not None:
         verification = auto_ir.get("verification") or {}
         if verification.get("status") == "unverified":
-            notes.append("automatic extrude/revolve IR generated deterministically; rebuild/compare still required")
+            notes.append("automatic multi-feature IR generated deterministically; rebuild/compare still required")
         else:
             detail = verification.get("detail") or {}
-            notes.append("automatic extrude/revolve IR failed closed: %s — %s" % (
+            notes.append("automatic multi-feature IR failed closed: %s — %s" % (
                 detail.get("reason"), "; ".join(detail.get("missing") or [])))
     else:
-        notes.append("AUTO_IR_NOT_ELIGIBLE: no revolve/thin feature (ordinary extrude-only parts keep ir=null; use AI/IR pass)")
+        notes.append("AUTO_IR_NOT_ELIGIBLE: no mappable parametric feature block (imported/non-parametric parts keep ir=null)")
 
     # V1 relationships: drawing files next to the part whose stem is the part's stem, optionally
     # followed by a suffix word (e.g. 'part-1 drawing.SLDDRW' for 'part-1.SLDPRT').

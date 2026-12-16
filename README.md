@@ -245,8 +245,12 @@
   - **`analyze_model(edges)` 1-RPC 快速路径 + 服务端不变态缓存（`SolidWorksService.Analyze.cs`）**：新增 `TryExtractCurveParamsFast` 优先经单次 `IEdge.GetCurveParams2()` 跨进程 RPC 解包曲线类型与端参（直线边 COM 往返由 6 次降至 1 次，圆弧由 7 次降至 2 次，保留 `GetCurveParams3()` 自动回退）；同时按 `(document, stateVersion, updateStamp, precision)` 缓存完整 `ReadEdges` 结果，同态重复读取毫秒级返回。
   - **多文档累积防膨胀告警（`adapters/claude/server.py`）**：`submit_feature_graph` / `rebuild_from_ir` 在新建文档完成后若检测到当前打开文档数 `> 10`，显式回显 `open_docs=N | WARNING=OPEN_DOCUMENTS_HIGH`，避免未保存临时文档累积拖慢 SolidWorks。
   - **官方真机冒烟套件扩充至 12 项（`scripts/live_smoke_suite.py`）**：新增 `T10`（IR 面外环圆角）、`T11`（零额外 COM 边长回读）、`T12`（`feature_map` 分页）。
+- `v0.8.0` Phase 8 自动逆向 IR 生成器跃升（纯 Python 发布，零 C# 改动，沿用 `v0.7.0` 验证执行层 EXE，77 工具）：
+  - **`save_analysis` 确定性自动 IR 扩展至常规多特征实体件与钣金基体（`adapters/claude/thin_ir_mapper.py`）**：解除“仅限薄壁/单向旋转件”的历史限制，新增普通拉伸 boss/cut（含拔模/双深/不合并）、全向旋转（`mid_plane`/`two_direction`/`reversed`）、`mirror`（`MirrorPattern` 自动关联前序节点 ID）、`sheet_metal`（`SMBaseFlange`）、`chamfer`（带边锚点）与 `shell` 自动映射。
+  - **中英文基准面 + 斜面草图 + 强制携带 `sketch.frame`**：支持 `Front/Top/Right Plane` 与 `前视/上视/右视基准面`；对非轴对齐斜面草图自动映射 `ref: {face: {near: origin}}`；所有生成草图节点强制携带实测 `frame`，消除偏移/面草图重建期 `omitted 'frame'` 告警。
+  - **严格失败关闭 + 保留前置节点骨架**：遇未支持特征仍严格输出 `graph=null` / `VOCABULARY_GAP`，同时在 `verification.detail.partial_nodes` 保留已映射的前置节点供 AI 复用。
 
-上述修改已通过全量离线测试（含 `test_schema_contract.py`），跨版本核心能力已在 **SolidWorks 2024 SP4 / SolidWorks 2025 SP5 / SolidWorks 2026 SP0** 三版本实测验证。`v0.7.0`（77 个 MCP 工具）离线契约 **77 工具 + 14 资源 + 2 模板 + VERSION=0.7.0 同步**，Release 校验清单同时包含执行层 ZIP 与 `execution/MCP_Solidworks_Mechdog.exe` 单文件 SHA-256。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
+上述修改已通过全量离线测试（含 `test_schema_contract.py`），跨版本核心能力已在 **SolidWorks 2024 SP4 / SolidWorks 2025 SP5 / SolidWorks 2026 SP0** 三版本实测验证。`v0.8.0`（77 个 MCP 工具）离线契约 **77 工具 + 14 资源 + 2 模板 + VERSION=0.8.0 同步**，Release 校验清单同时包含执行层 ZIP 与 `execution/MCP_Solidworks_Mechdog.exe` 单文件 SHA-256。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
 
 2026-12-06，`v0.1.0` 已在 SolidWorks 2024 SP4 上通过新零件、文档比较、索引边圆角、装配批量写入、up_to_body、圆形几何阵列、抽壳和 15 实例输送机只读实机回归。
 

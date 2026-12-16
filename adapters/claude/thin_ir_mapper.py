@@ -1,9 +1,17 @@
-"""Deterministic, fail-closed Feature Graph mapping for a narrow extrude/revolve slice.
+"""Deterministic, fail-closed Feature Graph mapping for multi-feature solid & sheet-metal parts.
 
-A part is eligible when its tree contains a normalized thin feature or any revolve, and every
-geometric feature is a supported sketch -> extrude/revolve pair. Ordinary single-direction
-revolves and blind/through-all/mid-plane extrudes compose with thin features. Unsupported
-revolve directions and all unknown geometry fail closed; no partial graph is returned.
+v0.8.0 (Phase 8): Expands automatic deterministic IR generation beyond thin/revolve-only parts to
+cover ordinary multi-feature solid parts:
+  - sketch (canonical datums in EN/ZH + offset planes + angled planar faces, always with exact frame)
+  - extrude (boss/cut, blind/through_all/mid_plane/up_to_next/through_all_both, thin, draft, reversed)
+  - revolve (boss/cut, one_direction/mid_plane/two_direction, angle2, reversed, thin)
+  - sheet_metal base flange (SMBaseFlange)
+  - mirror (MirrorPattern over canonical datum plane referencing earlier mapped nodes)
+  - chamfer (when feature reader provides distance + edge midpoints)
+  - shell (when feature reader provides thickness + remove_faces)
+
+Unsupported or suppressed features still fail closed (graph=None, status='failed') while preserving
+already-mapped prefix nodes in verification.detail.partial_nodes for AI reuse.
 """
 from __future__ import annotations
 
@@ -19,12 +27,28 @@ _IGNORED_TYPES = frozenset({
     "AnnotationViewFeat",
     "FtrFolder",
     "RefPlane",
+    "RefAxis",
+    "RefPoint",
+    "CoordSys",
     "OriginProfileFeature",
     "ConfigTableFolder",
     "NativeConfigurationTableFeature",
+    "SheetMetal",
+    "FlatPattern",
 })
-_DATUMS = {"Front Plane": "front", "Top Plane": "top", "Right Plane": "right"}
+_DATUMS = {
+    "Front Plane": "front",
+    "Top Plane": "top",
+    "Right Plane": "right",
+    "前视基准面": "front",
+    "上视基准面": "top",
+    "右视基准面": "right",
+    "front": "front",
+    "top": "top",
+    "right": "right",
+}
 _THIN_FIELDS = ("thin", "thin_type", "thin_thickness", "thin_thickness2")
+_MAPPABLE_BLOCKS = ("extrude", "revolve", "base_flange", "mirror", "shell")
 
 
 class ThinIrMappingError(ValueError):
@@ -37,15 +61,14 @@ class ThinIrMappingError(ValueError):
 
 
 def has_auto_features(features: dict) -> bool:
-    """Enter for any revolve or thin feature; ordinary extrude-only parts keep ir=null."""
+    """Enter when the tree contains at least one mappable parametric feature block."""
     if not isinstance(features, dict):
         return False
     for feature in features.get("features") or []:
         if not isinstance(feature, dict):
             continue
-        for kind in ("extrude", "revolve"):
-            block = feature.get(kind)
-            if isinstance(block, dict) and (kind == "revolve" or block.get("thin") is True):
+        for kind in _MAPPABLE_BLOCKS:
+            if isinstance(feature.get(kind), dict):
                 return True
     return False
 
@@ -83,6 +106,7 @@ def map_thin_graph(features: dict, read_sketch) -> dict:
         raise ThinIrMappingError("RESOLVER_GAP", "recipe.features.features must be an array")
 
     nodes = []
+    feature_name_to_id: dict[str, str] = {}
     pending_sketch = None
     try:
         for feature in source_features:
@@ -110,27 +134,57 @@ def map_thin_graph(features: dict, read_sketch) -> dict:
 
             extrude = feature.get("extrude")
             revolve = feature.get("revolve")
-            if isinstance(extrude, dict):
-                consumer = _extrude_node(feature, extrude)
-            elif isinstance(revolve, dict):
-                consumer = _revolve_node(feature, revolve)
+            base_flange = feature.get("base_flange")
+            mirror = feature.get("mirror")
+            chamfer = feature.get("chamfer")
+            shell = feature.get("shell")
+
+            if isinstance(extrude, dict) or isinstance(revolve, dict) or isinstance(base_flange, dict):
+                if isinstance(extrude, dict):
+                    consumer = _extrude_node(feature, extrude)
+                elif isinstance(revolve, dict):
+                    consumer = _revolve_node(feature, revolve)
+                else:
+                    consumer = _sheet_metal_node(feature, base_flange)
+
+                if pending_sketch is None:
+                    raise ThinIrMappingError(
+                        "RESOLVER_GAP", f"{feature_name}: no immediately preceding unconsumed profile sketch")
+                sketch_id = "n%d" % (len(nodes) + 1)
+                sketch_node = _sketch_node(pending_sketch, sketch_id, read_sketch)
+                nodes.append(sketch_node)
+                if pending_sketch.get("name"):
+                    feature_name_to_id[pending_sketch["name"]] = sketch_id
+                cid = "n%d" % (len(nodes) + 1)
+                consumer["id"] = cid
+                consumer["sketch"] = sketch_id
+                if consumer["type"] == "revolve":
+                    consumer["axis"] = _revolve_axis(sketch_node, feature_name)
+                nodes.append(consumer)
+                feature_name_to_id[feature_name] = cid
+                pending_sketch = None
+                continue
+
+            if pending_sketch is not None:
+                raise ThinIrMappingError(
+                    "VOCABULARY_GAP",
+                    f"{pending_sketch.get('name')}: unconsumed sketch before {feature_name}")
+
+            if isinstance(mirror, dict):
+                node = _mirror_node(feature, mirror, feature_name_to_id)
+            elif isinstance(chamfer, dict):
+                node = _chamfer_node(feature, chamfer)
+            elif isinstance(shell, dict):
+                node = _shell_node(feature, shell)
             else:
                 raise ThinIrMappingError(
                     "VOCABULARY_GAP",
                     f"{feature_name} ({feature_type}): unsupported feature in automatic mapping")
 
-            if pending_sketch is None:
-                raise ThinIrMappingError(
-                    "RESOLVER_GAP", f"{feature_name}: no immediately preceding unconsumed profile sketch")
-            sketch_id = "n%d" % (len(nodes) + 1)
-            sketch_node = _sketch_node(pending_sketch, sketch_id, read_sketch)
-            nodes.append(sketch_node)
-            consumer["id"] = "n%d" % (len(nodes) + 1)
-            consumer["sketch"] = sketch_id
-            if consumer["type"] == "revolve":
-                consumer["axis"] = _revolve_axis(sketch_node, feature_name)
-            nodes.append(consumer)
-            pending_sketch = None
+            nid = "n%d" % (len(nodes) + 1)
+            node["id"] = nid
+            nodes.append(node)
+            feature_name_to_id[feature_name] = nid
 
         if pending_sketch is not None:
             raise ThinIrMappingError(
@@ -140,7 +194,7 @@ def map_thin_graph(features: dict, read_sketch) -> dict:
             exc.partial_nodes = list(nodes)
         raise
     if not nodes:
-        raise ThinIrMappingError("VOCABULARY_GAP", "no mappable extrude/revolve feature nodes")
+        raise ThinIrMappingError("VOCABULARY_GAP", "no mappable parametric feature nodes")
     return {"schema_version": IR_SCHEMA_VERSION, "units": "meters", "nodes": nodes}
 
 
@@ -173,6 +227,16 @@ def _extrude_node(feature: dict, block: dict) -> dict:
     if "reversed" in block:
         # Preserve explicit false as well: lowering disables cut-direction recovery for either value.
         node["reversed"] = block["reversed"] is True
+    if block.get("flip_side_to_cut") is True:
+        node["flip_side_to_cut"] = True
+    if isinstance(block.get("draft_angle"), (int, float)) and block["draft_angle"] > 0:
+        node["draft_angle"] = block["draft_angle"]
+        if block.get("draft_outward") is True:
+            node["draft_outward"] = True
+    if isinstance(block.get("depth2"), (int, float)) and block["depth2"] > 0:
+        node["depth2"] = block["depth2"]
+    if block.get("merge_result") is False:
+        node["merge_result"] = False
     node.update(_thin_fields(feature, block))
     return node
 
@@ -180,17 +244,111 @@ def _extrude_node(feature: dict, block: dict) -> dict:
 def _revolve_node(feature: dict, block: dict) -> dict:
     name = feature.get("name")
     revolve_type = block.get("revolve_type", "one_direction")
-    if revolve_type != "one_direction" or block.get("reversed") is True:
+    if revolve_type not in ("one_direction", "mid_plane", "two_direction"):
         raise ThinIrMappingError(
             "VOCABULARY_GAP",
-            f"{name}: only non-reversed one-direction revolves are replayable; "
-            f"revolve_type={revolve_type!r}, reversed={block.get('reversed') is True}")
+            f"{name}: unsupported revolve_type={revolve_type!r}")
     operation = block.get("operation")
     if operation not in ("boss", "cut") or "angle" not in block:
         raise ThinIrMappingError(
             "RESOLVER_GAP", f"{name}: normalized revolve operation and angle are required")
     node = {"type": "revolve", "operation": operation, "angle": block["angle"]}
+    if revolve_type != "one_direction":
+        node["revolve_type"] = revolve_type
+    if revolve_type == "two_direction":
+        if "angle2" not in block or not isinstance(block["angle2"], (int, float)) or block["angle2"] <= 0:
+            raise ThinIrMappingError(
+                "RESOLVER_GAP", f"{name}: two_direction revolve requires positive angle2")
+        node["angle2"] = block["angle2"]
+    if block.get("reversed") is True:
+        node["reversed"] = True
+    if block.get("merge_result") is False:
+        node["merge_result"] = False
     node.update(_thin_fields(feature, block))
+    return node
+
+
+def _sheet_metal_node(feature: dict, block: dict) -> dict:
+    name = feature.get("name")
+    thickness = block.get("thickness")
+    if not isinstance(thickness, (int, float)) or thickness <= 0:
+        raise ThinIrMappingError("RESOLVER_GAP", f"{name}: base_flange requires positive thickness")
+    node = {"type": "sheet_metal", "thickness": thickness}
+    if isinstance(block.get("bend_radius"), (int, float)) and block["bend_radius"] > 0:
+        node["bend_radius"] = block["bend_radius"]
+    if isinstance(block.get("k_factor"), (int, float)) and 0 < block["k_factor"] < 1:
+        node["k_factor"] = block["k_factor"]
+    if block.get("reverse_thickness") is True:
+        node["reverse_thickness"] = True
+    if block.get("symmetric_thickness") is True:
+        node["symmetric_thickness"] = True
+    return node
+
+
+def _mirror_node(feature: dict, block: dict, feature_name_to_id: dict[str, str]) -> dict:
+    name = feature.get("name")
+    plane_raw = block.get("plane")
+    datum = _DATUMS.get(plane_raw) if isinstance(plane_raw, str) else None
+    if datum is None:
+        raise ThinIrMappingError(
+            "RESOLVER_GAP",
+            f"{name}: mirror requires canonical datum plane (got {plane_raw!r})")
+    seed_names = block.get("features")
+    if not isinstance(seed_names, list) or not seed_names:
+        raise ThinIrMappingError("RESOLVER_GAP", f"{name}: mirror requires non-empty features list")
+    mapped_ids = []
+    for sn in seed_names:
+        nid = feature_name_to_id.get(sn)
+        if not nid:
+            raise ThinIrMappingError(
+                "RESOLVER_GAP", f"{name}: mirrored seed feature {sn!r} was not mapped to an earlier node")
+        mapped_ids.append(nid)
+    return {"type": "mirror", "plane": {"datum": datum}, "features": mapped_ids}
+
+
+def _chamfer_node(feature: dict, block: dict) -> dict:
+    name = feature.get("name")
+    ctype = block.get("chamfer_type", "distance_angle")
+    dist = block.get("distance")
+    edges = block.get("edges")
+    if not isinstance(dist, (int, float)) or dist <= 0:
+        raise ThinIrMappingError("RESOLVER_GAP", f"{name}: chamfer requires positive distance")
+    if not isinstance(edges, list) or not edges:
+        raise ThinIrMappingError("RESOLVER_GAP", f"{name}: chamfer requires recorded edge anchors")
+    anchors = []
+    for e in edges:
+        if not isinstance(e, dict) or not isinstance(e.get("mid"), list) or len(e["mid"]) != 3:
+            raise ThinIrMappingError("RESOLVER_GAP", f"{name}: chamfer edge lacks 3D mid anchor")
+        anc = {"near": list(e["mid"])}
+        if isinstance(e.get("kind"), str) and e["kind"]:
+            anc["kind"] = e["kind"]
+        if isinstance(e.get("length"), (int, float)) and e["length"] > 0:
+            anc["length"] = e["length"]
+        anchors.append(anc)
+    node = {"type": "chamfer", "chamfer_type": ctype, "distance": dist, "edges": anchors}
+    if ctype == "distance_distance":
+        d2 = block.get("distance2")
+        if not isinstance(d2, (int, float)) or d2 <= 0:
+            raise ThinIrMappingError("RESOLVER_GAP", f"{name}: distance_distance chamfer requires positive distance2")
+        node["distance2"] = d2
+    elif isinstance(block.get("angle"), (int, float)) and block["angle"] > 0:
+        node["angle"] = block["angle"]
+    if block.get("flip") is True:
+        node["flip"] = True
+    return node
+
+
+def _shell_node(feature: dict, block: dict) -> dict:
+    name = feature.get("name")
+    thickness = block.get("thickness")
+    if not isinstance(thickness, (int, float)) or thickness <= 0:
+        raise ThinIrMappingError("RESOLVER_GAP", f"{name}: shell requires positive thickness")
+    node = {"type": "shell", "thickness": thickness}
+    if block.get("outward") is True:
+        node["outward"] = True
+    rf = block.get("remove_faces")
+    if isinstance(rf, list):
+        node["remove_faces"] = copy.deepcopy(rf)
     return node
 
 
@@ -215,9 +373,6 @@ def _sketch_node(feature: dict, node_id: str, read_sketch) -> dict:
     datum = _DATUMS.get(plane.get("ref"))
     frame = plane.get("frame")
     segments = sketch.get("segments")
-    if datum is None:
-        raise ThinIrMappingError(
-            "RESOLVER_GAP", f"{name}: non-canonical sketch support {plane.get('ref')!r}")
     if not isinstance(frame, dict) or not all(
             isinstance(frame.get(key), list) and len(frame[key]) == 3
             for key in ("origin", "xdir", "ydir")):
@@ -225,9 +380,17 @@ def _sketch_node(feature: dict, node_id: str, read_sketch) -> dict:
     if not isinstance(segments, list) or not segments:
         raise ThinIrMappingError("RESOLVER_GAP", f"{name}: full sketch segments are required")
 
-    ref = {"datum": datum}
-    if "offset" in plane:
-        ref["offset"] = plane["offset"]
+    if datum is not None:
+        ref = {"datum": datum}
+        if "offset" in plane:
+            ref["offset"] = plane["offset"]
+    elif isinstance(plane.get("origin"), list) and len(plane["origin"]) == 3:
+        # v0.8.0: Non-axis-aligned planar face support from ReadSketchPlane -> face anchor + exact frame.
+        ref = {"face": {"near": list(plane["origin"])}}
+    else:
+        raise ThinIrMappingError(
+            "RESOLVER_GAP", f"{name}: non-canonical sketch support {plane.get('ref')!r}")
+
     profile = [_profile_primitive(segment, name) for segment in segments]
     return {"id": node_id, "type": "sketch", "ref": ref,
             "frame": copy.deepcopy(frame), "profile": profile}
@@ -295,4 +458,4 @@ def _ir_block(graph, status: str, method: str, detail=None) -> dict:
 
 def _failed_ir(reason: str, message: str, partial_nodes=None) -> dict:
     detail = {"reason": reason, "missing": [message], "partial_nodes": list(partial_nodes) if partial_nodes else []}
-    return _ir_block(None, "failed", "deterministic extrude/revolve mapping", detail)
+    return _ir_block(None, "failed", "deterministic multi-feature mapping", detail)
