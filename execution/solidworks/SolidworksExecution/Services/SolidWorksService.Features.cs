@@ -1143,12 +1143,13 @@ namespace SolidworksExecution.Services
                 var allowed = new HashSet<string>
                 {
                     "kind", "axis", "min_length", "max_length", "near", "max_distance",
-                    "center", "center_tol", "radius", "radius_tol"
+                    "center", "center_tol", "radius", "radius_tol",
+                    "face_index", "loop"
                 };
                 foreach (var property in conditions.Properties())
                     if (!allowed.Contains(property.Name))
                     {
-                        error = $"Unsupported edge condition '{property.Name}'. Allowed: kind, axis, min_length, max_length, near, max_distance, center, center_tol, radius, radius_tol.";
+                        error = $"Unsupported edge condition '{property.Name}'. Allowed: kind, axis, min_length, max_length, near, max_distance, center, center_tol, radius, radius_tol, face_index, loop.";
                         return false;
                     }
                 if (conditions.Count == 0) { error = "edge_conditions_json must contain at least one geometric condition."; return false; }
@@ -1157,8 +1158,23 @@ namespace SolidworksExecution.Services
                 {
                     kind = kind.ToLowerInvariant();
                     conditions["kind"] = kind;
-                    if (kind != "line" && kind != "circle" && kind != "other")
-                    { error = "edge condition kind must be 'line', 'circle', or 'other'."; return false; }
+                    if (kind != "line" && kind != "circle" && kind != "arc" && kind != "other")
+                    { error = "edge condition kind must be 'line', 'circle', 'arc', or 'other'."; return false; }
+                }
+                if (conditions["face_index"] != null)
+                {
+                    var fiTok = conditions["face_index"];
+                    if (fiTok.Type != JTokenType.Integer || fiTok.Value<int>() < 0)
+                    { error = "edge condition face_index must be a non-negative integer."; return false; }
+                }
+                if (conditions["loop"] != null)
+                {
+                    if (conditions["face_index"] == null)
+                    { error = "edge condition 'loop' requires 'face_index'."; return false; }
+                    string lp = (conditions.Value<string>("loop") ?? "").ToLowerInvariant();
+                    if (lp != "outer" && lp != "inner" && lp != "all")
+                    { error = "edge condition 'loop' must be 'outer', 'inner', or 'all'."; return false; }
+                    conditions["loop"] = lp;
                 }
                 foreach (string key in new[] { "axis", "near", "center" })
                 {
@@ -1216,6 +1232,7 @@ namespace SolidworksExecution.Services
             string kind = c.Value<string>("kind");
             if (kind == "line" && !isLine) return false;
             if (kind == "circle" && !isCircle) return false;
+            if (kind == "arc" && !isCircle) return false;
             if (kind == "other" && (isLine || isCircle)) return false;
 
             double[] circleParams = null;
@@ -1242,6 +1259,11 @@ namespace SolidworksExecution.Services
 
             var cp = edge.GetCurveParams2() as double[];
             if (cp == null || cp.Length < 8) return false;
+            if (kind == "arc")
+            {
+                double chordArc = Math.Sqrt(Math.Pow(cp[3] - cp[0], 2) + Math.Pow(cp[4] - cp[1], 2) + Math.Pow(cp[5] - cp[2], 2));
+                if (chordArc <= 1e-9) return false;
+            }
             if (c["axis"] != null)
             {
                 var a = (JArray)c["axis"];
@@ -1282,15 +1304,18 @@ namespace SolidworksExecution.Services
                 var near = (JArray)c["near"];
                 double chordSq = Math.Pow(cp[3] - cp[0], 2) + Math.Pow(cp[4] - cp[1], 2) + Math.Pow(cp[5] - cp[2], 2);
                 double mx, my, mz;
-                if (chordSq > 1e-18)
+                if (isLine && chordSq > 1e-18)
                 {
-                    // Exact for lines and consistent with analyze_model's reported edge midpoint for arcs.
                     mx = (cp[0] + cp[3]) / 2.0; my = (cp[1] + cp[4]) / 2.0; mz = (cp[2] + cp[5]) / 2.0;
                 }
                 else
                 {
-                    if (curve == null) return false;
-                    var evaluated = curve.Evaluate2((cp[6] + cp[7]) / 2.0, 0) as double[];
+                    // v0.6.0: Use IEdge.Evaluate2 on the trimmed edge parameter domain so arcs/circles/splines
+                    // match analyze_model(edges)[].mid identically.
+                    double[] evaluated = null;
+                    try { evaluated = edge.Evaluate2((cp[6] + cp[7]) / 2.0, 0) as double[]; } catch { }
+                    if ((evaluated == null || evaluated.Length < 3) && curve != null)
+                        try { evaluated = curve.Evaluate2((cp[6] + cp[7]) / 2.0, 0) as double[]; } catch { }
                     if (evaluated == null || evaluated.Length < 3) return false;
                     mx = evaluated[0]; my = evaluated[1]; mz = evaluated[2];
                 }
@@ -1565,7 +1590,71 @@ namespace SolidworksExecution.Services
                     if (selectAllEdges)
                         selectedEdgeIndices.AddRange(Enumerable.Range(0, allEdges.Count));
                     else if (hasEdgeConditions)
-                        for (int i = 0; i < allEdges.Count; i++)
+                    {
+                        IEnumerable<int> candidateIndices = Enumerable.Range(0, allEdges.Count);
+                        if (edgeConditions["face_index"] != null)
+                        {
+                            // v0.6.0: Face-loop edge selection (outer / inner / all loops of face_index).
+                            int faceIdx = edgeConditions.Value<int>("face_index");
+                            string loopMode = (edgeConditions.Value<string>("loop") ?? "all").ToLowerInvariant();
+                            var allFaces = new List<IFace2>();
+                            if (bodies != null)
+                                foreach (var b in bodies)
+                                {
+                                    var body = b as IBody2;
+                                    if (body == null) continue;
+                                    object[] fs = body.GetFaces() as object[];
+                                    if (fs == null) continue;
+                                    foreach (var fo in fs) { var fa = fo as IFace2; if (fa != null) allFaces.Add(fa); }
+                                }
+                            if (faceIdx < 0 || faceIdx >= allFaces.Count)
+                                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                    "FACE_NOT_FOUND",
+                                    $"edge_conditions_json face_index {faceIdx} out of range (part has {allFaces.Count} faces).",
+                                    stage: "evaluate_edge_conditions", selectedCount: 0, requiredCount: 0);
+                            var targetFace = allFaces[faceIdx];
+                            var faceEdges = new List<IEdge>();
+                            var loops = targetFace.GetLoops() as object[];
+                            if (loops != null && loops.Length > 0)
+                            {
+                                foreach (var lo in loops)
+                                {
+                                    var lp = lo as ILoop2;
+                                    if (lp == null) continue;
+                                    bool isOuter = lp.IsOuter();
+                                    if (loopMode == "outer" && !isOuter) continue;
+                                    if (loopMode == "inner" && isOuter) continue;
+                                    var les = lp.GetEdges() as object[];
+                                    if (les == null) continue;
+                                    foreach (var leo in les) { var le = leo as IEdge; if (le != null) faceEdges.Add(le); }
+                                }
+                            }
+                            else if (loopMode == "all")
+                            {
+                                var fes = targetFace.GetEdges() as object[];
+                                if (fes != null)
+                                    foreach (var feo in fes) { var fe = feo as IEdge; if (fe != null) faceEdges.Add(fe); }
+                            }
+                            var faceEdgeIndices = new List<int>();
+                            var seenFaceIdx = new HashSet<int>();
+                            foreach (var fe in faceEdges)
+                            {
+                                for (int i = 0; i < allEdges.Count; i++)
+                                {
+                                    if (seenFaceIdx.Contains(i)) continue;
+                                    bool same = false;
+                                    try { same = _solidWorks.IsSame(allEdges[i], fe) == (int)swObjectEquality.swObjectSame; } catch { }
+                                    if (same)
+                                    {
+                                        seenFaceIdx.Add(i);
+                                        faceEdgeIndices.Add(i);
+                                        break;
+                                    }
+                                }
+                            }
+                            candidateIndices = faceEdgeIndices;
+                        }
+                        foreach (int i in candidateIndices)
                         {
                             bool matches;
                             try { matches = EdgeMatchesConditions(allEdges[i], edgeConditions); }
@@ -1579,6 +1668,7 @@ namespace SolidworksExecution.Services
                             }
                             if (matches) selectedEdgeIndices.Add(i);
                         }
+                    }
                     else if (hasIndexedSelection)
                         foreach (var token in indexArray) selectedEdgeIndices.Add(token.Value<int>());
                     else if (hasCoordinateSelection)
@@ -1820,7 +1910,39 @@ namespace SolidworksExecution.Services
                         null, null, null,     // Radii, Dist2Arr, RhoArr
                         null, null, null, null // SetBackDistances, PointRadiusArray, PointDist2Array, PointRhoArray
                     ) as IFeature;
-                    ExecLog.Write($"add_edge_feature fillet: opts={filletOpts} propagate={propagateTangent} r={radiusOrDist.Value} -> {(feature == null ? "NULL" : feature.Name)}");
+                    ExecLog.Write($"add_edge_feature fillet(FeatureFillet3): opts={filletOpts} propagate={propagateTangent} r={radiusOrDist.Value} -> {(feature == null ? "NULL" : feature.Name)}");
+                    // v0.6.0: Automatic fallback to modern CreateDefinition(swFmFillet) / ISimpleFilletFeatureData2
+                    // when legacy FeatureFillet3 returns null (e.g. mixed circle + line/arc multi-edge sets).
+                    if (feature == null)
+                    {
+                        try
+                        {
+                            if (selectedEdgeIndices.Count > 0 && allEdges.Count > 0)
+                            {
+                                modelDoc.ClearSelection2(true);
+                                for (int ri = 0; ri < selectedEdgeIndices.Count; ri++)
+                                {
+                                    string tmpReason;
+                                    SelectEdgeWithMark(modelDoc, allEdges[selectedEdgeIndices[ri]], ri > 0, out tmpReason);
+                                }
+                            }
+                            var filletData = modelDoc.FeatureManager.CreateDefinition((int)swFeatureNameID_e.swFmFillet) as ISimpleFilletFeatureData2;
+                            if (filletData != null)
+                            {
+                                filletData.Initialize((int)swSimpleFilletType_e.swConstRadiusFillet);
+                                filletData.AsymmetricFillet = false;
+                                filletData.DefaultRadius = radiusOrDist.Value;
+                                filletData.PropagateToTangentFaces = propagateTangent;
+                                filletData.OverflowType = (int)swFilletOverFlowType_e.swFilletOverFlowType_Default;
+                                feature = modelDoc.FeatureManager.CreateFeature(filletData) as IFeature;
+                                ExecLog.Write($"add_edge_feature fillet(CreateDefinition fallback): propagate={propagateTangent} r={radiusOrDist.Value} -> {(feature == null ? "NULL" : feature.Name)}");
+                            }
+                        }
+                        catch (Exception exDef)
+                        {
+                            ExecLog.Write($"add_edge_feature fillet(CreateDefinition fallback) exception: {exDef.Message}");
+                        }
+                    }
                 }
                 else // chamfer
                 {

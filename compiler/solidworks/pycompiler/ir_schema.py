@@ -101,6 +101,79 @@ def _is_face_anchor(v):
     return has_near != has_index and ("near" in v) == has_near and ("face_index" in v) == has_index
 
 
+_EDGE_CONDITION_KEYS = frozenset({
+    "kind", "axis", "min_length", "max_length", "near", "max_distance",
+    "center", "center_tol", "radius", "radius_tol", "face_index", "face", "loop",
+})
+_EDGE_CONDITION_KINDS = frozenset({"line", "circle", "arc", "other"})
+_EDGE_CONDITION_LOOPS = frozenset({"outer", "inner", "all"})
+
+
+def _validate_edge_selection(node, label, errors):
+    """Validate fillet/chamfer edge selection: exactly one of 'edges', 'edge_conditions', or 'select_all_edges=True'."""
+    has_edges = node.get("edges") is not None
+    has_cond = node.get("edge_conditions") is not None
+    sel_all = node.get("select_all_edges")
+    if sel_all is not None and not isinstance(sel_all, bool):
+        errors.append("%s: 'select_all_edges' must be a boolean." % label)
+    has_all = sel_all is True
+    modes = sum(1 for x in (has_edges, has_cond, has_all) if x)
+    if modes == 0:
+        errors.append("%s: specify exactly one of 'edges', 'edge_conditions', or 'select_all_edges: true'." % label)
+        return
+    if modes > 1:
+        errors.append("%s: 'edges', 'edge_conditions', and 'select_all_edges' are mutually exclusive." % label)
+        return
+    if has_edges:
+        edges = node.get("edges")
+        if not isinstance(edges, list) or len(edges) == 0:
+            errors.append("%s: 'edges' must be a non-empty array of edge anchors ({near:[x,y,z], hint?})." % label)
+            return
+        for j, e in enumerate(edges):
+            if not isinstance(e, dict) or not _is_point3(e.get("near")):
+                errors.append("%s.edges[%d]: 'near' must be a 3D point [x, y, z] in meters." % (label, j))
+            else:
+                if e.get("length") is not None and not _is_pos_number(e.get("length")):
+                    errors.append("%s.edges[%d]: 'length' must be a positive number (meters)." % (label, j))
+                if e.get("radius") is not None and not _is_pos_number(e.get("radius")):
+                    errors.append("%s.edges[%d]: 'radius' must be a positive number (meters)." % (label, j))
+                if e.get("snap_tol") is not None and not _is_pos_number(e.get("snap_tol")):
+                    errors.append("%s.edges[%d]: 'snap_tol' must be a positive number (meters)." % (label, j))
+                if e.get("kind") is not None and (not isinstance(e.get("kind"), str) or not e.get("kind").strip()):
+                    errors.append("%s.edges[%d]: 'kind' must be a non-empty string." % (label, j))
+    elif has_cond:
+        cond = node.get("edge_conditions")
+        if not isinstance(cond, dict) or len(cond) == 0:
+            errors.append("%s: 'edge_conditions' must be a non-empty object." % label)
+            return
+        for ck in cond:
+            if ck not in _EDGE_CONDITION_KEYS:
+                errors.append("%s.edge_conditions: unsupported key %r." % (label, ck))
+        if cond.get("kind") is not None and str(cond["kind"]).lower() not in _EDGE_CONDITION_KINDS:
+            errors.append("%s.edge_conditions.kind: must be one of %s." % (label, sorted(_EDGE_CONDITION_KINDS)))
+        for vk in ("axis", "near", "center"):
+            if cond.get(vk) is not None and not _is_point3(cond[vk]):
+                errors.append("%s.edge_conditions.%s: must be a 3D vector [x, y, z]." % (label, vk))
+        if (cond.get("near") is not None) != (cond.get("max_distance") is not None):
+            errors.append("%s.edge_conditions: 'near' and 'max_distance' must be provided together." % label)
+        for nk in ("min_length", "max_length", "max_distance", "center_tol", "radius", "radius_tol"):
+            if cond.get(nk) is not None and (not _is_number(cond[nk]) or float(cond[nk]) < 0):
+                errors.append("%s.edge_conditions.%s: must be a non-negative number." % (label, nk))
+        has_fi = cond.get("face_index") is not None
+        has_fa = cond.get("face") is not None
+        if has_fi and has_fa:
+            errors.append("%s.edge_conditions: 'face_index' and 'face' are mutually exclusive." % label)
+        if has_fi and (not isinstance(cond["face_index"], int) or isinstance(cond["face_index"], bool) or cond["face_index"] < 0):
+            errors.append("%s.edge_conditions.face_index: must be a non-negative integer." % label)
+        if has_fa and not _is_face_anchor(cond["face"]):
+            errors.append("%s.edge_conditions.face: must be a valid face anchor ({near:[x,y,z]} or {face_index:N})." % label)
+        if cond.get("loop") is not None:
+            if not (has_fi or has_fa):
+                errors.append("%s.edge_conditions.loop: requires 'face_index' or 'face'." % label)
+            if str(cond["loop"]).lower() not in _EDGE_CONDITION_LOOPS:
+                errors.append("%s.edge_conditions.loop: must be one of %s." % (label, sorted(_EDGE_CONDITION_LOOPS)))
+
+
 def validate(graph, *, require_sketch_frame=False):
     """Return a list of human-readable error strings ([] == structurally valid)."""
     errors = []
@@ -535,24 +608,10 @@ def validate(graph, *, require_sketch_frame=False):
                 errors.append("%s: 'radius' must be a positive number (meters)." % label)
             if node.get("propagate_tangent") is not None and not isinstance(node.get("propagate_tangent"), bool):
                 errors.append("%s: 'propagate_tangent' must be a boolean." % label)
-            edges = node.get("edges")
-            if not isinstance(edges, list) or len(edges) == 0:
-                errors.append("%s: 'edges' must be a non-empty array of edge anchors "
-                              "({near:[x,y,z], hint?})." % label)
-            else:
-                for j, e in enumerate(edges):
-                    if not isinstance(e, dict) or not _is_point3(e.get("near")):
-                        errors.append("%s.edges[%d]: 'near' must be a 3D point [x, y, z] in meters."
-                                      % (label, j))
-                    else:
-                        if e.get("length") is not None and not _is_pos_number(e.get("length")):
-                            errors.append("%s.edges[%d]: 'length' must be a positive number (meters)." % (label, j))
-                        if e.get("kind") is not None and (not isinstance(e.get("kind"), str) or not e.get("kind").strip()):
-                            errors.append("%s.edges[%d]: 'kind' must be a non-empty string." % (label, j))
+            _validate_edge_selection(node, label, errors)
 
         elif ntype == "chamfer":
-            # Same hybrid edge anchors as fillet (IR-ADR-008). Two modes: distance_angle
-            # (setback D1 + angle in RADIANS, C4) and distance_distance (D1 + D2, directional).
+            # Same hybrid edge anchors / edge_conditions / select_all_edges as fillet (IR-ADR-008 + v0.6.0).
             ctype = node.get("chamfer_type", "distance_angle")
             if ctype not in CHAMFER_TYPES:
                 errors.append("%s: 'chamfer_type' must be one of %s (got %r)."
@@ -569,20 +628,7 @@ def validate(graph, *, require_sketch_frame=False):
                     errors.append("%s: 'angle' must be a positive number (RADIANS; omit for 45°)." % label)
             if node.get("flip") is not None and not isinstance(node.get("flip"), bool):
                 errors.append("%s: 'flip' must be a boolean (distance_distance side swap)." % label)
-            edges = node.get("edges")
-            if not isinstance(edges, list) or len(edges) == 0:
-                errors.append("%s: 'edges' must be a non-empty array of edge anchors "
-                              "({near:[x,y,z], hint?})." % label)
-            else:
-                for j, e in enumerate(edges):
-                    if not isinstance(e, dict) or not _is_point3(e.get("near")):
-                        errors.append("%s.edges[%d]: 'near' must be a 3D point [x, y, z] in meters."
-                                      % (label, j))
-                    else:
-                        if e.get("length") is not None and not _is_pos_number(e.get("length")):
-                            errors.append("%s.edges[%d]: 'length' must be a positive number (meters)." % (label, j))
-                        if e.get("kind") is not None and (not isinstance(e.get("kind"), str) or not e.get("kind").strip()):
-                            errors.append("%s.edges[%d]: 'kind' must be a non-empty string." % (label, j))
+            _validate_edge_selection(node, label, errors)
 
         elif ntype == "sheet_metal":
             # Base flange: consumes the ACTIVE sketch, so it must immediately follow its sketch

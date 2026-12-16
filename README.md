@@ -234,8 +234,14 @@
   - **`compare_parts(detail="faces")` 自由曲面聚合防假等价（`server.py`）**：`_support_key` 对 `bspline`/`torus`/`sphere`/`cone`/`other` 不再粗聚合到单一 `(kind,)` 桶，改按量化 `(kind, point, area)` 区分，杜绝不同自由曲面面积相互抵消触发误判。
   - **`scripts/cad_doctor.py` D8 兼容 Python 3.9/3.10 TOML**：新增 `_load_toml`（`tomllib` → `tomli` → 内置纯 Python 解析器），Python 3.9/3.10 环境下体检 `~/.codex/config.toml` 不再报 `No module named 'tomllib'`。
   - **`DescribeEdgeCompact` `min_adj_face_width_est` 包围盒钳位（`SolidWorksService.Features.cs`）**：将 `area / edge_length` 钳位至邻接面 `face.GetBox()` 最小非零跨度，杜绝 1.5 mm 短弧邻接大平面时估算出超过零件总尺寸的失真宽度。
+- `v0.6.0` Wave 2 深水区升级：现代圆角引擎回退、面环批量选边、IR 声明式条件圆角/倒角、受控几何吸附与 `feature_map` 分页（77 工具）：
+  - **`add_edge_feature(fillet)` 现代 `CreateDefinition(swFmFillet)` 自动回退（`SolidWorksService.Features.cs`）**：当传统 `FeatureFillet3` 在混合边（圆边 + 直线/弧边）多边集上返回 `null` 时，自动重选边并走现代 `ISimpleFilletFeatureData2` + `CreateFeature` 路径。
+  - **`edge_conditions_json` 新增面边界整环选择（`face_index` + `loop: "outer"|"inner"|"all"`）与 `kind: "arc"`**：支持一行条件直接选中指定面的整条外轮廓环或内孔环（并可叠加 `kind`/`min_length`/`axis`/`near` 过滤）；同步修正 `near` 距离对圆弧/曲线使用真曲线中点 `IEdge.Evaluate2`。
+  - **IR `fillet` / `chamfer` 原生支持 `edge_conditions`（含 `face` 面锚点自动解析）与 `select_all_edges`**：阵列后 240 条实例边或整圈外轮廓环可由单条 IR 节点声明式表达，无需枚举上百个坐标且跳过全量 `analyze_model(edges)` 读取。
+  - **`resolve_edges_by_anchor` 受控几何吸附（`resolver.py`）**：仅当边锚点显式提供 `snap_tol` 与几何判别属性（`kind`/`length`/`radius`）且常规 `0.1 mm` 球未命中时，在 `snap_tol` 内按几何一致性吸附唯一等价边并记录 `disambiguated_by="geometric_snap"`（未提供仍严格 fail-closed）。
+  - **`analyze_model(feature_map)` 支持 `offset` / `limit` 分页（`SolidWorksService.Analyze.cs`）**：800+ 面大件可按窗口分批回滚提取 `feature_map`，返回 `total_features`/`offset`/`limit`/`has_more`，避免单次 30 分钟超时阻塞；`save_analysis` 在跳过面类型统计时同步标注 `face_type_census_pending=true`。
 
-上述修改已通过全量离线测试（含 `test_schema_contract.py`），跨版本核心能力已在 **SolidWorks 2024 SP4 / SolidWorks 2025 SP5 / SolidWorks 2026 SP0** 三版本实测验证。`v0.5.13`（77 个 MCP 工具）离线契约 **77 工具 + 14 资源 + 2 模板 + VERSION=0.5.13 同步**，Release 校验清单同时包含执行层 ZIP 与 `execution/MCP_Solidworks_Mechdog.exe` 单文件 SHA-256。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
+上述修改已通过全量离线测试（含 `test_schema_contract.py`），跨版本核心能力已在 **SolidWorks 2024 SP4 / SolidWorks 2025 SP5 / SolidWorks 2026 SP0** 三版本实测验证。`v0.6.0`（77 个 MCP 工具）离线契约 **77 工具 + 14 资源 + 2 模板 + VERSION=0.6.0 同步**，Release 校验清单同时包含执行层 ZIP 与 `execution/MCP_Solidworks_Mechdog.exe` 单文件 SHA-256。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
 
 2026-12-06，`v0.1.0` 已在 SolidWorks 2024 SP4 上通过新零件、文档比较、索引边圆角、装配批量写入、up_to_body、圆形几何阵列、抽壳和 15 实例输送机只读实机回归。
 

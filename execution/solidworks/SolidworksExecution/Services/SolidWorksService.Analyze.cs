@@ -388,9 +388,11 @@ namespace SolidworksExecution.Services
 
                     string fromFeature = p?.Value<string>("from_feature");
                     string toFeature = p?.Value<string>("to_feature");
+                    int offset = Math.Max(0, p?.Value<int?>("offset") ?? 0);
+                    int limit = Math.Max(0, p?.Value<int?>("limit") ?? 0);
                     string errCode, errMsg;
                     JObject mapResult = BuildFeatureMap(modelDoc, partDoc, fromFeature, toFeature,
-                        out errCode, out errMsg);
+                        out errCode, out errMsg, offset, limit);
                     if (mapResult == null)
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                             errCode ?? "FEATURE_MAP_FAILED", errMsg ?? "feature_map failed.");
@@ -2999,7 +3001,7 @@ namespace SolidworksExecution.Services
         }
 
         private JObject BuildFeatureMap(IModelDoc2 modelDoc, IPartDoc partDoc, string fromFeature, string toFeature,
-            out string errCode, out string errMsg)
+            out string errCode, out string errMsg, int offset = 0, int limit = 0)
         {
             errCode = null; errMsg = null;
 
@@ -3051,6 +3053,32 @@ namespace SolidworksExecution.Services
                 errCode = "INVALID_RANGE";
                 errMsg = $"to_feature '{toFeature}' precedes from_feature '{fromFeature}' in the tree.";
                 return null;
+            }
+
+            // v0.6.0: Optional pagination (offset / limit) over [startIdx..endIdx] so 800-face / 80-feature
+            // parts can extract feature_map in bounded chunks without hitting single-request timeout.
+            bool paged = offset > 0 || limit > 0;
+            int totalInRange = endIdx - startIdx + 1;
+            int origEndIdx = endIdx;
+            if (paged)
+            {
+                int effStart = startIdx + offset;
+                int effEnd = limit > 0 ? Math.Min(endIdx, effStart + limit - 1) : endIdx;
+                if (effStart > endIdx || effStart > effEnd)
+                {
+                    var emptyRoot = new JObject
+                    {
+                        ["feature_count"] = 0,
+                        ["total_features"] = totalInRange,
+                        ["offset"] = offset,
+                        ["has_more"] = false,
+                        ["map"] = new JArray()
+                    };
+                    if (limit > 0) emptyRoot["limit"] = limit;
+                    return emptyRoot;
+                }
+                startIdx = effStart;
+                endIdx = effEnd;
             }
 
             // First rollback stop = the first unsuppressed solid-affecting feature in range; the baseline
@@ -3134,6 +3162,13 @@ namespace SolidworksExecution.Services
 
             var root = new JObject();
             root["feature_count"] = mapArr.Count;
+            if (paged)
+            {
+                root["total_features"] = totalInRange;
+                root["offset"] = offset;
+                if (limit > 0) root["limit"] = limit;
+                root["has_more"] = endIdx < origEndIdx;
+            }
             root["map"] = mapArr;
             return root;
         }

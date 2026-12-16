@@ -3248,6 +3248,9 @@ def save_analysis(file_path: str, auto_exit_sketch: bool = True, recursive: bool
     if all(isinstance(geometry.get(f"bbox_{k}"), (int, float)) for k in bbox_keys):
         bbox_dict = {k: geometry[f"bbox_{k}"] for k in bbox_keys}
         geometry["bounding_box"] = bbox_dict
+    if isinstance(geometry, dict) and geometry.get("face_type_census_skipped"):
+        geometry["face_type_census_pending"] = True
+        notes.append("face_type_census_pending=true (use paged analyze_model(faces) to aggregate)")
 
     mass = {
         "volume_m3": mass_kv.get("volume"),

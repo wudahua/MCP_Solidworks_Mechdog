@@ -593,14 +593,23 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
                                             target_normal=target_normal)
         center2d = resolve_center_on_face(info)
         return lowering.lower_hole(node, face_index, center2d)
-    if ntype == "fillet":
-        edge_indices, _info = resolve_edges_by_anchor(port, state_version, node["edges"],
-                                                      node_id=node.get("id"))
-        return lowering.lower_fillet(node, edge_indices)
-    if ntype == "chamfer":
-        edge_indices, _info = resolve_edges_by_anchor(port, state_version, node["edges"],
-                                                      node_id=node.get("id"))
-        return lowering.lower_chamfer(node, edge_indices)
+    if ntype in ("fillet", "chamfer"):
+        lower_fn = lowering.lower_fillet if ntype == "fillet" else lowering.lower_chamfer
+        if node.get("select_all_edges") is True:
+            return lower_fn(node)
+        if node.get("edge_conditions") is not None:
+            cond = dict(node["edge_conditions"])
+            if "face" in cond:
+                fi, f_ev = resolve_face_by_anchor(port, state_version, cond.pop("face"), node_id=node.get("id"))
+                cond["face_index"] = fi
+                if rec is not None:
+                    rec["resolution"] = {"edge_conditions_face": f_ev}
+            return lower_fn(node, resolved_conditions=cond)
+        edge_indices, edge_info = resolve_edges_by_anchor(port, state_version, node["edges"],
+                                                          node_id=node.get("id"))
+        if rec is not None and edge_info.get("snaps"):
+            rec["resolution"] = edge_info
+        return lower_fn(node, edge_indices)
     if ntype == "sheet_metal":
         return lowering.lower_sheet_metal(node)
     if ntype == "sketched_bend":

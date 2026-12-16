@@ -541,6 +541,7 @@ def resolve_edges_by_anchor(port, state_version, anchors, node_id=None):
 
     resolved = []
     taken = {}
+    snaps = []
     for k, anchor in enumerate(anchors):
         near = anchor["near"]
         in_ball = [(d, i, clen, alen, ekind)
@@ -558,6 +559,45 @@ def resolve_edges_by_anchor(port, state_version, anchors, node_id=None):
                     rim_hits.append((rd, i, clen, alen, ekind))
             if rim_hits:
                 in_ball = rim_hits
+        # v0.6.0: Controlled geometric snap for post-pattern/re-segmented edges.
+        # Opt-in ONLY when anchor provides explicit snap_tol > 0 AND at least one geometric discriminator
+        # (kind, length, or radius). Never snaps blindly without discriminators.
+        snap_tol = anchor.get("snap_tol")
+        if not in_ball and _is_num(snap_tol) and float(snap_tol) > _EDGE_TOL and (
+            anchor.get("kind") or anchor.get("length") is not None or anchor.get("radius") is not None
+        ):
+            st = float(snap_tol)
+            ak = str(anchor["kind"]).lower() if anchor.get("kind") else None
+            want_len = float(anchor["length"]) if anchor.get("length") is not None else None
+            want_rad = float(anchor["radius"]) if anchor.get("radius") is not None else None
+            snap_cands = []
+            for (i, m, clen, alen, ekind, _c, rad, _ax) in mids:
+                d = _dist3(near, m)
+                if d > st:
+                    continue
+                if ak and (not ekind or str(ekind).lower() != ak):
+                    continue
+                if want_len is not None:
+                    ltol = max(2e-4, 0.02 * want_len)
+                    ok_l = (clen is not None and abs(clen - want_len) <= ltol) or (
+                        alen is not None and abs(alen - want_len) <= ltol
+                    )
+                    if not ok_l:
+                        continue
+                if want_rad is not None:
+                    rtol = max(1e-4, 0.01 * want_rad)
+                    if rad is None or abs(rad - want_rad) > rtol:
+                        continue
+                snap_cands.append((d, i, clen, alen, ekind))
+            snap_cands.sort(key=lambda x: x[0])
+            if len(snap_cands) == 1 or (len(snap_cands) > 1 and (snap_cands[1][0] - snap_cands[0][0]) > 1e-4):
+                in_ball = [snap_cands[0]]
+                snaps.append({
+                    "anchor": k,
+                    "edge_index": snap_cands[0][1],
+                    "dist": round(snap_cands[0][0], 6),
+                    "disambiguated_by": "geometric_snap",
+                })
         if not in_ball:
             ranked = sorted(((_dist3(near, m), i, ekind, m, alen if alen is not None else clen)
                              for (i, m, clen, alen, ekind, _c, _r, _ax) in mids),
@@ -601,4 +641,7 @@ def resolve_edges_by_anchor(port, state_version, anchors, node_id=None):
                                code="REFERENCE_AMBIGUOUS", node_id=node_id, step=step)
         taken[idx] = k
         resolved.append(idx)
-    return resolved, {"edge_indices": resolved}
+    info = {"edge_indices": resolved}
+    if snaps:
+        info["snaps"] = snaps
+    return resolved, info

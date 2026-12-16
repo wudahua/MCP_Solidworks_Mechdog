@@ -441,19 +441,23 @@
       "depth": "number — meters, or 'through_all' (v0.5 supports 'through_all' only; 'through' accepted as an alias)"
     },
     "fillet": {
-      "description": "3D edge fillet (post-solid, NOT a sketch fillet). Lowers to add_edge_feature(fillet, edge_indices) after the resolver matches each edge anchor against live analyze_model(edges) midpoints. THE reference-model testbed — every lesson here feeds P1.3.",
+      "description": "3D edge fillet (post-solid, NOT a sketch fillet). Supports exactly one of: 'edges' (anchor array), 'edge_conditions' (v0.6.0 bulk geometric/face-loop filter, including face anchor -> face_index + loop:'outer'|'inner'|'all'), or 'select_all_edges: true'. Lowers to add_edge_feature(fillet).",
       "radius": "number — meters (> 0)",
-      "edges": "array of edge_anchor objects (>= 1): [{ near: [x,y,z], length?: number, kind?: string, hint?: string }] — one per filleted edge, on-curve midpoints from analyze_model(edges) (optional length/kind disambiguate coincident midpoints)",
+      "edges": "array of edge_anchor objects (>= 1, mutually exclusive with edge_conditions/select_all_edges): [{ near: [x,y,z], length?: number, kind?: string, radius?: number, snap_tol?: number, hint?: string }] — optional snap_tol + discriminator enables controlled post-pattern geometric snap",
+      "edge_conditions": "object (optional, v0.6.0, mutually exclusive with edges/select_all_edges) — { kind?: 'line'|'circle'|'arc'|'other', axis?: [x,y,z], min_length?: number, max_length?: number, near?: [x,y,z], max_distance?: number, center?: [x,y,z], center_tol?: number, radius?: number, radius_tol?: number, face_index?: int, face?: face_anchor, loop?: 'outer'|'inner'|'all' }",
+      "select_all_edges": "boolean (optional, v0.6.0, mutually exclusive with edges/edge_conditions)",
       "propagate_tangent": "boolean (optional, default true) — false disables swFeatureFilletPropagate so the fillet only acts on the explicitly selected edges instead of propagating along tangent chains"
     },
     "chamfer": {
-      "description": "3D edge chamfer (post-solid; COVERED since v0.5.3 — grown for level-2-2). Same HYBRID edge-anchor reference model as fillet (IR-ADR-008): each anchor's `near` is the target edge's midpoint from the PRE-chamfer geometry (the chamfer consumes those edges), matched against live analyze_model(edges) on the rebuild. Lowers to add_edge_feature(chamfer, edge_indices).",
+      "description": "3D edge chamfer (post-solid; COVERED since v0.5.3). Supports exactly one of: 'edges' (anchor array), 'edge_conditions' (v0.6.0 bulk geometric/face-loop filter), or 'select_all_edges: true'. Lowers to add_edge_feature(chamfer).",
       "chamfer_type": "string — 'distance_angle' (default) | 'distance_distance'",
       "distance": "number — meters (> 0): the first-face setback (D1), always required",
       "angle": "number — RADIANS (distance_angle only; default 0.785398 = 45°; the compiler converts to the tool boundary's degrees, C4)",
       "distance2": "number — meters (> 0; distance_distance only, required there): the second-face setback (D2)",
       "flip": "boolean (optional, default false; distance_distance is directional — flip swaps which face gets D1 vs D2, auto-recoverable like rib's reverse)",
-      "edges": "array of edge_anchor objects (>= 1): [{ near: [x,y,z], length?: number, kind?: string, hint?: string }] — one per chamfered edge, on-curve midpoints from the PRE-chamfer state's analyze_model(edges) (optional length/kind disambiguate coincident midpoints)"
+      "edges": "array of edge_anchor objects (>= 1, mutually exclusive with edge_conditions/select_all_edges): [{ near: [x,y,z], length?: number, kind?: string, radius?: number, snap_tol?: number, hint?: string }]",
+      "edge_conditions": "object (optional, v0.6.0, mutually exclusive with edges/select_all_edges) — same geometric/face-loop filter as fillet.edge_conditions",
+      "select_all_edges": "boolean (optional, v0.6.0, mutually exclusive with edges/edge_conditions)"
     },
     "loft": {
       "description": "Multi-profile boss loft / blend. Stage S2 extends loft with optional guide_curves (Mark=2), closed, maintain_tangency, start/end tangency type/length/reverse (e.g., Drone Blade P03), and merge_result.",

@@ -795,17 +795,23 @@ def lower_hole(node, face_index, center2d):
     ]
 
 
-def lower_fillet(node, edge_indices):
-    """fillet -> ONE add_edge_feature over the resolver-matched edge indices.
-    edge_indices is serialized as a JSON-array STRING — the tool's contract (ADR-022 idiom)."""
-    idx = sorted(int(i) for i in edge_indices)
+def lower_fillet(node, edge_indices=None, resolved_conditions=None):
+    """fillet -> ONE add_edge_feature over resolved edge_indices, edge_conditions, or select_all_edges."""
     params = {"feature_type": "fillet",
-              "radius_or_distance": float(node["radius"]),
-              "edge_indices": "[%s]" % ",".join(str(i) for i in idx)}
+              "radius_or_distance": float(node["radius"])}
     if node.get("propagate_tangent") is not None:
         params["propagate_tangent"] = bool(node["propagate_tangent"])
-    return [Op("add_edge_feature", params,
-               "fillet r=%g on edges %s" % (float(node["radius"]), idx))]
+    if node.get("select_all_edges") is True:
+        params["select_all_edges"] = True
+        desc = "fillet r=%g on all edges" % float(node["radius"])
+    elif resolved_conditions is not None:
+        params["edge_conditions_json"] = json.dumps(resolved_conditions)
+        desc = "fillet r=%g on edge_conditions %s" % (float(node["radius"]), sorted(resolved_conditions.keys()))
+    else:
+        idx = sorted(int(i) for i in (edge_indices or []))
+        params["edge_indices"] = "[%s]" % ",".join(str(i) for i in idx)
+        desc = "fillet r=%g on edges %s" % (float(node["radius"]), idx)
+    return [Op("add_edge_feature", params, desc)]
 
 
 def lower_shell(node, resolved_remove_faces=None):
@@ -819,28 +825,31 @@ def lower_shell(node, resolved_remove_faces=None):
                (node["thickness"], node.get("outward", False), faces))]
 
 
-def lower_chamfer(node, edge_indices):
-    """chamfer -> ONE add_edge_feature(chamfer) over the resolver-matched edge indices (same hybrid
-    edge anchors as fillet, IR-ADR-008). Two modes:
-      - distance_angle: setback D1 + angle. IR carries the angle in RADIANS (recipe SI, C4); the
-        tool boundary takes DEGREES, so lowering converts (mirrors lower_revolve).
-      - distance_distance: D1 + D2 (both meters). Directional — 'flip' swaps which face gets which
-        setback (the tool's FlipDirection option, auto-recoverable like rib's reverse)."""
-    idx = sorted(int(i) for i in edge_indices)
+def lower_chamfer(node, edge_indices=None, resolved_conditions=None):
+    """chamfer -> ONE add_edge_feature(chamfer) over resolved edge_indices, edge_conditions, or select_all_edges."""
     ctype = node.get("chamfer_type", "distance_angle")
     params = {"feature_type": "chamfer",
               "chamfer_type": ctype,
-              "radius_or_distance": float(node["distance"]),
-              "edge_indices": "[%s]" % ",".join(str(i) for i in idx)}
+              "radius_or_distance": float(node["distance"])}
+    if node.get("select_all_edges") is True:
+        params["select_all_edges"] = True
+        target_desc = "all edges"
+    elif resolved_conditions is not None:
+        params["edge_conditions_json"] = json.dumps(resolved_conditions)
+        target_desc = "edge_conditions %s" % sorted(resolved_conditions.keys())
+    else:
+        idx = sorted(int(i) for i in (edge_indices or []))
+        params["edge_indices"] = "[%s]" % ",".join(str(i) for i in idx)
+        target_desc = "edges %s" % (idx,)
     if node.get("flip") is True:
         params["chamfer_flip"] = True
     if ctype == "distance_distance":
         params["distance2"] = float(node["distance2"])
-        note = "chamfer %g×%g on edges %s" % (float(node["distance"]), float(node["distance2"]), idx)
+        note = "chamfer %g×%g on %s" % (float(node["distance"]), float(node["distance2"]), target_desc)
     else:
         angle_rad = float(node.get("angle") or (math.pi / 4.0))
         params["angle"] = round(math.degrees(angle_rad), 6)
-        note = "chamfer d=%g @ %.6g rad on edges %s" % (float(node["distance"]), angle_rad, idx)
+        note = "chamfer d=%g @ %.6g rad on %s" % (float(node["distance"]), angle_rad, target_desc)
     return [Op("add_edge_feature", params, note)]
 
 
