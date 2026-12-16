@@ -617,6 +617,118 @@ def _default_mcp_client_configs() -> list[tuple[str, str]]:
     ]
 
 
+def _load_toml(text: str) -> dict[str, Any]:
+    """Parse TOML with Python 3.11+ tomllib, optional tomli, or a minimal built-in fallback
+    covering [table.path] sections and key = value pairs (including inline tables) for Py 3.9/3.10."""
+    try:
+        import tomllib  # type: ignore[import-not-found]
+        return tomllib.loads(text)
+    except ModuleNotFoundError:
+        pass
+    try:
+        import tomli  # type: ignore[import-not-found]
+        return tomli.loads(text)
+    except ModuleNotFoundError:
+        pass
+    return _load_toml_fallback(text)
+
+
+def _load_toml_fallback(text: str) -> dict[str, Any]:
+    """Minimal pure-Python TOML parser for [section.path] + key = value + inline tables."""
+    import ast
+
+    def _strip_comment(line: str) -> str:
+        in_s = False
+        in_d = False
+        esc = False
+        for idx, ch in enumerate(line):
+            if esc:
+                esc = False
+                continue
+            if ch == "\\" and in_d:
+                esc = True
+                continue
+            if ch == "'" and not in_d:
+                in_s = not in_s
+            elif ch == '"' and not in_s:
+                in_d = not in_d
+            elif ch == "#" and not in_s and not in_d:
+                return line[:idx]
+        return line
+
+    def _parse_val(raw: str) -> Any:
+        raw = raw.strip()
+        if not raw:
+            return ""
+        if raw.startswith("{") and raw.endswith("}"):
+            out: dict[str, Any] = {}
+            inner = raw[1:-1].strip()
+            if inner:
+                parts, buf, in_s, in_d, esc = [], [], False, False, False
+                for ch in inner:
+                    if esc:
+                        buf.append(ch); esc = False; continue
+                    if ch == "\\" and in_d:
+                        buf.append(ch); esc = True; continue
+                    if ch == "'" and not in_d:
+                        in_s = not in_s
+                    elif ch == '"' and not in_s:
+                        in_d = not in_d
+                    elif ch == "," and not in_s and not in_d:
+                        parts.append("".join(buf)); buf = []; continue
+                    buf.append(ch)
+                if buf:
+                    parts.append("".join(buf))
+                for item in parts:
+                    if "=" in item:
+                        k, v = item.split("=", 1)
+                        out[k.strip().strip('"').strip("'")] = _parse_val(v)
+            return out
+        if raw.lower() == "true":
+            return True
+        if raw.lower() == "false":
+            return False
+        if (raw.startswith('"') and raw.endswith('"')) or (raw.startswith("'") and raw.endswith("'")):
+            if raw.startswith("'"):
+                return raw[1:-1]
+            try:
+                return ast.literal_eval(raw)
+            except Exception:
+                return raw[1:-1]
+        try:
+            return int(raw)
+        except ValueError:
+            pass
+        try:
+            return float(raw)
+        except ValueError:
+            return raw
+
+    root: dict[str, Any] = {}
+    cur = root
+    for raw_line in text.splitlines():
+        line = _strip_comment(raw_line).strip()
+        if not line:
+            continue
+        if line.startswith("[") and line.endswith("]") and not line.startswith("[["):
+            section = line[1:-1].strip()
+            keys = [k.strip().strip('"').strip("'") for k in section.split(".") if k.strip()]
+            cur = root
+            for k in keys:
+                nxt = cur.get(k)
+                if not isinstance(nxt, dict):
+                    nxt = {}
+                    cur[k] = nxt
+                cur = nxt
+            continue
+        if "=" in line:
+            k, v = line.split("=", 1)
+            k = k.strip().strip('"').strip("'")
+            if k:
+                cur[k] = _parse_val(v)
+    return root
+
+
 def check_client_exe_overrides(
     release_dir: str,
     *,
@@ -638,8 +750,7 @@ def check_client_exe_overrides(
         try:
             with open(cfg_path, "r", encoding="utf-8-sig") as fh:
                 if is_toml:
-                    import tomllib
-                    data = tomllib.loads(fh.read())
+                    data = _load_toml(fh.read())
                 else:
                     data = json.load(fh)
         except Exception as ex:  # noqa: BLE001

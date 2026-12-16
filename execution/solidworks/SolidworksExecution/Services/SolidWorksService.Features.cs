@@ -1405,7 +1405,8 @@ namespace SolidworksExecution.Services
                         obj["radius"] = Math.Round(cpar[6], 6);
                     }
                 }
-                // v0.5.6: Estimate minimum adjacent face width (area / edge_length) to help diagnose narrow-face fillet failures.
+                // v0.5.6 + v0.5.13: Estimate minimum adjacent face width, clamped by the face's own non-zero
+                // bounding-box span so short arcs bordering a large flat face never overestimate width beyond part size.
                 if (len > 1e-9)
                 {
                     try
@@ -1419,11 +1420,26 @@ namespace SolidworksExecution.Services
                                 var face = fo as IFace2;
                                 if (face == null) continue;
                                 double area = face.GetArea();
-                                if (area > 0)
+                                if (area <= 0) continue;
+                                double wEst = area / len;
+                                try
                                 {
-                                    double wEst = area / len;
-                                    if (wEst < minW) minW = wEst;
+                                    var fbox = face.GetBox() as double[];
+                                    if (fbox != null && fbox.Length >= 6)
+                                    {
+                                        double bdx = Math.Abs(fbox[3] - fbox[0]);
+                                        double bdy = Math.Abs(fbox[4] - fbox[1]);
+                                        double bdz = Math.Abs(fbox[5] - fbox[2]);
+                                        double minExtent = double.MaxValue;
+                                        if (bdx > 1e-6 && bdx < minExtent) minExtent = bdx;
+                                        if (bdy > 1e-6 && bdy < minExtent) minExtent = bdy;
+                                        if (bdz > 1e-6 && bdz < minExtent) minExtent = bdz;
+                                        if (minExtent < double.MaxValue && wEst > minExtent)
+                                            wEst = minExtent;
+                                    }
                                 }
+                                catch { }
+                                if (wEst < minW) minW = wEst;
                             }
                             if (minW < double.MaxValue)
                                 obj["min_adj_face_width_est"] = Math.Round(minW, 6);

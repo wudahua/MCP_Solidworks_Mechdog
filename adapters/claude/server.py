@@ -3170,9 +3170,9 @@ def save_analysis(file_path: str, auto_exit_sketch: bool = True, recursive: bool
             notes.append(f"auto_exited_sketch={active_sk}")
             verify_resp = _call_raw("verify_state", {})
 
-        # v0.5.9: Page analyze_model(features) in chunks (limit=25) so 600-800+ face parts
-        # never hit the 120s single-request HTTP timeout.
-        page_limit = 25
+        # v0.5.9 + v0.5.13: Page analyze_model(features) in small chunks (limit=8) so 600-800+ face
+        # ICE/pattern parts never hit the 120s single-request HTTP timeout.
+        page_limit = 8
         page_offset = 0
         merged_features: list = []
         merged_equations: list = []
@@ -3222,6 +3222,8 @@ def save_analysis(file_path: str, auto_exit_sketch: bool = True, recursive: bool
                 "equations": merged_equations,
             }
             if features_raw_fallback is not None:
+                features["partial"] = True
+                features["failed_offsets"] = [page_offset]
                 features["raw_failed_page"] = features_raw_fallback
                 notes.append(f"features_page_parse_error_at_offset={page_offset} (preserved {len(merged_features)} earlier features)")
             if page_offset > 0:
@@ -3390,10 +3392,11 @@ def save_analysis(file_path: str, auto_exit_sketch: bool = True, recursive: bool
         ir_graph = auto_ir.get("graph") or {}
         ir_summary = (" | ir=%s | ir_nodes=%d" % (
             (auto_ir.get("verification") or {}).get("status"), len(ir_graph.get("nodes") or [])))
+    partial_summary = " | PARTIAL_FEATURES=true" if (isinstance(features, dict) and features.get("partial")) else ""
     return (f"COMPLETED | artifact={out_path} | features={feature_count} | "
             f"parameters={len(parameters)} | geometry={{bodies:{geo.get('bodies')},"
             f"faces:{geo.get('faces')},edges:{geo.get('edges')},vertices:{geo.get('vertices')}}} | "
-            f"drawings_linked={len(drawings)} | hash=sha256:{sha[:12]}" + ir_summary)
+            f"drawings_linked={len(drawings)} | hash=sha256:{sha[:12]}" + partial_summary + ir_summary)
 
 
 def _save_assembly_analysis(src: str, sha: str, *, recursive: bool = False, _visited: set | None = None) -> str:
@@ -3409,7 +3412,43 @@ def _save_assembly_analysis(src: str, sha: str, *, recursive: bool = False, _vis
         if recursive:
             comp_params["include_children"] = True
         comp_items = _analysis_items(_call_raw("analyze_assembly", comp_params))
-        mate_items = _analysis_items(_call_raw("analyze_assembly", {"analysis_type": "mates"}))
+        # v0.5.13: Auto-paginate analyze_assembly(mates) in chunks (limit=25) so 150+ mate
+        # assemblies never hit single-request timeout.
+        mate_limit = 25
+        mate_offset = 0
+        merged_mates: list = []
+        mates_obj: dict = {}
+        while True:
+            mate_items = _analysis_items(_call_raw("analyze_assembly", {
+                "analysis_type": "mates",
+                "offset": mate_offset,
+                "limit": mate_limit,
+            }))
+            if not mate_items:
+                break
+            try:
+                page_mates = json.loads(mate_items[0])
+            except (ValueError, TypeError) as ex:
+                _fail(f"FAILED | PAYLOAD_UNPARSEABLE | {ex}")
+            if not isinstance(page_mates, dict):
+                break
+            chunk = page_mates.get("mates") or []
+            merged_mates.extend(chunk)
+            if mate_offset == 0:
+                mates_obj = dict(page_mates)
+            if not page_mates.get("has_more") or not chunk:
+                break
+            mate_offset += len(chunk)
+        mates = dict(mates_obj)
+        mates["mate_count"] = len(merged_mates)
+        mates["mates"] = merged_mates
+        mates.pop("has_more", None)
+        mates.pop("offset", None)
+        mates.pop("limit", None)
+        if mate_offset > 0:
+            notes.append(f"mates_paged=true(total={len(merged_mates)}, page_limit={mate_limit})")
+    except ToolError:
+        raise
     except RuntimeError as ex:
         _fail(f"FAILED | ANALYZE_FAILED | {ex}")
     mass_kv = None
@@ -3419,7 +3458,6 @@ def _save_assembly_analysis(src: str, sha: str, *, recursive: bool = False, _vis
         notes.append(f"mass_properties unavailable: {ex}")
     try:
         components = json.loads(comp_items[0]) if comp_items else {}
-        mates = json.loads(mate_items[0]) if mate_items else {}
     except (ValueError, TypeError) as ex:
         _fail(f"FAILED | PAYLOAD_UNPARSEABLE | {ex}")
 
@@ -3881,7 +3919,14 @@ def compare_parts(doc_a: str, doc_b: str, detail: str = "") -> str:
                     proj = ox * ax0 + oy * ax1 + oz * ax2
                     px, py, pz = ox - proj * ax0, oy - proj * ax1, oz - proj * ax2
                     return ("cylinder", round(ax0, 3), round(ax1, 3), round(ax2, 3), round(px, 4), round(py, 4), round(pz, 4), round(float(rad), 4))
-            return (kind,)
+            # v0.5.13: Never collapse distinct non-analytic surfaces (bspline/torus/sphere/cone/other)
+            # into a single (kind,) bucket — key by quantized (point, area) so genuinely different
+            # freeform faces cannot cancel each other out in agg_area_diff.
+            p = f.get("point")
+            area = f.get("area")
+            if isinstance(p, list) and len(p) >= 3 and isinstance(area, (int, float)):
+                return (kind, round(float(p[0]), 3), round(float(p[1]), 3), round(float(p[2]), 3), round(float(area), 6))
+            return (kind, id(f))
 
         agg_a: dict = {}
         cnt_a: dict = {}

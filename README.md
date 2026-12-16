@@ -227,8 +227,15 @@
   - **圆柱面 `face_anchor` 同轴对称面代表点消歧（`compiler/solidworks/pycompiler/resolver.py`）**：多个同轴同半径圆柱面同时命中时，按 `near` 到各候选面代表点 `point` 的 3D 距离自动择优（差值 `> 0.1 mm` 时选唯一最近面并记录 `disambiguated_by="nearest_point"`，仅真正等距时仍 fail-closed）。
   - **`scripts/cad_doctor.py` D8 对齐 Codex `config.toml`**：路径由 `~/.codex/mcp.json` 对齐为 `~/.codex/config.toml`（与 `register_mcp.py` 一致）并支持 `tomllib` 解析 `[mcp_servers.*]`。
   - **`save_analysis` 分页部分失败保留已合并特征**：第 2 页起若 JSON 解析失败，保留前序已合并的 `merged_features` / `merged_equations`，仅把失败页存入 `raw_failed_page` 并在 `notes` 记录偏移量。
+- `v0.5.13` 大件分页深水区提速、边长零成本补齐、自由曲面聚合防误报、Py3.9 TOML 兼容与窄面估算钳位（77 工具）：
+  - **`save_analysis` 大件特征分页调优 + 方程式免重复读取 + 机器可读部分失败标记（`server.py` / `SolidWorksService.Analyze.cs`）**：`page_limit` 由 `25` 降为 `8` 以消除 ICE/大阵列页单次 119s 边界超时；C# `BuildFeatureTreeAnalysis` 在 `offset > 0` 时跳过重复 `ReadEquations`；后页解析失败时在 `features` 落盘 `partial: true`、`failed_offsets` 并在返回串显式回显 `PARTIAL_FEATURES=true`。
+  - **装配体 `save_analysis` `mates` 自动分页（`server.py`）**：`_save_assembly_analysis` 改为 `limit=25` 自动循环拉取 `analyze_assembly(mates)`，避免 180+ 配合大装配体单次超时。
+  - **`analyze_model(edges)` 零额外 COM 补齐 `line`/`arc` `length` + `resolver.py` 边表缓存**：直线直接复用已算 `chord`，圆弧由 `(start, mid, end)` 三点几何解析计算弧长（0 额外 COM 调用）；`resolver._analyze_payload` 按 `(port, state_version)` 缓存完整 `edges` 载荷，避免同一状态多次遍历 800+ 边。
+  - **`compare_parts(detail="faces")` 自由曲面聚合防假等价（`server.py`）**：`_support_key` 对 `bspline`/`torus`/`sphere`/`cone`/`other` 不再粗聚合到单一 `(kind,)` 桶，改按量化 `(kind, point, area)` 区分，杜绝不同自由曲面面积相互抵消触发误判。
+  - **`scripts/cad_doctor.py` D8 兼容 Python 3.9/3.10 TOML**：新增 `_load_toml`（`tomllib` → `tomli` → 内置纯 Python 解析器），Python 3.9/3.10 环境下体检 `~/.codex/config.toml` 不再报 `No module named 'tomllib'`。
+  - **`DescribeEdgeCompact` `min_adj_face_width_est` 包围盒钳位（`SolidWorksService.Features.cs`）**：将 `area / edge_length` 钳位至邻接面 `face.GetBox()` 最小非零跨度，杜绝 1.5 mm 短弧邻接大平面时估算出超过零件总尺寸的失真宽度。
 
-上述修改已通过全量离线测试（含 `test_schema_contract.py`），跨版本核心能力已在 **SolidWorks 2024 SP4 / SolidWorks 2025 SP5 / SolidWorks 2026 SP0** 三版本实测验证。`v0.5.12`（77 个 MCP 工具）离线契约 **77 工具 + 14 资源 + 2 模板 + VERSION=0.5.12 同步**，Release 校验清单同时包含执行层 ZIP 与 `execution/MCP_Solidworks_Mechdog.exe` 单文件 SHA-256。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
+上述修改已通过全量离线测试（含 `test_schema_contract.py`），跨版本核心能力已在 **SolidWorks 2024 SP4 / SolidWorks 2025 SP5 / SolidWorks 2026 SP0** 三版本实测验证。`v0.5.13`（77 个 MCP 工具）离线契约 **77 工具 + 14 资源 + 2 模板 + VERSION=0.5.13 同步**，Release 校验清单同时包含执行层 ZIP 与 `execution/MCP_Solidworks_Mechdog.exe` 单文件 SHA-256。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
 
 2026-12-06，`v0.1.0` 已在 SolidWorks 2024 SP4 上通过新零件、文档比较、索引边圆角、装配批量写入、up_to_body、圆形几何阵列、抽壳和 15 实例输送机只读实机回归。
 

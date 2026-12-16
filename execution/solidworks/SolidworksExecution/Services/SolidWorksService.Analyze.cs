@@ -675,7 +675,9 @@ namespace SolidworksExecution.Services
                 root["has_more"] = (offset + featArr.Count) < meaningful;
             }
             root["features"] = featArr;
-            root["equations"] = ReadEquations(modelDoc);
+            // v0.5.13: Equations are document-global; only read them on unpaged calls or page 0 to avoid
+            // redundant COM reads on every paginated chunk of large parts.
+            root["equations"] = (!paged || offset == 0) ? ReadEquations(modelDoc) : new JArray();
             return root;
         }
 
@@ -2368,8 +2370,9 @@ namespace SolidworksExecution.Services
                         ej["curve_type"] = cpd.CurveType;
                     if (edgeKind == "line" && chord > 1e-9)
                     {
-                        // Straight line: chord midpoint (start+end)/2 is exact and avoids COM cost.
+                        // Straight line: chord midpoint (start+end)/2 and chord length avoid extra COM cost.
                         ej["mid"] = new JArray { R6((sp[0] + ep[0]) / 2.0), R6((sp[1] + ep[1]) / 2.0), R6((sp[2] + ep[2]) / 2.0) };
+                        ej["length"] = R6(chord);
                     }
                     else
                     {
@@ -2378,6 +2381,7 @@ namespace SolidworksExecution.Services
                         // same parameter domain and call SnapshotTopology (feature_map) uses, so
                         // feature_map.consumed_edges[].mid and analyze_model("edges")[].mid match identically.
                         bool gotEdgeMid = false;
+                        double[] midPt = null;
                         double uMid = (cpd.UMinValue + cpd.UMaxValue) / 2.0;
                         try
                         {
@@ -2385,10 +2389,40 @@ namespace SolidworksExecution.Services
                             if (emid != null && emid.Length >= 3)
                             {
                                 ej["mid"] = new JArray { R6(emid[0]), R6(emid[1]), R6(emid[2]) };
+                                midPt = emid;
                                 gotEdgeMid = true;
                             }
                         }
                         catch { }
+                        // v0.5.13: Compute circular arc length analytically from (start, mid, end) with 0 extra COM calls.
+                        if (edgeKind == "arc" && gotEdgeMid && midPt != null && chord > 1e-9)
+                        {
+                            double u1x = sp[0] - midPt[0], u1y = sp[1] - midPt[1], u1z = sp[2] - midPt[2];
+                            double u2x = ep[0] - midPt[0], u2y = ep[1] - midPt[1], u2z = ep[2] - midPt[2];
+                            double a = Math.Sqrt(u1x * u1x + u1y * u1y + u1z * u1z);
+                            double b = Math.Sqrt(u2x * u2x + u2y * u2y + u2z * u2z);
+                            if (a > 1e-12 && b > 1e-12)
+                            {
+                                double cx = u1y * u2z - u1z * u2y;
+                                double cy = u1z * u2x - u1x * u2z;
+                                double cz = u1x * u2y - u1y * u2x;
+                                double area2 = Math.Sqrt(cx * cx + cy * cy + cz * cz);
+                                double arcLen;
+                                if (area2 > 1e-12)
+                                {
+                                    double radius = (a * b * chord) / (2.0 * area2);
+                                    double cosM = Math.Max(-1.0, Math.Min(1.0, (u1x * u2x + u1y * u2y + u1z * u2z) / (a * b)));
+                                    double theta = 2.0 * (Math.PI - Math.Acos(cosM));
+                                    arcLen = radius * theta;
+                                }
+                                else
+                                {
+                                    arcLen = a + b;
+                                }
+                                if (!double.IsNaN(arcLen) && !double.IsInfinity(arcLen) && arcLen > 0.0)
+                                    ej["length"] = R6(arcLen);
+                            }
+                        }
                         if (!gotEdgeMid || chord <= 1e-9)
                         {
                             var curve = edge.IGetCurve();

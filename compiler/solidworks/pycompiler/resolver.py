@@ -96,7 +96,15 @@ def resolve_center_on_face(face_info):
 
 
 def _analyze_payload(port, state_version, analysis_type, node_id, step):
-    """Run read-only analyze_model(analysis_type) through the port and parse its JSON payload."""
+    """Run read-only analyze_model(analysis_type) through the port and parse its JSON payload.
+    v0.5.13: Caches full 'edges' reads per (port, state_version) so multi-edge resolutions within
+    the same immutable state_version avoid redundant 800+ edge COM traversals."""
+    cache = None
+    if analysis_type == "edges":
+        cache = getattr(port, "_mechdog_edges_cache", None)
+        if isinstance(cache, dict) and state_version in cache:
+            return cache[state_version]
+
     resp = port.execute("analyze_model", {"analysis_type": analysis_type, "name": ""}, state_version)
     if resp.get("status") != "COMPLETED":
         err = resp.get("error") or {}
@@ -107,10 +115,21 @@ def _analyze_payload(port, state_version, analysis_type, node_id, step):
         raise FeatureError("analyze_model(%s) returned no data (is there a solid body?)" % analysis_type,
                            code="REFERENCE_UNRESOLVED", node_id=node_id, step=step)
     try:
-        return json.loads(feats[0])
+        parsed = json.loads(feats[0])
     except Exception as ex:
         raise FeatureError("could not parse analyze_model(%s) payload: %s" % (analysis_type, ex),
                            code="REFERENCE_UNRESOLVED", node_id=node_id, step=step)
+    if analysis_type == "edges":
+        try:
+            if not isinstance(cache, dict):
+                cache = {}
+                setattr(port, "_mechdog_edges_cache", cache)
+            if len(cache) >= 8:
+                cache.clear()
+            cache[state_version] = parsed
+        except Exception:
+            pass
+    return parsed
 
 
 def _dist3(a, b):
