@@ -201,8 +201,40 @@ def resolve_face_by_anchor(port, state_version, anchor, node_id=None):
             d_axis = _point_axis_distance(near, origin, axis)
             rad_err = abs(d_axis - float(rad))
             if rad_err <= _PLANE_TOL:
-                cyl_hits.append((rad_err, int(f.get("i", -1)), f))
+                fpt = f.get("point")
+                pt_dist = _dist3(near, fpt) if (isinstance(fpt, list) and len(fpt) >= 3) else float("inf")
+                cyl_hits.append((rad_err, pt_dist, int(f.get("i", -1)), f))
         return cyl_hits
+
+    def _pick_cylinder_hit(cyl_hits):
+        cyl_hits.sort(key=lambda x: (x[0], x[1]))
+        disambiguated_by = None
+        cands = [x[2] for x in cyl_hits]
+        if len(cyl_hits) > 1 and abs(cyl_hits[0][0] - cyl_hits[1][0]) < 1e-6:
+            # v0.5.12: Multiple coaxial same-radius cylinders (e.g. symmetric upper/lower rim faces).
+            # Disambiguate by 3D distance from 'near' to each candidate face's representative point.
+            by_pt = sorted(cyl_hits, key=lambda x: (x[1], x[0]))
+            if by_pt[0][1] < float("inf") and (by_pt[1][1] - by_pt[0][1]) > 1e-4:
+                cyl_hits = by_pt
+                disambiguated_by = "nearest_point"
+            else:
+                raise FeatureError("cylinder face anchor %s matched %d faces (candidate_face_indices=%s) — ambiguous"
+                                   % (list(near), len(cyl_hits), cands),
+                                   code="REFERENCE_AMBIGUOUS", node_id=node_id, step=step)
+        best_c = cyl_hits[0]
+        ev = {
+            "method": "near_cylinder",
+            "face_index": best_c[2],
+            "kind": "cylinder",
+            "radius": best_c[3].get("radius"),
+            "axis": best_c[3].get("axis"),
+            "radial_error": best_c[0],
+        }
+        if disambiguated_by:
+            ev["disambiguated_by"] = disambiguated_by
+            ev["point_distance"] = best_c[1]
+            ev["candidate_face_indices"] = cands
+        return best_c[2], ev
 
     if want_kind == "cylinder":
         cyl_hits = _match_cylinders()
@@ -210,21 +242,7 @@ def resolve_face_by_anchor(port, state_version, anchor, node_id=None):
             raise FeatureError("no cylindrical face matched anchor %s within %g m"
                                % (list(near), _PLANE_TOL),
                                code="REFERENCE_UNRESOLVED", node_id=node_id, step=step)
-        cyl_hits.sort(key=lambda x: x[0])
-        if len(cyl_hits) > 1 and abs(cyl_hits[0][0] - cyl_hits[1][0]) < 1e-6:
-            cands = [x[1] for x in cyl_hits]
-            raise FeatureError("cylinder face anchor %s matched %d faces (candidate_face_indices=%s) — ambiguous"
-                               % (list(near), len(cyl_hits), cands),
-                               code="REFERENCE_AMBIGUOUS", node_id=node_id, step=step)
-        best_c = cyl_hits[0]
-        return best_c[1], {
-            "method": "near_cylinder",
-            "face_index": best_c[1],
-            "kind": "cylinder",
-            "radius": best_c[2].get("radius"),
-            "axis": best_c[2].get("axis"),
-            "radial_error": best_c[0],
-        }
+        return _pick_cylinder_hit(cyl_hits)
 
     matches = []  # (euclidean_dist_to_point, face_index, plane_key, plane_distance, face)
     for f in faces:
@@ -244,16 +262,8 @@ def resolve_face_by_anchor(port, state_version, anchor, node_id=None):
         # Fallback: try cylindrical face when kind was not forced to 'plane'
         if want_kind != "plane":
             cyl_hits = _match_cylinders()
-            if len(cyl_hits) == 1:
-                best_c = cyl_hits[0]
-                return best_c[1], {
-                    "method": "near_cylinder",
-                    "face_index": best_c[1],
-                    "kind": "cylinder",
-                    "radius": best_c[2].get("radius"),
-                    "axis": best_c[2].get("axis"),
-                    "radial_error": best_c[0],
-                }
+            if cyl_hits:
+                return _pick_cylinder_hit(cyl_hits)
         raise FeatureError("no planar face's plane contains the anchor point %s — the up-to face "
                            "could not be resolved" % (list(near),),
                            code="REFERENCE_UNRESOLVED", node_id=node_id, step=step)

@@ -222,8 +222,13 @@
 - `v0.5.11` 修复 `live_smoke_suite.py` T9 `verify_state` 断言格式 + `v0.5.10` 执行层 SW2024 SP4 实机复验全通过（纯脚本/测试发布，零 C# 改动，沿用 `v0.5.10` 实机验证执行层 EXE）：
   - 修正 `scripts/live_smoke_suite.py` T9 插入后活动文档断言为校验 `document=<装配体标题>`（原断言查字面量 `"ASSEMBLY"`，而 `verify_state` 格式化输出为 `document=装配体N`）；
   - 在管理员 SW2024 SP4（`32.4.0`）上实机验证 `T9` PASS 与 **330 面 / 660 边大件 `analyze_model(geometry)` 0.18s 秒级返回**（触发 `face_type_census_skipped=large_part(faces=330)`）。
+- `v0.5.12` 支撑面聚合几何等价、同轴圆柱面锚点消歧、D8 Codex TOML 体检对齐与分页容错保留（纯 Python 发布，零 C# 改动，沿用 `v0.5.10` 验证执行层 EXE）：
+  - **`compare_parts(detail="faces")` 支撑面聚合比对（`adapters/claude/server.py`）**：对 1:N 细碎分割面（如 ICE 导入体把单个圆柱切成多段扇区），按支撑面 `(normal, d)` / `(axis, origin_perp, radius)` 聚合面积并输出 `agg_area_diff=...% segmented_groups=N`，当 `|dV|≤1%、|dA|≤1%` 且聚合净差 `≤ 0.5%` 时准确触发 `geometry_equivalent=true(face_segmentation_only)`（严格 `verified_criteria` 判据保持不变）。
+  - **圆柱面 `face_anchor` 同轴对称面代表点消歧（`compiler/solidworks/pycompiler/resolver.py`）**：多个同轴同半径圆柱面同时命中时，按 `near` 到各候选面代表点 `point` 的 3D 距离自动择优（差值 `> 0.1 mm` 时选唯一最近面并记录 `disambiguated_by="nearest_point"`，仅真正等距时仍 fail-closed）。
+  - **`scripts/cad_doctor.py` D8 对齐 Codex `config.toml`**：路径由 `~/.codex/mcp.json` 对齐为 `~/.codex/config.toml`（与 `register_mcp.py` 一致）并支持 `tomllib` 解析 `[mcp_servers.*]`。
+  - **`save_analysis` 分页部分失败保留已合并特征**：第 2 页起若 JSON 解析失败，保留前序已合并的 `merged_features` / `merged_equations`，仅把失败页存入 `raw_failed_page` 并在 `notes` 记录偏移量。
 
-上述修改已通过全量离线测试（含 `test_schema_contract.py`），跨版本核心能力已在 **SolidWorks 2024 SP4 / SolidWorks 2025 SP5 / SolidWorks 2026 SP0** 三版本实测验证。`v0.5.11`（77 个 MCP 工具）离线契约 **77 工具 + 14 资源 + 2 模板 + VERSION=0.5.11 同步**，Release 校验清单同时包含执行层 ZIP 与 `execution/MCP_Solidworks_Mechdog.exe` 单文件 SHA-256。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
+上述修改已通过全量离线测试（含 `test_schema_contract.py`），跨版本核心能力已在 **SolidWorks 2024 SP4 / SolidWorks 2025 SP5 / SolidWorks 2026 SP0** 三版本实测验证。`v0.5.12`（77 个 MCP 工具）离线契约 **77 工具 + 14 资源 + 2 模板 + VERSION=0.5.12 同步**，Release 校验清单同时包含执行层 ZIP 与 `execution/MCP_Solidworks_Mechdog.exe` 单文件 SHA-256。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
 
 2026-12-06，`v0.1.0` 已在 SolidWorks 2024 SP4 上通过新零件、文档比较、索引边圆角、装配批量写入、up_to_body、圆形几何阵列、抽壳和 15 实例输送机只读实机回归。
 

@@ -3212,7 +3212,7 @@ def save_analysis(file_path: str, auto_exit_sketch: bool = True, recursive: bool
 
         if not got_any_payload:
             _fail("FAILED | NO_PAYLOAD | analyze_model(features) returned an empty payload")
-        if features_raw_fallback is not None:
+        if features_raw_fallback is not None and not merged_features:
             features = {"raw": features_raw_fallback}
             notes.append("features payload was not parseable JSON — stored raw (reader refinement pending)")
         else:
@@ -3221,6 +3221,9 @@ def save_analysis(file_path: str, auto_exit_sketch: bool = True, recursive: bool
                 "features": merged_features,
                 "equations": merged_equations,
             }
+            if features_raw_fallback is not None:
+                features["raw_failed_page"] = features_raw_fallback
+                notes.append(f"features_page_parse_error_at_offset={page_offset} (preserved {len(merged_features)} earlier features)")
             if page_offset > 0:
                 notes.append(f"features_paged=true(total={len(merged_features)}, page_limit={page_limit})")
 
@@ -3846,17 +3849,74 @@ def compare_parts(doc_a: str, doc_b: str, detail: str = "") -> str:
         area_ratio = (unmatched_area / (total_area_a + total_area_b) * 100.0) if (total_area_a + total_area_b) > 0 else None
         area_ratio_str = f" unmatched_area_ratio={area_ratio:.2f}%" if area_ratio is not None else ""
         zero_str = f" near_zero_area_faces={near_zero_count}" if near_zero_count > 0 else ""
+
+        # v0.5.12: Support-surface area aggregation for 1:N face segmentation (e.g. ICE split cylinders/planes).
+        def _support_key(f: dict):
+            kind = str(f.get("kind") or ("plane" if f.get("planar") else "other")).lower()
+            if kind == "plane" or f.get("planar"):
+                n = f.get("normal")
+                p = f.get("point")
+                if isinstance(n, list) and len(n) >= 3 and isinstance(p, list) and len(p) >= 3:
+                    nx, ny, nz = float(n[0]), float(n[1]), float(n[2])
+                    # Canonicalize sign of normal so opposing/same-plane faces share key
+                    for c in (nx, ny, nz):
+                        if abs(c) > 1e-4:
+                            if c < 0:
+                                nx, ny, nz = -nx, -ny, -nz
+                            break
+                    d = nx * float(p[0]) + ny * float(p[1]) + nz * float(p[2])
+                    return ("plane", round(nx, 3), round(ny, 3), round(nz, 3), round(d, 4))
+            if kind == "cylinder":
+                ax = f.get("axis")
+                orig = f.get("origin") or f.get("point")
+                rad = f.get("radius")
+                if isinstance(ax, list) and len(ax) >= 3 and isinstance(orig, list) and len(orig) >= 3 and isinstance(rad, (int, float)):
+                    ax0, ax1, ax2 = float(ax[0]), float(ax[1]), float(ax[2])
+                    for c in (ax0, ax1, ax2):
+                        if abs(c) > 1e-4:
+                            if c < 0:
+                                ax0, ax1, ax2 = -ax0, -ax1, -ax2
+                            break
+                    ox, oy, oz = float(orig[0]), float(orig[1]), float(orig[2])
+                    proj = ox * ax0 + oy * ax1 + oz * ax2
+                    px, py, pz = ox - proj * ax0, oy - proj * ax1, oz - proj * ax2
+                    return ("cylinder", round(ax0, 3), round(ax1, 3), round(ax2, 3), round(px, 4), round(py, 4), round(pz, 4), round(float(rad), 4))
+            return (kind,)
+
+        agg_a: dict = {}
+        cnt_a: dict = {}
+        for f in faces_a:
+            k = _support_key(f)
+            agg_a[k] = agg_a.get(k, 0.0) + float(f.get("area") or 0.0)
+            cnt_a[k] = cnt_a.get(k, 0) + 1
+        agg_b: dict = {}
+        cnt_b: dict = {}
+        for f in faces_b:
+            k = _support_key(f)
+            agg_b[k] = agg_b.get(k, 0.0) + float(f.get("area") or 0.0)
+            cnt_b[k] = cnt_b.get(k, 0) + 1
+        all_keys = set(agg_a) | set(agg_b)
+        agg_diff = sum(abs(agg_a.get(k, 0.0) - agg_b.get(k, 0.0)) for k in all_keys)
+        agg_ratio = (agg_diff / (total_area_a + total_area_b) * 100.0) if (total_area_a + total_area_b) > 0 else None
+        segmented_groups = sum(
+            1 for k in all_keys
+            if cnt_a.get(k, 0) > 0 and cnt_b.get(k, 0) > 0 and cnt_a.get(k, 0) != cnt_b.get(k, 0)
+        )
+        agg_str = ""
+        if not topology_exact and agg_ratio is not None:
+            agg_str = f" agg_area_diff={agg_ratio:.2f}% segmented_groups={segmented_groups}"
+
         geom_eq_str = ""
         if (
             not topology_exact
             and dv is not None and abs(dv) <= 1.0
             and da is not None and abs(da) <= 1.0
-            and area_ratio is not None and area_ratio <= 0.5
+            and ((area_ratio is not None and area_ratio <= 0.5) or (agg_ratio is not None and agg_ratio <= 0.5))
         ):
             geom_eq_str = " geometry_equivalent=true(face_segmentation_only)"
         line += (f"\nfaces: matched={len(faces_a) - len(missing)} "
                  f"MISSING(in A only)={len(missing)} EXTRA(in B only)={len(extra)}"
-                 f"{area_ratio_str}{zero_str}{geom_eq_str}")
+                 f"{area_ratio_str}{zero_str}{agg_str}{geom_eq_str}")
 
         def _list(faces, cap=20):
             shown = "; ".join(_face_desc(f) for f in faces[:cap])

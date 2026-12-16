@@ -613,7 +613,7 @@ def _default_mcp_client_configs() -> list[tuple[str, str]]:
         ("cursor", os.path.join(home, ".cursor", "mcp.json")),
         ("claude", os.path.join(home, ".claude.json")),
         ("claude-desktop", os.path.join(appdata, "Claude", "claude_desktop_config.json")),
-        ("codex", os.path.join(home, ".codex", "mcp.json")),
+        ("codex", os.path.join(home, ".codex", "config.toml")),
     ]
 
 
@@ -622,7 +622,7 @@ def check_client_exe_overrides(
     *,
     config_paths: Optional[list[tuple[str, str]]] = None,
 ) -> CheckResult:
-    """D8: Detect client mcp.json EXECUTION_EXE_PATH / EXECUTION_BASE_URL overrides or parse errors."""
+    """D8: Detect client mcp.json / config.toml EXECUTION_EXE_PATH / EXECUTION_BASE_URL overrides or parse errors."""
     expected_exe = os.path.normcase(
         os.path.abspath(os.path.join(release_dir, "MCP_Solidworks_Mechdog.exe"))
     )
@@ -634,13 +634,21 @@ def check_client_exe_overrides(
     for client_name, cfg_path in configs:
         if not os.path.isfile(cfg_path):
             continue
+        is_toml = cfg_path.lower().endswith(".toml")
         try:
             with open(cfg_path, "r", encoding="utf-8-sig") as fh:
-                data = json.load(fh)
+                if is_toml:
+                    import tomllib
+                    data = tomllib.loads(fh.read())
+                else:
+                    data = json.load(fh)
         except Exception as ex:  # noqa: BLE001
             parse_errors.append({"client": client_name, "config_path": cfg_path, "error": str(ex)})
             continue
-        servers = data.get("mcpServers") if isinstance(data, dict) else None
+        servers = (
+            (data.get("mcp_servers") or data.get("mcpServers"))
+            if isinstance(data, dict) else None
+        )
         entry = servers.get("MCP_Solidworks_Mechdog") if isinstance(servers, dict) else None
         if not isinstance(entry, dict):
             continue
