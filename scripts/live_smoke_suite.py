@@ -354,6 +354,66 @@ def t9_assembly_gram_schmidt_and_pattern() -> dict:
         return {"component_count_after_pattern": count_after}
 
 
+def t10_ir_face_loop_outer_fillet() -> dict:
+    """Verify v0.6.0 IR fillet.edge_conditions with face anchor + loop='outer' leaves inner hole untouched."""
+    graph = {
+        "schema_version": "0.8.0-mechdog-draft",
+        "units": "meters",
+        "nodes": [
+            {"id": "n1", "type": "box", "width": 0.08, "depth": 0.06, "height": 0.04},
+            {
+                "id": "n2",
+                "type": "hole",
+                "ref": {"node_face": {"node": "n1", "selector": "top"}, "position": "center"},
+                "diameter": 0.02,
+                "depth": "through_all",
+            },
+            {
+                "id": "n3",
+                "type": "fillet",
+                "radius": 0.003,
+                "propagate_tangent": False,
+                "edge_conditions": {"face": {"near": [0.0, 0.04, 0.0]}, "loop": "outer"},
+            },
+        ],
+    }
+    r = server.submit_feature_graph(json.dumps(graph), fresh_document=True, close_previous=True, discard_on_failure=True)
+    assert "COMPLETED" in r, r
+    edges_data = _parse_json_feature(server.analyze_model("edges"))
+    edges = edges_data.get("edges", [])
+    circles = [e for e in edges if e.get("kind") == "circle"]
+    assert len(circles) == 2, f"Expected 2 intact hole circles, got {len(circles)}"
+    return {"edge_count": len(edges), "intact_hole_circles": len(circles)}
+
+
+def t11_edges_length_zero_com() -> dict:
+    """Verify v0.5.13/v0.6.0 analyze_model(edges) reports positive length on all lines and circles."""
+    edges_data = _parse_json_feature(server.analyze_model("edges"))
+    edges = edges_data.get("edges", [])
+    lines = [e for e in edges if e.get("kind") == "line"]
+    lines_with_len = [e for e in lines if isinstance(e.get("length"), (int, float)) and e["length"] > 0]
+    circles = [e for e in edges if e.get("kind") == "circle"]
+    circles_with_len = [e for e in circles if isinstance(e.get("length"), (int, float)) and e["length"] > 0]
+    assert len(lines) > 0 and len(lines) == len(lines_with_len), f"Missing line lengths: {len(lines_with_len)}/{len(lines)}"
+    assert len(circles) > 0 and len(circles) == len(circles_with_len), f"Missing circle lengths: {len(circles_with_len)}/{len(circles)}"
+    return {"lines_with_len": len(lines_with_len), "circles_with_len": len(circles_with_len)}
+
+
+def t12_feature_map_pagination() -> dict:
+    """Verify v0.6.0 analyze_model(feature_map, offset/limit) pagination and clean document close."""
+    fm1 = _parse_json_feature(server.analyze_model("feature_map", offset=0, limit=2))
+    assert fm1.get("feature_count") == 2 and fm1.get("has_more") is True, fm1
+    total = fm1.get("total_features", 0)
+    assert total >= 3, fm1
+    fm2 = _parse_json_feature(server.analyze_model("feature_map", offset=2, limit=2))
+    assert fm2.get("feature_count", 0) >= 1 and fm2.get("offset") == 2, fm2
+    try:
+        server.close_document(save=False)
+    except Exception:
+        pass
+    return {"total_features": total, "page1_count": fm1.get("feature_count"), "page2_count": fm2.get("feature_count")}
+
+
 TESTS = [
     ("T1", "split_body", t1_split_body),
     ("T2", "convert_to_sheet_metal", t2_convert_to_sheet_metal),
@@ -364,6 +424,9 @@ TESTS = [
     ("T7", "front_offset_auto_compensation", t7_front_offset_auto_compensation),
     ("T8", "chunked_analyze_and_discard", t8_chunked_analyze_and_discard),
     ("T9", "assembly_gram_schmidt_and_pattern", t9_assembly_gram_schmidt_and_pattern),
+    ("T10", "ir_face_loop_outer_fillet", t10_ir_face_loop_outer_fillet),
+    ("T11", "edges_length_zero_com", t11_edges_length_zero_com),
+    ("T12", "feature_map_pagination", t12_feature_map_pagination),
 ]
 
 
