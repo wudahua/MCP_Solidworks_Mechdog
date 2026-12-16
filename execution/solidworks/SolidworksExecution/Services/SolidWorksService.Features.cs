@@ -1890,6 +1890,21 @@ namespace SolidworksExecution.Services
                     };
                 }
 
+                // v0.8.1: Pre-capture compact edge diagnostics BEFORE FeatureFillet3 / CreateDefinition fallback /
+                // InsertFeatureChamfer runs. On SW2026, a failed CreateDefinition(swFmFillet) fallback can invalidate
+                // previously cached IEdge COM proxies, causing post-failure DescribeEdgeCompact to lose mid/width.
+                List<JObject> preDiagDescs = null;
+                if (selectedEdgeIndices.Count > 0 && selectedEdgeIndices.Count <= 32 && allEdges.Count > 0)
+                {
+                    preDiagDescs = new List<JObject>(selectedEdgeIndices.Count);
+                    for (int pk = 0; pk < selectedEdgeIndices.Count; pk++)
+                    {
+                        int pei = selectedEdgeIndices[pk];
+                        if (pei >= 0 && pei < allEdges.Count)
+                            preDiagDescs.Add(DescribeEdgeCompact(allEdges[pei], pei));
+                    }
+                }
+
                 bool propagateTangent = p?.Value<bool?>("propagate_tangent") ?? true;
                 IFeature feature;
                 if (featureType == "fillet")
@@ -2018,18 +2033,29 @@ namespace SolidworksExecution.Services
                 if (feature == null)
                 {
                     string edgeDiag = "";
-                    if (selectedEdgeIndices.Count > 0 && allEdges.Count > 0)
+                    if (selectedEdgeIndices.Count > 0 && (preDiagDescs != null || allEdges.Count > 0))
                     {
                         var diagItems = new List<string>();
                         double minLen = double.MaxValue;
                         int minLenIdx = -1;
                         double minAdjW = double.MaxValue;
                         int minAdjWIdx = -1;
-                        for (int k = 0; k < selectedEdgeIndices.Count; k++)
+                        int countToDiag = preDiagDescs != null ? preDiagDescs.Count : selectedEdgeIndices.Count;
+                        for (int k = 0; k < countToDiag; k++)
                         {
-                            int ei = selectedEdgeIndices[k];
-                            if (ei < 0 || ei >= allEdges.Count) continue;
-                            var desc = DescribeEdgeCompact(allEdges[ei], ei);
+                            JObject desc;
+                            int ei;
+                            if (preDiagDescs != null)
+                            {
+                                desc = preDiagDescs[k];
+                                ei = desc.Value<int?>("i") ?? k;
+                            }
+                            else
+                            {
+                                ei = selectedEdgeIndices[k];
+                                if (ei < 0 || ei >= allEdges.Count) continue;
+                                desc = DescribeEdgeCompact(allEdges[ei], ei);
+                            }
                             double? lval = desc.Value<double?>("length");
                             if (lval.HasValue && lval.Value > 0 && lval.Value < minLen)
                             {

@@ -146,7 +146,7 @@ class V059PagingCylinderMirrorTest(unittest.TestCase):
             with mock.patch.object(server, "_call_raw", side_effect=fail_features):
                 with self.assertRaises(Exception) as ctx:
                     server.save_analysis(str(part))
-            self.assertIn("stage=analyze_model(features, offset=0, limit=8)", str(ctx.exception))
+            self.assertIn("stage=analyze_model(features, offset=0, limit=4)", str(ctx.exception))
 
     def test_csharp_up_to_surface_reverse_and_assembly_rotation_order(self) -> None:
         feat_cs = (ROOT / "execution" / "solidworks" / "SolidworksExecution" / "Services" / "SolidWorksService.Features.cs").read_text(encoding="utf-8")

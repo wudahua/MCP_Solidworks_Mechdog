@@ -334,19 +334,31 @@ def check_port_and_health(
     health = res.get("health")
     if res.get("http_status") == 200 and isinstance(health, dict) and "comAttached" in health:
         attached = health.get("comAttached")
-        sw_ver = health.get("solidworksVersion")
-        status = STATUS_OK if attached else STATUS_WARN
+        sw_ver = health.get("solidworksVersion") or health.get("swVersion")
+        is_busy = health.get("busy") is True
+        status = STATUS_WARN if (is_busy or not attached) else STATUS_OK
         ver_note = f"solidworksVersion={sw_ver}" if sw_ver else (
             "solidworksVersion=omitted-by-health (use ensure_ready)" if attached else "solidworksVersion=not-attached"
         )
-        summary = f"{raw_url}/health OK (comAttached={attached}, {ver_note})"
+        busy_note = ""
+        if is_busy:
+            busy_note = (
+                f", busy=true tool={health.get('busy_tool') or '?'} "
+                f"elapsed={health.get('busy_elapsed_s', '?')}s queue={health.get('queue_depth', 0)}"
+            )
+        summary = f"{raw_url}/health OK (comAttached={attached}, {ver_note}{busy_note})"
+        remediation = None
+        if is_busy:
+            remediation = "Execution server STA thread is currently busy; wait for the active CAD operation to complete."
+        elif not attached:
+            remediation = "Execution server is up but not attached to SolidWorks yet; call `ensure_ready`."
         return CheckResult(
             id="D4",
             name="Execution Server Port & Health",
             status=status,
             summary=summary,
             details={"base_url": raw_url, **res},
-            remediation=None if attached else "Execution server is up but not attached to SolidWorks yet; call `ensure_ready`.",
+            remediation=remediation,
         )
 
     return CheckResult(

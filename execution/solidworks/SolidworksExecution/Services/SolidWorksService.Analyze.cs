@@ -756,6 +756,7 @@ namespace SolidworksExecution.Services
             TryReadSurfaceTrim(feat, modelDoc, fj);
             TryReadMoveCopyBody(feat, modelDoc, fj);
             TryReadChamfer(feat, modelDoc, fj);
+            TryReadShell(feat, modelDoc, fj);
             TryReadMiterFlange(feat, fj);
             TryReadClosedCorner(feat, fj);
             TryReadConvertToSheetMetal(feat, fj);
@@ -1420,6 +1421,53 @@ namespace SolidworksExecution.Services
         // plane's offset (≠0 ⇒ a face) already gives the real direction cue. Native cut direction flags are
         // inverted below to match the creation tool; a guaranteed-correct absolute direction is deferred.
         // v0.4.0 reverse extractors: MiterFlange, ClosedCorner, ConvertToSheetMetal, SplitBody.
+        private void TryReadShell(IFeature feat, IModelDoc2 modelDoc, JObject fj)
+        {
+            try
+            {
+                var def = feat.GetDefinition() as IShellFeatureData;
+                if (def == null) return;
+                var sj = new JObject
+                {
+                    ["thickness"] = R6(def.Thickness),
+                    ["outward"] = def.Direction,
+                };
+                bool acc = false;
+                try { acc = def.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
+                if (acc)
+                {
+                    try
+                    {
+                        var rfArr = new JArray();
+                        var removed = def.FacesRemoved as object[];
+                        if (removed != null)
+                        {
+                            foreach (var fo in removed)
+                            {
+                                var face = fo as IFace2;
+                                if (face == null) continue;
+                                var fjFace = BuildFaceJson(face, -1);
+                                var pt = fjFace["point"] as JArray;
+                                if (pt != null && pt.Count == 3)
+                                {
+                                    var anc = new JObject { ["near"] = pt };
+                                    if (fjFace["kind"] != null) anc["kind"] = fjFace["kind"];
+                                    rfArr.Add(anc);
+                                }
+                            }
+                        }
+                        sj["remove_faces"] = rfArr;
+                    }
+                    finally
+                    {
+                        try { def.ReleaseSelectionAccess(); } catch { }
+                    }
+                }
+                fj["shell"] = sj;
+            }
+            catch { }
+        }
+
         private void TryReadMiterFlange(IFeature feat, JObject fj)
         {
             try

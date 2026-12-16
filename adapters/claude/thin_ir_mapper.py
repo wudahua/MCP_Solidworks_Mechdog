@@ -48,7 +48,7 @@ _DATUMS = {
     "right": "right",
 }
 _THIN_FIELDS = ("thin", "thin_type", "thin_thickness", "thin_thickness2")
-_MAPPABLE_BLOCKS = ("extrude", "revolve", "base_flange", "mirror", "shell")
+_MAPPABLE_BLOCKS = ("extrude", "revolve", "base_flange", "mirror", "chamfer", "shell")
 
 
 class ThinIrMappingError(ValueError):

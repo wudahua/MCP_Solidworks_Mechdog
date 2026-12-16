@@ -76,7 +76,8 @@ namespace SolidworksExecution.Controllers
                     }
                     else
                     {
-                        info["comAttached"] = true;
+                        info["comAttached"] = false;
+                        info["comStatus"] = "unknown_sta_busy_no_snapshot";
                     }
                 }
                 ExecLog.Write($"<- health UP busy=True tool={busyTool} elapsed={info["busy_elapsed_s"]}s queue={queueDepth}");

@@ -1249,9 +1249,11 @@ def add_edge_feature(
         faces (the chamfer leans the wrong way), set chamfer_flip=True to swap the sides (FlipDirection).
     Deterministic bulk selection (mutually exclusive with edge_indices / edges_json):
       • select_all_edges=True selects EVERY current solid-body edge.
-      • edge_conditions_json is a JSON object string with any of: kind='line'|'circle'|'other';
-        axis=[x,y,z] (unsigned parallel direction, LINE edges only); min_length/max_length in METERS;
-        near=[x,y,z] plus max_distance in METERS (distance from the actual curve midpoint).
+      • edge_conditions_json is a JSON object string with any of: kind='line'|'circle'|'arc'|'other';
+        axis=[x,y,z] (unsigned parallel direction, LINE/CIRCLE edges); min_length/max_length in METERS;
+        near=[x,y,z] plus max_distance in METERS (distance from true on-curve midpoint);
+        center=[x,y,z] + center_tol, radius + radius_tol (meters, circular/arc edges);
+        face_index (0-based solid face index) + optional loop='outer'|'inner'|'all' (select face boundary loop).
         Conditions are ANDed; zero matches fail before feature creation. Success echoes selection_mode,
         selected_count and selected_edge_indices in result_geometry and cadState.
     Explicit selection: edge_indices — a JSON array of integer indices from analyze_model(analysis_type='edges'),
@@ -1622,8 +1624,8 @@ def analyze_model(
     axis: str = "",
     precision: Annotated[int, Field(ge=6, le=12, description="Decimal places for geometry reads; default 6, strict reconstruction typically 9")] = 6,
     document: str = "",
-    offset: Annotated[int, Field(ge=0, description="0-based pagination offset for features/faces/edges on large parts (default 0)")] = 0,
-    limit: Annotated[int, Field(ge=0, description="Max items to return for features/faces/edges (0 = all; e.g. 50-100 to prevent 120s timeout on 600+ face parts)")] = 0,
+    offset: Annotated[int, Field(ge=0, description="0-based pagination offset for features/faces/edges/feature_map on large parts (default 0)")] = 0,
+    limit: Annotated[int, Field(ge=0, description="Max items to return for features/faces/edges/feature_map (0 = all; e.g. 8-25 to prevent 120s timeout on 600+ face parts)")] = 0,
 ) -> str:
     """Analyze the active SolidWorks PART or ASSEMBLY document (read-only, does NOT change state).
     analysis_type='mass_properties': returns volume, surface_area, center of gravity (cx, cy, cz).
@@ -3170,9 +3172,9 @@ def save_analysis(file_path: str, auto_exit_sketch: bool = True, recursive: bool
             notes.append(f"auto_exited_sketch={active_sk}")
             verify_resp = _call_raw("verify_state", {})
 
-        # v0.5.9 + v0.5.13: Page analyze_model(features) in small chunks (limit=8) so 600-800+ face
-        # ICE/pattern parts never hit the 120s single-request HTTP timeout.
-        page_limit = 8
+        # v0.5.9 + v0.8.1: Adaptive feature pagination — start at limit=16 (fast on 80-feature parts)
+        # and automatically halve (16 -> 8 -> 4) if a heavy ICE/pattern page hits a timeout.
+        page_limit = 16
         page_offset = 0
         merged_features: list = []
         merged_equations: list = []
@@ -3182,12 +3184,19 @@ def save_analysis(file_path: str, auto_exit_sketch: bool = True, recursive: bool
         while True:
             stage = f"analyze_model(features, offset={page_offset}, limit={page_limit})"
             t_stage = time.monotonic()
-            page_resp = _call_raw("analyze_model", {
-                "analysis_type": "features",
-                "name": "",
-                "offset": page_offset,
-                "limit": page_limit,
-            })
+            try:
+                page_resp = _call_raw("analyze_model", {
+                    "analysis_type": "features",
+                    "name": "",
+                    "offset": page_offset,
+                    "limit": page_limit,
+                })
+            except Exception as page_ex:
+                if page_limit > 4 and "timeout" in str(page_ex).lower():
+                    page_limit = max(4, page_limit // 2)
+                    notes.append(f"features_page_adaptive_halved_to={page_limit}@offset={page_offset}")
+                    continue
+                raise
             features_resp = page_resp
             page_items = _analysis_items(page_resp)
             if not page_items:

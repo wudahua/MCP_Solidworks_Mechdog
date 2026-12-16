@@ -69,7 +69,7 @@ class TestV0513PerfAndGuards(unittest.TestCase):
                 out = server.save_analysis(src)
 
             self.assertIn("PARTIAL_FEATURES=true", out)
-            self.assertEqual(seen_limits[0], (0, 8))
+            self.assertEqual(seen_limits[0], (0, 16))
             art_path = os.path.join(td, ".solidpilot", "BigPart.SLDPRT.analysis.json")
             with open(art_path, "r", encoding="utf-8") as fh:
                 art = json.load(fh)
