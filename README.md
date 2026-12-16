@@ -254,8 +254,14 @@
   - **补齐 C# `TryReadShell` + 修复 `has_auto_features` 漏掉 `chamfer`（`SolidWorksService.Analyze.cs` / `thin_ir_mapper.py`）**：`analyze_model(features)` 现通过 `IShellFeatureData` 提取 `shell:{thickness, outward, remove_faces}`；`thin_ir_mapper._MAPPABLE_BLOCKS` 补齐 `"chamfer"`，使仅倒角件与抽壳件真正打通自动 IR。
   - **修复 STA 忙时 `/health` 无快照虚报 `comAttached=true` + 体检 D4 展示忙态（`ToolController.cs` / `cad_doctor.py`）**：无缓存快照时回显 `comAttached=false` + `comStatus="unknown_sta_busy_no_snapshot"`；`cad_doctor.py` D4 在 `busy=true` 时于摘要中显式展示 `busy=true tool=... elapsed=...s queue=...` 并标 `WARN`。
   - **`save_analysis` 自适应特征分页（`16 → 8 → 4`）+ MCP 工具描述同步（`server.py`）**：默认 `page_limit=16`（大件不再因固定 8 而变慢 3.6×），遇超时自动折半重试；同步补齐 `add_edge_feature` `edge_conditions_json`（`face_index`/`loop`/`arc`/`radius`/`center`）与 `analyze_model` `offset`/`limit`（含 `feature_map`）参数说明。
+- `v0.8.2` 808 面超大件实战倒逼的 5 项架构级提速与逆向补盲（77 工具，SW2024 SP4 `H-845 Bottom Platform` 808 面实件 72+3 特征实战验证）：
+  - **IR `prefer_plane: true` 跳过大件偏移面查询（`compiler.py` / `ir_schema.py`）**：支持图顶层 `prefer_plane: true` 或单草图 `sketch.ref.prefer_plane: true` / `use_face: false`，配合 `sketch.frame` 直接在偏移基准面建草图，彻底跳过 75–150s 的 `ReadFaces` 与 85s 的 `on_face` 草图开销（808 面 `Bottom Platform` 72 节点重建由 >100 分钟降至 **25 分钟**，提速 4–6×）。
+  - **修复冷启动直连 RCW 跨请求丢失（`SolidWorksService.cs`）**：将 `_solidWorks` 升级为 `static` 单 STA 共享字段，解决 `ensure_ready` 冷启动拿到的 `CreateInstance` RCW 在下一次 HTTP 请求被丢弃导致 `COM_ATTACH_FAILED` 的缺陷，同时消除每次请求重复 `GetActiveObject` 开销。
+  - **补齐 C# `TryReadFillet`（支持边选 + 面选 `GetFaces(0)` + `Loops`）与 `TryReadChamfer` `edges[]` 输出（`SolidWorksService.Analyze.cs` / `thin_ir_mapper.py`）**：`analyze_model(features)` 直接输出常半径圆角与倒角的真实预特征边锚点（无需耗时 30 分钟的 `feature_map` 回滚），并接入 `thin_ir_mapper` 自动 IR。
+  - **`ReadFaces` 服务端不变态缓存（`SolidWorksService.Analyze.cs`）**：按 `document|stateVersion|updateStamp|precision` 缓存全量面表，与 `ReadEdges` 对齐。
+  - **中文 Windows `WinError 10054` 自动重连续跑（`adapters/claude/server.py`）**：断连自动恢复关键字补齐 `10054`/`10053`/`10060`/`远程主机`/`强迫关闭`/`RemoteProtocolError`/`reset by peer`/`broken pipe`。
 
-上述修改已通过全量离线测试（含 `test_schema_contract.py`），跨版本核心能力已在 **SolidWorks 2024 SP4 / SolidWorks 2025 SP5 / SolidWorks 2026 SP0** 三版本实测验证。`v0.8.1`（77 个 MCP 工具）离线契约 **77 工具 + 14 资源 + 2 模板 + VERSION=0.8.1 同步**，Release 校验清单同时包含执行层 ZIP 与 `execution/MCP_Solidworks_Mechdog.exe` 单文件 SHA-256。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
+上述修改已通过全量离线测试（含 `test_schema_contract.py`），跨版本核心能力已在 **SolidWorks 2024 SP4 / SolidWorks 2025 SP5 / SolidWorks 2026 SP0** 三版本实测验证。`v0.8.2`（77 个 MCP 工具）离线契约 **77 工具 + 14 资源 + 2 模板 + VERSION=0.8.2 同步**，Release 校验清单同时包含执行层 ZIP 与 `execution/MCP_Solidworks_Mechdog.exe` 单文件 SHA-256。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
 
 2026-12-06，`v0.1.0` 已在 SolidWorks 2024 SP4 上通过新零件、文档比较、索引边圆角、装配批量写入、up_to_body、圆形几何阵列、抽壳和 15 实例输送机只读实机回归。
 

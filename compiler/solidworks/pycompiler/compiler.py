@@ -290,7 +290,8 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
             ops = _plan_node(port, node, sv, node_features, rec,
                              component_entity_cache=component_entity_cache,
                              node_defs=node_defs,
-                             resolved_subasm_path=resolved_subasm_path)  # may do a live (read-only) resolve
+                             resolved_subasm_path=resolved_subasm_path,
+                             prefer_plane=bool(graph.get("prefer_plane")))  # may do a live (read-only) resolve
             if node is nodes[-1] and ntype == "sketch":
                 # Only a TRAILING standalone sketch needs an explicit close. Intermediate sketches
                 # stay active for their consuming feature, and loft profiles retain historical behavior.
@@ -480,7 +481,7 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
     return result
 
 
-def _plan_node(port, node, state_version, node_features, rec=None, component_entity_cache=None, node_defs=None, resolved_subasm_path=None):
+def _plan_node(port, node, state_version, node_features, rec=None, component_entity_cache=None, node_defs=None, resolved_subasm_path=None, prefer_plane=False):
     ntype = node["type"]
     if ntype == "box":
         return lowering.lower_box(node)
@@ -498,9 +499,12 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
             return lowering.lower_sketch(node, face_index=face_index)
         offset = float(ref.get("offset") or 0.0)
         face_index = None
-        if offset != 0.0:
+        skip_face_pref = bool(prefer_plane or ref.get("prefer_plane") is True or ref.get("use_face") is False)
+        if offset != 0.0 and not skip_face_pref:
             # Face preference (2026-07-05): sketch ON an existing face at that plane when one
             # exists — matches original authoring; a scaffolding plane only as the fallback.
+            # v0.8.2: Skipped when graph.prefer_plane=True or ref.prefer_plane=True / use_face=False
+            # (eliminates 75-150s ReadFaces + 85s on_face sketch overhead on 500-800+ face parts).
             face_index = resolve_face_on_plane(port, state_version,
                                                ref.get("datum", "top"), offset,
                                                node_id=node.get("id"))

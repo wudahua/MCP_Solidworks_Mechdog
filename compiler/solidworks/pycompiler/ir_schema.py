@@ -182,6 +182,8 @@ def validate(graph, *, require_sketch_frame=False):
 
     if graph.get("units") != "meters":
         errors.append("units must be 'meters' (got %r)." % graph.get("units"))
+    if graph.get("prefer_plane") is not None and not isinstance(graph.get("prefer_plane"), bool):
+        errors.append("graph.prefer_plane must be a boolean when present.")
 
     strict_frame = bool(
         require_sketch_frame

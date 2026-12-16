@@ -48,7 +48,7 @@ _DATUMS = {
     "right": "right",
 }
 _THIN_FIELDS = ("thin", "thin_type", "thin_thickness", "thin_thickness2")
-_MAPPABLE_BLOCKS = ("extrude", "revolve", "base_flange", "mirror", "chamfer", "shell")
+_MAPPABLE_BLOCKS = ("extrude", "revolve", "base_flange", "mirror", "fillet", "chamfer", "shell")
 
 
 class ThinIrMappingError(ValueError):
@@ -136,6 +136,7 @@ def map_thin_graph(features: dict, read_sketch) -> dict:
             revolve = feature.get("revolve")
             base_flange = feature.get("base_flange")
             mirror = feature.get("mirror")
+            fillet = feature.get("fillet")
             chamfer = feature.get("chamfer")
             shell = feature.get("shell")
 
@@ -172,6 +173,8 @@ def map_thin_graph(features: dict, read_sketch) -> dict:
 
             if isinstance(mirror, dict):
                 node = _mirror_node(feature, mirror, feature_name_to_id)
+            elif isinstance(fillet, dict):
+                node = _fillet_node(feature, fillet)
             elif isinstance(chamfer, dict):
                 node = _chamfer_node(feature, chamfer)
             elif isinstance(shell, dict):
@@ -304,6 +307,30 @@ def _mirror_node(feature: dict, block: dict, feature_name_to_id: dict[str, str])
                 "RESOLVER_GAP", f"{name}: mirrored seed feature {sn!r} was not mapped to an earlier node")
         mapped_ids.append(nid)
     return {"type": "mirror", "plane": {"datum": datum}, "features": mapped_ids}
+
+
+def _fillet_node(feature: dict, block: dict) -> dict:
+    name = feature.get("name")
+    radius = block.get("radius")
+    edges = block.get("edges")
+    if not isinstance(radius, (int, float)) or radius <= 0:
+        raise ThinIrMappingError("RESOLVER_GAP", f"{name}: fillet requires positive radius")
+    if not isinstance(edges, list) or not edges:
+        raise ThinIrMappingError("RESOLVER_GAP", f"{name}: fillet requires recorded edge anchors")
+    anchors = []
+    for e in edges:
+        if not isinstance(e, dict) or not isinstance(e.get("mid"), list) or len(e["mid"]) != 3:
+            raise ThinIrMappingError("RESOLVER_GAP", f"{name}: fillet edge lacks 3D mid anchor")
+        anc = {"near": list(e["mid"])}
+        if isinstance(e.get("kind"), str) and e["kind"]:
+            anc["kind"] = e["kind"]
+        if isinstance(e.get("length"), (int, float)) and e["length"] > 0:
+            anc["length"] = e["length"]
+        anchors.append(anc)
+    node = {"type": "fillet", "radius": radius, "edges": anchors}
+    if block.get("propagate_tangent") is False:
+        node["propagate_tangent"] = False
+    return node
 
 
 def _chamfer_node(feature: dict, block: dict) -> dict:

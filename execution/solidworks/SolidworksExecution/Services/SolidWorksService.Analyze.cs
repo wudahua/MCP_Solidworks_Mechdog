@@ -756,6 +756,7 @@ namespace SolidworksExecution.Services
             TryReadSurfaceTrim(feat, modelDoc, fj);
             TryReadMoveCopyBody(feat, modelDoc, fj);
             TryReadChamfer(feat, modelDoc, fj);
+            TryReadFillet(feat, modelDoc, fj);
             TryReadShell(feat, modelDoc, fj);
             TryReadMiterFlange(feat, fj);
             TryReadClosedCorner(feat, fj);
@@ -1015,6 +1016,14 @@ namespace SolidworksExecution.Services
                             cj["edge_count"] = edges.Length;
                             if (edges[0] != null)
                                 cj["flip"] = def.GetIsFlipped(edges[0]);
+                            var earr = new JArray();
+                            int cap = Math.Min(edges.Length, 128);
+                            for (int ei = 0; ei < cap; ei++)
+                            {
+                                var ed = edges[ei] as IEdge;
+                                if (ed != null) earr.Add(BuildEdgeJson(ed, -1));
+                            }
+                            if (earr.Count > 0) cj["edges"] = earr;
                         }
                     }
                     catch { }
@@ -1421,6 +1430,110 @@ namespace SolidworksExecution.Services
         // plane's offset (≠0 ⇒ a face) already gives the real direction cue. Native cut direction flags are
         // inverted below to match the creation tool; a guaranteed-correct absolute direction is deferred.
         // v0.4.0 reverse extractors: MiterFlange, ClosedCorner, ConvertToSheetMetal, SplitBody.
+        // v0.8.2: Constant-radius Fillet reverse extraction via ISimpleFilletFeatureData2.
+        // AccessSelections rolls back strictly to this single feature and returns the EXACT user-selected
+        // pre-fillet IEdge objects (without noisy truncated neighbor edges from topology diffing).
+        private void TryReadFillet(IFeature feat, IModelDoc2 modelDoc, JObject fj)
+        {
+            try
+            {
+                var def = feat.GetDefinition() as ISimpleFilletFeatureData2;
+                if (def == null) return;
+                var flj = new JObject
+                {
+                    ["radius"] = R6(def.DefaultRadius),
+                    ["propagate_tangent"] = def.PropagateToTangentFaces,
+                };
+                bool acc = false;
+                try { acc = def.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
+                if (acc)
+                {
+                    try
+                    {
+                        var edges = def.Edges as object[];
+                        if (edges != null && edges.Length > 0)
+                        {
+                            flj["edge_count"] = edges.Length;
+                            var earr = new JArray();
+                            int cap = Math.Min(edges.Length, 128);
+                            for (int ei = 0; ei < cap; ei++)
+                            {
+                                var ed = edges[ei] as IEdge;
+                                if (ed != null) earr.Add(BuildEdgeJson(ed, -1));
+                            }
+                            if (earr.Count > 0) flj["edges"] = earr;
+                        }
+                        else
+                        {
+                            // v0.8.2: Face-selected / loop-selected fillets (def.Edges is empty when user
+                            // clicked a face or loop in SolidWorks). Extract face anchors and their boundary edges.
+                            var fObjs = def.GetFaces(0) as object[];
+                            if (fObjs != null && fObjs.Length > 0)
+                            {
+                                flj["face_count"] = fObjs.Length;
+                                var farr = new JArray();
+                                var earr = new JArray();
+                                foreach (var fo in fObjs)
+                                {
+                                    var face = fo as IFace2;
+                                    if (face == null) continue;
+                                    var fjFace = BuildFaceJson(face, -1);
+                                    var pt = fjFace["point"] as JArray;
+                                    if (pt != null && pt.Count == 3)
+                                    {
+                                        var fanc = new JObject { ["near"] = pt };
+                                        if (fjFace["kind"] != null) fanc["kind"] = fjFace["kind"];
+                                        farr.Add(fanc);
+                                    }
+                                    var fes = face.GetEdges() as object[];
+                                    if (fes != null)
+                                    {
+                                        foreach (var feo in fes)
+                                        {
+                                            if (earr.Count >= 128) break;
+                                            var ed = feo as IEdge;
+                                            if (ed != null) earr.Add(BuildEdgeJson(ed, -1));
+                                        }
+                                    }
+                                }
+                                if (farr.Count > 0) flj["faces"] = farr;
+                                if (earr.Count > 0) { flj["edge_count"] = earr.Count; flj["edges"] = earr; }
+                            }
+                            else
+                            {
+                                var lObjs = def.Loops as object[];
+                                if (lObjs != null && lObjs.Length > 0)
+                                {
+                                    var earr = new JArray();
+                                    foreach (var lo in lObjs)
+                                    {
+                                        var lp = lo as ILoop2;
+                                        if (lp == null) continue;
+                                        var les = lp.GetEdges() as object[];
+                                        if (les == null) continue;
+                                        foreach (var leo in les)
+                                        {
+                                            if (earr.Count >= 128) break;
+                                            var ed = leo as IEdge;
+                                            if (ed != null) earr.Add(BuildEdgeJson(ed, -1));
+                                        }
+                                    }
+                                    if (earr.Count > 0) { flj["edge_count"] = earr.Count; flj["edges"] = earr; }
+                                }
+                            }
+                        }
+                    }
+                    catch { }
+                    finally
+                    {
+                        try { def.ReleaseSelectionAccess(); } catch { }
+                    }
+                }
+                fj["fillet"] = flj;
+            }
+            catch { }
+        }
+
         private void TryReadShell(IFeature feat, IModelDoc2 modelDoc, JObject fj)
         {
             try
@@ -2739,6 +2852,12 @@ namespace SolidworksExecution.Services
             return root;
         }
 
+        // v0.8.2: Immutable per-(document, stateVersion, updateStamp, precision) cache for full ReadFaces
+        // dumps so repeated reads on unchanged 500-800+ face parts return in milliseconds.
+        private static string _facesCacheKey = null;
+        private static JArray _facesCacheArr = null;
+        private static int _facesCacheTotal = 0;
+
         private JObject ReadFaces(IPartDoc partDoc, double[] near = null, int k = 0, double[] axis = null, int offset = 0, int limit = 0)
         {
             var root = new JObject();
@@ -2746,26 +2865,63 @@ namespace SolidworksExecution.Services
             int idx = 0;
             bool paged = near == null && (offset > 0 || limit > 0);
             int endIdx = limit > 0 ? offset + limit : int.MaxValue;
-            object[] bodies = partDoc.GetBodies2((int)swBodyType_e.swSolidBody, true) as object[];
-            if (bodies != null)
+            var swTotal = System.Diagnostics.Stopwatch.StartNew();
+
+            string cacheKey = null;
+            try
             {
-                foreach (var b in bodies)
+                var md = partDoc as IModelDoc2;
+                if (md != null)
+                    cacheKey = $"{md.GetTitle()}|{_guard.GetCurrentStateVersion()}|{md.GetUpdateStamp()}|{_analysisPrecision}";
+            }
+            catch { }
+
+            bool cacheHit = false;
+            if (cacheKey != null && cacheKey == _facesCacheKey && _facesCacheArr != null)
+            {
+                cacheHit = true;
+                idx = _facesCacheTotal;
+                if (paged)
                 {
-                    var body = b as IBody2;
-                    if (body == null) continue;
-                    object[] faces = body.GetFaces() as object[];
-                    if (faces == null) continue;
-                    foreach (var f in faces)
-                    {
-                        var face = f as IFace2;
-                        if (face == null) continue;
-                        if (!paged || (idx >= offset && idx < endIdx))
-                            facesArr.Add(BuildFaceJson(face, idx));
-                        idx++;
-                    }
+                    int stop = Math.Min(_facesCacheArr.Count, endIdx);
+                    for (int ci = offset; ci < stop; ci++)
+                        facesArr.Add(_facesCacheArr[ci].DeepClone());
+                }
+                else
+                {
+                    facesArr = (JArray)_facesCacheArr.DeepClone();
                 }
             }
-            ExecLog.Write($"ReadFaces: returned={facesArr.Count} total={idx} near={(near != null)} k={k} offset={offset} limit={limit}");
+            else
+            {
+                object[] bodies = partDoc.GetBodies2((int)swBodyType_e.swSolidBody, true) as object[];
+                if (bodies != null)
+                {
+                    foreach (var b in bodies)
+                    {
+                        var body = b as IBody2;
+                        if (body == null) continue;
+                        object[] faces = body.GetFaces() as object[];
+                        if (faces == null) continue;
+                        foreach (var f in faces)
+                        {
+                            var face = f as IFace2;
+                            if (face == null) continue;
+                            if (!paged || (idx >= offset && idx < endIdx))
+                                facesArr.Add(BuildFaceJson(face, idx));
+                            idx++;
+                        }
+                    }
+                }
+                if (!paged && cacheKey != null)
+                {
+                    _facesCacheKey = cacheKey;
+                    _facesCacheArr = (JArray)facesArr.DeepClone();
+                    _facesCacheTotal = idx;
+                }
+            }
+            swTotal.Stop();
+            ExecLog.Write($"ReadFaces: returned={facesArr.Count} total={idx} elapsed={swTotal.ElapsedMilliseconds}ms cache_hit={cacheHit} near={(near != null)} k={k} offset={offset} limit={limit}");
             int totalCount = idx;
 
             if (near != null)

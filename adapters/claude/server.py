@@ -5037,7 +5037,11 @@ def _run_graph(graph_obj, fresh_document, *, close_previous: bool = False,
                 err_msg = str(err.get("message") or "")
                 is_disconnect = (
                     err_code in ("COM_ATTACH_FAILED", "NODE_UNEXPECTED")
-                    and any(tok in err_msg for tok in ("0x800706BE", "0x800706BA", "COM", "ConnectError", "ReadTimeout", "disconnect", "Connection"))
+                    and any(tok in err_msg for tok in (
+                        "0x800706BE", "0x800706BA", "COM", "ConnectError", "ReadTimeout",
+                        "RemoteProtocolError", "disconnect", "Connection",
+                        "10054", "10053", "10060", "远程主机", "强迫关闭", "reset by peer", "broken pipe",
+                    ))
                 )
                 if is_disconnect:
                     try:

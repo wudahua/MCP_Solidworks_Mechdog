@@ -14,7 +14,10 @@ namespace SolidworksExecution.Services
     public partial class SolidWorksService
     {
         private readonly IOperationGuard _guard;
-        private ISldWorks _solidWorks;
+        // v0.8.2: Static STA-owned COM reference so ToolController's per-request SolidWorksService instances
+        // reuse the live RCW (especially direct RCWs from cold EnsureReady launch) instead of re-attaching
+        // via ROT on every single HTTP request. All COM access is serialized on StaExecutor's single STA thread.
+        private static ISldWorks _solidWorks;
 
         public bool IsConnected { get; private set; }
 
