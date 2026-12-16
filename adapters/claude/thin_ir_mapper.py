@@ -107,7 +107,7 @@ def map_thin_graph(features: dict, read_sketch) -> dict:
 
     nodes = []
     feature_name_to_id: dict[str, str] = {}
-    pending_sketch = None
+    unconsumed_sketches: dict[str, dict] = {}
     try:
         for feature in source_features:
             if not isinstance(feature, dict):
@@ -125,11 +125,7 @@ def map_thin_graph(features: dict, read_sketch) -> dict:
                 if not isinstance(feature.get("sketch"), dict):
                     raise ThinIrMappingError(
                         "RESOLVER_GAP", f"{feature_name}: ProfileFeature has no sketch payload")
-                if pending_sketch is not None:
-                    raise ThinIrMappingError(
-                        "VOCABULARY_GAP",
-                        f"{pending_sketch.get('name')}: unconsumed sketch before {feature_name}")
-                pending_sketch = feature
+                unconsumed_sketches[feature_name] = feature
                 continue
 
             extrude = feature.get("extrude")
@@ -148,14 +144,21 @@ def map_thin_graph(features: dict, read_sketch) -> dict:
                 else:
                     consumer = _sheet_metal_node(feature, base_flange)
 
-                if pending_sketch is None:
+                # v0.8.3: Resolve parent sketch via explicit parent_sketch first (supports non-adjacent
+                # sketches separated by RefPlane/Fillet/etc.), falling back to the most recent unconsumed sketch.
+                parent_sk_name = feature.get("parent_sketch")
+                if isinstance(parent_sk_name, str) and parent_sk_name in unconsumed_sketches:
+                    chosen_sketch = unconsumed_sketches.pop(parent_sk_name)
+                elif unconsumed_sketches:
+                    _, chosen_sketch = unconsumed_sketches.popitem()
+                else:
                     raise ThinIrMappingError(
                         "RESOLVER_GAP", f"{feature_name}: no immediately preceding unconsumed profile sketch")
                 sketch_id = "n%d" % (len(nodes) + 1)
-                sketch_node = _sketch_node(pending_sketch, sketch_id, read_sketch)
+                sketch_node = _sketch_node(chosen_sketch, sketch_id, read_sketch)
                 nodes.append(sketch_node)
-                if pending_sketch.get("name"):
-                    feature_name_to_id[pending_sketch["name"]] = sketch_id
+                if chosen_sketch.get("name"):
+                    feature_name_to_id[chosen_sketch["name"]] = sketch_id
                 cid = "n%d" % (len(nodes) + 1)
                 consumer["id"] = cid
                 consumer["sketch"] = sketch_id
@@ -163,13 +166,7 @@ def map_thin_graph(features: dict, read_sketch) -> dict:
                     consumer["axis"] = _revolve_axis(sketch_node, feature_name)
                 nodes.append(consumer)
                 feature_name_to_id[feature_name] = cid
-                pending_sketch = None
                 continue
-
-            if pending_sketch is not None:
-                raise ThinIrMappingError(
-                    "VOCABULARY_GAP",
-                    f"{pending_sketch.get('name')}: unconsumed sketch before {feature_name}")
 
             if isinstance(mirror, dict):
                 node = _mirror_node(feature, mirror, feature_name_to_id)
@@ -189,9 +186,10 @@ def map_thin_graph(features: dict, read_sketch) -> dict:
             nodes.append(node)
             feature_name_to_id[feature_name] = nid
 
-        if pending_sketch is not None:
+        if unconsumed_sketches:
+            leftover = next(iter(unconsumed_sketches))
             raise ThinIrMappingError(
-                "VOCABULARY_GAP", f"{pending_sketch.get('name')}: unconsumed sketch at end of tree")
+                "VOCABULARY_GAP", f"{leftover}: unconsumed sketch at end of tree")
     except ThinIrMappingError as exc:
         if nodes and exc.partial_nodes is None:
             exc.partial_nodes = list(nodes)
@@ -217,14 +215,25 @@ def _extrude_node(feature: dict, block: dict) -> dict:
     if end == "through_next":
         end = "up_to_next"
     if end not in ("blind", "through_all", "mid_plane", "up_to_next", "through_all_both"):
-        if end in ("up_to_surface", "up_to_body", "up_to_vertex", "offset_from_surface"):
+        if end == "up_to_surface":
+            up_to_face = block.get("up_to_face")
+            if isinstance(up_to_face, dict) and isinstance(up_to_face.get("near"), list) and len(up_to_face["near"]) == 3:
+                pass
+            else:
+                raise ThinIrMappingError(
+                    "RESOLVER_GAP",
+                    f"{feature.get('name')}: end={end!r} needs a target reference not present in this slice")
+        elif end in ("up_to_body", "up_to_vertex", "offset_from_surface"):
             raise ThinIrMappingError(
                 "RESOLVER_GAP",
                 f"{feature.get('name')}: end={end!r} needs a target reference not present in this slice")
-        raise ThinIrMappingError(
-            "UNSUPPORTED_END_CONDITION",
-            f"{feature.get('name')}: unsupported end condition {end!r} (native={block.get('end_native')})")
+        else:
+            raise ThinIrMappingError(
+                "UNSUPPORTED_END_CONDITION",
+                f"{feature.get('name')}: unsupported end condition {end!r} (native={block.get('end_native')})")
     node = {"type": "extrude", "operation": operation, "end": end}
+    if end == "up_to_surface":
+        node["up_to"] = {"face": copy.deepcopy(block["up_to_face"])}
     if end in ("blind", "mid_plane") and "depth" in block:
         node["depth"] = block["depth"]
     if "reversed" in block:

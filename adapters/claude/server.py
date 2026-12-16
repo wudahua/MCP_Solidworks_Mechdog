@@ -3766,7 +3766,12 @@ def _compare_document_evidence(a: dict, b: dict) -> str:
 # Tool: compare_parts  (adapter-only — the objective round-trip verifier, ADR-040/A0)
 # ---------------------------------------------------------------------------
 @mcp.tool(structured_output=False)
-def compare_parts(doc_a: str, doc_b: str, detail: str = "") -> str:
+def compare_parts(
+    doc_a: str,
+    doc_b: str,
+    detail: str = "",
+    verification_policy: Literal["strict", "geometry_equivalent"] = "strict",
+) -> str:
     """Objectively diff two part documents — the round-trip verifier behind the artifact's
     `verified` label (and a general-purpose "are these the same part?" check).
 
@@ -3964,13 +3969,16 @@ def compare_parts(doc_a: str, doc_b: str, detail: str = "") -> str:
             agg_str = f" agg_area_diff={agg_ratio:.2f}% segmented_groups={segmented_groups}"
 
         geom_eq_str = ""
-        if (
+        is_geom_equiv = (
             not topology_exact
             and dv is not None and abs(dv) <= 1.0
             and da is not None and abs(da) <= 1.0
             and ((area_ratio is not None and area_ratio <= 0.5) or (agg_ratio is not None and agg_ratio <= 0.5))
-        ):
+        )
+        if is_geom_equiv:
             geom_eq_str = " geometry_equivalent=true(face_segmentation_only)"
+            if verification_policy == "geometry_equivalent" and not verified:
+                line = line.replace("verified_criteria=FAIL", "verified_criteria=PASS_GEOMETRY_EQUIVALENT", 1)
         line += (f"\nfaces: matched={len(faces_a) - len(missing)} "
                  f"MISSING(in A only)={len(missing)} EXTRA(in B only)={len(extra)}"
                  f"{area_ratio_str}{zero_str}{agg_str}{geom_eq_str}")

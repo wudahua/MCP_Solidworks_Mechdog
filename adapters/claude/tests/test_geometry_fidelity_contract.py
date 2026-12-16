@@ -167,8 +167,8 @@ class GeometryFidelityContractTests(unittest.TestCase):
         with open(path, encoding="utf-8") as fh:
             source = fh.read()
         for expected in (
-            "ReadExtrude(feat, type)",
-            "private JObject ReadExtrude(IFeature feat, string featureType)",
+            "ReadExtrude(feat, type, modelDoc)",
+            "private JObject ReadExtrude(IFeature feat, string featureType, IModelDoc2 modelDoc = null)",
             'featureType == "Cut" || featureType == "CutThin"',
             "ed2.IsBossFeature()",
             "if (isCut) rev = !rev;",

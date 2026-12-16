@@ -260,8 +260,14 @@
   - **补齐 C# `TryReadFillet`（支持边选 + 面选 `GetFaces(0)` + `Loops`）与 `TryReadChamfer` `edges[]` 输出（`SolidWorksService.Analyze.cs` / `thin_ir_mapper.py`）**：`analyze_model(features)` 直接输出常半径圆角与倒角的真实预特征边锚点（无需耗时 30 分钟的 `feature_map` 回滚），并接入 `thin_ir_mapper` 自动 IR。
   - **`ReadFaces` 服务端不变态缓存（`SolidWorksService.Analyze.cs`）**：按 `document|stateVersion|updateStamp|precision` 缓存全量面表，与 `ReadEdges` 对齐。
   - **中文 Windows `WinError 10054` 自动重连续跑（`adapters/claude/server.py`）**：断连自动恢复关键字补齐 `10054`/`10053`/`10060`/`远程主机`/`强迫关闭`/`RemoteProtocolError`/`reset by peer`/`broken pipe`。
+- `v0.8.3` 针对 SW2026 四份实测反馈的 5 项高 ROI 根因修复（77 工具）：
+  - **负偏移翻转法向面拉伸方向自动补偿（`compiler/solidworks/pycompiler/compiler.py`）**：修复 `motor.SLDPRT` `Sketch3` 落在 `-Z` 翻转法向面时，`ReadExtrude` 按规范 `+datum` 归一化的 `reversed` 与面法向冲突导致凸台反向插进本体的根因；编译器自动检测 `measured_frame` 法向与规范基准面反平行（`dot < -0.9`）并翻转对应 `extrude_feature` 的 `reverse`，使面偏好重建与 `prefer_plane: true` 重建结果完全一致。
+  - **`validate_part_reconstruction` 过滤 `RefAxis`/`RefPoint`/`CoordSys` 辅助特征（`cad-planner/validation/engine.py`）**：消除 `circular_pattern` 自动插入 `RefAxis` 导致的 `features.modeling_types_order` 假失败（`tyre.SLDPRT`）。
+  - **`compare_parts` 新增可选 `verification_policy="geometry_equivalent"`（`adapters/claude/server.py` / `tool-schemas.json`）**：默认 `"strict"` 100% 向后兼容；显式传入 `verification_policy="geometry_equivalent"` 且 `detail="faces"` 触发 `geometry_equivalent=true(face_segmentation_only)` 时，返回 `verified_criteria=PASS_GEOMETRY_EQUIVALENT`。
+  - **`ReadExtrude` `up_to_surface` 目标面锚点提取 + 自动 IR 映射（`SolidWorksService.Analyze.cs` / `thin_ir_mapper.py`）**：读取 `IExtrudeFeatureData2.GetEndConditionReference` 输出 `up_to_face`（`near`/`kind`/`radius`/`normal`），自动 IR 直接映射为 `up_to: {face: ...}` 而不再报 `RESOLVER_GAP`。
+  - **非相邻 `parent_sketch` 关联（`SolidWorksService.Analyze.cs` / `thin_ir_mapper.py`）**：特征树读取为拉伸/旋转/基体法兰输出 `parent_sketch`，`thin_ir_mapper` 按 `parent_sketch` 精准关联非相邻草图（解决 `RefPlane`/`Fillet` 夹在草图与切除特征之间时的映射失败）。
 
-上述修改已通过全量离线测试（含 `test_schema_contract.py`），跨版本核心能力已在 **SolidWorks 2024 SP4 / SolidWorks 2025 SP5 / SolidWorks 2026 SP0** 三版本实测验证。`v0.8.2`（77 个 MCP 工具）离线契约 **77 工具 + 14 资源 + 2 模板 + VERSION=0.8.2 同步**，Release 校验清单同时包含执行层 ZIP 与 `execution/MCP_Solidworks_Mechdog.exe` 单文件 SHA-256。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
+上述修改已通过全量离线测试（含 `test_schema_contract.py`），跨版本核心能力已在 **SolidWorks 2024 SP4 / SolidWorks 2025 SP5 / SolidWorks 2026 SP0** 三版本实测验证。`v0.8.3`（77 个 MCP 工具）离线契约 **77 工具 + 14 资源 + 2 模板 + VERSION=0.8.3 同步**，Release 校验清单同时包含执行层 ZIP 与 `execution/MCP_Solidworks_Mechdog.exe` 单文件 SHA-256。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
 
 2026-12-06，`v0.1.0` 已在 SolidWorks 2024 SP4 上通过新零件、文档比较、索引边圆角、装配批量写入、up_to_body、圆形几何阵列、抽壳和 15 实例输送机只读实机回归。
 

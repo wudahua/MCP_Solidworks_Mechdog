@@ -727,7 +727,7 @@ namespace SolidworksExecution.Services
                 TryReadMirror(feat, modelDoc, fj);
 
             // Extrude/cut end-condition + depth (blind) + reverse flag, so a rebuild knows HOW it was made.
-            var ex = ReadExtrude(feat, type);
+            var ex = ReadExtrude(feat, type, modelDoc);
             if (ex != null)
             {
                 fj["extrude"] = ex;
@@ -741,6 +741,29 @@ namespace SolidworksExecution.Services
             }
             var revolve = ReadRevolve(feat);
             if (revolve != null) fj["revolve"] = revolve;
+
+            // v0.8.3: Record parent ProfileFeature name for sketch-consuming features so auto-IR
+            // can associate non-adjacent sketches (e.g. a RefPlane or Fillet between Sketch and Cut-Extrude).
+            if (ex != null || revolve != null || type == "SMBaseFlange")
+            {
+                try
+                {
+                    var parents = feat.GetParents() as object[];
+                    if (parents != null)
+                    {
+                        foreach (var po in parents)
+                        {
+                            var pf = po as IFeature;
+                            if (pf != null && pf.GetTypeName2() == "ProfileFeature")
+                            {
+                                fj["parent_sketch"] = pf.Name;
+                                break;
+                            }
+                        }
+                    }
+                }
+                catch { }
+            }
 
             // Stage S1-S3 + v0.3.0 reverse extraction: Helix, Sweep, Loft, Surface-Extrude, Knit, Thicken, Combine,
             // Hem, CurvePattern, SurfaceTrim, MoveCopyBody.
@@ -1643,7 +1666,7 @@ namespace SolidworksExecution.Services
             catch { }
         }
 
-        private JObject ReadExtrude(IFeature feat, string featureType)
+        private JObject ReadExtrude(IFeature feat, string featureType, IModelDoc2 modelDoc = null)
         {
             try
             {
@@ -1660,6 +1683,39 @@ namespace SolidworksExecution.Services
                 if (endc == (int)swEndConditions_e.swEndCondBlind)
                     ej["depth"] = R6(ed.GetDepth(true));
                 var ed2 = feat.GetDefinition() as IExtrudeFeatureData2;
+                // v0.8.3: Extract target face anchor for up_to_surface extrudes so auto-IR can lower them without RESOLVER_GAP.
+                if (endc == (int)swEndConditions_e.swEndCondUpToSurface && ed2 != null && modelDoc != null)
+                {
+                    bool acc = false;
+                    try
+                    {
+                        acc = ed2.AccessSelections(modelDoc as ModelDoc2, null);
+                        if (acc)
+                        {
+                            int refType = 0;
+                            var rf = ed2.GetEndConditionReference(true, out refType) as IFace2;
+                            if (rf != null)
+                            {
+                                var fjson = BuildFaceJson(rf, -1);
+                                var pt = fjson["point"] as JArray;
+                                if (pt != null && pt.Count >= 3)
+                                {
+                                    var anc = new JObject { ["near"] = pt };
+                                    var fk = fjson.Value<string>("kind");
+                                    if (!string.IsNullOrEmpty(fk)) anc["kind"] = fk;
+                                    if (fjson["radius"] != null) anc["radius"] = fjson["radius"];
+                                    if (fjson["normal"] != null) anc["normal"] = fjson["normal"];
+                                    ej["up_to_face"] = anc;
+                                }
+                            }
+                        }
+                    }
+                    catch { }
+                    finally
+                    {
+                        if (acc) { try { ed2.ReleaseSelectionAccess(); } catch { } }
+                    }
+                }
                 // v0.3.7 + v0.4.4: Instant3D extrusions report GetTypeName2() == "ICE" for BOTH bosses and cuts,
                 // while base extrusions ("Extrusion") return IsBossFeature() == false (Base != Boss in SW API).
                 // Trust explicit featureType first; query IsBossFeature() only for ambiguous "ICE".

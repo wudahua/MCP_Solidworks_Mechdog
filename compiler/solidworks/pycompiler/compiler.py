@@ -230,6 +230,7 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
     # (lowering.node_feature — e.g. a circular_pattern's seed), localization-proof.
     node_features = {}
     node_defs = {}
+    sketch_normal_flipped = {}  # sketch node id -> True when measured_frame normal is anti-parallel to canonical datum normal
     component_entity_cache = {}
     subassembly_cache = {} if _subassembly_cache is None else _subassembly_cache
     ckpt_file = os.path.abspath(checkpoint_path) if checkpoint_path else None
@@ -303,6 +304,20 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                 params = _fill_placeholders(op, last_resp, node_features, nid, ntype)
                 if frame_fn is not None and op.tool == "add_sketch_entity":
                     params = _transform_entity_params(params, frame_fn, frame_mirror)
+                # v0.8.3: ReadExtrude normalizes `reversed` to the canonical +datum normal
+                # (Front=+Z, Top=+Y, Right=+X). When a sketch on an offset datum lands on an
+                # existing face whose outward normal is anti-parallel to the canonical datum
+                # normal (e.g. -Z face at offset=-0.01), SolidWorks extrudes along the face's
+                # own normal, so `reverse` must be flipped to stay invariant with prefer_plane=True.
+                if (
+                    ntype == "extrude"
+                    and op.tool == "extrude_feature"
+                    and node.get("end", "blind") not in ("mid_plane", "through_all_both")
+                    and sketch_normal_flipped.get(node.get("sketch")) is True
+                ):
+                    params = dict(params)
+                    params["reverse"] = not bool(params.get("reverse"))
+                    rec["extrude_direction_compensated"] = "FLIPPED_FACE_NORMAL"
                 resp = port.execute(op.tool, params, sv)
                 result.exec_calls += 1
                 sv = _advance(resp, sv, nid, ntype, op)
@@ -320,6 +335,27 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                     ask = (resp.get("cadState") or {}).get("activeSketch")
                     if nid and ask:
                         node_features[nid] = ask
+                if _echoes_frame(op) and ntype == "sketch":
+                    _ref_obj = node.get("ref") if isinstance(node.get("ref"), dict) else {}
+                    _dk = _ref_obj.get("datum")
+                    _meas = ((resp.get("result_geometry") or {}).get("frame"))
+                    if (
+                        nid
+                        and _dk in _CANONICAL_DATUM_BASIS
+                        and isinstance(_meas, dict)
+                        and isinstance(_meas.get("xdir"), list) and len(_meas["xdir"]) >= 3
+                        and isinstance(_meas.get("ydir"), list) and len(_meas["ydir"]) >= 3
+                    ):
+                        _xd, _yd = _meas["xdir"], _meas["ydir"]
+                        _mn = [
+                            _xd[1] * _yd[2] - _xd[2] * _yd[1],
+                            _xd[2] * _yd[0] - _xd[0] * _yd[2],
+                            _xd[0] * _yd[1] - _xd[1] * _yd[0],
+                        ]
+                        _cn = _CANONICAL_DATUM_BASIS[_dk][2]
+                        if (_mn[0] * _cn[0] + _mn[1] * _cn[1] + _mn[2] * _cn[2]) < -0.9:
+                            sketch_normal_flipped[nid] = True
+                            rec["sketch_normal_flipped"] = True
                 src_frame = node.get("frame") or (
                     node["ref"].get("frame") if isinstance(node.get("ref"), dict) else None
                 )
