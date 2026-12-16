@@ -152,7 +152,7 @@ try {
         Invoke-WebRequest -Uri $sumsAsset.url -Headers $assetHeaders -OutFile $SumsPath -UseBasicParsing
     }
 
-    Write-Step "4/6 Verifying ZIP SHA-256 against SHA256SUMS.txt"
+    Write-Step "4/6 Verifying ZIP SHA-256 & source version consistency (pre-overwrite gate)"
     $sums = Parse-Sha256Sums -FilePath $SumsPath
     if (-not $sums.ContainsKey($ZipName)) {
         throw "SHA256SUMS.txt does not contain an entry for $ZipName"
@@ -163,6 +163,28 @@ try {
         throw "ZIP SHA-256 mismatch! expected=$expectedZipHash actual=$actualZipHash"
     }
     Write-Host "ZIP SHA-256 OK: $actualZipHash" -ForegroundColor Green
+
+    # v0.5.10: Run VERSION consistency gate BEFORE touching bin\Release so a mismatch
+    # never leaves mixed-version binaries on disk.
+    $VersionFile = Join-Path $RepoRoot "VERSION"
+    $TargetVer = $Tag.TrimStart("v")
+    if (Test-Path $VersionFile) {
+        $LocalVer = (Get-Content -Path $VersionFile -Encoding UTF8 | Select-Object -First 1).Trim()
+        if ($LocalVer -ne $TargetVer) {
+            $mismatchMsg = (
+                "VERSION MISMATCH (pre-overwrite gate): Target release is $Tag, but local Python source " +
+                "(VERSION=$LocalVer) is NOT synchronized. bin\Release was NOT modified. " +
+                "Sync adapters/claude/, compiler/solidworks/pycompiler/, cad-planner/contracts/, and " +
+                "execution/solidworks/contracts/ (via git pull/merge or source tarball) first."
+            )
+            Write-Warning $mismatchMsg
+            if (-not $AllowVersionMismatch) {
+                throw "$mismatchMsg Re-run with -AllowVersionMismatch ONLY if you intentionally want to replace execution binaries while keeping local Python sources."
+            }
+        } else {
+            Write-Host "Pre-overwrite version consistency OK: VERSION=$LocalVer matches $Tag" -ForegroundColor Green
+        }
+    }
 
     Write-Step "5/6 Cleaning stale Interop DLLs & extracting execution layer to bin\Release"
     if (-not (Test-Path $ReleaseDir)) {
@@ -197,7 +219,7 @@ try {
     }
 
     if (-not $SkipDoctor) {
-        Write-Step "6/6 Running scripts\cad_doctor.py & version-consistency check"
+        Write-Step "6/6 Running scripts\cad_doctor.py"
         $VenvPython = Join-Path $RepoRoot ".venv\Scripts\python.exe"
         $PythonExe = if (Test-Path $VenvPython) { $VenvPython } else { "python" }
         $DoctorScript = Join-Path $RepoRoot "scripts\cad_doctor.py"
@@ -207,28 +229,7 @@ try {
             Write-Host "scripts\cad_doctor.py not found; skipping."
         }
     } else {
-        Write-Step "6/6 Skipping cad_doctor.py (-SkipDoctor); running version-consistency check"
-    }
-
-    # v0.5.6: Guard against mixed-version installs (new execution EXE + old Python adapter/compiler).
-    $VersionFile = Join-Path $RepoRoot "VERSION"
-    $TargetVer = $Tag.TrimStart("v")
-    if (Test-Path $VersionFile) {
-        $LocalVer = (Get-Content -Path $VersionFile -Encoding UTF8 | Select-Object -First 1).Trim()
-        if ($LocalVer -ne $TargetVer) {
-            $mismatchMsg = (
-                "VERSION MISMATCH: Execution binaries were upgraded to $Tag, but local Python source " +
-                "(VERSION=$LocalVer) is NOT synchronized. Sync adapters/claude/, compiler/solidworks/pycompiler/, " +
-                "cad-planner/contracts/, and execution/solidworks/contracts/ (via git pull/merge or source tarball) " +
-                "to avoid mixed-version failures."
-            )
-            Write-Warning $mismatchMsg
-            if (-not $AllowVersionMismatch) {
-                throw "$mismatchMsg Re-run with -AllowVersionMismatch if you intentionally keep local Python sources."
-            }
-        } else {
-            Write-Host "Version consistency OK: VERSION=$LocalVer matches $Tag" -ForegroundColor Green
-        }
+        Write-Step "6/6 Skipping cad_doctor.py (-SkipDoctor)"
     }
 
     Write-Host ""

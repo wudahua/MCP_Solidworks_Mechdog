@@ -280,9 +280,17 @@ namespace SolidworksExecution.Services
                     coordinateSystems.Add(item.Value<string>("coordinate_system") ?? "");
                 }
 
-                ExecLog.Write($"insert_components: AddComponents3 count={requiredCount}");
+                string asmTitle = modelDoc.GetTitle();
+                ExecLog.Write($"insert_components: AddComponents3 count={requiredCount} asm='{asmTitle}'");
                 var raw = asm.AddComponents3(names.ToArray(), expected.SelectMany(v => v).ToArray(),
                     coordinateSystems.ToArray()) as Array;
+                // v0.5.10: SW2026 AddComponents3 can activate the opened source part document;
+                // deterministically restore the assembly as the active document before rebuild/readback.
+                if (!string.IsNullOrEmpty(asmTitle))
+                {
+                    int actErr = 0;
+                    _solidWorks.ActivateDoc3(asmTitle, false, (int)swRebuildOnActivation_e.swDontRebuildActiveDoc, ref actErr);
+                }
                 if (raw == null)
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "INSERT_FAILED", "AddComponents3 returned null; no component array was returned.",
@@ -354,6 +362,11 @@ namespace SolidworksExecution.Services
                     features.Add($"fixed={comp.IsFixed()}");
                     features.Add($"config={comp.ReferencedConfiguration}");
                     features.Add("transform=" + actual.ToString(Formatting.None));
+                }
+                if (!string.IsNullOrEmpty(asmTitle))
+                {
+                    int actErr = 0;
+                    _solidWorks.ActivateDoc3(asmTitle, false, (int)swRebuildOnActivation_e.swDontRebuildActiveDoc, ref actErr);
                 }
                 return ComponentWriteResponse(request, modelDoc, features, inserted.Count);
             }

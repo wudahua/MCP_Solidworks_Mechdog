@@ -169,7 +169,11 @@ namespace SolidworksExecution.Services
                     results.Add($"edges={totalEdges}");
                     results.Add($"vertices={totalVerts}");
                     object[] bboxBodies = bodyCount > 0 ? bodies : sheetBodies;
-                    if (TryReadBoundingBox(bboxBodies, out double[] bbox))
+                    // v0.5.10: On large parts (>300 faces, e.g. 685-face Excavator / 761-face wheel03),
+                    // 6-dir GetExtremePoint and per-face GetArea() census can exceed 120s COM timeout.
+                    // Use fast GetBodyBox() and skip per-face census on >300 faces so save_analysis never times out.
+                    bool isLargePart = totalFaces > 300;
+                    if (TryReadBoundingBox(bboxBodies, out double[] bbox, fastMode: isLargePart))
                     {
                         results.Add($"bbox_min_x={R6(bbox[0]):G6}");
                         results.Add($"bbox_min_y={R6(bbox[1]):G6}");
@@ -181,13 +185,20 @@ namespace SolidworksExecution.Services
                         results.Add($"bbox_dy={R6(bbox[4] - bbox[1]):G6}");
                         results.Add($"bbox_dz={R6(bbox[5] - bbox[2]):G6}");
                     }
-                    // v0.2.6 (#3): face_type_census grouped by surface kind (plane/cylinder/cone/torus/sphere/bspline/other)
-                    // with count and total area (m^2), so one geometry call catches topology/surface-type errors.
-                    results.Add($"face_type_census={BuildFaceTypeCensusJson(bboxBodies)}");
-                    // v0.2.10: When a part has both solid and surface bodies, also emit surface_face_type_census
-                    // so callers can verify twisted loft / trimmed surface areas directly.
-                    if (bodyCount > 0 && sheetBodies != null && sheetBodies.Length > 0)
-                        results.Add($"surface_face_type_census={BuildFaceTypeCensusJson(sheetBodies)}");
+                    if (isLargePart)
+                    {
+                        results.Add($"face_type_census_skipped=large_part(faces={totalFaces})");
+                    }
+                    else
+                    {
+                        // v0.2.6 (#3): face_type_census grouped by surface kind (plane/cylinder/cone/torus/sphere/bspline/other)
+                        // with count and total area (m^2), so one geometry call catches topology/surface-type errors.
+                        results.Add($"face_type_census={BuildFaceTypeCensusJson(bboxBodies)}");
+                        // v0.2.10: When a part has both solid and surface bodies, also emit surface_face_type_census
+                        // so callers can verify twisted loft / trimmed surface areas directly.
+                        if (bodyCount > 0 && sheetBodies != null && sheetBodies.Length > 0)
+                            results.Add($"surface_face_type_census={BuildFaceTypeCensusJson(sheetBodies)}");
+                    }
                 }
                 else if (analysisType == "bodies")
                 {
@@ -2207,7 +2218,7 @@ namespace SolidworksExecution.Services
             return root.ToString(Newtonsoft.Json.Formatting.None);
         }
 
-        private static bool TryReadBoundingBox(object[] bodies, out double[] bbox)
+        private static bool TryReadBoundingBox(object[] bodies, out double[] bbox, bool fastMode = false)
         {
             bbox = null;
             if (bodies == null || bodies.Length == 0)
@@ -2224,9 +2235,9 @@ namespace SolidworksExecution.Services
 
                 // Stage S3: prefer 6-direction IBody2.GetExtremePoint (true geometric extrema,
                 // immune to NURBS control-point convex-hull inflation on B-Spline bodies),
-                // falling back cleanly to GetBodyBox() if GetExtremePoint is unavailable.
-                double[] box;
-                if (!TryReadExtremePointBox(body, out box))
+                // falling back cleanly to GetBodyBox() if GetExtremePoint is unavailable or fastMode=true.
+                double[] box = null;
+                if (fastMode || !TryReadExtremePointBox(body, out box))
                 {
                     object rawBox = body.GetBodyBox();
                     box = rawBox as double[];

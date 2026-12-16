@@ -325,6 +325,9 @@ def t9_assembly_gram_schmidt_and_pattern() -> dict:
         ]
         ins = server.insert_component(part_path, transform_json=json.dumps(transform_4dec), fixed=True)
         assert "COMPLETED" in ins, ins
+        # v0.5.10: Assert active document remains ASSEMBLY after insert_component (guards SW2026 AddComponents3 doc drift).
+        vs = server.verify_state()
+        assert "ASSEMBLY" in vs, f"Active document drifted away from ASSEMBLY after insert_component: {vs}"
         comps = _parse_json_feature(server.analyze_assembly("components"))
         comp_name = comps["components"][0]["name"]
         pat = server.create_component_pattern(
