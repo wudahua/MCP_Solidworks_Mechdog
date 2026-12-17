@@ -282,8 +282,11 @@
   - **IR 校验失败保留 `partial_nodes`（`thin_ir_mapper.py`）**：`build_auto_ir` 在 `validate(graph)` 失败时透传 `partial_nodes=graph.nodes`，不再清空已映射的前序节点。
   - **`TryReadFillet` 补齐扩展圆角元数据（`SolidWorksService.Analyze.cs`）**：补充输出 `asymmetric`/`distance2`、`overflow_type`、`conic_type`、`keep_features`、`constant_width`、`fillet_type`，便于定位 `cone`/`bspline`/`cylinder` 混合面差异。
   - **装配体 A6 密集螺纹圆心消歧 + A4r `line`/`swept_surface` 解析增强（`resolver.py` / `recipe-usage.md`）**：`circle` 圆心回退在唯一最近圆心 `<1µm` 且与次近圆心间距 `>5µm` 时自动消歧（修复 25µm 螺母螺纹双圆误报歧义），歧义报错增加改传 `edge.mid` 提示；`line` 边锚点新增点到直线距离 + 平行方向回退（直接兼容 `EntityParams` 直线任意点）；`swept_surface` 搜索半径放宽至 `50mm` 并优先非平面/非柱面；`mapping_assembly` 补充 A2r/A7 已知缺口说明。
+- `v0.8.7` 圆角 `KeepFeatures` 与倒角 `TangentPropagation` 默认值对齐 SolidWorks UI（77 工具，SW2024 SP4 `H-845_Actuator_Bracket` 实机验证）：
+  - **修复 `FeatureFillet3` 漏设 `swFeatureFilletKeepFeatures` 与 `InsertFeatureChamfer` 漏设 `swFeatureChamferTangentPropagation`（`SolidWorksService.Features.cs`）**：此前圆角默认 `KeepFeatures=false`、倒角默认 `TangentPropagation=false`，导致 `H-845_Actuator_Bracket` 等相交圆角+倒角件重建时出现 `dV=-1.5573%` 与 8 个多余锥面；现对齐 SolidWorks UI 默认值（圆角 `keep_features=true`，倒角 `propagate_tangent=true`），并支持通过 `keep_features` / `propagate_tangent` 显式覆盖。
+  - **全链路透传 `propagate_tangent` 与 `keep_features`（`SolidWorksService.Analyze.cs` / `thin_ir_mapper.py` / `lowering.py` / `ir_schema.py` / `server.py` / `tool-schemas.json`）**：`TryReadChamfer` 同步输出 `propagate_tangent` 与 `keep_features`，`thin_ir_mapper` 自动 IR 与 `lowering` 完整透传。
 
-上述修改已通过全量离线测试（含 `test_schema_contract.py`），跨版本核心能力已在 **SolidWorks 2024 SP4 / SolidWorks 2025 SP5 / SolidWorks 2026 SP0** 三版本实测验证。`v0.8.6`（77 个 MCP 工具）离线契约 **77 工具 + 14 资源 + 2 模板 + VERSION=0.8.6 同步**，Release 校验清单同时包含执行层 ZIP 与 `execution/MCP_Solidworks_Mechdog.exe` 单文件 SHA-256。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
+上述修改已通过全量离线测试（含 `test_schema_contract.py`），跨版本核心能力已在 **SolidWorks 2024 SP4 / SolidWorks 2025 SP5 / SolidWorks 2026 SP0** 三版本实测验证。`v0.8.7`（77 个 MCP 工具）离线契约 **77 工具 + 14 资源 + 2 模板 + VERSION=0.8.7 同步**，Release 校验清单同时包含执行层 ZIP 与 `execution/MCP_Solidworks_Mechdog.exe` 单文件 SHA-256。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
 
 2026-12-06，`v0.1.0` 已在 SolidWorks 2024 SP4 上通过新零件、文档比较、索引边圆角、装配批量写入、up_to_body、圆形几何阵列、抽壳和 15 实例输送机只读实机回归。
 

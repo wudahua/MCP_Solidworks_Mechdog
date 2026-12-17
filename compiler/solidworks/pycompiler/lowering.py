@@ -801,6 +801,8 @@ def lower_fillet(node, edge_indices=None, resolved_conditions=None):
               "radius_or_distance": float(node["radius"])}
     if node.get("propagate_tangent") is not None:
         params["propagate_tangent"] = bool(node["propagate_tangent"])
+    if node.get("keep_features") is not None:
+        params["keep_features"] = bool(node["keep_features"])
     if node.get("select_all_edges") is True:
         params["select_all_edges"] = True
         desc = "fillet r=%g on all edges" % float(node["radius"])
@@ -831,6 +833,10 @@ def lower_chamfer(node, edge_indices=None, resolved_conditions=None):
     params = {"feature_type": "chamfer",
               "chamfer_type": ctype,
               "radius_or_distance": float(node["distance"])}
+    if node.get("propagate_tangent") is not None:
+        params["propagate_tangent"] = bool(node["propagate_tangent"])
+    if node.get("keep_features") is not None:
+        params["keep_features"] = bool(node["keep_features"])
     if node.get("select_all_edges") is True:
         params["select_all_edges"] = True
         target_desc = "all edges"

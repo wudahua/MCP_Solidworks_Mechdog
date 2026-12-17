@@ -610,6 +610,8 @@ def validate(graph, *, require_sketch_frame=False):
                 errors.append("%s: 'radius' must be a positive number (meters)." % label)
             if node.get("propagate_tangent") is not None and not isinstance(node.get("propagate_tangent"), bool):
                 errors.append("%s: 'propagate_tangent' must be a boolean." % label)
+            if node.get("keep_features") is not None and not isinstance(node.get("keep_features"), bool):
+                errors.append("%s: 'keep_features' must be a boolean." % label)
             _validate_edge_selection(node, label, errors)
 
         elif ntype == "chamfer":
@@ -630,6 +632,10 @@ def validate(graph, *, require_sketch_frame=False):
                     errors.append("%s: 'angle' must be a positive number (RADIANS; omit for 45°)." % label)
             if node.get("flip") is not None and not isinstance(node.get("flip"), bool):
                 errors.append("%s: 'flip' must be a boolean (distance_distance side swap)." % label)
+            if node.get("propagate_tangent") is not None and not isinstance(node.get("propagate_tangent"), bool):
+                errors.append("%s: 'propagate_tangent' must be a boolean." % label)
+            if node.get("keep_features") is not None and not isinstance(node.get("keep_features"), bool):
+                errors.append("%s: 'keep_features' must be a boolean." % label)
             _validate_edge_selection(node, label, errors)
 
         elif ntype == "sheet_metal":

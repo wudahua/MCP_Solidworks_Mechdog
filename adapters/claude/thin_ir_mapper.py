@@ -406,6 +406,8 @@ def _fillet_node(feature: dict, block: dict) -> dict:
     node = {"type": "fillet", "radius": radius, "edges": anchors}
     if block.get("propagate_tangent") is False:
         node["propagate_tangent"] = False
+    if block.get("keep_features") is False:
+        node["keep_features"] = False
     return node
 
 
@@ -438,6 +440,10 @@ def _chamfer_node(feature: dict, block: dict) -> dict:
         node["angle"] = block["angle"]
     if block.get("flip") is True:
         node["flip"] = True
+    if block.get("propagate_tangent") is False:
+        node["propagate_tangent"] = False
+    if block.get("keep_features") is True:
+        node["keep_features"] = True
     return node
 
 

@@ -1240,6 +1240,7 @@ def add_edge_feature(
     edge_conditions_json: str = "",
     reference_guard_json: str = "",
     propagate_tangent: bool = True,
+    keep_features: bool | None = None,
     resolve_only: bool = False,
 ) -> str:
     """Apply a 3D edge modifier to solid body edges (post-extrusion). Distinct from sketch fillet/chamfer.
@@ -1286,8 +1287,9 @@ def add_edge_feature(
         if not isinstance(guard_obj, dict):
             _fail("FAILED | INVALID_PARAMETER | reference_guard_json must be a JSON object")
         params["reference_guard"] = guard_obj
-    if feature_type == "fillet":
-        params["propagate_tangent"] = propagate_tangent
+    params["propagate_tangent"] = propagate_tangent
+    if keep_features is not None:
+        params["keep_features"] = keep_features
     if resolve_only:
         params["resolve_only"] = True
     if feature_type == "chamfer":

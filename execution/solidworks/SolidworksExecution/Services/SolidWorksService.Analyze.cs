@@ -1043,6 +1043,8 @@ namespace SolidworksExecution.Services
                     catch { }
                 }
                 try { cj["edge_count"] = def.GetEdgeCount(); } catch { }
+                try { cj["propagate_tangent"] = def.TangentPropagation; } catch { }
+                try { if (def.KeepFeatures) cj["keep_features"] = true; } catch { }
                 bool acc = false;
                 try { acc = def.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
                 if (acc)

@@ -1906,14 +1906,19 @@ namespace SolidworksExecution.Services
                 }
 
                 bool propagateTangent = p?.Value<bool?>("propagate_tangent") ?? true;
+                bool? keepFeaturesParam = p?.Value<bool?>("keep_features");
                 IFeature feature;
                 if (featureType == "fillet")
                 {
                     // Options must include swFeatureFilletUniformRadius (2) for a constant-radius fillet;
-                    // Propagate (1) is now controlled by propagate_tangent (default true for backward compatibility).
+                    // Propagate (1) is controlled by propagate_tangent (default true).
+                    // v0.8.7: KeepFeatures defaults to true (matching SolidWorks UI default).
+                    bool keepFeatures = keepFeaturesParam ?? true;
                     int filletOpts = (int)swFeatureFilletOptions_e.swFeatureFilletUniformRadius;
                     if (propagateTangent)
                         filletOpts |= (int)swFeatureFilletOptions_e.swFeatureFilletPropagate;
+                    if (keepFeatures)
+                        filletOpts |= (int)swFeatureFilletOptions_e.swFeatureFilletKeepFeatures;
                     feature = modelDoc.FeatureManager.FeatureFillet3(
                         filletOpts,
                         radiusOrDist.Value,   // R1
@@ -1925,7 +1930,7 @@ namespace SolidworksExecution.Services
                         null, null, null,     // Radii, Dist2Arr, RhoArr
                         null, null, null, null // SetBackDistances, PointRadiusArray, PointDist2Array, PointRhoArray
                     ) as IFeature;
-                    ExecLog.Write($"add_edge_feature fillet(FeatureFillet3): opts={filletOpts} propagate={propagateTangent} r={radiusOrDist.Value} -> {(feature == null ? "NULL" : feature.Name)}");
+                    ExecLog.Write($"add_edge_feature fillet(FeatureFillet3): opts={filletOpts} propagate={propagateTangent} keep={keepFeatures} r={radiusOrDist.Value} -> {(feature == null ? "NULL" : feature.Name)}");
                     // v0.6.0: Automatic fallback to modern CreateDefinition(swFmFillet) / ISimpleFilletFeatureData2
                     // when legacy FeatureFillet3 returns null (e.g. mixed circle + line/arc multi-edge sets).
                     if (feature == null)
@@ -1949,6 +1954,7 @@ namespace SolidworksExecution.Services
                                 filletData.DefaultRadius = radiusOrDist.Value;
                                 filletData.PropagateToTangentFaces = propagateTangent;
                                 filletData.OverflowType = (int)swFilletOverFlowType_e.swFilletOverFlowType_Default;
+                                try { filletData.KeepFeatures = keepFeatures; } catch { }
                                 feature = modelDoc.FeatureManager.CreateFeature(filletData) as IFeature;
                                 ExecLog.Write($"add_edge_feature fillet(CreateDefinition fallback): propagate={propagateTangent} r={radiusOrDist.Value} -> {(feature == null ? "NULL" : feature.Name)}");
                             }
@@ -1969,7 +1975,12 @@ namespace SolidworksExecution.Services
                     //   swChamferAngleDistance=1, swChamferDistanceDistance=2, swFeatureChamferFlipDirection=1.
                     string chamferType = (p?.Value<string>("chamfer_type") ?? "distance_angle").ToLowerInvariant();
                     bool chamferFlip = p?.Value<bool?>("chamfer_flip") ?? false;
-                    int chamferOpts = chamferFlip ? (int)swFeatureChamferOption_e.swFeatureChamferFlipDirection : 0;
+                    // v0.8.7: Match SolidWorks UI default TangentPropagation=true (controlled by propagate_tangent)
+                    // and optional KeepFeatures (default false for chamfer, applied via IChamferFeatureData2).
+                    bool chamferKeep = keepFeaturesParam ?? false;
+                    int chamferOpts = 0;
+                    if (chamferFlip) chamferOpts |= (int)swFeatureChamferOption_e.swFeatureChamferFlipDirection;
+                    if (propagateTangent) chamferOpts |= (int)swFeatureChamferOption_e.swFeatureChamferTangentPropagation;
                     if (chamferType == "distance_distance")
                     {
                         double? dist2 = p?.Value<double?>("distance2");
@@ -2026,7 +2037,20 @@ namespace SolidworksExecution.Services
                             }
                             catch { }
                         }
-                        ExecLog.Write($"add_edge_feature chamfer(dist-angle): dist={radiusOrDist.Value} angle={angleDeg} flip={chamferFlip} -> {(feature == null ? "NULL" : feature.Name)}");
+                        ExecLog.Write($"add_edge_feature chamfer(dist-angle): dist={radiusOrDist.Value} angle={angleDeg} flip={chamferFlip} propagate={propagateTangent} keep={chamferKeep} -> {(feature == null ? "NULL" : feature.Name)}");
+                    }
+                    if (feature != null && chamferKeep)
+                    {
+                        try
+                        {
+                            var cfdK = feature.GetDefinition() as IChamferFeatureData2;
+                            if (cfdK != null && cfdK.AccessSelections(modelDoc, null))
+                            {
+                                cfdK.KeepFeatures = true;
+                                feature.ModifyDefinition(cfdK, modelDoc, null);
+                            }
+                        }
+                        catch { }
                     }
                 }
 
