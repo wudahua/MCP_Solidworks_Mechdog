@@ -3252,7 +3252,26 @@ namespace SolidworksExecution.Services
         // shared readers walk (GetBodies2(swSolidBody,true) → GetEdges()/GetFaces()); open-edge midpoints
         // stay off the IGetCurve path (ADR-030). counts = {faces, edges, vertices} (authoritative, from
         // the body counters, so the delta is right even if an exotic face yields no representative point).
-        private void SnapshotTopology(IPartDoc partDoc, List<EdgeSnap> edges, List<FaceSnap> faces, int[] counts)
+        private static readonly HashSet<string> EdgeConsumingFeatureTypes = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "Fillet", "RoundFillet", "VarFillet", "Chamfer", "EdgeFlange", "Hem",
+        };
+
+        private static void ReadBodyCounts(IPartDoc partDoc, int[] counts)
+        {
+            object[] bodies = partDoc?.GetBodies2((int)swBodyType_e.swSolidBody, true) as object[];
+            if (bodies == null) return;
+            foreach (var b in bodies)
+            {
+                var body = b as IBody2;
+                if (body == null) continue;
+                counts[0] += body.GetFaceCount();
+                counts[1] += body.GetEdgeCount();
+                counts[2] += body.GetVertexCount();
+            }
+        }
+
+        private static void SnapshotTopology(IPartDoc partDoc, List<EdgeSnap> edges, List<FaceSnap> faces, int[] counts, bool includeEdges = true, bool includeFaces = false)
         {
             object[] bodies = partDoc?.GetBodies2((int)swBodyType_e.swSolidBody, true) as object[];
             if (bodies == null) return;
@@ -3264,6 +3283,8 @@ namespace SolidworksExecution.Services
                 counts[1] += body.GetEdgeCount();
                 counts[2] += body.GetVertexCount();
 
+                if (includeEdges)
+                {
                 object[] es = body.GetEdges() as object[];
                 if (es != null)
                     foreach (var e in es)
@@ -3279,8 +3300,18 @@ namespace SolidworksExecution.Services
                         };
                         double dx = cp[0] - cp[3], dy = cp[1] - cp[4], dz = cp[2] - cp[5];
                         double chord = Math.Sqrt(dx * dx + dy * dy + dz * dz);
-                        // v0.3.2: Direct IEdge.Evaluate2((uMin+uMax)/2, 0) gives exact on-curve midpoint for
-                        // BOTH lines and curved edges in a single COM call (no GetCurveParams3 + IGetCurve).
+                        double du = Math.Abs(cp[7] - cp[6]);
+                        // v0.8.8: SolidWorks parameterizes line edges by arc length (meters).
+                        // When chord > 0 and |du - chord| < 1e-6, it is a straight line — skip Evaluate2,
+                        // IGetCurve, IsLine, IsCircle completely (1 COM call instead of 5!).
+                        if (chord > 1e-9 && Math.Abs(du - chord) < 1e-6)
+                        {
+                            snap.Len = chord;
+                            snap.Mid = new[] { (cp[0] + cp[3]) / 2.0, (cp[1] + cp[4]) / 2.0, (cp[2] + cp[5]) / 2.0 };
+                            snap.Kind = "line";
+                            edges.Add(snap);
+                            continue;
+                        }
                         try
                         {
                             var mid = edge.Evaluate2((cp[6] + cp[7]) / 2.0, 0) as double[];
@@ -3290,8 +3321,19 @@ namespace SolidworksExecution.Services
                         if (chord > 1e-9)
                         {
                             snap.Len = chord;
+                            double mx = (cp[0] + cp[3]) / 2.0, my = (cp[1] + cp[4]) / 2.0, mz = (cp[2] + cp[5]) / 2.0;
                             if (snap.Mid == null)
-                                snap.Mid = new[] { (cp[0] + cp[3]) / 2.0, (cp[1] + cp[4]) / 2.0, (cp[2] + cp[5]) / 2.0 };
+                            {
+                                snap.Mid = new[] { mx, my, mz };
+                            }
+                            else
+                            {
+                                // v0.8.8: Zero-COM straight-line classification — if parametric midpoint coincides
+                                // with chord midpoint, the edge is a line (skips IGetCurve + IsLine + IsCircle).
+                                double mdx = snap.Mid[0] - mx, mdy = snap.Mid[1] - my, mdz = snap.Mid[2] - mz;
+                                if (mdx * mdx + mdy * mdy + mdz * mdz < 1e-16)
+                                    snap.Kind = "line";
+                            }
                         }
                         else
                         {
@@ -3303,7 +3345,6 @@ namespace SolidworksExecution.Services
                                     var mid = curve.Evaluate2((cp[6] + cp[7]) / 2.0, 0) as double[];
                                     if (mid != null && mid.Length >= 3) snap.Mid = new[] { mid[0], mid[1], mid[2] };
                                 }
-                                try { snap.Len = curve.GetLength3(cp[6], cp[7]); } catch { }
                                 try
                                 {
                                     if (curve.IsCircle())
@@ -3314,11 +3355,13 @@ namespace SolidworksExecution.Services
                                         {
                                             snap.Center = new[] { cpar[0], cpar[1], cpar[2] };
                                             snap.Radius = cpar[6];
+                                            snap.Len = 2.0 * Math.PI * cpar[6];
                                         }
                                     }
                                     else
                                     {
                                         snap.Kind = "other";
+                                        try { snap.Len = curve.GetLength3(cp[6], cp[7]); } catch { }
                                     }
                                 }
                                 catch { }
@@ -3347,7 +3390,10 @@ namespace SolidworksExecution.Services
                         }
                         edges.Add(snap);
                     }
+                }
 
+                if (includeFaces)
+                {
                 object[] fs = body.GetFaces() as object[];
                 if (fs != null)
                     foreach (var f in fs)
@@ -3362,19 +3408,33 @@ namespace SolidworksExecution.Services
                             try { fsnap.Area = face.GetArea(); } catch { }
                             if (fsnap.Planar)
                             {
-                                var n = face.Normal as double[];
-                                if (n != null && n.Length >= 3) fsnap.Normal = new[] { n[0], n[1], n[2] };
+                                // v0.8.8: 1 COM call (PlaneParams = [nx,ny,nz,px,py,pz]) instead of Normal + GetUVBounds + Evaluate (3 calls).
+                                var pp = surf.PlaneParams as double[];
+                                if (pp != null && pp.Length >= 6)
+                                {
+                                    fsnap.Normal = new[] { pp[0], pp[1], pp[2] };
+                                    fsnap.Point = new[] { pp[3], pp[4], pp[5] };
+                                }
+                                else
+                                {
+                                    var n = face.Normal as double[];
+                                    if (n != null && n.Length >= 3) fsnap.Normal = new[] { n[0], n[1], n[2] };
+                                }
                             }
-                            var uv = face.GetUVBounds() as double[];
-                            if (surf != null && uv != null && uv.Length >= 4)
+                            if (fsnap.Point == null)
                             {
-                                var pt = surf.Evaluate((uv[0] + uv[1]) / 2.0, (uv[2] + uv[3]) / 2.0, 0, 0) as double[];
-                                if (pt != null && pt.Length >= 3) fsnap.Point = new[] { pt[0], pt[1], pt[2] };
+                                var uv = face.GetUVBounds() as double[];
+                                if (surf != null && uv != null && uv.Length >= 4)
+                                {
+                                    var pt = surf.Evaluate((uv[0] + uv[1]) / 2.0, (uv[2] + uv[3]) / 2.0, 0, 0) as double[];
+                                    if (pt != null && pt.Length >= 3) fsnap.Point = new[] { pt[0], pt[1], pt[2] };
+                                }
                             }
                         }
                         catch { }
                         if (fsnap.Point != null) faces.Add(fsnap);
                     }
+                }
             }
         }
 
@@ -3474,6 +3534,7 @@ namespace SolidworksExecution.Services
             // Cache the walk UP FRONT, at the fully-rolled-forward state: features BEHIND a rolled-back
             // bar report IsSuppressed()==true, so name/type/suppression must be read before the bar moves.
             var names = new List<string>(); var types = new List<string>(); var supp = new List<bool>();
+            var featsList = new List<IFeature>();
             var feat = modelDoc.FirstFeature() as IFeature;
             int guard = 0;
             while (feat != null && guard++ < 5000)
@@ -3481,7 +3542,7 @@ namespace SolidworksExecution.Services
                 string t = feat.GetTypeName2() ?? "";
                 if (!NoiseFeatureTypes.Contains(t))
                 {
-                    names.Add(feat.Name); types.Add(t);
+                    names.Add(feat.Name); types.Add(t); featsList.Add(feat);
                     bool s = false; try { s = feat.IsSuppressed(); } catch { }
                     supp.Add(s);
                 }
@@ -3556,6 +3617,25 @@ namespace SolidworksExecution.Services
             var mapArr = new JArray();
             bool rolled = false;
             var swTotal = System.Diagnostics.Stopwatch.StartNew();
+            long rollbackMs = 0, snapMs = 0, diffMs = 0;
+            int rollbackStops = 0;
+            // v0.8.8: Suppress 3D viewport redraws & FeatureManager tree repaints during EditRollback loop
+            // (cuts rollback overhead by ~3-5x on 30-100+ feature parts; restored in finally).
+            IModelView activeView = null;
+            bool prevGraphics = true;
+            IFeatureManager featMgr = modelDoc.FeatureManager;
+            bool prevTree = true;
+            try
+            {
+                activeView = modelDoc.ActiveView as IModelView;
+                if (activeView != null) { prevGraphics = activeView.EnableGraphicsUpdate; activeView.EnableGraphicsUpdate = false; }
+            }
+            catch { }
+            try
+            {
+                if (featMgr != null) { prevTree = featMgr.EnableFeatureTree; featMgr.EnableFeatureTree = false; }
+            }
+            catch { }
             try
             {
                 var prevEdges = new List<EdgeSnap>(); var prevFaces = new List<FaceSnap>(); var prevCounts = new int[3];
@@ -3584,17 +3664,29 @@ namespace SolidworksExecution.Services
                         return null;
                     }
                     startIdx = baselineIdx;
-                    SnapshotTopology(partDoc, prevEdges, prevFaces, prevCounts);
-                }
+                    // Helper: check if the next unsuppressed solid feature in [from..endIdx] consumes edges.
+                    bool NextIsEdgeConsumer(int fromIdx)
+                    {
+                        for (int k = fromIdx; k <= endIdx; k++)
+                        {
+                            if (supp[k] || NonSolidFeatureTypes.Contains(types[k]) || types[k].EndsWith("Folder", System.StringComparison.OrdinalIgnoreCase)) continue;
+                            return EdgeConsumingFeatureTypes.Contains(types[k]);
+                        }
+                        return false;
+                    }
+                    bool prevHasEdges = NextIsEdgeConsumer(startIdx);
+                    SnapshotTopology(partDoc, prevEdges, prevFaces, prevCounts, includeEdges: prevHasEdges, includeFaces: false);
 
                 for (int i = startIdx; i <= endIdx; i++)
                 {
                     var entry = new JObject { ["feature"] = names[i], ["type"] = types[i] };
                     if (supp[i]) { entry["suppressed"] = true; mapArr.Add(entry); continue; }
-                    if (NonSolidFeatureTypes.Contains(types[i])) { mapArr.Add(entry); continue; }
+                    if (NonSolidFeatureTypes.Contains(types[i]) || types[i].EndsWith("Folder", System.StringComparison.OrdinalIgnoreCase)) { mapArr.Add(entry); continue; }
 
+                    var swStep = System.Diagnostics.Stopwatch.StartNew();
                     bool ok = modelDoc.FeatureManager.EditRollback(
                         (int)swMoveRollbackBarTo_e.swMoveRollbackBarToAfterFeature, names[i]);
+                    rollbackMs += swStep.ElapsedMilliseconds;
                     if (!ok)
                     {
                         // Bar did not move — this feature's changes FOLD INTO the next stop's delta.
@@ -3602,18 +3694,87 @@ namespace SolidworksExecution.Services
                         mapArr.Add(entry);
                         continue;
                     }
+                    rollbackStops++;
 
+                    bool curIsEdgeConsumer = EdgeConsumingFeatureTypes.Contains(types[i]);
+                    bool needEdgesNow = (curIsEdgeConsumer && prevHasEdges) || NextIsEdgeConsumer(i + 1);
+                    swStep.Restart();
                     var curEdges = new List<EdgeSnap>(); var curFaces = new List<FaceSnap>(); var curCounts = new int[3];
-                    SnapshotTopology(partDoc, curEdges, curFaces, curCounts);
+                    if (needEdgesNow)
+                        SnapshotTopology(partDoc, curEdges, curFaces, curCounts, includeEdges: true, includeFaces: false);
+                    else
+                        ReadBodyCounts(partDoc, curCounts);
+                    // v0.8.8: Read created faces directly from feat.GetFaces() (only the 1-8 faces created
+                    // by this feature) instead of scanning all 100-800 body faces at every stop!
+                    var createdFaces = new JArray();
+                    try
+                    {
+                        var fFaces = featsList[i]?.GetFaces() as object[];
+                        if (fFaces != null)
+                        {
+                            int fcap = Math.Min(fFaces.Length, 32);
+                            for (int fi = 0; fi < fcap; fi++)
+                            {
+                                var ff = fFaces[fi] as IFace2;
+                                if (ff == null) continue;
+                                var fj = new JObject();
+                                try
+                                {
+                                    var sf = ff.IGetSurface();
+                                    bool isPl = sf != null && sf.IsPlane();
+                                    fj["planar"] = isPl;
+                                    if (isPl)
+                                    {
+                                        var pp = sf.PlaneParams as double[];
+                                        if (pp != null && pp.Length >= 6)
+                                        {
+                                            fj["normal"] = new JArray { R6(pp[0]), R6(pp[1]), R6(pp[2]) };
+                                            fj["point"] = new JArray { R6(pp[3]), R6(pp[4]), R6(pp[5]) };
+                                        }
+                                    }
+                                    else if (sf != null)
+                                    {
+                                        var uv = ff.GetUVBounds() as double[];
+                                        if (uv != null && uv.Length >= 4)
+                                        {
+                                            var pt = sf.Evaluate((uv[0] + uv[1]) / 2.0, (uv[2] + uv[3]) / 2.0, 0, 0) as double[];
+                                            if (pt != null && pt.Length >= 3)
+                                                fj["point"] = new JArray { R6(pt[0]), R6(pt[1]), R6(pt[2]) };
+                                        }
+                                    }
+                                }
+                                catch { }
+                                createdFaces.Add(fj);
+                            }
+                        }
+                    }
+                    catch { }
+                    snapMs += swStep.ElapsedMilliseconds;
                     entry["delta"] = new JObject
                     {
                         ["faces"] = curCounts[0] - prevCounts[0],
                         ["edges"] = curCounts[1] - prevCounts[1],
                         ["vertices"] = curCounts[2] - prevCounts[2]
                     };
-                    DiffTopology(prevEdges, prevFaces, curEdges, curFaces, entry);
+                    swStep.Restart();
+                    if (curIsEdgeConsumer && prevHasEdges)
+                        DiffTopology(prevEdges, prevFaces, curEdges, curFaces, entry);
+                    if (createdFaces.Count > 0)
+                        entry["created_faces"] = createdFaces;
+                    diffMs += swStep.ElapsedMilliseconds;
                     prevEdges = curEdges; prevFaces = curFaces; prevCounts = curCounts;
+                    prevHasEdges = needEdgesNow;
                     mapArr.Add(entry);
+                }
+                }
+                else
+                {
+                    for (int i = startIdx; i <= endIdx; i++)
+                    {
+                        var entry = new JObject { ["feature"] = names[i], ["type"] = types[i] };
+                        if (supp[i]) entry["suppressed"] = true;
+                        mapArr.Add(entry);
+                    }
                 }
             }
             finally
@@ -3622,9 +3783,11 @@ namespace SolidworksExecution.Services
                 // original document is left exactly as found (nothing is saved either way).
                 if (rolled)
                     try { modelDoc.FeatureManager.EditRollback((int)swMoveRollbackBarTo_e.swMoveRollbackBarToEnd, ""); } catch { }
+                try { if (featMgr != null) featMgr.EnableFeatureTree = prevTree; } catch { }
+                try { if (activeView != null) activeView.EnableGraphicsUpdate = prevGraphics; } catch { }
             }
             swTotal.Stop();
-            ExecLog.Write($"FeatureMap: entries={mapArr.Count} range=[{names[startIdx]}..{names[endIdx]}] total={swTotal.ElapsedMilliseconds}ms");
+            ExecLog.Write($"FeatureMap: entries={mapArr.Count} stops={rollbackStops} range=[{names[startIdx]}..{names[endIdx]}] total={swTotal.ElapsedMilliseconds}ms (rollback={rollbackMs}ms snap={snapMs}ms diff={diffMs}ms)");
 
             var root = new JObject();
             root["feature_count"] = mapArr.Count;

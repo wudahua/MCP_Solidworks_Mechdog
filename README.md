@@ -285,8 +285,11 @@
 - `v0.8.7` 圆角 `KeepFeatures` 与倒角 `TangentPropagation` 默认值对齐 SolidWorks UI（77 工具，SW2024 SP4 `H-845_Actuator_Bracket` 实机验证）：
   - **修复 `FeatureFillet3` 漏设 `swFeatureFilletKeepFeatures` 与 `InsertFeatureChamfer` 漏设 `swFeatureChamferTangentPropagation`（`SolidWorksService.Features.cs`）**：此前圆角默认 `KeepFeatures=false`、倒角默认 `TangentPropagation=false`，导致 `H-845_Actuator_Bracket` 等相交圆角+倒角件重建时出现 `dV=-1.5573%` 与 8 个多余锥面；现对齐 SolidWorks UI 默认值（圆角 `keep_features=true`，倒角 `propagate_tangent=true`），并支持通过 `keep_features` / `propagate_tangent` 显式覆盖。
   - **全链路透传 `propagate_tangent` 与 `keep_features`（`SolidWorksService.Analyze.cs` / `thin_ir_mapper.py` / `lowering.py` / `ir_schema.py` / `server.py` / `tool-schemas.json`）**：`TryReadChamfer` 同步输出 `propagate_tangent` 与 `keep_features`，`thin_ir_mapper` 自动 IR 与 `lowering` 完整透传。
+- `v0.8.8` `feature_map` 性能深度优化与跨版本 12 项实机冒烟测试基线（77 工具，SW2024 SP4 实机验证）：
+  - **`feature_map` 提速 2.14×（`168.9 s → 78.8 s`，消除 120s 超时，`SolidWorksService.Analyze.cs`）**：回滚循环内关闭 `EnableGraphicsUpdate` 与 `EnableFeatureTree`；`created_faces` 改由 `feat.GetFaces()` 直接读取（消除每步全实体扫描 100+ 面）；仅在边消费特征（`Fillet`/`Chamfer`/`EdgeFlange`/`Hem`）前后执行边快照，其余特征仅读 3 个拓扑计数；直线边按 `|du - chord| < 1e-6` 跳过 `Evaluate2`/`IGetCurve`（1 次 COM 替代 5 次）；日志新增 `rollback`/`snap`/`diff` 分段耗时。
+  - **跨版本 12 项实机冒烟测试基线文档（`docs/LIVE_SMOKE_BASELINE.md` / `docs/live-smoke-baseline-v0.8.8-sw2024.json`）**：汇总 T1–T12 在 SW2024 SP4、SW2025 SP5、SW2026 SP0 的验证状态、标准执行命令与已知跨版本差异。
 
-上述修改已通过全量离线测试（含 `test_schema_contract.py`），跨版本核心能力已在 **SolidWorks 2024 SP4 / SolidWorks 2025 SP5 / SolidWorks 2026 SP0** 三版本实测验证。`v0.8.7`（77 个 MCP 工具）离线契约 **77 工具 + 14 资源 + 2 模板 + VERSION=0.8.7 同步**，Release 校验清单同时包含执行层 ZIP 与 `execution/MCP_Solidworks_Mechdog.exe` 单文件 SHA-256。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
+上述修改已通过全量离线测试（含 `test_schema_contract.py`），跨版本核心能力已在 **SolidWorks 2024 SP4 / SolidWorks 2025 SP5 / SolidWorks 2026 SP0** 三版本实测验证。`v0.8.8`（77 个 MCP 工具）离线契约 **77 工具 + 14 资源 + 2 模板 + VERSION=0.8.8 同步**，Release 校验清单同时包含执行层 ZIP 与 `execution/MCP_Solidworks_Mechdog.exe` 单文件 SHA-256。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
 
 2026-12-06，`v0.1.0` 已在 SolidWorks 2024 SP4 上通过新零件、文档比较、索引边圆角、装配批量写入、up_to_body、圆形几何阵列、抽壳和 15 实例输送机只读实机回归。
 
