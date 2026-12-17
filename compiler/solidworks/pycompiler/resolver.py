@@ -371,8 +371,9 @@ def _analyze_assembly_payload(port, state_version, analysis_type, component, nod
     return payload
 
 
-_FACE_ANCHOR_KINDS = frozenset(("plane", "cylinder", "cone", "sphere"))
+_FACE_ANCHOR_KINDS = frozenset(("plane", "cylinder", "cone", "sphere", "datum_plane", "swept_surface"))
 _EDGE_ANCHOR_KINDS = frozenset(("line", "circle"))
+_DATUM_PLANE_INDEX = {"front": 0, "top": 1, "right": 2}
 
 
 def _point_axis_distance(p, origin, axis):
@@ -402,23 +403,79 @@ def resolve_component_entity_by_anchor(port, state_version, component_name, anch
       cone | sphere    -> not resolvable yet (loud VOCABULARY/RESOLVER gap, C5)."""
     step = "resolve_component_entity_by_anchor"
     kind = anchor.get("kind")
+
+    # v0.8.4 (A1/A2): Component or @assembly default datum plane (front=0, top=1, right=2) — zero live RPCs.
+    if kind == "datum_plane":
+        datum = anchor.get("datum")
+        if datum not in _DATUM_PLANE_INDEX:
+            raise FeatureError("datum_plane anchor requires datum in ('front','top','right') (got %r)" % datum,
+                               code="REFERENCE_UNRESOLVED", node_id=node_id, step=step)
+        return "datum_plane", _DATUM_PLANE_INDEX[datum]
+
     near = anchor["near"]
+    a_dir = anchor.get("dir")
+    a_radius = anchor.get("radius")
 
     if kind in _EDGE_ANCHOR_KINDS:
         data = _analyze_assembly_payload(port, state_version, "edges", component_name, node_id, step, cache=cache)
         in_ball = []
         nearest = None
-        for e in data.get("edges") or []:
+        edges = data.get("edges") or []
+        for e in edges:
             m = e.get("mid")
             if not (isinstance(m, list) and len(m) >= 3):
                 continue
             d = _dist3(near, m)
             nearest = d if nearest is None or d < nearest else nearest
             if d <= _EDGE_TOL:
-                in_ball.append((d, int(e.get("i", -1))))
+                in_ball.append((d, int(e.get("i", -1)), e))
+        # v0.8.4 (A5): For circle edges, also accept `near` = circle CENTER (from analyze_assembly(mates)
+        # EntityParams) with optional radius and axis-direction filtering — callers no longer need to
+        # manually query analyze_assembly(edges) just to fetch the parametric midpoint.
+        if not in_ball and kind == "circle":
+            for e in edges:
+                if e.get("kind") != "circle":
+                    continue
+                center = e.get("center")
+                if not (isinstance(center, list) and len(center) >= 3):
+                    continue
+                dc = _dist3(near, center)
+                nearest = dc if nearest is None or dc < nearest else nearest
+                if dc > _EDGE_TOL:
+                    continue
+                if a_radius is not None and _is_num(e.get("radius")):
+                    if abs(float(e["radius"]) - float(a_radius)) > _PLANE_TOL * 2.0:
+                        continue
+                e_ax = e.get("axis")
+                if a_dir is not None and isinstance(e_ax, list) and len(e_ax) >= 3:
+                    if abs(e_ax[0] * a_dir[0] + e_ax[1] * a_dir[1] + e_ax[2] * a_dir[2]) < 0.995:
+                        continue
+                in_ball.append((dc, int(e.get("i", -1)), e))
+        # v0.8.4 (A4): Disambiguate multiple edge hits using dir (line tangent / circle axis) and radius.
+        if len(in_ball) > 1 and a_dir is not None:
+            narrowed = []
+            for d, idx, e in in_ball:
+                ev = e.get("axis")
+                if ev is None and kind == "line":
+                    s, en = e.get("start"), e.get("end")
+                    if isinstance(s, list) and len(s) >= 3 and isinstance(en, list) and len(en) >= 3:
+                        vx, vy, vz = en[0] - s[0], en[1] - s[1], en[2] - s[2]
+                        vl = (vx * vx + vy * vy + vz * vz) ** 0.5
+                        if vl > 1e-12:
+                            ev = [vx / vl, vy / vl, vz / vl]
+                if isinstance(ev, list) and len(ev) >= 3:
+                    if abs(ev[0] * a_dir[0] + ev[1] * a_dir[1] + ev[2] * a_dir[2]) >= 0.995:
+                        narrowed.append((d, idx, e))
+            if narrowed:
+                in_ball = narrowed
+        if len(in_ball) > 1 and a_radius is not None:
+            narrowed = [x for x in in_ball if _is_num(x[2].get("radius")) and abs(float(x[2]["radius"]) - float(a_radius)) <= _PLANE_TOL * 2.0]
+            if narrowed:
+                in_ball = narrowed
         if not in_ball:
-            raise FeatureError("edge anchor %s matched no edge mid on '%s' within %g m (nearest %.6f m)"
-                               % (list(near), component_name, _EDGE_TOL, nearest if nearest is not None else -1),
+            raise FeatureError("edge anchor %s matched no edge mid%s on '%s' within %g m (nearest %.6f m)"
+                               % (list(near), " or circle center" if kind == "circle" else "",
+                                  component_name, _EDGE_TOL, nearest if nearest is not None else -1),
                                code="REFERENCE_UNRESOLVED", node_id=node_id, step=step)
         if len(in_ball) > 1:
             raise FeatureError("edge anchor %s matched %d edges on '%s' — ambiguous"
@@ -431,21 +488,28 @@ def resolve_component_entity_by_anchor(port, state_version, component_name, anch
                            % (kind, sorted(_FACE_ANCHOR_KINDS | _EDGE_ANCHOR_KINDS)),
                            code="REFERENCE_UNRESOLVED", node_id=node_id, step=step)
     if kind in ("cone", "sphere"):
-        raise FeatureError("anchor kind %r is a recorded RESOLVER gap (v0 resolves plane/cylinder "
-                           "faces and line/circle edges)" % kind,
+        raise FeatureError("anchor kind %r is a recorded RESOLVER gap (v0 resolves plane/cylinder/swept_surface "
+                           "faces, datum_plane, and line/circle edges)" % kind,
                            code="REFERENCE_UNRESOLVED", node_id=node_id, step=step)
 
     # Optional stored DIRECTION (C7 ground truth from the original mate's EntityParams): the
     # plane NORMAL / cylinder AXIS. A stored point can lie on TWO distinct planes (the 4-1
     # interior-anchor lesson — hit live on 1-1's shaft flat); the direction disambiguates.
-    a_dir = anchor.get("dir")
-    a_radius = anchor.get("radius")
-
     data = _analyze_assembly_payload(port, state_version, "faces", component_name, node_id, step, cache=cache)
     matches = []  # (tie_break_dist, face_index, group_key)
     for f in data.get("faces") or []:
         idx = int(f.get("i", -1))
         p = f.get("point")
+        if kind == "swept_surface":
+            if not (isinstance(p, list) and len(p) >= 3):
+                continue
+            d = _dist3(near, p)
+            if d <= _EDGE_TOL * 5.0:
+                fk = str(f.get("kind") or "other").lower()
+                # Prefer non-planar/non-cylinder freeform faces first
+                prio = 0 if fk not in ("plane", "cylinder") else 1
+                matches.append(((prio, d), idx, ("swept_surface", idx)))
+            continue
         if kind == "plane":
             if not f.get("planar"):
                 continue
@@ -482,7 +546,7 @@ def resolve_component_entity_by_anchor(port, state_version, component_name, anch
         raise FeatureError("%s anchor %s matched no face on '%s'"
                            % (kind, list(near), component_name),
                            code="REFERENCE_UNRESOLVED", node_id=node_id, step=step)
-    if len(set(m[2] for m in matches)) > 1:
+    if kind != "swept_surface" and len(set(m[2] for m in matches)) > 1:
         raise FeatureError("%s anchor %s matches faces on %d DISTINCT surfaces of '%s' — ambiguous"
                            % (kind, list(near), len(set(m[2] for m in matches)), component_name),
                            code="REFERENCE_AMBIGUOUS", node_id=node_id, step=step)

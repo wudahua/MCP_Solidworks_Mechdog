@@ -35,7 +35,7 @@ MATE_TYPES = frozenset(("coincident", "concentric", "perpendicular", "parallel",
 MATE_ALIGNMENTS = frozenset(("aligned", "anti_aligned", "closest"))
 # Anchor kinds mirror the reader's swMateEntity2ReferenceType_e names verbatim (C7). The kind
 # decides WHERE the resolver searches: face kinds vs edge kinds.
-ANCHOR_KINDS_FACE = frozenset(("plane", "cylinder", "cone", "sphere"))
+ANCHOR_KINDS_FACE = frozenset(("plane", "cylinder", "cone", "sphere", "datum_plane", "swept_surface"))
 ANCHOR_KINDS_EDGE = frozenset(("line", "circle"))
 ANCHOR_KINDS = ANCHOR_KINDS_FACE | ANCHOR_KINDS_EDGE
 NODE_TYPES = frozenset(("box", "sketch", "sketch_3d", "helix", "extrude", "revolve", "sweep", "rib", "hole", "fillet",
@@ -920,11 +920,26 @@ def validate(graph, *, require_sketch_frame=False):
                         continue
                     cid = side.get("component")
                     if not isinstance(cid, str) or not cid:
-                        errors.append("%s: 'component' (an earlier component node id) is required." % swhere)
+                        errors.append("%s: 'component' (an earlier component node id, '<node_id>/<child_name>', or '@assembly') is required." % swhere)
+                    elif cid == "@assembly":
+                        pass
+                    elif "/" in cid:
+                        root_cid, child_rel = cid.split("/", 1)
+                        if not root_cid or not child_rel or seen.get(root_cid) != "component":
+                            errors.append("%s: nested component path '%s' must start with an earlier component node id." % (swhere, cid))
                     elif seen.get(cid) != "component":
                         errors.append("%s: component '%s' must reference an earlier component node." % (swhere, cid))
                     anchor = side.get("anchor")
-                    if not isinstance(anchor, dict) or not _is_point3(anchor.get("near")):
+                    if not isinstance(anchor, dict):
+                        errors.append("%s: anchor must be an object ({kind, near:[x,y,z], ...} or {kind:'datum_plane', datum:'front'|'top'|'right'})." % swhere)
+                    elif anchor.get("kind") == "datum_plane":
+                        if anchor.get("datum") not in DATUMS:
+                            errors.append("%s: datum_plane anchor requires 'datum' in %s (got %r)."
+                                          % (swhere, sorted(DATUMS), anchor.get("datum")))
+                    elif cid == "@assembly":
+                        errors.append("%s: component '@assembly' currently requires anchor.kind='datum_plane' (got %r)."
+                                      % (swhere, anchor.get("kind")))
+                    elif not _is_point3(anchor.get("near")):
                         errors.append("%s: anchor must be {kind, near:[x,y,z] (COMPONENT-LOCAL "
                                       "coords, meters), dir?, radius?, hint?}." % swhere)
                     else:

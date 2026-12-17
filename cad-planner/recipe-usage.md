@@ -275,20 +275,34 @@ separately).
   alignment from resulting positions, and never touch display names. `value` for distance
   (meters) / angle (radians) mates comes from the mate's own dimension (SI). A mate type outside
   the covered slice (coincident / concentric / perpendicular / parallel / tangent / distance /
-  angle / lock) is a `VOCABULARY_GAP`, stop (C5). An entity owned by no component (an assembly
-  datum) is a gap too.
+  angle / lock) is a `VOCABULARY_GAP`, stop (C5).
+  - **Component & assembly default datum planes (v0.8.4 A1/A2):** when a mate references a component's
+    default Front/Top/Right Plane, use `anchor: {kind: "datum_plane", datum: "front"|"top"|"right"}`
+    (no `near` needed). When a mate references the top-level assembly's own default datum plane, set
+    `component: "@assembly"` with `anchor: {kind: "datum_plane", datum: "front"|"top"|"right"}`.
+  - **Nested subassembly child entities (v0.8.4 A3):** when a top-level mate references a child inside
+    a subassembly occurrence (e.g. `scissor assem 1-1/ELBOW-1`), set `component: "<subasm_node_id>/<child_name>"`
+    (e.g. `"n7/ELBOW-1"`). The compiler substitutes `<subasm_node_id>` with the runtime subassembly Name2
+    and resolves the anchor on that nested child component.
 - **Mate side anchors come from the mate's own stored EntityParams** (the reader's `params`:
   `[px, py, pz, dx, dy, dz, r1, r2]` — location + direction + radius, ASSEMBLY space, final
   positions). Map them COMPONENT-LOCAL through the inverse of that side's component transform
   (`p_loc = ((p − t) · X, (p − t) · Y, (p − t) · Z)`, columns from the transform; direction the
   same without the translation) — local anchors are transform-invariant. Then:
-  - `r1 > 0` (a cylindrical fit): anchor `kind: "cylinder"`, `dir` = the local axis, `radius` =
+  - `kind: "circle"` (circular EDGE mate, e.g. coincident/concentric on a circular edge — v0.8.4 A5):
+    ALWAYS use `kind: "circle"` (NOT `"cylinder"`). `near` may be EITHER the edge's parametric `mid`
+    from `analyze_assembly(edges)` OR the circle's local center `[px, py, pz]` from `EntityParams`
+    (with optional `radius: r1` and `dir: axis` for disambiguation).
+  - `kind: "cylinder"` (`r1 > 0` cylindrical FACE fit): `dir` = the local axis, `radius` =
     r1 verbatim, `near` = **proj(component origin → the local axis line) + r·u** with u a
     deterministic perpendicular. NEVER use the stored point directly: the params' axis point
     lies ANYWHERE on the infinite axis.
-  - `r1 == 0` (a plane): anchor `kind: "plane"`, `near` = the local point, `dir` = the local
+  - `kind: "plane"` (`r1 == 0` planar FACE): `near` = the local point, `dir` = the local
     normal. `dir` is REQUIRED: a stored point can lie on TWO distinct planes of the same
     component; the normal disambiguates deterministically.
+  - `kind: "line"` / `"swept_surface"` (v0.8.4 A4): for straight edges (including line-line angle mates),
+    use `kind: "line"` with `near` + optional `dir`; for swept/freeform faces, use `kind: "swept_surface"`
+    with `near` = local point on the surface.
   The compiler resolves each anchor to a face/edge INDEX on that component
   (`analyze_assembly(faces|edges, component)`, component-local coords) — index-first selection,
   never coordinate picks.

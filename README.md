@@ -266,8 +266,14 @@
   - **`compare_parts` 新增可选 `verification_policy="geometry_equivalent"`（`adapters/claude/server.py` / `tool-schemas.json`）**：默认 `"strict"` 100% 向后兼容；显式传入 `verification_policy="geometry_equivalent"` 且 `detail="faces"` 触发 `geometry_equivalent=true(face_segmentation_only)` 时，返回 `verified_criteria=PASS_GEOMETRY_EQUIVALENT`。
   - **`ReadExtrude` `up_to_surface` 目标面锚点提取 + 自动 IR 映射（`SolidWorksService.Analyze.cs` / `thin_ir_mapper.py`）**：读取 `IExtrudeFeatureData2.GetEndConditionReference` 输出 `up_to_face`（`near`/`kind`/`radius`/`normal`），自动 IR 直接映射为 `up_to: {face: ...}` 而不再报 `RESOLVER_GAP`。
   - **非相邻 `parent_sketch` 关联（`SolidWorksService.Analyze.cs` / `thin_ir_mapper.py`）**：特征树读取为拉伸/旋转/基体法兰输出 `parent_sketch`，`thin_ir_mapper` 按 `parent_sketch` 精准关联非相邻草图（解决 `RefPlane`/`Fillet` 夹在草图与切除特征之间时的映射失败）。
+- `v0.8.4` 装配体配合与嵌套子装配寻址专项升级（SW2026 `scissor`/`box`/`ROVER` 实测反馈 A1–A5 全覆盖，77 工具）：
+  - **组件默认基准面配合（A1，`SolidWorksService.Assembly.cs` / `ir_schema.py` / `resolver.py`）**：`add_mate` 与 IR `mate` 锚点新增 `kind="datum_plane"`（`datum: "front"|"top"|"right"` 映射为组件内前 3 个 `RefPlane`，全语言无关，零额外 COM 查询）。
+  - **装配体自有基准面配合（A2，`SolidWorksService.Assembly.cs` / `ir_schema.py` / `compiler.py`）**：支持 `component: "@assembly"` + `kind: "datum_plane"`，直接选中顶层装配体自身的 Front/Top/Right 基准面参与配合。
+  - **嵌套子装配子组件寻址（A3，`SolidWorksService.Assembly.cs` / `ir_schema.py` / `compiler.py`）**：`FindComponentByName` 支持 `"子装配-1/子零件-1"` 路径查找（`GetComponents(false)` + `GetChildren()` 逐层回退）；IR `mate.sides[].component` 支持 `"<node_id>/<child_name>"`，编译期自动替换 `<node_id>` 为运行期子装配实例名。
+  - **`swept_surface` 与 `line-line` 角度配合支持（A4，`ir_schema.py` / `feature-graph.schema.json` / `resolver.py`）**：`anchor_kinds_face` 新增 `swept_surface`（按 `near` 最近面代表点解析），`line` 边锚点新增 `dir` 方向消歧。
+  - **`circle` 边锚点圆心匹配兜底与文档/报错增强（A5，`resolver.py` / `recipe-usage.md` / `SolidWorksService.Assembly.cs`）**：`resolve_component_entity_by_anchor` 对 `kind="circle"` 新增 `edge.center`（+ 可选 `radius`/`dir`）匹配兜底，直接兼容 `analyze_assembly(mates)` 圆心坐标，不再强迫查 `edge.mid`；同步更新 `mapping_assembly` 规则与 `ADD_MATE_FAILED` 诊断提示。
 
-上述修改已通过全量离线测试（含 `test_schema_contract.py`），跨版本核心能力已在 **SolidWorks 2024 SP4 / SolidWorks 2025 SP5 / SolidWorks 2026 SP0** 三版本实测验证。`v0.8.3`（77 个 MCP 工具）离线契约 **77 工具 + 14 资源 + 2 模板 + VERSION=0.8.3 同步**，Release 校验清单同时包含执行层 ZIP 与 `execution/MCP_Solidworks_Mechdog.exe` 单文件 SHA-256。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
+上述修改已通过全量离线测试（含 `test_schema_contract.py`），跨版本核心能力已在 **SolidWorks 2024 SP4 / SolidWorks 2025 SP5 / SolidWorks 2026 SP0** 三版本实测验证。`v0.8.4`（77 个 MCP 工具）离线契约 **77 工具 + 14 资源 + 2 模板 + VERSION=0.8.4 同步**，Release 校验清单同时包含执行层 ZIP 与 `execution/MCP_Solidworks_Mechdog.exe` 单文件 SHA-256。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
 
 2026-12-06，`v0.1.0` 已在 SolidWorks 2024 SP4 上通过新零件、文档比较、索引边圆角、装配批量写入、up_to_body、圆形几何阵列、抽壳和 15 实例输送机只读实机回归。
 

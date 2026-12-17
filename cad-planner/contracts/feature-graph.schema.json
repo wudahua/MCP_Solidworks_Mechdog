@@ -186,7 +186,9 @@
       "plane",
       "cylinder",
       "cone",
-      "sphere"
+      "sphere",
+      "datum_plane",
+      "swept_surface"
     ],
     "anchor_kinds_edge": [
       "line",

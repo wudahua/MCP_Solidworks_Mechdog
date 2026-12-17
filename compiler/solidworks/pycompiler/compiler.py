@@ -690,11 +690,22 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
         sides = []
         for side in node["sides"]:
             cid = side["component"]
-            comp_name = node_features.get(cid)
-            if not comp_name:
-                raise FeatureError("mate side references component node '%s' with no recorded "
-                                   "runtime component name" % cid,
-                                   code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
+            if cid == "@assembly":
+                comp_name = "@assembly"
+            elif "/" in cid:
+                root_id, child_rel = cid.split("/", 1)
+                root_name = node_features.get(root_id)
+                if not root_name:
+                    raise FeatureError("mate side references nested component path '%s' whose root node '%s' "
+                                       "has no recorded runtime component name" % (cid, root_id),
+                                       code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
+                comp_name = "%s/%s" % (root_name, child_rel)
+            else:
+                comp_name = node_features.get(cid)
+                if not comp_name:
+                    raise FeatureError("mate side references component node '%s' with no recorded "
+                                       "runtime component name" % cid,
+                                       code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
             kind, index = resolve_component_entity_by_anchor(port, state_version, comp_name,
                                                              side["anchor"], node_id=node.get("id"),
                                                              cache=component_entity_cache)

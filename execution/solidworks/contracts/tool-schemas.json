@@ -1056,11 +1056,11 @@
         "gear_ratio_den": "number (gear only, optional, default 1.0 - gear ratio denominator > 0)",
         "lock_rotation": "boolean (optional, default false - lock rotation on concentric mates)",
         "for_positioning_only": "boolean (optional, default false - position once without adding a persistent mate)",
-        "a_component": "string (required - side A component Name2)",
-        "a_kind": "string (optional, default 'face'): 'face' | 'edge'",
-        "a_index": "integer (required - side A entity index)",
-        "b_component": "string (required - side B component Name2)",
-        "b_kind": "string (optional, default 'face'): 'face' | 'edge'",
+        "a_component": "string (required - side A component Name2, nested path 'subasm-1/child-1', or '@assembly' for assembly datum_plane)",
+        "a_kind": "string (optional, default 'face'): 'face' | 'edge' | 'datum_plane' (index 0=front, 1=top, 2=right)",
+        "a_index": "integer (required - side A entity index; for datum_plane: 0=front, 1=top, 2=right)",
+        "b_component": "string (required - side B component Name2, nested path 'subasm-1/child-1', or '@assembly' for assembly datum_plane)",
+        "b_kind": "string (optional, default 'face'): 'face' | 'edge' | 'datum_plane' (index 0=front, 1=top, 2=right)",
         "b_index": "integer (required - side B entity index)"
       }
     },

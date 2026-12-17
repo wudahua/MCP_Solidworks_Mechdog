@@ -160,13 +160,58 @@ namespace SolidworksExecution.Services
 
         private IComponent2 FindComponentByName(IAssemblyDoc asm, string name)
         {
+            if (string.IsNullOrEmpty(name)) return null;
             object[] comps = asm.GetComponents(true) as object[];
-            if (comps == null) return null;
-            foreach (var c in comps)
+            if (comps != null)
             {
-                var comp = c as IComponent2;
-                if (comp == null) continue;
-                if (string.Equals(comp.Name2, name, StringComparison.OrdinalIgnoreCase)) return comp;
+                foreach (var c in comps)
+                {
+                    var comp = c as IComponent2;
+                    if (comp == null) continue;
+                    if (string.Equals(comp.Name2, name, StringComparison.OrdinalIgnoreCase)) return comp;
+                }
+            }
+            // v0.8.4 (A3): Nested subassembly child component lookup (e.g. "scissor assem 1-1/ELBOW-1").
+            if (name.IndexOf('/') >= 0)
+            {
+                object[] allComps = asm.GetComponents(false) as object[];
+                if (allComps != null)
+                {
+                    foreach (var c in allComps)
+                    {
+                        var comp = c as IComponent2;
+                        if (comp == null) continue;
+                        if (string.Equals(comp.Name2, name, StringComparison.OrdinalIgnoreCase)) return comp;
+                    }
+                }
+                // Fallback: walk GetChildren() segment by segment.
+                string[] parts = name.Split('/');
+                IComponent2 cur = FindComponentByName(asm, parts[0]);
+                for (int i = 1; i < parts.Length && cur != null; i++)
+                {
+                    object[] kids = cur.GetChildren() as object[];
+                    IComponent2 next = null;
+                    string prefix = string.Join("/", parts, 0, i + 1);
+                    if (kids != null)
+                    {
+                        foreach (var ko in kids)
+                        {
+                            var kc = ko as IComponent2;
+                            if (kc == null) continue;
+                            string kn = kc.Name2 ?? "";
+                            int slash = kn.LastIndexOf('/');
+                            string leaf = slash >= 0 ? kn.Substring(slash + 1) : kn;
+                            if (string.Equals(kn, prefix, StringComparison.OrdinalIgnoreCase)
+                                || string.Equals(leaf, parts[i], StringComparison.OrdinalIgnoreCase))
+                            {
+                                next = kc;
+                                break;
+                            }
+                        }
+                    }
+                    cur = next;
+                }
+                return cur;
             }
             return null;
         }
@@ -507,23 +552,63 @@ namespace SolidworksExecution.Services
         }
 
         // Resolve (component, kind, index) → the selectable entity, using the SAME enumeration
-        // ReadComponentEntities reports. Returns null with a populated error when unresolvable.
-        private object GetComponentEntity(IAssemblyDoc asm, string componentName, string kind, int index,
+        // ReadComponentEntities reports. Supports face, edge, and (v0.8.4 A1/A2) datum_plane
+        // (index 0=Front, 1=Top, 2=Right; component="@assembly" selects the assembly's own datum).
+        private object GetComponentEntity(IAssemblyDoc asm, IModelDoc2 modelDoc, string componentName, string kind, int index,
             out string errCode, out string errMsg)
         {
             errCode = null; errMsg = null;
+            if (kind == "datum_plane")
+            {
+                if (index < 0 || index > 2)
+                {
+                    errCode = "ENTITY_NOT_FOUND";
+                    errMsg = $"datum_plane index must be 0 (front), 1 (top), or 2 (right); got {index}.";
+                    return null;
+                }
+                IFeature f = null;
+                if (string.Equals(componentName, "@assembly", StringComparison.OrdinalIgnoreCase))
+                {
+                    f = modelDoc?.FirstFeature() as IFeature;
+                }
+                else
+                {
+                    var dcomp = FindComponentByName(asm, componentName);
+                    if (dcomp == null)
+                    {
+                        errCode = "COMPONENT_NOT_FOUND";
+                        errMsg = $"No component named '{componentName}'.";
+                        return null;
+                    }
+                    f = dcomp.FirstFeature() as IFeature;
+                }
+                int planeIdx = 0;
+                int guard = 0;
+                while (f != null && guard++ < 500)
+                {
+                    if (string.Equals(f.GetTypeName2(), "RefPlane", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (planeIdx == index) return f;
+                        planeIdx++;
+                    }
+                    f = f.GetNextFeature() as IFeature;
+                }
+                errCode = "ENTITY_NOT_FOUND";
+                errMsg = $"datum_plane index {index} not found on '{componentName}' (found {planeIdx} RefPlane features).";
+                return null;
+            }
             var comp = FindComponentByName(asm, componentName);
             if (comp == null)
             {
                 errCode = "COMPONENT_NOT_FOUND";
-                errMsg = $"No top-level component named '{componentName}'.";
+                errMsg = $"No component named '{componentName}'.";
                 return null;
             }
             bool faces = kind == "face";
             if (!faces && kind != "edge")
             {
                 errCode = "UNSUPPORTED_ENTITY_KIND";
-                errMsg = $"Entity kind '{kind}' is not supported yet (face|edge). Datum-plane mates are a recorded gap.";
+                errMsg = $"Entity kind '{kind}' is not supported (supported: face|edge|datum_plane).";
                 return null;
             }
             int idx = 0;
@@ -1031,10 +1116,10 @@ namespace SolidworksExecution.Services
                         "WRONG_DOCUMENT_TYPE", "add_mate requires an ASSEMBLY document to be active.");
 
                 string errCode, errMsg;
-                object entA = GetComponentEntity(asm, aComp, aKind, aIndex, out errCode, out errMsg);
+                object entA = GetComponentEntity(asm, modelDoc, aComp, aKind, aIndex, out errCode, out errMsg);
                 if (entA == null)
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(), errCode, "side A: " + errMsg);
-                object entB = GetComponentEntity(asm, bComp, bKind, bIndex, out errCode, out errMsg);
+                object entB = GetComponentEntity(asm, modelDoc, bComp, bKind, bIndex, out errCode, out errMsg);
                 if (entB == null)
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(), errCode, "side B: " + errMsg);
 
@@ -1042,8 +1127,8 @@ namespace SolidworksExecution.Services
                 var selMgr = modelDoc.SelectionManager as ISelectionMgr;
                 var sd = selMgr?.CreateSelectData();
                 if (sd != null) sd.Mark = 1; // mate entities carry mark 1
-                bool selA = ((IEntity)entA).Select4(true, sd);
-                bool selB = ((IEntity)entB).Select4(true, sd);
+                bool selA = entA is IFeature fa ? fa.Select2(true, 1) : ((IEntity)entA).Select4(true, sd);
+                bool selB = entB is IFeature fb ? fb.Select2(true, 1) : ((IEntity)entB).Select4(true, sd);
                 if (!selA || !selB)
                 {
                     modelDoc.ClearSelection2(true);
@@ -1077,7 +1162,7 @@ namespace SolidworksExecution.Services
                 if (mate == null)
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "ADD_MATE_FAILED",
-                        $"AddMate5 returned null (ErrorStatus={errStat}, swAddMateError_e). Check the entity kinds fit the mate type (e.g. concentric wants cylindrical faces) and the alignment.");
+                        $"AddMate5 returned null (ErrorStatus={errStat}, swAddMateError_e). Check the entity kinds fit the mate type (e.g. concentric wants cylindrical faces; coincident/concentric with a circular edge needs anchor.kind='circle' (edge), not 'cylinder') and the alignment.");
 
                 modelDoc.EditRebuild3();
 
