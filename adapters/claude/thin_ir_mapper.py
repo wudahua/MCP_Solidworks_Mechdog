@@ -87,7 +87,9 @@ def build_auto_ir(features: dict, read_sketch, validate) -> Optional[dict]:
         errors = validate(graph)
         if errors:
             raise ThinIrMappingError(
-                "RESOLVER_GAP", "generated graph failed IR validation: " + "; ".join(errors))
+                "RESOLVER_GAP",
+                "generated graph failed IR validation: " + "; ".join(errors),
+                partial_nodes=list(graph.get("nodes") or []))
         return _ir_block(graph, "unverified", "rebuild_from_ir + compare_parts")
     except ThinIrMappingError as exc:
         return _failed_ir(exc.reason, str(exc), partial_nodes=exc.partial_nodes)
@@ -241,8 +243,24 @@ def _extrude_node(feature: dict, block: dict) -> dict:
     node = {"type": "extrude", "operation": operation, "end": end}
     if end == "up_to_surface":
         node["up_to"] = {"face": copy.deepcopy(block["up_to_face"])}
-    if end in ("blind", "mid_plane") and "depth" in block:
-        node["depth"] = block["depth"]
+    if end in ("blind", "mid_plane"):
+        if "depth" in block and isinstance(block["depth"], (int, float)) and block["depth"] > 0:
+            node["depth"] = block["depth"]
+        else:
+            # v0.8.6: Fallback for older artifacts / mid_plane extrudes lacking block.depth.
+            # Match ONLY 'D1@<FeatureName>' (or 'D1@<FeatureName>@...') so we never grab a sketch D1 like D1@Sketch16.
+            fname = feature.get("name") or ""
+            dims = feature.get("dimensions")
+            if fname and isinstance(dims, list):
+                prefix_exact = f"D1@{fname}"
+                for d in dims:
+                    if not isinstance(d, dict):
+                        continue
+                    dn = str(d.get("name") or "")
+                    dv = d.get("value_si") if "value_si" in d else d.get("value")
+                    if (dn == prefix_exact or dn.startswith(prefix_exact + "@")) and isinstance(dv, (int, float)) and dv > 0:
+                        node["depth"] = float(dv)
+                        break
     if "reversed" in block:
         # Preserve explicit false as well: lowering disables cut-direction recovery for either value.
         node["reversed"] = block["reversed"] is True

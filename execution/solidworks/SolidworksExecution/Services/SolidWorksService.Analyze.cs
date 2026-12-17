@@ -1494,6 +1494,12 @@ namespace SolidworksExecution.Services
                     ["radius"] = R6(def.DefaultRadius),
                     ["propagate_tangent"] = def.PropagateToTangentFaces,
                 };
+                try { if (def.AsymmetricFillet) { flj["asymmetric"] = true; flj["distance2"] = R6(def.DefaultDistance); } } catch { }
+                try { int ov = def.OverflowType; if (ov != 0) flj["overflow_type"] = ov; } catch { }
+                try { int ct = def.ConicTypeForCrossSectionProfile; if (ct != 0) flj["conic_type"] = ct; } catch { }
+                try { if (!def.KeepFeatures) flj["keep_features"] = false; } catch { }
+                try { if (def.ConstantWidth) flj["constant_width"] = true; } catch { }
+                try { int ft = def.Type; if (ft != 0) flj["fillet_type"] = ft; } catch { }
                 bool acc = false;
                 try { acc = def.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
                 if (acc)
@@ -1707,7 +1713,8 @@ namespace SolidworksExecution.Services
                     ["code"] = endc,
                     ["name"] = EndConditionNativeName(endc)
                 };
-                if (endc == (int)swEndConditions_e.swEndCondBlind)
+                if (endc == (int)swEndConditions_e.swEndCondBlind
+                    || endc == (int)swEndConditions_e.swEndCondMidPlane)
                     ej["depth"] = R6(ed.GetDepth(true));
                 var ed2 = feat.GetDefinition() as IExtrudeFeatureData2;
                 // v0.8.3 / v0.8.5: Extract target face anchor for up_to_surface / offset_from_surface extrudes.

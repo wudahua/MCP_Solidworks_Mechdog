@@ -451,6 +451,34 @@ def resolve_component_entity_by_anchor(port, state_version, component_name, anch
                     if abs(e_ax[0] * a_dir[0] + e_ax[1] * a_dir[1] + e_ax[2] * a_dir[2]) < 0.995:
                         continue
                 in_ball.append((dc, int(e.get("i", -1)), e))
+            # v0.8.6 (A6): On dense threaded fasteners (e.g. two coaxial same-radius circles 25um apart),
+            # if the closest center is essentially exact (<1um) and clearly separated (>5um) from the
+            # second closest, pick the unique closest center instead of raising REFERENCE_AMBIGUOUS.
+            if len(in_ball) > 1:
+                in_ball.sort(key=lambda x: x[0])
+                if in_ball[0][0] < 1e-6 and (in_ball[1][0] - in_ball[0][0]) > 5e-6:
+                    in_ball = [in_ball[0]]
+        # v0.8.6 (A4r): For straight line edges (e.g. line-line angle mates), EntityParams stores an
+        # arbitrary point on the infinite line (often an endpoint or origin projection), not edge.mid.
+        # When mid-ball misses and `dir` is given, match by point-to-line distance + parallel direction.
+        if not in_ball and kind == "line" and a_dir is not None:
+            for e in edges:
+                if e.get("kind") and e.get("kind") != "line":
+                    continue
+                s, en = e.get("start"), e.get("end")
+                if not (isinstance(s, list) and len(s) >= 3 and isinstance(en, list) and len(en) >= 3):
+                    continue
+                vx, vy, vz = en[0] - s[0], en[1] - s[1], en[2] - s[2]
+                vl = (vx * vx + vy * vy + vz * vz) ** 0.5
+                if vl <= 1e-12:
+                    continue
+                ldir = (vx / vl, vy / vl, vz / vl)
+                if abs(ldir[0] * a_dir[0] + ldir[1] * a_dir[1] + ldir[2] * a_dir[2]) < 0.995:
+                    continue
+                dl = _point_axis_distance(near, s, ldir)
+                nearest = dl if nearest is None or dl < nearest else nearest
+                if dl <= _EDGE_TOL:
+                    in_ball.append((dl, int(e.get("i", -1)), e))
         # v0.8.4 (A4): Disambiguate multiple edge hits using dir (line tangent / circle axis) and radius.
         if len(in_ball) > 1 and a_dir is not None:
             narrowed = []
@@ -478,8 +506,9 @@ def resolve_component_entity_by_anchor(port, state_version, component_name, anch
                                   component_name, _EDGE_TOL, nearest if nearest is not None else -1),
                                code="REFERENCE_UNRESOLVED", node_id=node_id, step=step)
         if len(in_ball) > 1:
-            raise FeatureError("edge anchor %s matched %d edges on '%s' — ambiguous"
-                               % (list(near), len(in_ball), component_name),
+            hint = " (pass exact edge.mid instead of circle center)" if kind == "circle" else ""
+            raise FeatureError("edge anchor %s matched %d edges on '%s' — ambiguous%s"
+                               % (list(near), len(in_ball), component_name, hint),
                                code="REFERENCE_AMBIGUOUS", node_id=node_id, step=step)
         return "edge", in_ball[0][1]
 
@@ -504,7 +533,7 @@ def resolve_component_entity_by_anchor(port, state_version, component_name, anch
             if not (isinstance(p, list) and len(p) >= 3):
                 continue
             d = _dist3(near, p)
-            if d <= _EDGE_TOL * 5.0:
+            if d <= 0.05:
                 fk = str(f.get("kind") or "other").lower()
                 # Prefer non-planar/non-cylinder freeform faces first
                 prio = 0 if fk not in ("plane", "cylinder") else 1

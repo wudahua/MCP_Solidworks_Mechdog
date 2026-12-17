@@ -279,7 +279,13 @@ separately).
   - **Component & assembly default datum planes (v0.8.4 A1/A2):** when a mate references a component's
     default Front/Top/Right Plane, use `anchor: {kind: "datum_plane", datum: "front"|"top"|"right"}`
     (no `near` needed). When a mate references the top-level assembly's own default datum plane, set
-    `component: "@assembly"` with `anchor: {kind: "datum_plane", datum: "front"|"top"|"right"}`.
+    `component: "@assembly"` with `anchor: {kind: "datum_plane", datum: "front"|"top"|"right"}`
+    (note: assembly-owned sketch entities or arbitrary assembly-level faces are not yet supported on
+    `@assembly` — record as a `VOCABULARY_GAP` if encountered).
+  - **In-context assembly features (known gap):** if a mate references a face (e.g. a hole created in
+    the assembly context) that exists on the source assembly occurrence (`analyze_assembly(faces)`)
+    but NOT on the standalone `.SLDPRT`, record it as an in-context `VOCABULARY_GAP` rather than
+    fabricating a mismatched anchor.
   - **Nested subassembly child entities (v0.8.4 A3):** when a top-level mate references a child inside
     a subassembly occurrence (e.g. `scissor assem 1-1/ELBOW-1`), set `component: "<subasm_node_id>/<child_name>"`
     (e.g. `"n7/ELBOW-1"`). The compiler substitutes `<subasm_node_id>` with the runtime subassembly Name2
