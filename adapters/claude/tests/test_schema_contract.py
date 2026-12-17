@@ -207,8 +207,31 @@ def test_resource_surface_in_sync():
     assert not errors, "MCP resource drift detected:\n  - " + "\n  - ".join(errors)
 
 
+def find_doc_drift():
+    """Lightweight description/index-mapping assertions for critical LLM-facing tool metadata (v0.8.5)."""
+    errors = []
+    tools = {t.name: t for t in asyncio.run(server.mcp.list_tools())}
+    with open(_CONTRACT_PATH, encoding="utf-8") as fh:
+        contract = json.load(fh)
+
+    am_mcp = tools.get("add_mate")
+    am_doc = (am_mcp.description or "") if am_mcp else ""
+    am_spec = contract.get("add_mate") or {}
+    am_c_doc = am_spec.get("description") or ""
+    am_params = (am_spec.get("input") or {}).get("params") or {}
+    for token in ("datum_plane", "@assembly", "0=front"):
+        if token not in am_doc:
+            errors.append(f"server.py add_mate docstring missing '{token}'")
+        if token not in am_c_doc:
+            errors.append(f"tool-schemas.json add_mate.description missing '{token}'")
+    for pk in ("a_index", "b_index"):
+        if "0=front" not in str(am_params.get(pk) or ""):
+            errors.append(f"tool-schemas.json add_mate.{pk} missing datum_plane index mapping ('0=front')")
+    return errors
+
+
 if __name__ == "__main__":
-    errs = find_drift() + find_resource_drift() + find_drawing_api_drift() + find_version_drift()
+    errs = find_drift() + find_resource_drift() + find_drawing_api_drift() + find_version_drift() + find_doc_drift()
     if errs:
         print("CONTRACT DRIFT DETECTED:")
         for e in errs:

@@ -716,7 +716,7 @@ namespace SolidworksExecution.Services
             }
 
             if (type == "CirPattern" || type == "LPattern")
-                TryReadPattern(feat, type, fj);
+                TryReadPattern(feat, type, modelDoc, fj);
             else if (type == "SM3dBend")
                 TryReadSketchedBend(feat, modelDoc, fj);
             else if (type == "SMBaseFlange")
@@ -742,12 +742,13 @@ namespace SolidworksExecution.Services
             var revolve = ReadRevolve(feat);
             if (revolve != null) fj["revolve"] = revolve;
 
-            // v0.8.3: Record parent ProfileFeature name for sketch-consuming features so auto-IR
-            // can associate non-adjacent sketches (e.g. a RefPlane or Fillet between Sketch and Cut-Extrude).
+            // v0.8.3 / v0.8.5: Record parent ProfileFeature name for sketch-consuming features so auto-IR
+            // can associate non-adjacent or absorbed/shared sketches. Check GetParents() first, then GetFirstSubFeature().
             if (ex != null || revolve != null || type == "SMBaseFlange")
             {
                 try
                 {
+                    string foundSketch = null;
                     var parents = feat.GetParents() as object[];
                     if (parents != null)
                     {
@@ -756,11 +757,26 @@ namespace SolidworksExecution.Services
                             var pf = po as IFeature;
                             if (pf != null && pf.GetTypeName2() == "ProfileFeature")
                             {
-                                fj["parent_sketch"] = pf.Name;
+                                foundSketch = pf.Name;
                                 break;
                             }
                         }
                     }
+                    if (foundSketch == null)
+                    {
+                        var sf = feat.GetFirstSubFeature() as IFeature;
+                        int sguard = 0;
+                        while (sf != null && sguard++ < 50)
+                        {
+                            if (sf.GetTypeName2() == "ProfileFeature")
+                            {
+                                foundSketch = sf.Name;
+                                break;
+                            }
+                            sf = sf.GetNextSubFeature() as IFeature;
+                        }
+                    }
+                    if (foundSketch != null) fj["parent_sketch"] = foundSketch;
                 }
                 catch { }
             }
@@ -1424,7 +1440,18 @@ namespace SolidworksExecution.Services
                     var planeObj = def.Plane;
                     string planeName = (planeObj as IFeature)?.Name;
                     if (planeName != null) mj["plane"] = planeName;
-                    else if (planeObj is IFace2) mj["plane_is_face"] = true;
+                    else if (planeObj is IFace2 pf)
+                    {
+                        mj["plane_is_face"] = true;
+                        var fjson = BuildFaceJson(pf, -1);
+                        var pt = fjson["point"] as JArray;
+                        if (pt != null && pt.Count >= 3)
+                        {
+                            var anc = new JObject { ["near"] = pt };
+                            if (fjson["normal"] != null) anc["normal"] = fjson["normal"];
+                            mj["plane_face"] = anc;
+                        }
+                    }
                     var feats = def.PatternFeatureArray as object[];
                     if (feats != null)
                     {
@@ -1683,8 +1710,12 @@ namespace SolidworksExecution.Services
                 if (endc == (int)swEndConditions_e.swEndCondBlind)
                     ej["depth"] = R6(ed.GetDepth(true));
                 var ed2 = feat.GetDefinition() as IExtrudeFeatureData2;
-                // v0.8.3: Extract target face anchor for up_to_surface extrudes so auto-IR can lower them without RESOLVER_GAP.
-                if (endc == (int)swEndConditions_e.swEndCondUpToSurface && ed2 != null && modelDoc != null)
+                // v0.8.3 / v0.8.5: Extract target face anchor for up_to_surface / offset_from_surface extrudes.
+                bool isUpToOrOffset = endc == (int)swEndConditions_e.swEndCondUpToSurface
+                    || endc == (int)swEndConditions_e.swEndCondOffsetFromSurface;
+                if (endc == (int)swEndConditions_e.swEndCondOffsetFromSurface)
+                    ej["offset_distance"] = R6(ed.GetDepth(true));
+                if (isUpToOrOffset && ed2 != null && modelDoc != null)
                 {
                     bool acc = false;
                     try
@@ -2275,7 +2306,7 @@ namespace SolidworksExecution.Services
 
         // Pattern instance count is a feature parameter, NOT a display dimension — read it from
         // the feature definition. The gear case ("36 teeth") depends on this. Best-effort.
-        private void TryReadPattern(IFeature feat, string type, JObject fj)
+        private void TryReadPattern(IFeature feat, string type, IModelDoc2 modelDoc, JObject fj)
         {
             try
             {
@@ -2315,6 +2346,83 @@ namespace SolidworksExecution.Services
                             int distinct = CountDistinctAngles(instances, spacingDeg);
                             fj["distinct_instances"] = distinct;
                             fj["wraps"] = distinct < instances;
+                        }
+                        // v0.8.5: Also emit structured circular_pattern block (seed features, geometry_pattern,
+                        // and principal-axis datums) so auto-IR can map CirPattern features directly.
+                        if (modelDoc != null)
+                        {
+                            var cp = new JObject
+                            {
+                                ["count"] = instances,
+                                ["angle_deg"] = R6(spacingDeg),
+                                ["equal_spacing"] = equalSpacing,
+                            };
+                            bool acc = false;
+                            try { acc = cd.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
+                            try
+                            {
+                                try { if (cd.GeometryPattern) cp["geometry_pattern"] = true; } catch { }
+                                var pfeats = cd.PatternFeatureArray as object[];
+                                if (pfeats != null && pfeats.Length > 0)
+                                {
+                                    var farr = new JArray();
+                                    foreach (var o in pfeats)
+                                    {
+                                        var pf = o as IFeature;
+                                        if (pf != null) farr.Add(pf.Name);
+                                    }
+                                    if (farr.Count > 0) cp["features"] = farr;
+                                }
+                                // Detect principal-axis through origin from cylinder face, linear/circular edge, or RefAxis.
+                                double[] axVec = null;
+                                double[] axPt = null;
+                                object axObj = null;
+                                try { axObj = cd.Axis; } catch { }
+                                if (axObj is IFace2 af)
+                                {
+                                    var afj = BuildFaceJson(af, -1);
+                                    var av = afj["axis"] as JArray;
+                                    var ao = afj["origin"] as JArray;
+                                    if (av != null && av.Count >= 3) axVec = new[] { (double)av[0], (double)av[1], (double)av[2] };
+                                    if (ao != null && ao.Count >= 3) axPt = new[] { (double)ao[0], (double)ao[1], (double)ao[2] };
+                                }
+                                else if (axObj is IEdge ae)
+                                {
+                                    var aej = BuildEdgeJson(ae, -1);
+                                    var av = aej["axis"] as JArray;
+                                    var ac = aej["center"] as JArray;
+                                    if (av != null && av.Count >= 3) axVec = new[] { (double)av[0], (double)av[1], (double)av[2] };
+                                    if (ac != null && ac.Count >= 3) axPt = new[] { (double)ac[0], (double)ac[1], (double)ac[2] };
+                                }
+                                if (axVec != null)
+                                {
+                                    string pa = PrincipalAxis(axVec[0], axVec[1], axVec[2]);
+                                    if (pa != null)
+                                    {
+                                        bool throughOrigin = true;
+                                        if (axPt != null)
+                                        {
+                                            double crossSq =
+                                                Math.Pow(axPt[1] * axVec[2] - axPt[2] * axVec[1], 2) +
+                                                Math.Pow(axPt[2] * axVec[0] - axPt[0] * axVec[2], 2) +
+                                                Math.Pow(axPt[0] * axVec[1] - axPt[1] * axVec[0], 2);
+                                            throughOrigin = crossSq < 1e-10;
+                                        }
+                                        if (throughOrigin)
+                                        {
+                                            cp["axis_datums"] = pa == "X" ? new JArray { "top", "front" }
+                                                : pa == "Y" ? new JArray { "front", "right" }
+                                                : new JArray { "top", "right" };
+                                        }
+                                    }
+                                }
+                            }
+                            catch { }
+                            finally
+                            {
+                                if (acc) { try { cd.ReleaseSelectionAccess(); } catch { } }
+                            }
+                            if (cp["features"] != null) fj["circular_pattern"] = cp;
                         }
                     }
                 }

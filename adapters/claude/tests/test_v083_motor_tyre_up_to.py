@@ -72,6 +72,7 @@ class TestV083MotorTyreUpTo(unittest.TestCase):
         graph = {
             "schema_version": "0.1",
             "units": "meters",
+            "auto_generated": True,
             "nodes": [
                 {
                     "id": "n1",
@@ -171,11 +172,11 @@ class TestV083MotorTyreUpTo(unittest.TestCase):
              patch.object(server, "_assert_distinct_compare_documents"):
             out_strict = server.compare_parts("A", "B", detail="faces")
             self.assertIn("verified_criteria=FAIL", out_strict)
-            self.assertIn("geometry_equivalent=true(face_segmentation_only)", out_strict)
+            self.assertIn("geometry_equivalent=true(face_segmentation_only", out_strict)
 
             out_ge = server.compare_parts("A", "B", detail="faces", verification_policy="geometry_equivalent")
             self.assertIn("verified_criteria=PASS_GEOMETRY_EQUIVALENT", out_ge)
-            self.assertIn("geometry_equivalent=true(face_segmentation_only)", out_ge)
+            self.assertIn("geometry_equivalent=true(face_segmentation_only", out_ge)
 
     def test_4_thin_ir_mapper_up_to_surface_with_anchor(self):
         features = {

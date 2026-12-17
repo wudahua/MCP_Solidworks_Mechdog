@@ -835,7 +835,8 @@
         "doc_a": "string (required — REFERENCE document: absolute .SLDPRT path or open-doc title; deltas are relative to it — normally the ORIGINAL)",
         "doc_b": "string (required — comparison document: absolute .SLDPRT path or open-doc title — normally the REBUILD)",
         "detail": "string (optional — 'faces' also lists EXTRA (in doc_b only) / MISSING (in doc_a only) surfaces, matched by supporting plane or cylinder axis+radius; blank = summary only)",
-        "verification_policy": "string (optional — 'strict' (default: topology EXACT & |dV|<=1% & |dA|<=1%) or 'geometry_equivalent' (with detail='faces', upgrades pure face-segmentation equivalence to verified_criteria=PASS_GEOMETRY_EQUIVALENT))"
+        "verification_policy": "string (optional — 'strict' (default: topology EXACT & |dV|<=1% & |dA|<=1%) or 'geometry_equivalent' (requires detail='faces'; upgrades to PASS_GEOMETRY_EQUIVALENT when |dV|<=1%, |dA|<=1%, and unmatched_area_ratio or agg_area_diff <= geometry_equiv_tol_pct))",
+        "geometry_equiv_tol_pct": "number (optional, default 0.5 — percentage tolerance for unmatched_area_ratio / agg_area_diff in geometry_equivalent checks)"
       }
     },
     "output": "One-line report: verified_criteria PASS/FAIL | topology A/B (EXACT|DIFFER) | volume A/B + dV% | area A/B + dA% | cg_distance. With detail='faces', a trailing faces: matched/MISSING/EXTRA breakdown."
@@ -1041,7 +1042,7 @@
     "output": "-> execution-response.json; Features = [Name2, fixed=...]"
   },
   "add_mate": {
-    "description": "Add a mate between two entities in the ACTIVE assembly (AddMate5). Entity selection is INDEX-FIRST (KNOWN-LIMITATIONS #6): each side = (component Name2, kind face|edge, index from analyze_assembly(faces|edges, component)); the entity object is selected directly (IEntity.Select4, mark 1) - no coordinate/name picks. value: METERS for distance, DEGREES for angle (C4 tool boundary). After the mate: EditRebuild3 + response carries the mate feature name and BOTH sides' component transforms (the per-mate stop check). ErrorStatus 1 = success (swAddMateError_e, observed live). Bumps state_version.",
+    "description": "Add a mate between two entities in the ACTIVE assembly (AddMate5). Entity selection is INDEX-FIRST (KNOWN-LIMITATIONS #6): each side = (component, kind, index). kind is 'face' | 'edge' (index from analyze_assembly(faces|edges, component)) or 'datum_plane' (index 0=front, 1=top, 2=right — zero extra COM query). component is Name2, nested path 'subasm-1/child-1', or '@assembly' (datum_plane only). value: METERS for distance, DEGREES for angle (C4 tool boundary). After the mate: EditRebuild3 + response carries the mate feature name and BOTH sides' component transforms (the per-mate stop check). ErrorStatus 1 = success (swAddMateError_e, observed live). Bumps state_version.",
     "input": {
       "operation_id": "string (required, unique idempotency key)",
       "state_version": "integer (required, must match current execution state)",
@@ -1061,7 +1062,7 @@
         "a_index": "integer (required - side A entity index; for datum_plane: 0=front, 1=top, 2=right)",
         "b_component": "string (required - side B component Name2, nested path 'subasm-1/child-1', or '@assembly' for assembly datum_plane)",
         "b_kind": "string (optional, default 'face'): 'face' | 'edge' | 'datum_plane' (index 0=front, 1=top, 2=right)",
-        "b_index": "integer (required - side B entity index)"
+        "b_index": "integer (required - side B entity index; for datum_plane: 0=front, 1=top, 2=right)"
       }
     },
     "output": "-> see execution-response.json - Features = ['mate=<name>', 'type=...', 'error_status=...', 'a_transform=[...]', 'b_transform=[...]']"

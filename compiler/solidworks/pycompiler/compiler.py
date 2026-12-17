@@ -304,20 +304,28 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                 params = _fill_placeholders(op, last_resp, node_features, nid, ntype)
                 if frame_fn is not None and op.tool == "add_sketch_entity":
                     params = _transform_entity_params(params, frame_fn, frame_mirror)
-                # v0.8.3: ReadExtrude normalizes `reversed` to the canonical +datum normal
-                # (Front=+Z, Top=+Y, Right=+X). When a sketch on an offset datum lands on an
-                # existing face whose outward normal is anti-parallel to the canonical datum
-                # normal (e.g. -Z face at offset=-0.01), SolidWorks extrudes along the face's
-                # own normal, so `reverse` must be flipped to stay invariant with prefer_plane=True.
+                # v0.8.3 / v0.8.5 (P0-1): ReadExtrude normalizes `reversed` to the canonical +datum normal
+                # (Front=+Z, Top=+Y, Right=+X). Only apply automatic FLIPPED_FACE_NORMAL compensation when
+                # the graph explicitly declares `auto_generated: true` (emitted by thin_ir_mapper) or
+                # `compensate_flipped_face_normal: true`. Legacy/hand-authored IRs already encode verified
+                # `reversed` values verbatim and must NEVER be silently inverted (fixes v0.8.4 Wheel n8/n10 regression).
                 if (
                     ntype == "extrude"
                     and op.tool == "extrude_feature"
                     and node.get("end", "blind") not in ("mid_plane", "through_all_both")
                     and sketch_normal_flipped.get(node.get("sketch")) is True
                 ):
-                    params = dict(params)
-                    params["reverse"] = not bool(params.get("reverse"))
-                    rec["extrude_direction_compensated"] = "FLIPPED_FACE_NORMAL"
+                    if bool(graph.get("auto_generated")) or bool(graph.get("compensate_flipped_face_normal")):
+                        params = dict(params)
+                        params["reverse"] = not bool(params.get("reverse"))
+                        rec["extrude_direction_compensated"] = "FLIPPED_FACE_NORMAL"
+                    else:
+                        warn = (
+                            f"node {nid}: sketch '{node.get('sketch')}' landed on a face whose normal is "
+                            "anti-parallel to the canonical datum normal; keeping explicit `reversed` verbatim "
+                            "(set graph.auto_generated=true or compensate_flipped_face_normal=true to auto-flip)."
+                        )
+                        rec.setdefault("warnings", []).append(warn)
                 resp = port.execute(op.tool, params, sv)
                 result.exec_calls += 1
                 sv = _advance(resp, sv, nid, ntype, op)

@@ -1056,7 +1056,8 @@ namespace SolidworksExecution.Services
         }
 
         // add_mate — AddMate5 (B3). Entity selection is INDEX-FIRST: each side is
-        // (component Name2, kind face|edge, index from analyze_assembly(faces|edges, component)).
+        // (component Name2, nested path 'subasm-1/child-1', or '@assembly' for assembly datum_plane;
+        //  kind face|edge|datum_plane; index from analyze_assembly(faces|edges, component) or 0=front/1=top/2=right).
         // value: METERS for distance, DEGREES for angle (C4 — degrees at tool boundaries).
         // After the mate: rebuild + report BOTH sides' component transforms (the per-mate stop
         // check — compare against the original's readback before the next mate).

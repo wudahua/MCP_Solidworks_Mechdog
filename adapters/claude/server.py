@@ -458,8 +458,11 @@ def add_mate(
     """Add a mate between two component entities in the ACTIVE assembly.
     PathMate is NOT supported for creation; analyze_assembly(mates) reports it as type='path'.
     Entity selection is INDEX-based (robust — coordinate picks miss real geometry): each side is
-    (component name from analyze_assembly(components), kind 'face'|'edge', index from
-    analyze_assembly(faces|edges, component=...)).
+    (component, kind, index):
+      - kind: 'face' | 'edge' | 'datum_plane'
+      - for 'face' | 'edge': index from analyze_assembly(faces|edges, component=...)
+      - for 'datum_plane': index 0=front, 1=top, 2=right (zero extra analyze_assembly query needed; locale-proof)
+      - component: Name2 | nested path 'subasm-1/child-1' | '@assembly' (datum_plane only — top-level assembly datum).
     value: METERS for distance mates, DEGREES for angle mates (ignored otherwise).
     value_min / value_max (optional): lower/upper limits for limit distance (meters) or limit angle (degrees).
     gear_ratio_num / gear_ratio_den: gear ratio for mate_type='gear' (e.g. 24 / 12 = 2:1).
@@ -3771,6 +3774,7 @@ def compare_parts(
     doc_b: str,
     detail: str = "",
     verification_policy: Literal["strict", "geometry_equivalent"] = "strict",
+    geometry_equiv_tol_pct: float = 0.5,
 ) -> str:
     """Objectively diff two part documents — the round-trip verifier behind the artifact's
     `verified` label (and a general-purpose "are these the same part?" check).
@@ -3794,7 +3798,15 @@ def compare_parts(
         + offset) for planar faces and by (axis, radius) for cylinders. This is the ONE diagnosis a
         point-query can't do — it turns "which face did my rebuild add/drop?" into one call instead
         of manually pairing two full face lists. Faces are reported with their key attributes + the
-        stable index `i` in their own document."""
+        stable index `i` in their own document.
+
+    verification_policy (optional, default 'strict'):
+        - 'strict': PASS requires topology EXACT AND |dV| <= 1% AND |dA| <= 1%.
+        - 'geometry_equivalent' (requires detail='faces'): when topology differs only by face
+          segmentation and |dV| <= 1% AND |dA| <= 1% AND (unmatched_area_ratio <= geometry_equiv_tol_pct
+          OR agg_area_diff <= geometry_equiv_tol_pct), upgrades verdict to PASS_GEOMETRY_EQUIVALENT.
+    geometry_equiv_tol_pct (optional, default 0.5): percentage threshold for unmatched_area_ratio /
+        agg_area_diff when evaluating geometry_equivalent=true(face_segmentation_only)."""
     def _read(ref: dict, label: str, want_faces: bool):
         identity = _read_compare_identity(ref, label)
         geo = _kv_dict(_analysis_items(_call_raw("analyze_model", {"analysis_type": "geometry", "name": ""})))
@@ -3968,15 +3980,16 @@ def compare_parts(
         if not topology_exact and agg_ratio is not None:
             agg_str = f" agg_area_diff={agg_ratio:.2f}% segmented_groups={segmented_groups}"
 
+        geom_eq_tol = max(0.0, float(geometry_equiv_tol_pct))
         geom_eq_str = ""
         is_geom_equiv = (
             not topology_exact
             and dv is not None and abs(dv) <= 1.0
             and da is not None and abs(da) <= 1.0
-            and ((area_ratio is not None and area_ratio <= 0.5) or (agg_ratio is not None and agg_ratio <= 0.5))
+            and ((area_ratio is not None and area_ratio <= geom_eq_tol) or (agg_ratio is not None and agg_ratio <= geom_eq_tol))
         )
         if is_geom_equiv:
-            geom_eq_str = " geometry_equivalent=true(face_segmentation_only)"
+            geom_eq_str = f" geometry_equivalent=true(face_segmentation_only) tol={geom_eq_tol:g}%"
             if verification_policy == "geometry_equivalent" and not verified:
                 line = line.replace("verified_criteria=FAIL", "verified_criteria=PASS_GEOMETRY_EQUIVALENT", 1)
         line += (f"\nfaces: matched={len(faces_a) - len(missing)} "

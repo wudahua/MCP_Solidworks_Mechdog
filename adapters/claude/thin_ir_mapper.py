@@ -108,6 +108,7 @@ def map_thin_graph(features: dict, read_sketch) -> dict:
     nodes = []
     feature_name_to_id: dict[str, str] = {}
     unconsumed_sketches: dict[str, dict] = {}
+    seen_sketches: dict[str, dict] = {}
     try:
         for feature in source_features:
             if not isinstance(feature, dict):
@@ -126,12 +127,14 @@ def map_thin_graph(features: dict, read_sketch) -> dict:
                     raise ThinIrMappingError(
                         "RESOLVER_GAP", f"{feature_name}: ProfileFeature has no sketch payload")
                 unconsumed_sketches[feature_name] = feature
+                seen_sketches[feature_name] = feature
                 continue
 
             extrude = feature.get("extrude")
             revolve = feature.get("revolve")
             base_flange = feature.get("base_flange")
             mirror = feature.get("mirror")
+            circular_pattern = feature.get("circular_pattern")
             fillet = feature.get("fillet")
             chamfer = feature.get("chamfer")
             shell = feature.get("shell")
@@ -144,11 +147,13 @@ def map_thin_graph(features: dict, read_sketch) -> dict:
                 else:
                     consumer = _sheet_metal_node(feature, base_flange)
 
-                # v0.8.3: Resolve parent sketch via explicit parent_sketch first (supports non-adjacent
-                # sketches separated by RefPlane/Fillet/etc.), falling back to the most recent unconsumed sketch.
+                # v0.8.3 / v0.8.5: Resolve parent sketch via explicit parent_sketch first (supports
+                # non-adjacent and shared/already-consumed sketches), falling back to the most recent unconsumed sketch.
                 parent_sk_name = feature.get("parent_sketch")
                 if isinstance(parent_sk_name, str) and parent_sk_name in unconsumed_sketches:
                     chosen_sketch = unconsumed_sketches.pop(parent_sk_name)
+                elif isinstance(parent_sk_name, str) and parent_sk_name in seen_sketches:
+                    chosen_sketch = seen_sketches[parent_sk_name]
                 elif unconsumed_sketches:
                     _, chosen_sketch = unconsumed_sketches.popitem()
                 else:
@@ -170,6 +175,8 @@ def map_thin_graph(features: dict, read_sketch) -> dict:
 
             if isinstance(mirror, dict):
                 node = _mirror_node(feature, mirror, feature_name_to_id)
+            elif isinstance(circular_pattern, dict):
+                node = _circular_pattern_node(feature, circular_pattern, feature_name_to_id)
             elif isinstance(fillet, dict):
                 node = _fillet_node(feature, fillet)
             elif isinstance(chamfer, dict):
@@ -196,7 +203,7 @@ def map_thin_graph(features: dict, read_sketch) -> dict:
         raise
     if not nodes:
         raise ThinIrMappingError("VOCABULARY_GAP", "no mappable parametric feature nodes")
-    return {"schema_version": IR_SCHEMA_VERSION, "units": "meters", "nodes": nodes}
+    return {"schema_version": IR_SCHEMA_VERSION, "units": "meters", "auto_generated": True, "nodes": nodes}
 
 
 def _extrude_node(feature: dict, block: dict) -> dict:
@@ -301,10 +308,15 @@ def _mirror_node(feature: dict, block: dict, feature_name_to_id: dict[str, str])
     name = feature.get("name")
     plane_raw = block.get("plane")
     datum = _DATUMS.get(plane_raw) if isinstance(plane_raw, str) else None
-    if datum is None:
+    plane_face = block.get("plane_face")
+    if datum is not None:
+        plane_spec = {"datum": datum}
+    elif isinstance(plane_face, dict) and isinstance(plane_face.get("near"), list) and len(plane_face["near"]) == 3:
+        plane_spec = {"face": copy.deepcopy(plane_face)}
+    else:
         raise ThinIrMappingError(
             "RESOLVER_GAP",
-            f"{name}: mirror requires canonical datum plane (got {plane_raw!r})")
+            f"{name}: mirror requires canonical datum plane or plane_face anchor (got {plane_raw!r})")
     seed_names = block.get("features")
     if not isinstance(seed_names, list) or not seed_names:
         raise ThinIrMappingError("RESOLVER_GAP", f"{name}: mirror requires non-empty features list")
@@ -315,7 +327,44 @@ def _mirror_node(feature: dict, block: dict, feature_name_to_id: dict[str, str])
             raise ThinIrMappingError(
                 "RESOLVER_GAP", f"{name}: mirrored seed feature {sn!r} was not mapped to an earlier node")
         mapped_ids.append(nid)
-    return {"type": "mirror", "plane": {"datum": datum}, "features": mapped_ids}
+    return {"type": "mirror", "plane": plane_spec, "features": mapped_ids}
+
+
+def _circular_pattern_node(feature: dict, block: dict, feature_name_to_id: dict[str, str]) -> dict:
+    name = feature.get("name")
+    count = block.get("count")
+    angle_deg = block.get("angle_deg")
+    axis_datums = block.get("axis_datums")
+    seed_names = block.get("features")
+    if not isinstance(count, int) or count < 2:
+        raise ThinIrMappingError("RESOLVER_GAP", f"{name}: circular_pattern requires integer count >= 2")
+    if not isinstance(angle_deg, (int, float)) or angle_deg <= 0 or angle_deg > 360:
+        raise ThinIrMappingError("RESOLVER_GAP", f"{name}: circular_pattern requires angle_deg in (0, 360]")
+    if not isinstance(axis_datums, list) or len(axis_datums) != 2:
+        raise ThinIrMappingError("RESOLVER_GAP", f"{name}: circular_pattern requires principal axis_datums")
+    if not isinstance(seed_names, list) or not seed_names:
+        raise ThinIrMappingError("RESOLVER_GAP", f"{name}: circular_pattern requires non-empty features list")
+    mapped_ids = []
+    for sn in seed_names:
+        nid = feature_name_to_id.get(sn)
+        if not nid:
+            raise ThinIrMappingError(
+                "RESOLVER_GAP", f"{name}: patterned seed feature {sn!r} was not mapped to an earlier node")
+        mapped_ids.append(nid)
+    node = {
+        "type": "circular_pattern",
+        "axis": {"datums": list(axis_datums)},
+        "count": count,
+        "angle_deg": float(angle_deg),
+        "equal_spacing": block.get("equal_spacing", True) is True,
+    }
+    if len(mapped_ids) == 1:
+        node["feature"] = mapped_ids[0]
+    else:
+        node["features"] = mapped_ids
+    if block.get("geometry_pattern") is True:
+        node["geometry_pattern"] = True
+    return node
 
 
 def _fillet_node(feature: dict, block: dict) -> dict:
