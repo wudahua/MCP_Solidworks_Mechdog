@@ -714,9 +714,18 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
                     raise FeatureError("mate side references component node '%s' with no recorded "
                                        "runtime component name" % cid,
                                        code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
+            cache_key_override = None
+            if cid != "@assembly" and "/" not in cid and node_defs:
+                cdef = node_defs.get(cid)
+                if isinstance(cdef, dict):
+                    spath = (cdef.get("source") or {}).get("path") if isinstance(cdef.get("source"), dict) else None
+                    scfg = cdef.get("config") or ""
+                    if spath:
+                        cache_key_override = (os.path.normcase(os.path.abspath(spath)), str(scfg).lower())
             kind, index = resolve_component_entity_by_anchor(port, state_version, comp_name,
                                                              side["anchor"], node_id=node.get("id"),
-                                                             cache=component_entity_cache)
+                                                             cache=component_entity_cache,
+                                                             cache_key_override=cache_key_override)
             sides.append((comp_name, kind, index))
         return lowering.lower_mate(node, sides)
     if ntype == "loft":

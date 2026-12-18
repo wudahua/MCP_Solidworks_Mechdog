@@ -407,13 +407,15 @@ def t12_feature_map_pagination() -> dict:
     assert total >= 3, fm1
     fm2 = _parse_json_feature(server.analyze_model("feature_map", offset=2, limit=2))
     assert fm2.get("feature_count", 0) >= 1 and fm2.get("offset") == 2, fm2
-    # v0.8.9: Verify created_faces preserves point/planar/area contract on solid-creating features.
-    all_entries = (fm1.get("map") or []) + (fm2.get("map") or [])
+    # v0.8.9 / v0.9.0: Also read the solid-creating slice (offset=4) and verify created_faces has point/planar/area.
+    fm3 = _parse_json_feature(server.analyze_model("feature_map", offset=4, limit=5))
+    all_entries = (fm1.get("map") or []) + (fm2.get("map") or []) + (fm3.get("map") or [])
     cf_checked = 0
     for ent in all_entries:
         for cf in (ent.get("created_faces") or []):
             assert "point" in cf and "planar" in cf and "area" in cf, f"Missing created_faces key: {cf}"
             cf_checked += 1
+    assert cf_checked >= 1, f"Expected at least 1 created_faces entry in offset=0..8, got 0"
     try:
         server.close_document(save=False)
     except Exception:

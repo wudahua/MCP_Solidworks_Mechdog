@@ -1049,7 +1049,7 @@
       "operation_id": "string (required, unique idempotency key)",
       "state_version": "integer (required, must match current execution state)",
       "params": {
-        "mate_type": "string (required): 'coincident' | 'concentric' | 'perpendicular' | 'parallel' | 'tangent' | 'distance' | 'angle' | 'gear' | 'lock'",
+        "mate_type": "string (required): 'coincident' | 'concentric' | 'perpendicular' | 'parallel' | 'tangent' | 'distance' | 'angle' | 'gear' | 'width' | 'lock' ('width' requires 4 entities: a/b = width pair mark 1, c/d = tab pair mark 16)",
         "alignment": "string (optional, default 'closest'): 'aligned' | 'anti_aligned' | 'closest'",
         "flip": "boolean (optional, default false)",
         "value": "number (optional - METERS for distance, DEGREES for angle)",
@@ -1064,7 +1064,13 @@
         "a_index": "integer (required - side A entity index; for datum_plane: 0=front, 1=top, 2=right)",
         "b_component": "string (required - side B component Name2, nested path 'subasm-1/child-1', or '@assembly' for assembly datum_plane)",
         "b_kind": "string (optional, default 'face'): 'face' | 'edge' | 'datum_plane' (index 0=front, 1=top, 2=right)",
-        "b_index": "integer (required - side B entity index; for datum_plane: 0=front, 1=top, 2=right)"
+        "b_index": "integer (required - side B entity index; for datum_plane: 0=front, 1=top, 2=right)",
+        "c_component": "string (optional; required for 'width' mate — tab 1 component Name2, nested path, or '@assembly')",
+        "c_kind": "string (optional, default 'face'): 'face' | 'edge' | 'datum_plane'",
+        "c_index": "integer (optional; required for 'width' mate — tab 1 entity index)",
+        "d_component": "string (optional; required for 'width' mate — tab 2 component Name2, nested path, or '@assembly')",
+        "d_kind": "string (optional, default 'face'): 'face' | 'edge' | 'datum_plane'",
+        "d_index": "integer (optional; required for 'width' mate — tab 2 entity index)"
       }
     },
     "output": "-> see execution-response.json - Features = ['mate=<name>', 'type=...', 'error_status=...', 'a_transform=[...]', 'b_transform=[...]']"

@@ -339,7 +339,7 @@ def resolve_face_on_plane(port, state_version, datum, offset, node_id=None):
     return best[1] if best else None
 
 
-def _analyze_assembly_payload(port, state_version, analysis_type, component, node_id, step, cache=None):
+def _analyze_assembly_payload(port, state_version, analysis_type, component, node_id, step, cache=None, cache_key_override=None):
     """Run read-only analyze_assembly(analysis_type, component) and parse its JSON payload.
 
     When `cache` (a per-run dict scoped to one compile_and_execute call) is provided,
@@ -347,7 +347,7 @@ def _analyze_assembly_payload(port, state_version, analysis_type, component, nod
     B-Rep topology or local coordinates, so repeated mate sides on the same component
     avoid redundant SolidWorks COM face/edge enumerations.
     """
-    cache_key = (component, analysis_type)
+    cache_key = (cache_key_override if cache_key_override is not None else component, analysis_type)
     if cache is not None and cache_key in cache:
         return cache[cache_key]
     resp = port.execute("analyze_assembly",
@@ -384,7 +384,7 @@ def _point_axis_distance(p, origin, axis):
     return _dist3(p, proj)
 
 
-def resolve_component_entity_by_anchor(port, state_version, component_name, anchor, node_id=None, cache=None):
+def resolve_component_entity_by_anchor(port, state_version, component_name, anchor, node_id=None, cache=None, cache_key_override=None):
     """A mate side's COMPONENT-LOCAL anchor {kind, near} -> ('face'|'edge', index) on that
     component — index-first selection for add_mate (KNOWN-LIMITATIONS #6).
 
@@ -404,6 +404,14 @@ def resolve_component_entity_by_anchor(port, state_version, component_name, anch
     step = "resolve_component_entity_by_anchor"
     kind = anchor.get("kind")
 
+    # v0.9.0: Direct face_index / edge_index escape hatch (zero analyze_assembly RPCs on 800-face components).
+    fi_direct = anchor.get("face_index")
+    if isinstance(fi_direct, int) and not isinstance(fi_direct, bool) and fi_direct >= 0:
+        return "face", int(fi_direct)
+    ei_direct = anchor.get("edge_index")
+    if isinstance(ei_direct, int) and not isinstance(ei_direct, bool) and ei_direct >= 0:
+        return "edge", int(ei_direct)
+
     # v0.8.4 (A1/A2): Component or @assembly default datum plane (front=0, top=1, right=2) — zero live RPCs.
     if kind == "datum_plane":
         datum = anchor.get("datum")
@@ -417,7 +425,7 @@ def resolve_component_entity_by_anchor(port, state_version, component_name, anch
     a_radius = anchor.get("radius")
 
     if kind in _EDGE_ANCHOR_KINDS:
-        data = _analyze_assembly_payload(port, state_version, "edges", component_name, node_id, step, cache=cache)
+        data = _analyze_assembly_payload(port, state_version, "edges", component_name, node_id, step, cache=cache, cache_key_override=cache_key_override)
         in_ball = []
         nearest = None
         edges = data.get("edges") or []
@@ -524,7 +532,7 @@ def resolve_component_entity_by_anchor(port, state_version, component_name, anch
     # Optional stored DIRECTION (C7 ground truth from the original mate's EntityParams): the
     # plane NORMAL / cylinder AXIS. A stored point can lie on TWO distinct planes (the 4-1
     # interior-anchor lesson — hit live on 1-1's shaft flat); the direction disambiguates.
-    data = _analyze_assembly_payload(port, state_version, "faces", component_name, node_id, step, cache=cache)
+    data = _analyze_assembly_payload(port, state_version, "faces", component_name, node_id, step, cache=cache, cache_key_override=cache_key_override)
     matches = []  # (tie_break_dist, face_index, group_key)
     for f in data.get("faces") or []:
         idx = int(f.get("i", -1))

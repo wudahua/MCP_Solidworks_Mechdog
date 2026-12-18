@@ -438,13 +438,19 @@ def set_component_fixed(component_name: str, fixed: bool) -> str:
 @mcp.tool(structured_output=False)
 def add_mate(
     mate_type: Literal["coincident", "concentric", "perpendicular", "parallel",
-                       "tangent", "distance", "angle", "gear", "lock"],
+                       "tangent", "distance", "angle", "gear", "width", "lock"],
     a_component: str,
     a_index: int,
     b_component: str,
     b_index: int,
     a_kind: Literal["face", "edge", "datum_plane"] = "face",
     b_kind: Literal["face", "edge", "datum_plane"] = "face",
+    c_component: str = "",
+    c_index: int = -1,
+    c_kind: Literal["face", "edge", "datum_plane"] = "face",
+    d_component: str = "",
+    d_index: int = -1,
+    d_kind: Literal["face", "edge", "datum_plane"] = "face",
     alignment: Literal["aligned", "anti_aligned", "closest"] = "closest",
     flip: bool = False,
     value: float = 0.0,
@@ -466,6 +472,8 @@ def add_mate(
     value: METERS for distance mates, DEGREES for angle mates (ignored otherwise).
     value_min / value_max (optional): lower/upper limits for limit distance (meters) or limit angle (degrees).
     gear_ratio_num / gear_ratio_den: gear ratio for mate_type='gear' (e.g. 24 / 12 = 2:1).
+    c_* / d_* (optional; required for mate_type='width'): tab-pair entities (selected with mark 16;
+      a_* / b_* are the width-pair entities selected with mark 1; centered WidthMateOption=0).
     lock_rotation: True locks rotation on concentric mates.
     for_positioning_only: True positions once without adding a persistent mate constraint.
     alignment 'closest' lets SolidWorks pick the nearer solution; the mates reader reports the
@@ -475,6 +483,14 @@ def add_mate(
     params = {"mate_type": mate_type, "alignment": alignment,
               "a_component": a_component, "a_kind": a_kind, "a_index": a_index,
               "b_component": b_component, "b_kind": b_kind, "b_index": b_index}
+    if c_component:
+        params["c_component"] = c_component
+        params["c_kind"] = c_kind
+        params["c_index"] = c_index
+    if d_component:
+        params["d_component"] = d_component
+        params["d_kind"] = d_kind
+        params["d_index"] = d_index
     if flip:
         params["flip"] = True
     if mate_type in ("distance", "angle"):

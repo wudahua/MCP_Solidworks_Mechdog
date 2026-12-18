@@ -31,7 +31,7 @@ DATUMS = frozenset(("front", "top", "right"))
 # mix in one graph (a component references its part FILE — part IRs are not embedded).
 ASSEMBLY_NODE_TYPES = frozenset(("component", "mate"))
 MATE_TYPES = frozenset(("coincident", "concentric", "perpendicular", "parallel", "tangent",
-                        "distance", "angle", "gear", "lock"))
+                        "distance", "angle", "gear", "width", "lock"))
 MATE_ALIGNMENTS = frozenset(("aligned", "anti_aligned", "closest"))
 # Anchor kinds mirror the reader's swMateEntity2ReferenceType_e names verbatim (C7). The kind
 # decides WHERE the resolver searches: face kinds vs edge kinds.
@@ -915,9 +915,12 @@ def validate(graph, *, require_sketch_frame=False):
                 if node.get(lk) is not None and not _is_number(node.get(lk)):
                     errors.append("%s: '%s' must be a number." % (label, lk))
             sides = node.get("sides")
-            if not isinstance(sides, list) or len(sides) != 2:
-                errors.append("%s: 'sides' must be exactly 2 entries "
-                              "[{component: <node id>, anchor: {kind, near, hint?}}, ...]." % label)
+            expected_sides = 4 if mt == "width" else 2
+            if not isinstance(sides, list) or len(sides) != expected_sides:
+                errors.append("%s: 'sides' must be exactly %d entries%s."
+                              % (label, expected_sides,
+                                 " (2 width + 2 tab for width mate)" if mt == "width" else
+                                 " [{component: <node id>, anchor: {kind, near, hint?}}, ...]"))
             else:
                 for j, side in enumerate(sides):
                     swhere = "%s.sides[%d]" % (label, j)
@@ -945,6 +948,11 @@ def validate(graph, *, require_sketch_frame=False):
                     elif cid == "@assembly":
                         errors.append("%s: component '@assembly' currently requires anchor.kind='datum_plane' (got %r)."
                                       % (swhere, anchor.get("kind")))
+                    elif (isinstance(anchor.get("face_index"), int) and not isinstance(anchor.get("face_index"), bool) and anchor["face_index"] >= 0) \
+                            or (isinstance(anchor.get("edge_index"), int) and not isinstance(anchor.get("edge_index"), bool) and anchor["edge_index"] >= 0):
+                        # v0.9.0: Explicit face_index / edge_index direct escape hatch (zero analyze_assembly RPCs).
+                        if anchor.get("face_index") is not None and anchor.get("edge_index") is not None:
+                            errors.append("%s: anchor cannot specify both 'face_index' and 'edge_index'." % swhere)
                     elif not _is_point3(anchor.get("near")):
                         errors.append("%s: anchor must be {kind, near:[x,y,z] (COMPONENT-LOCAL "
                                       "coords, meters), dir?, radius?, hint?}." % swhere)

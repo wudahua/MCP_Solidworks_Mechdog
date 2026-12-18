@@ -176,6 +176,7 @@
       "distance",
       "angle",
       "gear",
+      "width",
       "lock"
     ],
     "mate_alignments": [

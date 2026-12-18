@@ -59,6 +59,7 @@ namespace SolidworksExecution.Services
                 case "distance": return 5;
                 case "angle": return 6;
                 case "gear": return 10;
+                case "width": return 11;
                 case "lock": return 16;
                 default: return -1;
             }
@@ -497,6 +498,11 @@ namespace SolidworksExecution.Services
         // The enumeration order here is EXACTLY the order GetComponentEntity walks, so an index
         // from this read selects the same entity in add_mate. The component's transform is
         // included so the caller can map coordinates between part and assembly space.
+        // v0.9.0: Server-side cache of component-local faces/edges keyed by (partPath, config, kind)
+        // so repeated instances (e.g. 24 Pin Assemblies, 6 Actuator Brackets) share one enumeration.
+        private static readonly Dictionary<string, JArray> _compEntityCache =
+            new Dictionary<string, JArray>(StringComparer.OrdinalIgnoreCase);
+
         private JObject ReadComponentEntities(IAssemblyDoc asm, string componentName, bool faces,
             out string errCode, out string errMsg)
         {
@@ -505,13 +511,35 @@ namespace SolidworksExecution.Services
             if (comp == null)
             {
                 errCode = "COMPONENT_NOT_FOUND";
-                errMsg = $"No top-level component named '{componentName}'. Use analyze_assembly(components) for the exact Name2 values (e.g. 'Shaft-1').";
+                errMsg = $"No component named '{componentName}'. Use analyze_assembly(components) for the exact Name2 values (e.g. 'Shaft-1' or 'subasm-1/child-1').";
                 return null;
             }
             var root = new JObject();
             root["component"] = comp.Name2;
             var t = TransformJson(comp);
             if (t != null) root["transform"] = t;
+
+            string cacheKey = null;
+            try
+            {
+                string cpath = comp.GetPathName() ?? "";
+                string ccfg = comp.ReferencedConfiguration ?? "";
+                if (!string.IsNullOrEmpty(cpath))
+                    cacheKey = $"{cpath.ToLowerInvariant()}|{ccfg.ToLowerInvariant()}|{(faces ? "faces" : "edges")}";
+            }
+            catch { }
+
+            if (cacheKey != null && _compEntityCache.TryGetValue(cacheKey, out var cachedArr))
+            {
+                root[faces ? "face_count" : "edge_count"] = cachedArr.Count;
+                root["cached"] = true;
+                root[faces ? "faces" : "edges"] = cachedArr.DeepClone();
+                return root;
+            }
+
+            const long budgetMs = 90000;
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            bool budgetExceeded = false;
             var arr = new JArray();
             int idx = 0;
             object info;
@@ -520,6 +548,7 @@ namespace SolidworksExecution.Services
             {
                 foreach (var b in bodies)
                 {
+                    if (sw.ElapsedMilliseconds >= budgetMs) { budgetExceeded = true; break; }
                     var body = b as IBody2;
                     if (body == null) continue;
                     if (faces)
@@ -528,6 +557,7 @@ namespace SolidworksExecution.Services
                         if (fs == null) continue;
                         foreach (var f in fs)
                         {
+                            if ((idx & 15) == 0 && sw.ElapsedMilliseconds >= budgetMs) { budgetExceeded = true; break; }
                             var face = f as IFace2;
                             if (face == null) continue;
                             arr.Add(BuildFaceJson(face, idx++));
@@ -539,12 +569,24 @@ namespace SolidworksExecution.Services
                         if (es == null) continue;
                         foreach (var e in es)
                         {
+                            if ((idx & 15) == 0 && sw.ElapsedMilliseconds >= budgetMs) { budgetExceeded = true; break; }
                             var edge = e as IEdge;
                             if (edge == null) continue;
                             arr.Add(BuildEdgeJson(edge, idx++));
                         }
                     }
+                    if (budgetExceeded) break;
                 }
+            }
+            if (!budgetExceeded && cacheKey != null)
+            {
+                if (_compEntityCache.Count >= 64) _compEntityCache.Clear();
+                _compEntityCache[cacheKey] = (JArray)arr.DeepClone();
+            }
+            if (budgetExceeded)
+            {
+                root["budget_exceeded"] = true;
+                root["elapsed_ms"] = sw.ElapsedMilliseconds;
             }
             root[faces ? "face_count" : "edge_count"] = arr.Count;
             root[faces ? "faces" : "edges"] = arr;
@@ -1082,7 +1124,7 @@ namespace SolidworksExecution.Services
                 if (mateTypeInt < 0)
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "UNSUPPORTED_MATE_TYPE",
-                        $"mate_type '{mateType}' is not supported. Supported: coincident, concentric, perpendicular, parallel, tangent, distance, angle, gear, lock.");
+                        $"mate_type '{mateType}' is not supported. Supported: coincident, concentric, perpendicular, parallel, tangent, distance, angle, gear, width, lock.");
                 int alignInt = MateAlignFromName(p?.Value<string>("alignment"));
                 bool flip = p?.Value<bool?>("flip") ?? false;
                 double value = p?.Value<double?>("value") ?? 0.0;
@@ -1105,10 +1147,21 @@ namespace SolidworksExecution.Services
                 string bComp = p?.Value<string>("b_component");
                 string bKind = (p?.Value<string>("b_kind") ?? "face").ToLowerInvariant();
                 int bIndex = p?.Value<int?>("b_index") ?? -1;
+                string cComp = p?.Value<string>("c_component");
+                string cKind = (p?.Value<string>("c_kind") ?? "face").ToLowerInvariant();
+                int cIndex = p?.Value<int?>("c_index") ?? -1;
+                string dComp = p?.Value<string>("d_component");
+                string dKind = (p?.Value<string>("d_kind") ?? "face").ToLowerInvariant();
+                int dIndex = p?.Value<int?>("d_index") ?? -1;
+                bool isWidth = mateTypeInt == 11;
                 if (string.IsNullOrEmpty(aComp) || string.IsNullOrEmpty(bComp) || aIndex < 0 || bIndex < 0)
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "MISSING_PARAMETER",
                         "a_component/a_index and b_component/b_index are required (indices from analyze_assembly(faces|edges, component=...)).");
+                if (isWidth && (string.IsNullOrEmpty(cComp) || string.IsNullOrEmpty(dComp) || cIndex < 0 || dIndex < 0))
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "MISSING_PARAMETER",
+                        "width mate requires 4 entities: a_* and b_* (width pair, mark 1) plus c_* and d_* (tab pair, mark 16).");
 
                 var modelDoc = _solidWorks.IActiveDoc2 as IModelDoc2;
                 var asm = modelDoc as IAssemblyDoc;
@@ -1123,18 +1176,37 @@ namespace SolidworksExecution.Services
                 object entB = GetComponentEntity(asm, modelDoc, bComp, bKind, bIndex, out errCode, out errMsg);
                 if (entB == null)
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(), errCode, "side B: " + errMsg);
+                object entC = null, entD = null;
+                if (isWidth)
+                {
+                    entC = GetComponentEntity(asm, modelDoc, cComp, cKind, cIndex, out errCode, out errMsg);
+                    if (entC == null)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(), errCode, "side C (tab 1): " + errMsg);
+                    entD = GetComponentEntity(asm, modelDoc, dComp, dKind, dIndex, out errCode, out errMsg);
+                    if (entD == null)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(), errCode, "side D (tab 2): " + errMsg);
+                }
 
                 modelDoc.ClearSelection2(true);
                 var selMgr = modelDoc.SelectionManager as ISelectionMgr;
-                var sd = selMgr?.CreateSelectData();
-                if (sd != null) sd.Mark = 1; // mate entities carry mark 1
-                bool selA = entA is IFeature fa ? fa.Select2(true, 1) : ((IEntity)entA).Select4(true, sd);
-                bool selB = entB is IFeature fb ? fb.Select2(true, 1) : ((IEntity)entB).Select4(true, sd);
-                if (!selA || !selB)
+                var sd1 = selMgr?.CreateSelectData();
+                if (sd1 != null) sd1.Mark = 1; // standard mate & width-pair entities carry mark 1
+                bool selA = entA is IFeature fa ? fa.Select2(true, 1) : ((IEntity)entA).Select4(true, sd1);
+                bool selB = entB is IFeature fb ? fb.Select2(true, 1) : ((IEntity)entB).Select4(true, sd1);
+                bool selC = true, selD = true;
+                if (isWidth)
+                {
+                    // SolidWorks AddMate5 swMateWIDTH: width references = Mark 1, tab references = Mark 16.
+                    var sd16 = selMgr?.CreateSelectData();
+                    if (sd16 != null) sd16.Mark = 16;
+                    selC = entC is IFeature fc ? fc.Select2(true, 16) : ((IEntity)entC).Select4(true, sd16);
+                    selD = entD is IFeature fd ? fd.Select2(true, 16) : ((IEntity)entD).Select4(true, sd16);
+                }
+                if (!selA || !selB || !selC || !selD)
                 {
                     modelDoc.ClearSelection2(true);
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                        "SELECTION_FAILED", $"Entity selection failed (A={selA}, B={selB}).");
+                        "SELECTION_FAILED", $"Entity selection failed (A={selA}, B={selB}" + (isWidth ? $", C={selC}, D={selD}" : "") + ").");
                 }
 
                 double dist = 0, distU = 0, distL = 0, ang = 0, angU = 0, angL = 0;

@@ -755,10 +755,18 @@ def lower_mate(node, sides):
     the resolver already turned each side's COMPONENT-LOCAL anchor into an entity index
     (index-first selection, KNOWN-LIMITATIONS #6). Values: distance passes SI meters through;
     angle converts IR RADIANS -> tool-boundary DEGREES (C4). alignment/flip verbatim (C7)."""
-    (an, ak, ai), (bn, bk, bi) = sides
-    params = {"mate_type": node["mate_type"],
-              "a_component": an, "a_kind": ak, "a_index": int(ai),
-              "b_component": bn, "b_kind": bk, "b_index": int(bi)}
+    if node["mate_type"] == "width" and len(sides) == 4:
+        (an, ak, ai), (bn, bk, bi), (cn, ck, ci), (dn, dk, di) = sides
+        params = {"mate_type": "width",
+                  "a_component": an, "a_kind": ak, "a_index": int(ai),
+                  "b_component": bn, "b_kind": bk, "b_index": int(bi),
+                  "c_component": cn, "c_kind": ck, "c_index": int(ci),
+                  "d_component": dn, "d_kind": dk, "d_index": int(di)}
+    else:
+        (an, ak, ai), (bn, bk, bi) = sides
+        params = {"mate_type": node["mate_type"],
+                  "a_component": an, "a_kind": ak, "a_index": int(ai),
+                  "b_component": bn, "b_kind": bk, "b_index": int(bi)}
     if node.get("alignment"):
         params["alignment"] = node["alignment"]
     if node.get("flip") is True:
