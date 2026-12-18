@@ -192,6 +192,8 @@ def map_thin_graph(features: dict, read_sketch) -> dict:
                         "RESOLVER_GAP", f"{feature_name}: no immediately preceding unconsumed profile sketch")
                 sketch_id = "n%d" % (len(nodes) + 1)
                 sketch_node = _sketch_node(chosen_sketch, sketch_id, read_sketch)
+                if isinstance(extrude, dict):
+                    _apply_extrude_from_condition(sketch_node, extrude, feature_name)
                 nodes.append(sketch_node)
                 if chosen_sketch.get("name"):
                     feature_name_to_id[chosen_sketch["name"]] = sketch_id
@@ -320,6 +322,13 @@ def _extrude_node(feature: dict, block: dict) -> dict:
         node["depth2"] = block["depth2"]
     if block.get("merge_result") is False:
         node["merge_result"] = False
+    reg_indices = block.get("region_indices")
+    if (
+        isinstance(reg_indices, list)
+        and reg_indices
+        and all(isinstance(i, int) and not isinstance(i, bool) and i >= 0 for i in reg_indices)
+    ):
+        node["region_indices"] = [int(i) for i in reg_indices]
     node.update(_thin_fields(feature, block))
     return node
 
@@ -571,6 +580,72 @@ def _thin_fields(feature: dict, block: dict) -> dict:
                 "RESOLVER_GAP", f"{feature.get('name')}: inconsistent thin fields without thin=true")
         return {}
     return {field: copy.deepcopy(block[field]) for field in _THIN_FIELDS if field in block}
+
+
+_DATUM_AXIS_INDEX = {"right": 0, "top": 1, "front": 2}
+
+
+def _apply_extrude_from_condition(sketch_node: dict, extrude_block: dict, feature_name: str) -> None:
+    """Shift sketch_node's plane along its normal when an extrude uses a non-sketch-plane
+    From condition (offset, parallel surface/plane, or vertex).
+    Verified on SW2024 SP4: FromOffsetReverse=False shifts along +sketch_normal (xdir x ydir);
+    FromOffsetReverse=True shifts along -sketch_normal.
+    """
+    from_type = extrude_block.get("from_type")
+    if not from_type or from_type == "sketch_plane":
+        return
+    frame = sketch_node.get("frame") or {}
+    origin = frame.get("origin")
+    xdir = frame.get("xdir")
+    ydir = frame.get("ydir")
+    if not (isinstance(origin, list) and isinstance(xdir, list) and isinstance(ydir, list)):
+        return
+    nx = xdir[1] * ydir[2] - xdir[2] * ydir[1]
+    ny = xdir[2] * ydir[0] - xdir[0] * ydir[2]
+    nz = xdir[0] * ydir[1] - xdir[1] * ydir[0]
+    nlen = (nx * nx + ny * ny + nz * nz) ** 0.5
+    if nlen < 1e-9:
+        return
+    nx, ny, nz = nx / nlen, ny / nlen, nz / nlen
+
+    delta = None
+    if from_type == "offset":
+        off = extrude_block.get("from_offset")
+        if not isinstance(off, (int, float)):
+            raise ThinIrMappingError("RESOLVER_GAP", f"{feature_name}: from_type='offset' lacks from_offset")
+        rev = extrude_block.get("from_offset_reverse") is True
+        delta = -float(off) if rev else float(off)
+    elif from_type == "surface":
+        pt = extrude_block.get("from_plane_point")
+        pn = extrude_block.get("from_plane_normal")
+        if not (isinstance(pt, list) and len(pt) == 3 and isinstance(pn, list) and len(pn) == 3):
+            raise ThinIrMappingError(
+                "RESOLVER_GAP", f"{feature_name}: from_type='surface' lacks planar from_plane_point/normal")
+        plen = (pn[0] ** 2 + pn[1] ** 2 + pn[2] ** 2) ** 0.5
+        if plen < 1e-9 or abs((nx * pn[0] + ny * pn[1] + nz * pn[2]) / plen) < 0.999:
+            raise ThinIrMappingError(
+                "RESOLVER_GAP", f"{feature_name}: non-parallel from_type='surface' cannot be lowered to planar sketch offset")
+        delta = (pt[0] - origin[0]) * nx + (pt[1] - origin[1]) * ny + (pt[2] - origin[2]) * nz
+    elif from_type == "vertex":
+        pt = extrude_block.get("from_point")
+        if not (isinstance(pt, list) and len(pt) == 3):
+            raise ThinIrMappingError("RESOLVER_GAP", f"{feature_name}: from_type='vertex' lacks from_point")
+        delta = (pt[0] - origin[0]) * nx + (pt[1] - origin[1]) * ny + (pt[2] - origin[2]) * nz
+    else:
+        return
+
+    if abs(delta) < 1e-9:
+        return
+    new_origin = [round(origin[0] + delta * nx, 6),
+                  round(origin[1] + delta * ny, 6),
+                  round(origin[2] + delta * nz, 6)]
+    frame["origin"] = new_origin
+    ref = sketch_node.get("ref") or {}
+    datum = ref.get("datum")
+    if datum in _DATUM_AXIS_INDEX:
+        ref["offset"] = round(new_origin[_DATUM_AXIS_INDEX[datum]], 6)
+    elif isinstance(ref.get("face"), dict) and isinstance(ref["face"].get("near"), list):
+        ref["face"]["near"] = list(new_origin)
 
 
 def _sketch_node(feature: dict, node_id: str, read_sketch) -> dict:

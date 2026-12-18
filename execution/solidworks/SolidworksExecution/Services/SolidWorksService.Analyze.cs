@@ -1548,77 +1548,122 @@ namespace SolidworksExecution.Services
                 {
                     try
                     {
-                        var edges = def.Edges as object[];
+                        // v0.9.2: Union ALL 4 selection containers (Edges, GetFaces(0), Loops, Features)
+                        // instead of if/else-if/else. Mixed selections (e.g. Wheel Fillet1: 4 rim edges +
+                        // spoke faces/features = 42 total edges) previously dropped faces/loops/features
+                        // whenever def.Edges was non-empty.
+                        const int maxFilletEdges = 512;
+                        var earr = new JArray();
+                        var seenKeys = new HashSet<string>(StringComparer.Ordinal);
+                        var seenPtrs = new HashSet<IntPtr>();
+                        int srcEdges = 0, srcFaces = 0, srcLoops = 0, srcFeatures = 0;
+
+                        Action<IEdge> addEdge = (IEdge ed) =>
+                        {
+                            if (ed == null || earr.Count >= maxFilletEdges) return;
+                            IntPtr ptr = IntPtr.Zero;
+                            try
+                            {
+                                ptr = Marshal.GetIUnknownForObject(ed);
+                                if (!seenPtrs.Add(ptr)) return;
+                            }
+                            catch { }
+                            finally
+                            {
+                                if (ptr != IntPtr.Zero) Marshal.Release(ptr);
+                            }
+                            var ej = BuildEdgeJson(ed, -1);
+                            var mid = ej["mid"] as JArray;
+                            string key = $"{ej.Value<string>("kind")}|{Math.Round(ej.Value<double?>("length") ?? 0.0, 5):F5}|" +
+                                (mid != null && mid.Count >= 3
+                                    ? $"{Math.Round((double)mid[0], 5):F5},{Math.Round((double)mid[1], 5):F5},{Math.Round((double)mid[2], 5):F5}"
+                                    : "");
+                            if (seenKeys.Add(key))
+                                earr.Add(ej);
+                        };
+
+                        object[] edges = null;
+                        try { edges = def.Edges as object[]; } catch { }
                         if (edges != null && edges.Length > 0)
                         {
-                            flj["edge_count"] = edges.Length;
-                            var earr = new JArray();
-                            int cap = Math.Min(edges.Length, 128);
-                            for (int ei = 0; ei < cap; ei++)
-                            {
-                                var ed = edges[ei] as IEdge;
-                                if (ed != null) earr.Add(BuildEdgeJson(ed, -1));
-                            }
-                            if (earr.Count > 0) flj["edges"] = earr;
+                            srcEdges = edges.Length;
+                            foreach (var eo in edges)
+                                addEdge(eo as IEdge);
                         }
-                        else
+
+                        object[] fObjs = null;
+                        try { fObjs = def.GetFaces(0) as object[]; } catch { }
+                        if (fObjs != null && fObjs.Length > 0)
                         {
-                            // v0.8.2: Face-selected / loop-selected fillets (def.Edges is empty when user
-                            // clicked a face or loop in SolidWorks). Extract face anchors and their boundary edges.
-                            var fObjs = def.GetFaces(0) as object[];
-                            if (fObjs != null && fObjs.Length > 0)
+                            srcFaces = fObjs.Length;
+                            flj["face_count"] = fObjs.Length;
+                            var farr = new JArray();
+                            foreach (var fo in fObjs)
                             {
-                                flj["face_count"] = fObjs.Length;
-                                var farr = new JArray();
-                                var earr = new JArray();
-                                foreach (var fo in fObjs)
+                                var face = fo as IFace2;
+                                if (face == null) continue;
+                                var fjFace = BuildFaceJson(face, -1);
+                                var pt = fjFace["point"] as JArray;
+                                if (pt != null && pt.Count == 3)
                                 {
-                                    var face = fo as IFace2;
-                                    if (face == null) continue;
-                                    var fjFace = BuildFaceJson(face, -1);
-                                    var pt = fjFace["point"] as JArray;
-                                    if (pt != null && pt.Count == 3)
-                                    {
-                                        var fanc = new JObject { ["near"] = pt };
-                                        if (fjFace["kind"] != null) fanc["kind"] = fjFace["kind"];
-                                        farr.Add(fanc);
-                                    }
-                                    var fes = face.GetEdges() as object[];
-                                    if (fes != null)
-                                    {
-                                        foreach (var feo in fes)
-                                        {
-                                            if (earr.Count >= 128) break;
-                                            var ed = feo as IEdge;
-                                            if (ed != null) earr.Add(BuildEdgeJson(ed, -1));
-                                        }
-                                    }
+                                    var fanc = new JObject { ["near"] = pt };
+                                    if (fjFace["kind"] != null) fanc["kind"] = fjFace["kind"];
+                                    farr.Add(fanc);
                                 }
-                                if (farr.Count > 0) flj["faces"] = farr;
-                                if (earr.Count > 0) { flj["edge_count"] = earr.Count; flj["edges"] = earr; }
+                                var fes = face.GetEdges() as object[];
+                                if (fes != null)
+                                    foreach (var feo in fes) addEdge(feo as IEdge);
                             }
-                            else
+                            if (farr.Count > 0) flj["faces"] = farr;
+                        }
+
+                        object[] lObjs = null;
+                        try { lObjs = def.Loops as object[]; } catch { }
+                        if (lObjs != null && lObjs.Length > 0)
+                        {
+                            srcLoops = lObjs.Length;
+                            foreach (var lo in lObjs)
                             {
-                                var lObjs = def.Loops as object[];
-                                if (lObjs != null && lObjs.Length > 0)
+                                var lp = lo as ILoop2;
+                                var les = lp?.GetEdges() as object[];
+                                if (les != null)
+                                    foreach (var leo in les) addEdge(leo as IEdge);
+                            }
+                        }
+
+                        object[] featObjs = null;
+                        try { featObjs = def.Features as object[]; } catch { }
+                        if (featObjs != null && featObjs.Length > 0)
+                        {
+                            srcFeatures = featObjs.Length;
+                            foreach (var fto in featObjs)
+                            {
+                                var sf = fto as IFeature;
+                                var sfaces = sf?.GetFaces() as object[];
+                                if (sfaces == null) continue;
+                                foreach (var sfo in sfaces)
                                 {
-                                    var earr = new JArray();
-                                    foreach (var lo in lObjs)
-                                    {
-                                        var lp = lo as ILoop2;
-                                        if (lp == null) continue;
-                                        var les = lp.GetEdges() as object[];
-                                        if (les == null) continue;
-                                        foreach (var leo in les)
-                                        {
-                                            if (earr.Count >= 128) break;
-                                            var ed = leo as IEdge;
-                                            if (ed != null) earr.Add(BuildEdgeJson(ed, -1));
-                                        }
-                                    }
-                                    if (earr.Count > 0) { flj["edge_count"] = earr.Count; flj["edges"] = earr; }
+                                    var sface = sfo as IFace2;
+                                    var ses = sface?.GetEdges() as object[];
+                                    if (ses != null)
+                                        foreach (var seo in ses) addEdge(seo as IEdge);
                                 }
                             }
+                        }
+
+                        if (earr.Count > 0)
+                        {
+                            flj["edge_count"] = earr.Count;
+                            flj["edges"] = earr;
+                        }
+                        if (srcFaces > 0 || srcLoops > 0 || srcFeatures > 0)
+                        {
+                            var sc = new JObject();
+                            if (srcEdges > 0) sc["edges"] = srcEdges;
+                            if (srcFaces > 0) sc["faces"] = srcFaces;
+                            if (srcLoops > 0) sc["loops"] = srcLoops;
+                            if (srcFeatures > 0) sc["features"] = srcFeatures;
+                            flj["source_counts"] = sc;
                         }
                     }
                     catch { }
@@ -1764,7 +1809,52 @@ namespace SolidworksExecution.Services
                     || endc == (int)swEndConditions_e.swEndCondOffsetFromSurface;
                 if (endc == (int)swEndConditions_e.swEndCondOffsetFromSurface)
                     ej["offset_distance"] = R6(ed.GetDepth(true));
-                if (isUpToOrOffset && ed2 != null && modelDoc != null)
+
+                // v0.9.2: Read extrude start condition (FromType: 0=sketch_plane, 1=surface, 2=vertex, 3=offset)
+                // and parent sketch region count so shared-sketch / From-offset cuts and multi-region extrudes
+                // are faithfully preserved in the recipe.
+                int fromType = 0;
+                if (ed2 != null)
+                {
+                    try { fromType = ed2.FromType; } catch { }
+                    if (fromType == 3)
+                    {
+                        ej["from_type"] = "offset";
+                        try { ej["from_offset"] = R6(ed2.FromOffsetDistance); } catch { }
+                        try { ej["from_offset_reverse"] = ed2.FromOffsetReverse; } catch { }
+                    }
+                    else if (fromType == 1) ej["from_type"] = "surface";
+                    else if (fromType == 2) ej["from_type"] = "vertex";
+                }
+
+                ISketch parentSketch = null;
+                int skRegionCount = 0;
+                try
+                {
+                    var parents = feat.GetParents() as object[];
+                    if (parents != null)
+                    {
+                        foreach (var po in parents)
+                        {
+                            var pf = po as IFeature;
+                            if (pf != null && pf.GetTypeName2() == "ProfileFeature")
+                            {
+                                parentSketch = pf.GetSpecificFeature2() as ISketch;
+                                if (parentSketch != null)
+                                {
+                                    skRegionCount = parentSketch.GetSketchRegionCount();
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                catch { }
+                if (skRegionCount > 1)
+                    ej["sketch_region_count"] = skRegionCount;
+
+                bool needAccess = isUpToOrOffset || fromType == 1 || fromType == 2 || skRegionCount > 1;
+                if (needAccess && ed2 != null && modelDoc != null)
                 {
                     bool acc = false;
                     try
@@ -1772,21 +1862,163 @@ namespace SolidworksExecution.Services
                         acc = ed2.AccessSelections(modelDoc as ModelDoc2, null);
                         if (acc)
                         {
-                            int refType = 0;
-                            var rf = ed2.GetEndConditionReference(true, out refType) as IFace2;
-                            if (rf != null)
+                            if (isUpToOrOffset)
                             {
-                                var fjson = BuildFaceJson(rf, -1);
-                                var pt = fjson["point"] as JArray;
-                                if (pt != null && pt.Count >= 3)
+                                int refType = 0;
+                                var rf = ed2.GetEndConditionReference(true, out refType) as IFace2;
+                                if (rf != null)
                                 {
-                                    var anc = new JObject { ["near"] = pt };
-                                    var fk = fjson.Value<string>("kind");
-                                    if (!string.IsNullOrEmpty(fk)) anc["kind"] = fk;
-                                    if (fjson["radius"] != null) anc["radius"] = fjson["radius"];
-                                    if (fjson["normal"] != null) anc["normal"] = fjson["normal"];
-                                    ej["up_to_face"] = anc;
+                                    var fjson = BuildFaceJson(rf, -1);
+                                    var pt = fjson["point"] as JArray;
+                                    if (pt != null && pt.Count >= 3)
+                                    {
+                                        var anc = new JObject { ["near"] = pt };
+                                        var fk = fjson.Value<string>("kind");
+                                        if (!string.IsNullOrEmpty(fk)) anc["kind"] = fk;
+                                        if (fjson["radius"] != null) anc["radius"] = fjson["radius"];
+                                        if (fjson["normal"] != null) anc["normal"] = fjson["normal"];
+                                        ej["up_to_face"] = anc;
+                                    }
                                 }
+                            }
+                            if (fromType == 1)
+                            {
+                                try
+                                {
+                                    object fe = null;
+                                    int feType = 0;
+                                    ed2.GetFromEntity(out fe, out feType);
+                                    if (fe is IFace2 ff)
+                                    {
+                                        var ffj = BuildFaceJson(ff, -1);
+                                        if (ffj["point"] != null) ej["from_plane_point"] = ffj["point"];
+                                        if (ffj["normal"] != null) ej["from_plane_normal"] = ffj["normal"];
+                                        if (ffj["kind"] != null) ej["from_entity_kind"] = ffj["kind"];
+                                    }
+                                    else
+                                    {
+                                        var rp = fe as IRefPlane ?? (fe as IFeature)?.GetSpecificFeature2() as IRefPlane;
+                                        if (rp != null)
+                                        {
+                                            var tr = rp.Transform;
+                                            double[] td = tr?.ArrayData as double[];
+                                            if (td != null && td.Length >= 12)
+                                            {
+                                                ej["from_plane_point"] = new JArray { R6(td[9]), R6(td[10]), R6(td[11]) };
+                                                ej["from_plane_normal"] = new JArray { R6(td[6]), R6(td[7]), R6(td[8]) };
+                                                ej["from_entity_kind"] = "ref_plane";
+                                            }
+                                        }
+                                    }
+                                }
+                                catch { }
+                            }
+                            else if (fromType == 2)
+                            {
+                                try
+                                {
+                                    object fev = null;
+                                    int fevType = 0;
+                                    ed2.GetFromEntity(out fev, out fevType);
+                                    var fv = fev as IVertex;
+                                    var vp = fv?.GetPoint() as double[];
+                                    if (vp != null && vp.Length >= 3)
+                                        ej["from_point"] = new JArray { R6(vp[0]), R6(vp[1]), R6(vp[2]) };
+                                }
+                                catch { }
+                            }
+                            if (skRegionCount > 1 && parentSketch != null)
+                            {
+                                try
+                                {
+                                    var contours = ed2.Contours as object[];
+                                    if (contours != null && contours.Length > 0)
+                                    {
+                                        ej["contour_count"] = contours.Length;
+                                        var allRegions = parentSketch.GetSketchRegions() as object[];
+                                        if (allRegions != null && allRegions.Length > 0)
+                                        {
+                                            // Match ISketchRegion / ISketchContour by sorted loop-edge geometric signature
+                                            // (SW COM returns distinct IUnknown wrappers across AccessSelections rollback).
+                                            Func<object, string> sigOf = (object obj) =>
+                                            {
+                                                var parts = new List<string>();
+                                                Action<object[]> addEdgeObjs = (object[] eos) =>
+                                                {
+                                                    if (eos == null) return;
+                                                    foreach (var eo in eos)
+                                                    {
+                                                        var edObj = eo as IEdge;
+                                                        if (edObj != null)
+                                                        {
+                                                            var ejE = BuildEdgeJson(edObj, -1);
+                                                            var mid = ejE["mid"] as JArray;
+                                                            parts.Add($"{ejE.Value<string>("kind")}|{Math.Round(ejE.Value<double?>("length") ?? 0.0, 5):F5}|" +
+                                                                (mid != null && mid.Count >= 3
+                                                                    ? $"{Math.Round((double)mid[0], 5):F5},{Math.Round((double)mid[1], 5):F5},{Math.Round((double)mid[2], 5):F5}"
+                                                                    : ""));
+                                                            continue;
+                                                        }
+                                                        var seg = eo as ISketchSegment;
+                                                        if (seg != null)
+                                                        {
+                                                            int[] sid = seg.GetID() as int[];
+                                                            if (sid != null && sid.Length >= 2)
+                                                                parts.Add($"seg:{sid[0]}:{sid[1]}");
+                                                        }
+                                                    }
+                                                };
+                                                var sr = obj as ISketchRegion;
+                                                if (sr != null)
+                                                {
+                                                    var lp = sr.GetFirstLoop();
+                                                    int guard = 0;
+                                                    while (lp != null && guard++ < 256)
+                                                    {
+                                                        addEdgeObjs(lp.GetEdges() as object[]);
+                                                        lp = lp.GetNext() as Loop2;
+                                                    }
+                                                }
+                                                else
+                                                {
+                                                    var sc = obj as ISketchContour;
+                                                    if (sc != null)
+                                                        addEdgeObjs(sc.GetEdges() as object[]);
+                                                }
+                                                if (parts.Count == 0) return null;
+                                                parts.Sort(StringComparer.Ordinal);
+                                                return string.Join(";", parts);
+                                            };
+
+                                            var regSigs = new string[allRegions.Length];
+                                            for (int ri = 0; ri < allRegions.Length; ri++)
+                                                regSigs[ri] = sigOf(allRegions[ri]);
+
+                                            var matched = new SortedSet<int>();
+                                            foreach (var co in contours)
+                                            {
+                                                if (co == null) continue;
+                                                string csig = sigOf(co);
+                                                if (string.IsNullOrEmpty(csig)) continue;
+                                                for (int ri = 0; ri < regSigs.Length; ri++)
+                                                {
+                                                    if (string.Equals(regSigs[ri], csig, StringComparison.Ordinal))
+                                                    {
+                                                        matched.Add(ri);
+                                                        break;
+                                                    }
+                                                }
+                                            }
+                                            if (matched.Count > 0)
+                                            {
+                                                var rarr = new JArray();
+                                                foreach (int mi in matched) rarr.Add(mi);
+                                                ej["region_indices"] = rarr;
+                                            }
+                                        }
+                                    }
+                                }
+                                catch { }
                             }
                         }
                     }
