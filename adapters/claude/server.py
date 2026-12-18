@@ -515,6 +515,44 @@ def add_mate(
 
 
 # ---------------------------------------------------------------------------
+# Tool: add_mates  (v0.9.3 — batch AddMate5 with UI freeze & single rebuild)
+# ---------------------------------------------------------------------------
+@mcp.tool(structured_output=False)
+def add_mates(
+    mates_json: str,
+    rebuild: bool = True,
+    freeze_ui: bool = True,
+    stop_on_error: bool = True,
+) -> str:
+    """Add MULTIPLE mates in the ACTIVE assembly in ONE execution call (mirrors insert_components).
+    Caches component handles and face/edge arrays per batch, optionally freezes the FeatureManager
+    tree and graphics updates (guaranteed restored in finally), restores the active assembly document
+    if SolidWorks shifts focus to a part after any mate, and executes at most ONE EditRebuild3() at
+    the end of the batch.
+    mates_json: JSON array of mate objects — each uses the same fields as add_mate
+      (mate_type, a_component, a_kind?, a_index, b_component, b_kind?, b_index, plus optional
+       c_*/d_* for width, alignment?, flip?, value?, value_min?, value_max?,
+       gear_ratio_num?, gear_ratio_den?, lock_rotation?, for_positioning_only?).
+    rebuild: True (default) calls EditRebuild3() once after the batch if >=1 mate succeeded.
+    freeze_ui: True (default) temporarily disables EnableFeatureTree and EnableGraphicsUpdate.
+    stop_on_error: True (default) stops on the first failing mate; False continues remaining mates.
+    Returns compact JSON summary in Features[0] with total, succeeded, failed, rebuild_ms, total_ms,
+    and per-mate results[] (resolve_ms, select_ms, solve_ms, error_status)."""
+    try:
+        parsed = json.loads(mates_json)
+    except Exception as ex:  # noqa: BLE001
+        _fail(f"FAILED | INVALID_PARAMETER | mates_json is not valid JSON: {ex}")
+    if not isinstance(parsed, list) or not parsed:
+        _fail("FAILED | INVALID_PARAMETER | mates_json must be a non-empty JSON array")
+    return _call("add_mates", {
+        "mates": parsed,
+        "rebuild": rebuild,
+        "freeze_ui": freeze_ui,
+        "stop_on_error": stop_on_error,
+    })
+
+
+# ---------------------------------------------------------------------------
 # Tool: save_body_as_part  (Phase B — flattened-assembly reconstruction, ADR-048)
 # ---------------------------------------------------------------------------
 @mcp.tool(structured_output=False)
@@ -5156,6 +5194,7 @@ def submit_feature_graph(
     checkpoint_path: str = "",
     resume: bool = False,
     discard_on_failure: bool = False,
+    defer_mate_rebuild: bool = False,
 ) -> str:
     """Build a part (or assembly) from a Feature Graph IR in ONE call — the deterministic
     compiler lowers each IR node to the right low-level tool sequence and resolves references
@@ -5195,6 +5234,9 @@ def submit_feature_graph(
         graph_obj = json.loads(graph)
     except Exception as ex:  # noqa: BLE001
         _fail(f"FAILED | INVALID_JSON | the graph is not valid JSON: {ex}")
+    if defer_mate_rebuild and isinstance(graph_obj, dict) and not graph_obj.get("defer_mate_rebuild"):
+        graph_obj = dict(graph_obj)
+        graph_obj["defer_mate_rebuild"] = True
 
     text, ok, sv = _run_graph(
         graph_obj, fresh_document,

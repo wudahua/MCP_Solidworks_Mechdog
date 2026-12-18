@@ -1174,24 +1174,32 @@ namespace SolidworksExecution.Services
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "WRONG_DOCUMENT_TYPE", "add_mate requires an ASSEMBLY document to be active.");
                 string asmTitle = modelDoc.GetTitle();
+                var swTotal = System.Diagnostics.Stopwatch.StartNew();
+                long resolveMs = 0, selectMs = 0, solveMs = 0, rebuildMs = 0, readbackMs = 0;
 
+                try
+                {
+                var swStage = System.Diagnostics.Stopwatch.StartNew();
+                var compCache = new Dictionary<string, IComponent2>(StringComparer.OrdinalIgnoreCase);
                 string errCode, errMsg;
-                object entA = GetComponentEntity(asm, modelDoc, aComp, aKind, aIndex, out errCode, out errMsg);
+                object entA = GetComponentEntityCached(asm, modelDoc, aComp, aKind, aIndex, compCache, null, out errCode, out errMsg);
                 if (entA == null)
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(), errCode, "side A: " + errMsg);
-                object entB = GetComponentEntity(asm, modelDoc, bComp, bKind, bIndex, out errCode, out errMsg);
+                object entB = GetComponentEntityCached(asm, modelDoc, bComp, bKind, bIndex, compCache, null, out errCode, out errMsg);
                 if (entB == null)
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(), errCode, "side B: " + errMsg);
                 object entC = null, entD = null;
                 if (isWidth)
                 {
-                    entC = GetComponentEntity(asm, modelDoc, cComp, cKind, cIndex, out errCode, out errMsg);
+                    entC = GetComponentEntityCached(asm, modelDoc, cComp, cKind, cIndex, compCache, null, out errCode, out errMsg);
                     if (entC == null)
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(), errCode, "side C (tab 1): " + errMsg);
-                    entD = GetComponentEntity(asm, modelDoc, dComp, dKind, dIndex, out errCode, out errMsg);
+                    entD = GetComponentEntityCached(asm, modelDoc, dComp, dKind, dIndex, compCache, null, out errCode, out errMsg);
                     if (entD == null)
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(), errCode, "side D (tab 2): " + errMsg);
                 }
+                resolveMs = swStage.ElapsedMilliseconds;
+                swStage.Restart();
 
                 modelDoc.ClearSelection2(true);
                 var selMgr = modelDoc.SelectionManager as ISelectionMgr;
@@ -1208,6 +1216,7 @@ namespace SolidworksExecution.Services
                     selC = entC is IFeature fc ? fc.Select2(true, 16) : ((IEntity)entC).Select4(true, sd16);
                     selD = entD is IFeature fd ? fd.Select2(true, 16) : ((IEntity)entD).Select4(true, sd16);
                 }
+                selectMs = swStage.ElapsedMilliseconds;
                 if (!selA || !selB || !selC || !selD)
                 {
                     modelDoc.ClearSelection2(true);
@@ -1229,6 +1238,7 @@ namespace SolidworksExecution.Services
                     angU = (valueMax ?? value) * Math.PI / 180.0;
                 }
 
+                swStage.Restart();
                 int errStat = 0;
                 var mate = asm.AddMate5(mateTypeInt, alignInt, flip,
                     dist, distU, distL,
@@ -1237,35 +1247,31 @@ namespace SolidworksExecution.Services
                     ang, angU, angL,
                     forPositioningOnly, lockRotation, 0 /* WidthMateOption */,
                     out errStat);
+                solveMs = swStage.ElapsedMilliseconds;
                 modelDoc.ClearSelection2(true);
                 if (mate == null)
+                {
+                    ExecLog.Write($"add_mate {mateType} FAILED err={errStat} resolve={resolveMs}ms select={selectMs}ms solve={solveMs}ms");
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "ADD_MATE_FAILED",
                         $"AddMate5 returned null (ErrorStatus={errStat}, swAddMateError_e). Check the entity kinds fit the mate type (e.g. concentric wants cylindrical faces; coincident/concentric with a circular edge needs anchor.kind='circle' (edge), not 'cylinder') and the alignment.");
+                }
 
+                swStage.Restart();
                 if (rebuild)
                     modelDoc.EditRebuild3();
+                rebuildMs = swStage.ElapsedMilliseconds;
 
-                // v0.9.1: Some SolidWorks versions (e.g. SW2024 on 74-component assemblies) silently
-                // switch IActiveDoc2 to a component part after AddMate5/EditRebuild3, breaking the next
-                // add_mate with WRONG_DOCUMENT_TYPE. Restore the assembly document without rebuilding.
-                try
-                {
-                    var curActive = _solidWorks.IActiveDoc2 as IModelDoc2;
-                    if (curActive == null || !string.Equals(curActive.GetTitle(), asmTitle, StringComparison.OrdinalIgnoreCase))
-                    {
-                        int actErr = 0;
-                        _solidWorks.ActivateDoc3(asmTitle, false, (int)swRebuildOnActivation_e.swDontRebuildActiveDoc, ref actErr);
-                    }
-                }
-                catch { }
-
+                swStage.Restart();
                 var features = new List<string>();
-                string mateName = LastMateName(modelDoc);
-                if (mateName != null) features.Add($"mate={mateName}");
+                if (rebuild)
+                {
+                    string mateName = LastMateName(modelDoc);
+                    if (mateName != null) features.Add($"mate={mateName}");
+                }
                 features.Add($"type={MateTypeName(mateTypeInt)}");
                 features.Add($"error_status={errStat}");
-                features.Add($"created={(mate != null).ToString().ToLowerInvariant()}");
+                features.Add($"created=true");
                 features.Add($"rebuilt={rebuild.ToString().ToLowerInvariant()}");
                 string solverStatus = errStat == 1 ? "ok"
                     : errStat == 2 ? "overdefined"
@@ -1274,21 +1280,28 @@ namespace SolidworksExecution.Services
                     : errStat == 5 ? "warning_or_alignment"
                     : $"code_{errStat}";
                 features.Add($"solver_status={solverStatus}");
-                var compA = FindComponentByName(asm, aComp);
-                var compB = FindComponentByName(asm, bComp);
-                var ta = compA != null ? TransformJson(compA) : null;
-                var tb = compB != null ? TransformJson(compB) : null;
-                if (ta != null) features.Add("a_transform=" + ta.ToString(Newtonsoft.Json.Formatting.None));
-                if (tb != null) features.Add("b_transform=" + tb.ToString(Newtonsoft.Json.Formatting.None));
-                if (isWidth)
+                if (rebuild)
                 {
-                    var compC = string.Equals(cComp, "@assembly", StringComparison.OrdinalIgnoreCase) ? null : FindComponentByName(asm, cComp);
-                    var compD = string.Equals(dComp, "@assembly", StringComparison.OrdinalIgnoreCase) ? null : FindComponentByName(asm, dComp);
-                    var tc = compC != null ? TransformJson(compC) : null;
-                    var td = compD != null ? TransformJson(compD) : null;
-                    if (tc != null) features.Add("c_transform=" + tc.ToString(Newtonsoft.Json.Formatting.None));
-                    if (td != null) features.Add("d_transform=" + td.ToString(Newtonsoft.Json.Formatting.None));
+                    compCache.TryGetValue(aComp, out var compA);
+                    compCache.TryGetValue(bComp, out var compB);
+                    var ta = compA != null ? TransformJson(compA) : null;
+                    var tb = compB != null ? TransformJson(compB) : null;
+                    if (ta != null) features.Add("a_transform=" + ta.ToString(Newtonsoft.Json.Formatting.None));
+                    if (tb != null) features.Add("b_transform=" + tb.ToString(Newtonsoft.Json.Formatting.None));
+                    if (isWidth)
+                    {
+                        compCache.TryGetValue(cComp, out var compC);
+                        compCache.TryGetValue(dComp, out var compD);
+                        var tc = compC != null ? TransformJson(compC) : null;
+                        var td = compD != null ? TransformJson(compD) : null;
+                        if (tc != null) features.Add("c_transform=" + tc.ToString(Newtonsoft.Json.Formatting.None));
+                        if (td != null) features.Add("d_transform=" + td.ToString(Newtonsoft.Json.Formatting.None));
+                    }
                 }
+                readbackMs = swStage.ElapsedMilliseconds;
+                long totalMs = swTotal.ElapsedMilliseconds;
+                features.Add($"timing_ms={{\"resolve\":{resolveMs},\"select\":{selectMs},\"solve\":{solveMs},\"rebuild\":{rebuildMs},\"readback\":{readbackMs},\"total\":{totalMs}}}");
+                ExecLog.Write($"add_mate {mateType}: resolve={resolveMs}ms select={selectMs}ms solve={solveMs}ms rebuild={rebuildMs}ms readback={readbackMs}ms total={totalMs}ms err={errStat}");
 
                 var response = new ExecutionResponse
                 {
@@ -1299,7 +1312,7 @@ namespace SolidworksExecution.Services
                     CadState = new CadState
                     {
                         StateVersion = _guard.GetCurrentStateVersion() + 1,
-                        ActiveDocument = modelDoc.GetTitle(),
+                        ActiveDocument = asmTitle,
                         DocumentType = "ASSEMBLY",
                         ActiveSketch = null,
                         Features = features,
@@ -1309,6 +1322,11 @@ namespace SolidworksExecution.Services
                 };
                 _guard.RegisterCompleted(request.OperationId, response);
                 return response;
+                }
+                finally
+                {
+                    RestoreActiveDoc(asmTitle);
+                }
             }
             catch (COMException ex)
             {
@@ -1319,6 +1337,354 @@ namespace SolidworksExecution.Services
             {
                 return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                     "UNEXPECTED_ERROR", ex.Message);
+            }
+        }
+
+        private void RestoreActiveDoc(string asmTitle)
+        {
+            if (string.IsNullOrEmpty(asmTitle)) return;
+            try
+            {
+                var curActive = _solidWorks.IActiveDoc2 as IModelDoc2;
+                if (curActive == null || !string.Equals(curActive.GetTitle(), asmTitle, StringComparison.OrdinalIgnoreCase))
+                {
+                    int actErr = 0;
+                    _solidWorks.ActivateDoc3(asmTitle, false, (int)swRebuildOnActivation_e.swDontRebuildActiveDoc, ref actErr);
+                }
+            }
+            catch { }
+        }
+
+        private object GetComponentEntityCached(IAssemblyDoc asm, IModelDoc2 modelDoc, string componentName, string kind, int index,
+            Dictionary<string, IComponent2> compCache, Dictionary<string, List<object>> entityCache,
+            out string errCode, out string errMsg)
+        {
+            errCode = null; errMsg = null;
+            if (kind == "datum_plane")
+                return GetComponentEntity(asm, modelDoc, componentName, kind, index, out errCode, out errMsg);
+
+            IComponent2 comp = null;
+            if (compCache == null || !compCache.TryGetValue(componentName, out comp))
+            {
+                comp = FindComponentByName(asm, componentName);
+                if (comp != null && compCache != null) compCache[componentName] = comp;
+            }
+            if (comp == null)
+            {
+                errCode = "COMPONENT_NOT_FOUND";
+                errMsg = $"No component named '{componentName}'.";
+                return null;
+            }
+            bool faces = kind == "face";
+            if (!faces && kind != "edge")
+            {
+                errCode = "UNSUPPORTED_ENTITY_KIND";
+                errMsg = $"Entity kind '{kind}' is not supported (supported: face|edge|datum_plane).";
+                return null;
+            }
+            if (entityCache != null)
+            {
+                string ekey = componentName + "|" + kind;
+                if (!entityCache.TryGetValue(ekey, out var list))
+                {
+                    list = new List<object>();
+                    object info;
+                    object[] bodies = comp.GetBodies3((int)swBodyType_e.swSolidBody, out info) as object[];
+                    if (bodies != null)
+                    {
+                        foreach (var b in bodies)
+                        {
+                            var body = b as IBody2;
+                            if (body == null) continue;
+                            object[] items = faces ? body.GetFaces() as object[] : body.GetEdges() as object[];
+                            if (items == null) continue;
+                            foreach (var it in items)
+                                if (it != null) list.Add(it);
+                        }
+                    }
+                    entityCache[ekey] = list;
+                }
+                if (index >= 0 && index < list.Count) return list[index];
+                errCode = "ENTITY_NOT_FOUND";
+                errMsg = $"{kind} index {index} not found on '{componentName}' (component has {list.Count} {kind}s).";
+                return null;
+            }
+            return GetComponentEntity(asm, modelDoc, componentName, kind, index, out errCode, out errMsg);
+        }
+
+        // v0.9.3: add_mates — batch AddMate5 with per-batch component & entity array caching,
+        // optional UI freeze (EnableFeatureTree / EnableGraphicsUpdate), per-mate stage timings,
+        // and a single trailing EditRebuild3(). Mirrors insert_components.
+        public ExecutionResponse AddMatesTool(ToolRequest request)
+        {
+            if (_guard.IsDuplicate(request.OperationId))
+                return _guard.GetDuplicate(request.OperationId);
+            if (!_guard.IsStateVersionValid(request.StateVersion))
+                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                    "INVALID_STATE_VERSION", "Incoming state_version does not match current state.");
+            if (!EnsureConnected())
+                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                    "COM_ATTACH_FAILED", "SolidWorks process not found or COM not registered.");
+
+            try
+            {
+                var p = request.Params as JObject;
+                JArray matesArr = p?["mates"] as JArray;
+                if (matesArr == null)
+                {
+                    string mjson = p?.Value<string>("mates_json");
+                    if (!string.IsNullOrWhiteSpace(mjson))
+                    {
+                        try { matesArr = JArray.Parse(mjson); }
+                        catch (Exception ex)
+                        {
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "INVALID_PARAMETER", $"mates_json is not a valid JSON array: {ex.Message}");
+                        }
+                    }
+                }
+                if (matesArr == null || matesArr.Count == 0)
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "MISSING_PARAMETER", "add_mates requires a non-empty 'mates' array (or 'mates_json' string).");
+
+                bool rebuild = p?.Value<bool?>("rebuild") ?? true;
+                bool freezeUi = p?.Value<bool?>("freeze_ui") ?? true;
+                bool stopOnError = p?.Value<bool?>("stop_on_error") ?? true;
+
+                var modelDoc = _solidWorks.IActiveDoc2 as IModelDoc2;
+                var asm = modelDoc as IAssemblyDoc;
+                if (asm == null)
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "WRONG_DOCUMENT_TYPE", "add_mates requires an ASSEMBLY document to be active.");
+                string asmTitle = modelDoc.GetTitle();
+
+                var swTotal = System.Diagnostics.Stopwatch.StartNew();
+                var compCache = new Dictionary<string, IComponent2>(StringComparer.OrdinalIgnoreCase);
+                var entityCache = new Dictionary<string, List<object>>(StringComparer.OrdinalIgnoreCase);
+                // Pre-populate top-level components in one COM call.
+                try
+                {
+                    var topComps = asm.GetComponents(true) as object[];
+                    if (topComps != null)
+                        foreach (var co in topComps)
+                        {
+                            var cc = co as IComponent2;
+                            if (cc != null && !string.IsNullOrEmpty(cc.Name2))
+                                compCache[cc.Name2] = cc;
+                        }
+                }
+                catch { }
+
+                var featMgr = modelDoc.FeatureManager;
+                var view = modelDoc.ActiveView as IModelView;
+                bool prevTree = true, prevGfx = true;
+                if (freezeUi)
+                {
+                    try { prevTree = featMgr.EnableFeatureTree; featMgr.EnableFeatureTree = false; } catch { }
+                    try { if (view != null) { prevGfx = view.EnableGraphicsUpdate; view.EnableGraphicsUpdate = false; } } catch { }
+                }
+
+                int succeeded = 0, failed = 0;
+                var results = new JArray();
+                long rebuildMs = 0;
+                try
+                {
+                    var selMgr = modelDoc.SelectionManager as ISelectionMgr;
+                    var sd1 = selMgr?.CreateSelectData();
+                    if (sd1 != null) sd1.Mark = 1;
+                    var sd16 = selMgr?.CreateSelectData();
+                    if (sd16 != null) sd16.Mark = 16;
+
+                    for (int mi = 0; mi < matesArr.Count; mi++)
+                    {
+                        var mp = matesArr[mi] as JObject;
+                        var mres = new JObject { ["i"] = mi };
+                        if (mp == null)
+                        {
+                            mres["status"] = "FAILED";
+                            mres["error_code"] = "INVALID_PARAMETER";
+                            mres["message"] = "mate entry must be an object";
+                            results.Add(mres);
+                            failed++;
+                            if (stopOnError) break;
+                            continue;
+                        }
+                        string mt = mp.Value<string>("mate_type");
+                        int mtInt = MateTypeFromName(mt);
+                        bool isWidth = mtInt == 11;
+                        if (mtInt < 0)
+                        {
+                            mres["status"] = "FAILED"; mres["error_code"] = "UNSUPPORTED_MATE_TYPE";
+                            results.Add(mres); failed++;
+                            if (stopOnError) break;
+                            continue;
+                        }
+                        string aComp = mp.Value<string>("a_component");
+                        string aKind = (mp.Value<string>("a_kind") ?? "face").ToLowerInvariant();
+                        int aIdx = mp.Value<int?>("a_index") ?? -1;
+                        string bComp = mp.Value<string>("b_component");
+                        string bKind = (mp.Value<string>("b_kind") ?? "face").ToLowerInvariant();
+                        int bIdx = mp.Value<int?>("b_index") ?? -1;
+                        string cComp = mp.Value<string>("c_component");
+                        string cKind = (mp.Value<string>("c_kind") ?? "face").ToLowerInvariant();
+                        int cIdx = mp.Value<int?>("c_index") ?? -1;
+                        string dComp = mp.Value<string>("d_component");
+                        string dKind = (mp.Value<string>("d_kind") ?? "face").ToLowerInvariant();
+                        int dIdx = mp.Value<int?>("d_index") ?? -1;
+
+                        if (string.IsNullOrEmpty(aComp) || string.IsNullOrEmpty(bComp) || aIdx < 0 || bIdx < 0 ||
+                            (isWidth && (string.IsNullOrEmpty(cComp) || string.IsNullOrEmpty(dComp) || cIdx < 0 || dIdx < 0)))
+                        {
+                            mres["status"] = "FAILED"; mres["error_code"] = "MISSING_PARAMETER";
+                            results.Add(mres); failed++;
+                            if (stopOnError) break;
+                            continue;
+                        }
+
+                        var swM = System.Diagnostics.Stopwatch.StartNew();
+                        string ec, em;
+                        object entA = GetComponentEntityCached(asm, modelDoc, aComp, aKind, aIdx, compCache, entityCache, out ec, out em);
+                        object entB = entA != null ? GetComponentEntityCached(asm, modelDoc, bComp, bKind, bIdx, compCache, entityCache, out ec, out em) : null;
+                        object entC = null, entD = null;
+                        if (entA != null && entB != null && isWidth)
+                        {
+                            entC = GetComponentEntityCached(asm, modelDoc, cComp, cKind, cIdx, compCache, entityCache, out ec, out em);
+                            entD = entC != null ? GetComponentEntityCached(asm, modelDoc, dComp, dKind, dIdx, compCache, entityCache, out ec, out em) : null;
+                        }
+                        long rMs = swM.ElapsedMilliseconds;
+                        if (entA == null || entB == null || (isWidth && (entC == null || entD == null)))
+                        {
+                            mres["status"] = "FAILED"; mres["error_code"] = ec ?? "ENTITY_NOT_FOUND"; mres["message"] = em;
+                            results.Add(mres); failed++;
+                            if (stopOnError) break;
+                            continue;
+                        }
+
+                        swM.Restart();
+                        modelDoc.ClearSelection2(true);
+                        bool selA = entA is IFeature fa ? fa.Select2(true, 1) : ((IEntity)entA).Select4(true, sd1);
+                        bool selB = entB is IFeature fb ? fb.Select2(true, 1) : ((IEntity)entB).Select4(true, sd1);
+                        bool selC = true, selD = true;
+                        if (isWidth)
+                        {
+                            selC = entC is IFeature fc ? fc.Select2(true, 16) : ((IEntity)entC).Select4(true, sd16);
+                            selD = entD is IFeature fd ? fd.Select2(true, 16) : ((IEntity)entD).Select4(true, sd16);
+                        }
+                        long sMs = swM.ElapsedMilliseconds;
+                        if (!selA || !selB || !selC || !selD)
+                        {
+                            modelDoc.ClearSelection2(true);
+                            mres["status"] = "FAILED"; mres["error_code"] = "SELECTION_FAILED";
+                            results.Add(mres); failed++;
+                            if (stopOnError) break;
+                            continue;
+                        }
+
+                        int alignInt = MateAlignFromName(mp.Value<string>("alignment"));
+                        bool flip = mp.Value<bool?>("flip") ?? false;
+                        double val = mp.Value<double?>("value") ?? 0.0;
+                        double? vMin = mp.Value<double?>("value_min");
+                        double? vMax = mp.Value<double?>("value_max");
+                        double gNum = mp.Value<double?>("gear_ratio_num") ?? 1.0;
+                        double gDen = mp.Value<double?>("gear_ratio_den") ?? 1.0;
+                        bool lockRot = mp.Value<bool?>("lock_rotation") ?? false;
+                        bool posOnly = mp.Value<bool?>("for_positioning_only") ?? false;
+                        double dist = mtInt == 5 ? val : 0, distL = mtInt == 5 ? (vMin ?? val) : 0, distU = mtInt == 5 ? (vMax ?? val) : 0;
+                        double ang = mtInt == 6 ? val * Math.PI / 180.0 : 0;
+                        double angL = mtInt == 6 ? (vMin ?? val) * Math.PI / 180.0 : 0;
+                        double angU = mtInt == 6 ? (vMax ?? val) * Math.PI / 180.0 : 0;
+
+                        swM.Restart();
+                        int errStat = 0;
+                        var mate = asm.AddMate5(mtInt, alignInt, flip, dist, distU, distL,
+                            mtInt == 10 ? gNum : 0.0, mtInt == 10 ? gDen : 0.0,
+                            ang, angU, angL, posOnly, lockRot, 0, out errStat);
+                        long solMs = swM.ElapsedMilliseconds;
+                        modelDoc.ClearSelection2(true);
+                        RestoreActiveDoc(asmTitle);
+
+                        mres["type"] = MateTypeName(mtInt);
+                        mres["resolve_ms"] = rMs;
+                        mres["select_ms"] = sMs;
+                        mres["solve_ms"] = solMs;
+                        mres["error_status"] = errStat;
+                        if (mate == null)
+                        {
+                            mres["status"] = "FAILED";
+                            mres["error_code"] = "ADD_MATE_FAILED";
+                            results.Add(mres);
+                            failed++;
+                            ExecLog.Write($"add_mates[{mi}] {mt} FAILED err={errStat} r={rMs}ms s={sMs}ms sol={solMs}ms");
+                            if (stopOnError) break;
+                        }
+                        else
+                        {
+                            mres["status"] = "COMPLETED";
+                            results.Add(mres);
+                            succeeded++;
+                            ExecLog.Write($"add_mates[{mi}] {mt} OK err={errStat} r={rMs}ms s={sMs}ms sol={solMs}ms");
+                        }
+                    }
+
+                    if (rebuild && succeeded > 0)
+                    {
+                        var swR = System.Diagnostics.Stopwatch.StartNew();
+                        modelDoc.EditRebuild3();
+                        rebuildMs = swR.ElapsedMilliseconds;
+                    }
+                }
+                finally
+                {
+                    if (freezeUi)
+                    {
+                        try { featMgr.EnableFeatureTree = prevTree; } catch { }
+                        try { if (view != null) view.EnableGraphicsUpdate = prevGfx; } catch { }
+                    }
+                    RestoreActiveDoc(asmTitle);
+                }
+
+                long totalMs = swTotal.ElapsedMilliseconds;
+                ExecLog.Write($"add_mates DONE: total={matesArr.Count} ok={succeeded} fail={failed} rebuild={rebuildMs}ms total={totalMs}ms");
+                var payload = new JObject
+                {
+                    ["total"] = matesArr.Count,
+                    ["succeeded"] = succeeded,
+                    ["failed"] = failed,
+                    ["rebuilt"] = rebuild && succeeded > 0,
+                    ["rebuild_ms"] = rebuildMs,
+                    ["total_ms"] = totalMs,
+                    ["results"] = results,
+                };
+                int newSv = _guard.GetCurrentStateVersion() + (succeeded > 0 ? 1 : 0);
+                var resp = new ExecutionResponse
+                {
+                    OperationId = request.OperationId,
+                    Status = failed == 0 ? "COMPLETED" : (succeeded > 0 ? "COMPLETED" : "FAILED"),
+                    Verified = failed == 0,
+                    StateVersion = newSv,
+                    CadState = new CadState
+                    {
+                        StateVersion = newSv,
+                        ActiveDocument = asmTitle,
+                        DocumentType = "ASSEMBLY",
+                        ActiveSketch = null,
+                        Features = new List<string> { payload.ToString(Newtonsoft.Json.Formatting.None) },
+                        Dimensions = new List<string>()
+                    },
+                    Error = (failed > 0 && succeeded == 0)
+                        ? new ExecutionError { Code = "ADD_MATES_FAILED", Message = $"All {failed} attempted mate(s) failed." }
+                        : null
+                };
+                _guard.RegisterCompleted(request.OperationId, resp);
+                return resp;
+            }
+            catch (COMException ex)
+            {
+                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(), "COM_ERROR", ex.Message);
+            }
+            catch (Exception ex)
+            {
+                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(), "UNEXPECTED_ERROR", ex.Message);
             }
         }
 

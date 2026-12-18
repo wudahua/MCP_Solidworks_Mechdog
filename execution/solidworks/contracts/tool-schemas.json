@@ -825,7 +825,8 @@
         "close_previous": "boolean (optional, default false — when fresh_document=true, safely close previous active document ONLY if unsaved)",
         "checkpoint_path": "string (optional — file path to atomically persist node-level compile checkpoints for crash/disconnect recovery)",
         "resume": "boolean (optional, default false — resume from checkpoint_path in the active document, skipping already-completed nodes after verifying graph hash)",
-        "discard_on_failure": "boolean (optional, default false — when fresh_document=true and compilation fails, automatically close and discard the newly opened unsaved document to avoid partial geometry / naming pollution)"
+        "discard_on_failure": "boolean (optional, default false — when fresh_document=true and compilation fails, automatically close and discard the newly opened unsaved document to avoid partial geometry / naming pollution)",
+        "defer_mate_rebuild": "boolean (optional, default false — for assembly graphs, set rebuild=false on every mate node except the last so EditRebuild3 runs once instead of per mate)"
       }
     },
     "output": "Per-node report string: COMPLETED (nodes built) or FAILED (feature-level error + how far it got). Partial geometry may remain on failure (CAD ops are not transactional). Not itself in the state_version/idempotency envelope; its sub-ops are."
@@ -1076,7 +1077,21 @@
         "d_index": "integer (optional; required for 'width' mate — tab 2 entity index)"
       }
     },
-    "output": "-> see execution-response.json - Features = ['mate=<name>', 'type=...', 'error_status=...', 'created=true', 'rebuilt=true|false', 'solver_status=...', 'a_transform=[...]', 'b_transform=[...]', plus optional 'c_transform=[...]', 'd_transform=[...]' for width]"
+    "output": "-> see execution-response.json - Features = ['mate=<name>', 'type=...', 'error_status=...', 'created=true', 'rebuilt=true|false', 'solver_status=...', 'a_transform=[...]', 'b_transform=[...]', plus optional 'c_transform=[...]', 'd_transform=[...]' for width, 'timing_ms={resolve,select,solve,rebuild,readback,total}']"
+  },
+  "add_mates": {
+    "description": "Add MULTIPLE mates in the ACTIVE assembly in ONE execution call (AddMate5, v0.9.3; mirrors insert_components). Pre-caches component handles and component face/edge arrays for the batch, optionally freezes EnableFeatureTree and EnableGraphicsUpdate (restored in finally), restores the active assembly document if focus drifts after any mate, and executes ONE trailing EditRebuild3() when rebuild=true.",
+    "input": {
+      "operation_id": "string (required, unique idempotency key)",
+      "state_version": "integer (required, must match current execution state)",
+      "params": {
+        "mates_json": "string (required — JSON array of mate objects sharing add_mate's parameter schema: mate_type, a_component, a_kind?, a_index, b_component, b_kind?, b_index, plus optional c_*/d_* for width, alignment?, flip?, value?, value_min?, value_max?, gear_ratio_num?, gear_ratio_den?, lock_rotation?, for_positioning_only?)",
+        "rebuild": "boolean (optional, default true — call EditRebuild3() once after the batch if >=1 mate succeeded)",
+        "freeze_ui": "boolean (optional, default true — temporarily disable EnableFeatureTree and EnableGraphicsUpdate during the batch)",
+        "stop_on_error": "boolean (optional, default true — stop on first failed mate; false continues remaining mates)"
+      }
+    },
+    "output": "-> see execution-response.json - Features[0] = JSON {total, succeeded, failed, rebuilt, rebuild_ms, total_ms, results:[{i, status, type, error_status, error_code?, resolve_ms, select_ms, solve_ms}]}"
   },
   "compare_assemblies": {
     "description": "ADAPTER-ONLY orchestration (no COM case; composes analyze_assembly + analyze_model reads) - the assembly round-trip verifier behind the artifact verified label (ADR-047 B4, criteria RATIFIED): component set EXACT (source basename + config + instance counts, paired by tree-order ordinal) AND every paired component transform within tolerance (position <= 1um, rotation <= 1e-6) AND mate count + type multiset match AND assembly mass properties within the V1 thresholds (|dV| <= 1%, |dA| <= 1%). doc args = absolute .SLDASM path OR open-document title (unsaved rebuilds compare too). The verdict is a REPORT - writing ir.verification stays the caller's job.",

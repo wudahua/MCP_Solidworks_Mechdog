@@ -273,6 +273,9 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                 })
             result.nodes_completed = start_idx
 
+    defer_mate_rebuild = bool(graph.get("defer_mate_rebuild"))
+    last_mate_idx = max((i for i, n in enumerate(nodes) if isinstance(n, dict) and n.get("type") == "mate"), default=-1)
+
     for idx_node in range(start_idx, len(nodes)):
         node = nodes[idx_node]
         nid = node.get("id")
@@ -293,6 +296,10 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                              node_defs=node_defs,
                              resolved_subasm_path=resolved_subasm_path,
                              prefer_plane=bool(graph.get("prefer_plane")))  # may do a live (read-only) resolve
+            if defer_mate_rebuild and ntype == "mate" and idx_node != last_mate_idx and "rebuild" not in node:
+                for _op in ops:
+                    if _op.tool == "add_mate":
+                        _op.params["rebuild"] = False
             if node is nodes[-1] and ntype == "sketch":
                 # Only a TRAILING standalone sketch needs an explicit close. Intermediate sketches
                 # stay active for their consuming feature, and loft profiles retain historical behavior.

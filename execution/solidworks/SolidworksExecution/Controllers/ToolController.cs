@@ -258,6 +258,7 @@ namespace SolidworksExecution.Controllers
                 case "set_component_transform": return _service.SetComponentTransform(request);
                 case "set_component_fixed":    return _service.SetComponentFixed(request);
                 case "add_mate":               return _service.AddMateTool(request);
+                case "add_mates":              return _service.AddMatesTool(request);
                 case "save_body_as_part":      return _service.SaveBodyAsPart(request);
                 default:                       return null;
             }
