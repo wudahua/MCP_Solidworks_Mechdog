@@ -198,6 +198,10 @@ namespace SolidworksExecution.Services
                 // up_to_body terminates against the WHOLE target body, not one face's extension.
                 int upToBodyIndex = p?.Value<int?>("up_to_body_index") ?? -1;
                 bool upToBody = upToBodyIndex >= 0;
+                bool offsetFromSurface = p?.Value<bool?>("offset_from_surface") ?? false;
+                if (offsetFromSurface && !upToSurface)
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "INVALID_PARAMETER", "offset_from_surface=true requires up_to_face_index >= 0.");
                 // mid_plane=true ⇒ swEndCondMidPlane: the feature extrudes SYMMETRICALLY about the
                 // sketch plane; depth = the TOTAL width (SolidWorks midplane semantics).
                 bool midPlane = p?.Value<bool?>("mid_plane") ?? false;
@@ -217,7 +221,7 @@ namespace SolidworksExecution.Services
                 if (specialEndCount > 1)
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "INVALID_PARAMETER", "Conflicting end conditions — pick AT MOST ONE of through, mid_plane, up_to_face_index, up_to_body_index, up_to_next, through_all_both.");
-                if ((featureType == "boss" || featureType == "cut") && !throughAll && !upToSurface && !upToBody && !upToNext && !throughAllBoth && (depth == null || depth.Value <= 0))
+                if ((featureType == "boss" || featureType == "cut") && (!throughAll && (!upToSurface || offsetFromSurface) && !upToBody && !upToNext && !throughAllBoth) && (depth == null || depth.Value <= 0))
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "MISSING_PARAMETER", "depth (> 0 meters) is required for a blind or mid-plane boss/cut. Pass through=true, up_to_next=true, or through_all_both=true instead.");
 
@@ -272,7 +276,7 @@ namespace SolidworksExecution.Services
                 int endCond = upToBody
                     ? (int)swEndConditions_e.swEndCondUpToBody
                     : upToSurface
-                    ? (int)swEndConditions_e.swEndCondUpToSurface
+                    ? (offsetFromSurface ? (int)swEndConditions_e.swEndCondOffsetFromSurface : (int)swEndConditions_e.swEndCondUpToSurface)
                     : upToNext
                         ? (int)swEndConditions_e.swEndCondThroughNext
                         : throughAllBoth

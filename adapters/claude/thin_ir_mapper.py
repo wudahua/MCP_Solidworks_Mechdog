@@ -16,6 +16,7 @@ already-mapped prefix nodes in verification.detail.partial_nodes for AI reuse.
 from __future__ import annotations
 
 import copy
+import re
 from typing import Optional
 
 
@@ -107,10 +108,27 @@ def map_thin_graph(features: dict, read_sketch) -> dict:
     if not isinstance(source_features, list):
         raise ThinIrMappingError("RESOLVER_GAP", "recipe.features.features must be an array")
 
+    # v0.8.9: Pass 0 pre-scan of all ProfileFeature entries so a feature whose parent_sketch is a
+    # shared/instanced sketch appearing LATER in the feature tree (e.g. Sketch3<3> / Sketch2<2> on
+    # wheel03 & Wheel Cut-Extrude2) resolves cleanly instead of failing single-pass lookup.
+    def _sketch_base_name(sn: str) -> str:
+        return re.sub(r"<\d+>$", "", sn).strip()
+
+    all_sketches: dict[str, dict] = {}
+    all_sketches_base: dict[str, dict] = {}
+    for sf in source_features:
+        if isinstance(sf, dict) and sf.get("type") == "ProfileFeature" and isinstance(sf.get("sketch"), dict):
+            sn = sf.get("name") or ""
+            if sn:
+                all_sketches[sn] = sf
+                bn = _sketch_base_name(sn)
+                all_sketches_base.setdefault(bn, sf)
+
     nodes = []
     feature_name_to_id: dict[str, str] = {}
     unconsumed_sketches: dict[str, dict] = {}
     seen_sketches: dict[str, dict] = {}
+    preconsumed_sketches: set[str] = set()
     try:
         for feature in source_features:
             if not isinstance(feature, dict):
@@ -128,8 +146,9 @@ def map_thin_graph(features: dict, read_sketch) -> dict:
                 if not isinstance(feature.get("sketch"), dict):
                     raise ThinIrMappingError(
                         "RESOLVER_GAP", f"{feature_name}: ProfileFeature has no sketch payload")
-                unconsumed_sketches[feature_name] = feature
                 seen_sketches[feature_name] = feature
+                if feature_name not in preconsumed_sketches:
+                    unconsumed_sketches[feature_name] = feature
                 continue
 
             extrude = feature.get("extrude")
@@ -149,13 +168,22 @@ def map_thin_graph(features: dict, read_sketch) -> dict:
                 else:
                     consumer = _sheet_metal_node(feature, base_flange)
 
-                # v0.8.3 / v0.8.5: Resolve parent sketch via explicit parent_sketch first (supports
-                # non-adjacent and shared/already-consumed sketches), falling back to the most recent unconsumed sketch.
+                # v0.8.3 / v0.8.5 / v0.8.9: Resolve parent sketch via explicit parent_sketch first
+                # (supports non-adjacent, shared/already-consumed, AND forward-referenced `<N>` sketches
+                # like Sketch3<3> appearing after Cut-Extrude2), falling back to most recent unconsumed sketch.
                 parent_sk_name = feature.get("parent_sketch")
                 if isinstance(parent_sk_name, str) and parent_sk_name in unconsumed_sketches:
                     chosen_sketch = unconsumed_sketches.pop(parent_sk_name)
                 elif isinstance(parent_sk_name, str) and parent_sk_name in seen_sketches:
                     chosen_sketch = seen_sketches[parent_sk_name]
+                elif isinstance(parent_sk_name, str) and parent_sk_name in all_sketches:
+                    chosen_sketch = all_sketches[parent_sk_name]
+                    preconsumed_sketches.add(parent_sk_name)
+                elif isinstance(parent_sk_name, str) and _sketch_base_name(parent_sk_name) in all_sketches_base:
+                    chosen_sketch = all_sketches_base[_sketch_base_name(parent_sk_name)]
+                    cname = chosen_sketch.get("name")
+                    if cname:
+                        preconsumed_sketches.add(cname)
                 elif unconsumed_sketches:
                     _, chosen_sketch = unconsumed_sketches.popitem()
                 else:
@@ -232,7 +260,20 @@ def _extrude_node(feature: dict, block: dict) -> dict:
                 raise ThinIrMappingError(
                     "RESOLVER_GAP",
                     f"{feature.get('name')}: end={end!r} needs a target reference not present in this slice")
-        elif end in ("up_to_body", "up_to_vertex", "offset_from_surface"):
+        elif end == "offset_from_surface":
+            up_to_face = block.get("up_to_face")
+            off_d = block.get("offset_distance")
+            if (
+                isinstance(up_to_face, dict)
+                and isinstance(up_to_face.get("near"), list) and len(up_to_face["near"]) == 3
+                and isinstance(off_d, (int, float)) and off_d > 0
+            ):
+                pass
+            else:
+                raise ThinIrMappingError(
+                    "RESOLVER_GAP",
+                    f"{feature.get('name')}: end='offset_from_surface' needs up_to_face anchor and positive offset_distance")
+        elif end in ("up_to_body", "up_to_vertex"):
             raise ThinIrMappingError(
                 "RESOLVER_GAP",
                 f"{feature.get('name')}: end={end!r} needs a target reference not present in this slice")
@@ -241,8 +282,10 @@ def _extrude_node(feature: dict, block: dict) -> dict:
                 "UNSUPPORTED_END_CONDITION",
                 f"{feature.get('name')}: unsupported end condition {end!r} (native={block.get('end_native')})")
     node = {"type": "extrude", "operation": operation, "end": end}
-    if end == "up_to_surface":
+    if end in ("up_to_surface", "offset_from_surface"):
         node["up_to"] = {"face": copy.deepcopy(block["up_to_face"])}
+    if end == "offset_from_surface":
+        node["offset_distance"] = float(block["offset_distance"])
     if end in ("blind", "mid_plane"):
         if "depth" in block and isinstance(block["depth"], (int, float)) and block["depth"] > 0:
             node["depth"] = block["depth"]

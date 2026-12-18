@@ -834,6 +834,7 @@ def extrude_feature(
     up_to_next: bool = False,
     through_all_both: bool = False,
     up_to_face_index: int = -1,
+    offset_from_surface: bool = False,
     up_to_body_index: Annotated[int, Field(ge=-1, description="Boss only: terminate at the WHOLE solid body with this analyze_model(bodies) index; -1 = off")] = -1,
     mid_plane: bool = False,
     flip_side_to_cut: bool = False,
@@ -875,7 +876,8 @@ def extrude_feature(
       through=True          through-all; depth ignored. Use it instead of guessing a depth.
       up_to_face_index >= 0 terminates exactly ON that model face (index from
                             analyze_model('faces'), same indexing as create_sketch face_index);
-                            depth ignored. -1 (default) = off.
+                            depth ignored unless offset_from_surface=True (swEndCondOffsetFromSurface,
+                            depth = offset distance in meters). -1 (default) = off.
       up_to_body_index >= 0 BOSS ONLY: terminate against the WHOLE target body from
                             analyze_model('bodies'), not one face's extension. The body is selected
                             as SOLIDBODY at mark=1 and UseFeatScope=false. Conflicts with all other
@@ -909,6 +911,7 @@ def extrude_feature(
         "up_to_next": up_to_next,
         "through_all_both": through_all_both,
         "up_to_face_index": up_to_face_index,
+        "offset_from_surface": offset_from_surface,
         "up_to_body_index": up_to_body_index,
         "mid_plane": mid_plane,
     }
@@ -3807,6 +3810,8 @@ def compare_parts(
         - 'geometry_equivalent' (requires detail='faces'): when topology differs only by face
           segmentation and |dV| <= 1% AND |dA| <= 1% AND (unmatched_area_ratio <= geometry_equiv_tol_pct
           OR agg_area_diff <= geometry_equiv_tol_pct), upgrades verdict to PASS_GEOMETRY_EQUIVALENT.
+          NOTE: PASS_GEOMETRY_EQUIVALENT is an area-equivalence classification, NOT topology EXACT,
+          and does NOT satisfy strict `verified` criteria.
     geometry_equiv_tol_pct (optional, default 0.5): percentage threshold for unmatched_area_ratio /
         agg_area_diff when evaluating geometry_equivalent=true(face_segmentation_only)."""
     def _read(ref: dict, label: str, want_faces: bool):

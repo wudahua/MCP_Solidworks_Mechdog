@@ -288,8 +288,14 @@
 - `v0.8.8` `feature_map` 性能深度优化与跨版本 12 项实机冒烟测试基线（77 工具，SW2024 SP4 实机验证）：
   - **`feature_map` 提速 2.14×（`168.9 s → 78.8 s`，消除 120s 超时，`SolidWorksService.Analyze.cs`）**：回滚循环内关闭 `EnableGraphicsUpdate` 与 `EnableFeatureTree`；`created_faces` 改由 `feat.GetFaces()` 直接读取（消除每步全实体扫描 100+ 面）；仅在边消费特征（`Fillet`/`Chamfer`/`EdgeFlange`/`Hem`）前后执行边快照，其余特征仅读 3 个拓扑计数；直线边按 `|du - chord| < 1e-6` 跳过 `Evaluate2`/`IGetCurve`（1 次 COM 替代 5 次）；日志新增 `rollback`/`snap`/`diff` 分段耗时。
   - **跨版本 12 项实机冒烟测试基线文档（`docs/LIVE_SMOKE_BASELINE.md` / `docs/live-smoke-baseline-v0.8.8-sw2024.json`）**：汇总 T1–T12 在 SW2024 SP4、SW2025 SP5、SW2026 SP0 的验证状态、标准执行命令与已知跨版本差异。
+- `v0.8.9` `feature_map` 软预算防卡死 + `created_faces` 契约修复 + 共享草图 `<N>` 与 `offset_from_surface` 全链路接线（77 工具）：
+  - **`feature_map` 90s 软时间预算防队头阻塞（`SolidWorksService.Analyze.cs`）**：在每个回滚停靠点与 `SnapshotTopology` 边循环内检查 `budgetMs=90000`（低于 120s 客户端超时），触达后立即停止、恢复回滚条与 UI 刷新并返回已收集部分结果 + `budget_exceeded=true` / `next_offset` / `stopped_at_feature` / `elapsed_ms`，彻底消除大件后页（如 `Excavator offset=25`、`wheel03`）120s 空超时并卡死执行层队列的问题。
+  - **修复 `feature_map` `created_faces` 缺失 `area` 与静默截断（`SolidWorksService.Analyze.cs` / `live_smoke_suite.py`）**：补回 `area = R6(ff.GetArea())`；单特征面数上限由 32 提至 64，超出时显式输出 `created_face_count` 与 `created_faces_truncated=true`；`T12` 冒烟新增 `point`/`planar`/`area` 字段校验。
+  - **自动 IR 两遍预扫描共享草图 `<N>`（`thin_ir_mapper.py`）**：先预扫描全部 `ProfileFeature`（含去除 `<N>` 后缀的基名索引），解决 `wheel03`/`Wheel` 中 `Sketch3<3>`/`Sketch2<2>` 排在 `Cut-Extrude2` 之后导致的单遍查找失败。
+  - **`offset_from_surface` 全链路接线（`SolidWorksService.Features.cs` / `thin_ir_mapper.py` / `ir_schema.py` / `feature-graph.schema.json` / `compiler.py` / `lowering.py` / `server.py` / `tool-schemas.json`）**：打通 `up_to_face` + `offset_distance` 从提取、自动 IR、校验、编译到 `swEndCondOffsetFromSurface` 执行（解开 `Excavator Cut-Extrude11` 首个 gap）。
+  - **文档与口径同步**：更新 `docs/LIVE_SMOKE_BASELINE.md` SW2026 SP0 为 `12/12 PASS`（`v0.8.8` 实测确认）；明确注明 `PASS_GEOMETRY_EQUIVALENT` 为面积等价分类，**不等同于拓扑 EXACT / 严格 `verified`**；提示长会话建议先 `close_document(close_all=True)` 或重启 SolidWorks 后再做几何测量。
 
-上述修改已通过全量离线测试（含 `test_schema_contract.py`），跨版本核心能力已在 **SolidWorks 2024 SP4 / SolidWorks 2025 SP5 / SolidWorks 2026 SP0** 三版本实测验证。`v0.8.8`（77 个 MCP 工具）离线契约 **77 工具 + 14 资源 + 2 模板 + VERSION=0.8.8 同步**，Release 校验清单同时包含执行层 ZIP 与 `execution/MCP_Solidworks_Mechdog.exe` 单文件 SHA-256。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
+上述修改已通过全量离线测试（含 `test_schema_contract.py`）。历史跨版本核心能力已在三版本验证；12 项实机冒烟基线已在 **SolidWorks 2024 SP4** 与 **SolidWorks 2026 SP0** 全量 **12/12 PASS**，**SolidWorks 2025 SP5** 详见 `docs/LIVE_SMOKE_BASELINE.md` 待复测项。`v0.8.9`（77 个 MCP 工具）离线契约 **77 工具 + 14 资源 + 2 模板 + VERSION=0.8.9 同步**，Release 校验清单同时包含执行层 ZIP 与 `execution/MCP_Solidworks_Mechdog.exe` 单文件 SHA-256。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
 
 2026-12-06，`v0.1.0` 已在 SolidWorks 2024 SP4 上通过新零件、文档比较、索引边圆角、装配批量写入、up_to_body、圆形几何阵列、抽壳和 15 实例输送机只读实机回归。
 

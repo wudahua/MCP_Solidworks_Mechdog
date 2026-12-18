@@ -562,7 +562,7 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
             rec.setdefault("warnings", []).append(
                 f"node {node.get('id')}: 'reversed' is ignored for end='mid_plane' (symmetric extrusion)"
             )
-        if node.get("end") == "up_to_surface":
+        if node.get("end") in ("up_to_surface", "offset_from_surface"):
             face_anchor = ((node.get("up_to") or {}).get("face") or {})
             face_index, info = resolve_face_by_anchor(port, state_version, face_anchor,
                                                        node_id=node.get("id"))

@@ -3271,12 +3271,15 @@ namespace SolidworksExecution.Services
             }
         }
 
-        private static void SnapshotTopology(IPartDoc partDoc, List<EdgeSnap> edges, List<FaceSnap> faces, int[] counts, bool includeEdges = true, bool includeFaces = false)
+        private static bool SnapshotTopology(IPartDoc partDoc, List<EdgeSnap> edges, List<FaceSnap> faces, int[] counts,
+            bool includeEdges = true, bool includeFaces = false,
+            System.Diagnostics.Stopwatch swBudget = null, long budgetMs = 0)
         {
             object[] bodies = partDoc?.GetBodies2((int)swBodyType_e.swSolidBody, true) as object[];
-            if (bodies == null) return;
+            if (bodies == null) return true;
             foreach (var b in bodies)
             {
+                if (swBudget != null && budgetMs > 0 && swBudget.ElapsedMilliseconds >= budgetMs) return false;
                 var body = b as IBody2;
                 if (body == null) continue;
                 counts[0] += body.GetFaceCount();
@@ -3287,8 +3290,12 @@ namespace SolidworksExecution.Services
                 {
                 object[] es = body.GetEdges() as object[];
                 if (es != null)
+                {
+                    int eIter = 0;
                     foreach (var e in es)
                     {
+                        if ((++eIter & 15) == 0 && swBudget != null && budgetMs > 0 && swBudget.ElapsedMilliseconds >= budgetMs)
+                            return false;
                         var edge = e as IEdge;
                         if (edge == null) continue;
                         var cp = edge.GetCurveParams2() as double[];
@@ -3391,6 +3398,7 @@ namespace SolidworksExecution.Services
                         edges.Add(snap);
                     }
                 }
+                }
 
                 if (includeFaces)
                 {
@@ -3436,6 +3444,7 @@ namespace SolidworksExecution.Services
                     }
                 }
             }
+            return true;
         }
 
         // Geometric diff between two rollback stops — matching is by GEOMETRY (midpoints / planes),
@@ -3617,6 +3626,14 @@ namespace SolidworksExecution.Services
             var mapArr = new JArray();
             bool rolled = false;
             var swTotal = System.Diagnostics.Stopwatch.StartNew();
+            // v0.8.9: 90s soft time budget (well below the 120s MCP client HTTP timeout) so large
+            // multi-hundred-face parts (e.g. Excavator offset=25, wheel03 1901 edges) return partial
+            // results cleanly with next_offset instead of timing out and blocking the STA queue.
+            const long budgetMs = 90000;
+            bool budgetExceeded = false;
+            string stoppedAtFeature = null;
+            int lastProcessedIdx = startIdx - 1;
+            int origStartIdx = startIdx - (paged ? offset : 0);
             long rollbackMs = 0, snapMs = 0, diffMs = 0;
             int rollbackStops = 0;
             // v0.8.8: Suppress 3D viewport redraws & FeatureManager tree repaints during EditRollback loop
@@ -3675,13 +3692,24 @@ namespace SolidworksExecution.Services
                         return false;
                     }
                     bool prevHasEdges = NextIsEdgeConsumer(startIdx);
-                    SnapshotTopology(partDoc, prevEdges, prevFaces, prevCounts, includeEdges: prevHasEdges, includeFaces: false);
+                    bool baseOk = SnapshotTopology(partDoc, prevEdges, prevFaces, prevCounts, includeEdges: prevHasEdges, includeFaces: false, swBudget: swTotal, budgetMs: budgetMs);
+                    if (!baseOk)
+                    {
+                        budgetExceeded = true;
+                        stoppedAtFeature = names[startIdx];
+                    }
 
-                for (int i = startIdx; i <= endIdx; i++)
+                for (int i = startIdx; i <= endIdx && !budgetExceeded; i++)
                 {
+                    if (i > startIdx && swTotal.ElapsedMilliseconds >= budgetMs)
+                    {
+                        budgetExceeded = true;
+                        stoppedAtFeature = names[i];
+                        break;
+                    }
                     var entry = new JObject { ["feature"] = names[i], ["type"] = types[i] };
-                    if (supp[i]) { entry["suppressed"] = true; mapArr.Add(entry); continue; }
-                    if (NonSolidFeatureTypes.Contains(types[i]) || types[i].EndsWith("Folder", System.StringComparison.OrdinalIgnoreCase)) { mapArr.Add(entry); continue; }
+                    if (supp[i]) { entry["suppressed"] = true; mapArr.Add(entry); lastProcessedIdx = i; continue; }
+                    if (NonSolidFeatureTypes.Contains(types[i]) || types[i].EndsWith("Folder", System.StringComparison.OrdinalIgnoreCase)) { mapArr.Add(entry); lastProcessedIdx = i; continue; }
 
                     var swStep = System.Diagnostics.Stopwatch.StartNew();
                     bool ok = modelDoc.FeatureManager.EditRollback(
@@ -3701,18 +3729,28 @@ namespace SolidworksExecution.Services
                     swStep.Restart();
                     var curEdges = new List<EdgeSnap>(); var curFaces = new List<FaceSnap>(); var curCounts = new int[3];
                     if (needEdgesNow)
-                        SnapshotTopology(partDoc, curEdges, curFaces, curCounts, includeEdges: true, includeFaces: false);
+                    {
+                        bool snapOk = SnapshotTopology(partDoc, curEdges, curFaces, curCounts, includeEdges: true, includeFaces: false, swBudget: swTotal, budgetMs: budgetMs);
+                        if (!snapOk)
+                        {
+                            budgetExceeded = true;
+                            stoppedAtFeature = names[i];
+                            break;
+                        }
+                    }
                     else
                         ReadBodyCounts(partDoc, curCounts);
-                    // v0.8.8: Read created faces directly from feat.GetFaces() (only the 1-8 faces created
-                    // by this feature) instead of scanning all 100-800 body faces at every stop!
+                    // v0.8.8 / v0.8.9: Read created faces directly from feat.GetFaces() (only the faces created
+                    // by this feature), preserving `area` and explicitly flagging truncation beyond 64 faces.
                     var createdFaces = new JArray();
+                    int totalCreatedFaces = 0;
                     try
                     {
                         var fFaces = featsList[i]?.GetFaces() as object[];
                         if (fFaces != null)
                         {
-                            int fcap = Math.Min(fFaces.Length, 32);
+                            totalCreatedFaces = fFaces.Length;
+                            int fcap = Math.Min(fFaces.Length, 64);
                             for (int fi = 0; fi < fcap; fi++)
                             {
                                 var ff = fFaces[fi] as IFace2;
@@ -3723,6 +3761,7 @@ namespace SolidworksExecution.Services
                                     var sf = ff.IGetSurface();
                                     bool isPl = sf != null && sf.IsPlane();
                                     fj["planar"] = isPl;
+                                    try { fj["area"] = R6(ff.GetArea()); } catch { }
                                     if (isPl)
                                     {
                                         var pp = sf.PlaneParams as double[];
@@ -3761,10 +3800,16 @@ namespace SolidworksExecution.Services
                         DiffTopology(prevEdges, prevFaces, curEdges, curFaces, entry);
                     if (createdFaces.Count > 0)
                         entry["created_faces"] = createdFaces;
+                    if (totalCreatedFaces > createdFaces.Count)
+                    {
+                        entry["created_face_count"] = totalCreatedFaces;
+                        entry["created_faces_truncated"] = true;
+                    }
                     diffMs += swStep.ElapsedMilliseconds;
                     prevEdges = curEdges; prevFaces = curFaces; prevCounts = curCounts;
                     prevHasEdges = needEdgesNow;
                     mapArr.Add(entry);
+                    lastProcessedIdx = i;
                 }
                 }
                 else
@@ -3787,11 +3832,22 @@ namespace SolidworksExecution.Services
                 try { if (activeView != null) activeView.EnableGraphicsUpdate = prevGraphics; } catch { }
             }
             swTotal.Stop();
-            ExecLog.Write($"FeatureMap: entries={mapArr.Count} stops={rollbackStops} range=[{names[startIdx]}..{names[endIdx]}] total={swTotal.ElapsedMilliseconds}ms (rollback={rollbackMs}ms snap={snapMs}ms diff={diffMs}ms)");
+            ExecLog.Write($"FeatureMap: entries={mapArr.Count} stops={rollbackStops} range=[{names[startIdx]}..{names[endIdx]}] budget_exceeded={budgetExceeded} total={swTotal.ElapsedMilliseconds}ms (rollback={rollbackMs}ms snap={snapMs}ms diff={diffMs}ms)");
 
             var root = new JObject();
             root["feature_count"] = mapArr.Count;
-            if (paged)
+            root["elapsed_ms"] = swTotal.ElapsedMilliseconds;
+            if (budgetExceeded)
+            {
+                root["budget_exceeded"] = true;
+                if (stoppedAtFeature != null) root["stopped_at_feature"] = stoppedAtFeature;
+                root["total_features"] = totalInRange;
+                root["offset"] = offset;
+                if (limit > 0) root["limit"] = limit;
+                root["has_more"] = true;
+                root["next_offset"] = Math.Max(offset, (lastProcessedIdx + 1) - origStartIdx);
+            }
+            else if (paged)
             {
                 root["total_features"] = totalInRange;
                 root["offset"] = offset;

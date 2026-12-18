@@ -235,13 +235,16 @@ def lower_extrude(node, up_to_face_index=None):
         elif isinstance(reg_idx, str) and reg_idx.strip():
             extra["region_indices"] = reg_idx.strip()
     extra.update(_thin_params(node))
-    if end == "up_to_surface":
+    if end in ("up_to_surface", "offset_from_surface"):
         if up_to_face_index is None:
-            raise ValueError("up_to_surface lowering requires a resolved face index")
+            raise ValueError("%s lowering requires a resolved face index" % end)
         params = {"feature_type": op, "up_to_face_index": int(up_to_face_index)}
+        if end == "offset_from_surface":
+            params["offset_from_surface"] = True
+            params["depth"] = float(node["offset_distance"])
         params.update(extra)
         return [Op("extrude_feature", params,
-                   "extrude %s (up to surface, face #%d)" % (op, up_to_face_index))]
+                   "extrude %s %s face #%d" % (op, end, int(up_to_face_index)))]
     if end == "up_to_body":
         params = {"feature_type": op, "up_to_body_index": int(node["body_index"])}
         params.update(extra)

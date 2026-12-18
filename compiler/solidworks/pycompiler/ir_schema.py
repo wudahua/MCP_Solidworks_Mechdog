@@ -58,7 +58,7 @@ PROFILE_FLAGS = frozenset(("construction",))
 FACE_SELECTORS = frozenset(("top",))          # v0.5: only 'top'
 POSITIONS = frozenset(("center",))            # v0.5: only 'center'
 THROUGH_DEPTHS = frozenset(("through_all", "through"))
-EXTRUDE_ENDS = frozenset(("blind", "through_all", "up_to_surface", "up_to_body", "mid_plane", "up_to_next", "through_all_both"))
+EXTRUDE_ENDS = frozenset(("blind", "through_all", "up_to_surface", "offset_from_surface", "up_to_body", "mid_plane", "up_to_next", "through_all_both"))
 THIN_TYPES = frozenset(("one_direction", "opposite_direction", "mid_plane", "two_direction"))
 # Canonical model axes for linear_pattern's direction (the tool selects the default plane whose
 # normal is that axis; 'flip' patterns toward the negative axis).
@@ -1197,12 +1197,14 @@ def _check_extrude_end(node, op, label, errors):
             errors.append("%s: end 'up_to_body' currently supports operation='boss' only; "
                           "up-to-body cut is an explicit capability gap." % label)
         return
-    if end == "up_to_surface":
+    if end in ("up_to_surface", "offset_from_surface"):
         up_to = node.get("up_to") or {}
         face = up_to.get("face") if isinstance(up_to, dict) else None
         if not _is_face_anchor(face):
-            errors.append("%s: end 'up_to_surface' requires up_to.face with exactly one selector: "
-                          "near=[x,y,z] (meters) or integer face_index >= 0." % label)
+            errors.append("%s: end '%s' requires up_to.face with exactly one selector: "
+                          "near=[x,y,z] (meters) or integer face_index >= 0." % (label, end))
+        if end == "offset_from_surface" and not _is_pos_number(node.get("offset_distance")):
+            errors.append("%s: end 'offset_from_surface' requires positive 'offset_distance' (meters)." % label)
         return
     if end in ("through_all", "up_to_next", "through_all_both"):
         return

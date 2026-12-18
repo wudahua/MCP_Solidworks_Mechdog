@@ -139,6 +139,7 @@
       "blind",
       "through_all",
       "up_to_surface",
+      "offset_from_surface",
       "up_to_body",
       "mid_plane",
       "up_to_next",
