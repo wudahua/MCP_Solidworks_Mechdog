@@ -612,6 +612,22 @@ def validate(graph, *, require_sketch_frame=False):
                 errors.append("%s: 'propagate_tangent' must be a boolean." % label)
             if node.get("keep_features") is not None and not isinstance(node.get("keep_features"), bool):
                 errors.append("%s: 'keep_features' must be a boolean." % label)
+            ct = node.get("conic_type")
+            if ct is not None:
+                if not (isinstance(ct, int) and not isinstance(ct, bool) and 0 <= ct <= 3):
+                    errors.append("%s: 'conic_type' must be an integer in 0..3 (got %r)." % (label, ct))
+            cr = node.get("conic_rho")
+            if cr is not None:
+                if not _is_number(cr):
+                    errors.append("%s: 'conic_rho' must be a number (got %r)." % (label, cr))
+                elif ct == 1 and not (0.0 < float(cr) < 1.0):
+                    errors.append("%s: 'conic_rho' must be strictly in (0, 1) when conic_type == 1 (got %r)." % (label, cr))
+                elif ct == 2 and float(cr) <= 0.0:
+                    errors.append("%s: 'conic_rho' must be > 0 (meters) when conic_type == 2 (got %r)." % (label, cr))
+            elif ct == 1:
+                errors.append("%s: 'conic_rho' in (0, 1) is required when conic_type == 1." % label)
+            elif ct == 2:
+                errors.append("%s: 'conic_rho' > 0 is required when conic_type == 2." % label)
             _validate_edge_selection(node, label, errors)
 
         elif ntype == "chamfer":
@@ -907,6 +923,8 @@ def validate(graph, *, require_sketch_frame=False):
                 errors.append("%s: 'flip' must be a boolean." % label)
             if node.get("lock_rotation") is not None and not isinstance(node.get("lock_rotation"), bool):
                 errors.append("%s: 'lock_rotation' must be a boolean." % label)
+            if node.get("rebuild") is not None and not isinstance(node.get("rebuild"), bool):
+                errors.append("%s: 'rebuild' must be a boolean." % label)
             if mt == "gear":
                 for gk in ("gear_ratio_num", "gear_ratio_den"):
                     if node.get(gk) is not None and not _is_pos_number(node.get(gk)):

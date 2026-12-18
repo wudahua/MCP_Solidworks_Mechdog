@@ -315,6 +315,8 @@
         "reference_guard_json": "string (optional JSON object from capture_reference_evidence.binding — STA pre-write guard verifying no document/config/state/snapshot drift before adding edge feature)",
         "propagate_tangent": "boolean (optional, default true — controls swFeatureFilletPropagate for fillet and swFeatureChamferTangentPropagation for chamfer; set false to restrict strictly to selected edges)",
         "keep_features": "boolean (optional — defaults to true for fillet and false for chamfer, matching SolidWorks UI defaults; controls swFeatureFilletKeepFeatures / swFeatureChamferKeepFeatures)",
+        "conic_type": "integer (fillet only, optional, default 0 — cross-section profile: 0=Circular, 1=ConicRho, 2=ConicRadius, 3=CurvatureContinuous)",
+        "conic_rho": "number (fillet only, optional, default 0.0 — rho in (0, 1) when conic_type=1, or conic radius in meters > 0 when conic_type=2)",
         "resolve_only": "boolean (optional, default false — resolve and report matched edges without creating a feature or bumping state_version)"
       }
     },
@@ -1044,7 +1046,7 @@
     "output": "-> execution-response.json; Features = [Name2, fixed=...]"
   },
   "add_mate": {
-    "description": "Add a mate between two entities in the ACTIVE assembly (AddMate5). Entity selection is INDEX-FIRST (KNOWN-LIMITATIONS #6): each side = (component, kind, index). kind is 'face' | 'edge' (index from analyze_assembly(faces|edges, component)) or 'datum_plane' (index 0=front, 1=top, 2=right — zero extra COM query). component is Name2, nested path 'subasm-1/child-1', or '@assembly' (datum_plane only). value: METERS for distance, DEGREES for angle (C4 tool boundary). After the mate: EditRebuild3 + response carries the mate feature name and BOTH sides' component transforms (the per-mate stop check). ErrorStatus 1 = success (swAddMateError_e, observed live). Bumps state_version.",
+    "description": "Add a mate between two entities (or 4 entities for 'width': a/b width pair mark 1, c/d tab pair mark 16 via c_component/d_component) in the ACTIVE assembly (AddMate5). Entity selection is INDEX-FIRST (KNOWN-LIMITATIONS #6): each side = (component, kind, index). kind is 'face' | 'edge' (index from analyze_assembly(faces|edges, component)) or 'datum_plane' (index 0=front, 1=top, 2=right — zero extra COM query). component is Name2, nested path 'subasm-1/child-1', or '@assembly' (datum_plane only). value: METERS for distance, DEGREES for angle (C4 tool boundary). After the mate: optional EditRebuild3 (controlled by rebuild, default true) + restores active assembly document if SolidWorks shifted focus to a part + response carries the mate feature name and component transforms (a_transform/b_transform, plus c_transform/d_transform for width). ErrorStatus 1 = success (swAddMateError_e, observed live). Bumps state_version.",
     "input": {
       "operation_id": "string (required, unique idempotency key)",
       "state_version": "integer (required, must match current execution state)",
@@ -1059,6 +1061,7 @@
         "gear_ratio_den": "number (gear only, optional, default 1.0 - gear ratio denominator > 0)",
         "lock_rotation": "boolean (optional, default false - lock rotation on concentric mates)",
         "for_positioning_only": "boolean (optional, default false - position once without adding a persistent mate)",
+        "rebuild": "boolean (optional, default true - call EditRebuild3() after AddMate5; set false to defer full rebuild during batch mating on large assemblies)",
         "a_component": "string (required - side A component Name2, nested path 'subasm-1/child-1', or '@assembly' for assembly datum_plane)",
         "a_kind": "string (optional, default 'face'): 'face' | 'edge' | 'datum_plane' (index 0=front, 1=top, 2=right)",
         "a_index": "integer (required - side A entity index; for datum_plane: 0=front, 1=top, 2=right)",
@@ -1073,7 +1076,7 @@
         "d_index": "integer (optional; required for 'width' mate — tab 2 entity index)"
       }
     },
-    "output": "-> see execution-response.json - Features = ['mate=<name>', 'type=...', 'error_status=...', 'a_transform=[...]', 'b_transform=[...]']"
+    "output": "-> see execution-response.json - Features = ['mate=<name>', 'type=...', 'error_status=...', 'created=true', 'rebuilt=true|false', 'solver_status=...', 'a_transform=[...]', 'b_transform=[...]', plus optional 'c_transform=[...]', 'd_transform=[...]' for width]"
   },
   "compare_assemblies": {
     "description": "ADAPTER-ONLY orchestration (no COM case; composes analyze_assembly + analyze_model reads) - the assembly round-trip verifier behind the artifact verified label (ADR-047 B4, criteria RATIFIED): component set EXACT (source basename + config + instance counts, paired by tree-order ordinal) AND every paired component transform within tolerance (position <= 1um, rotation <= 1e-6) AND mate count + type multiset match AND assembly mass properties within the V1 thresholds (|dV| <= 1%, |dA| <= 1%). doc args = absolute .SLDASM path OR open-document title (unsaved rebuilds compare too). The verdict is a REPORT - writing ir.verification stays the caller's job.",

@@ -366,6 +366,13 @@ def _analyze_assembly_payload(port, state_version, analysis_type, component, nod
     except Exception as ex:
         raise FeatureError("could not parse analyze_assembly(%s) payload: %s" % (analysis_type, ex),
                            code="REFERENCE_UNRESOLVED", node_id=node_id, step=step)
+    if payload.get("budget_exceeded") is True:
+        count_key = "face_count" if analysis_type == "faces" else "edge_count"
+        raise FeatureError(
+            "analyze_assembly(%s, %s) hit soft budget (elapsed_ms=%s, %s=%s); "
+            "partial topology is NOT cached or searched. Use explicit face_index/edge_index anchor escape hatch."
+            % (analysis_type, component, payload.get("elapsed_ms"), count_key, payload.get(count_key)),
+            code="ASSEMBLY_READ_BUDGET_EXCEEDED", node_id=node_id, step=step)
     if cache is not None:
         cache[cache_key] = payload
     return payload

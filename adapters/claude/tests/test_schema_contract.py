@@ -219,9 +219,12 @@ def find_doc_drift():
     am_spec = contract.get("add_mate") or {}
     am_c_doc = am_spec.get("description") or ""
     am_params = (am_spec.get("input") or {}).get("params") or {}
-    for token in ("datum_plane", "@assembly", "0=front"):
+    for token in ("datum_plane", "@assembly", "0=front", "width", "mark 16", "rebuild"):
         if token not in am_doc:
             errors.append(f"server.py add_mate docstring missing '{token}'")
+        if token not in am_c_doc:
+            errors.append(f"tool-schemas.json add_mate.description missing '{token}'")
+    for token in ("c_component", "d_component"):
         if token not in am_c_doc:
             errors.append(f"tool-schemas.json add_mate.description missing '{token}'")
     for pk in ("a_index", "b_index"):

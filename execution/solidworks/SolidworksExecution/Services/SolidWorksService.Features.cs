@@ -1918,6 +1918,17 @@ namespace SolidworksExecution.Services
                     // Propagate (1) is controlled by propagate_tangent (default true).
                     // v0.8.7: KeepFeatures defaults to true (matching SolidWorks UI default).
                     bool keepFeatures = keepFeaturesParam ?? true;
+                    int conicType = p?.Value<int?>("conic_type") ?? 0;
+                    double conicRho = p?.Value<double?>("conic_rho") ?? 0.0;
+                    if (conicType < 0 || conicType > 3)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "INVALID_PARAMETER", $"conic_type must be 0..3 (got {conicType}).");
+                    if (conicType == 1 && (conicRho <= 0.0 || conicRho >= 1.0))
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "INVALID_PARAMETER", $"conic_rho must be strictly in (0, 1) when conic_type == 1 (ConicRho, got {conicRho}).");
+                    if (conicType == 2 && conicRho <= 0.0)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "INVALID_PARAMETER", $"conic_rho must be > 0 (meters) when conic_type == 2 (ConicRadius, got {conicRho}).");
                     int filletOpts = (int)swFeatureFilletOptions_e.swFeatureFilletUniformRadius;
                     if (propagateTangent)
                         filletOpts |= (int)swFeatureFilletOptions_e.swFeatureFilletPropagate;
@@ -1927,14 +1938,14 @@ namespace SolidworksExecution.Services
                         filletOpts,
                         radiusOrDist.Value,   // R1
                         0.0,                  // R2
-                        0.0,                  // Rho
+                        conicType != 0 ? conicRho : 0.0, // Rho (v0.9.1 conic fillet)
                         (int)swFeatureFilletType_e.swFeatureFilletType_Simple,
                         0,                    // OverflowType
-                        0,                    // ConicRhoType
+                        conicType,            // ConicRhoType (0=Circular, 1=ConicRho, 2=ConicRadius, 3=CurvatureContinuous)
                         null, null, null,     // Radii, Dist2Arr, RhoArr
                         null, null, null, null // SetBackDistances, PointRadiusArray, PointDist2Array, PointRhoArray
                     ) as IFeature;
-                    ExecLog.Write($"add_edge_feature fillet(FeatureFillet3): opts={filletOpts} propagate={propagateTangent} keep={keepFeatures} r={radiusOrDist.Value} -> {(feature == null ? "NULL" : feature.Name)}");
+                    ExecLog.Write($"add_edge_feature fillet(FeatureFillet3): opts={filletOpts} propagate={propagateTangent} keep={keepFeatures} r={radiusOrDist.Value} conic=({conicType},{conicRho}) -> {(feature == null ? "NULL" : feature.Name)}");
                     // v0.6.0: Automatic fallback to modern CreateDefinition(swFmFillet) / ISimpleFilletFeatureData2
                     // when legacy FeatureFillet3 returns null (e.g. mixed circle + line/arc multi-edge sets).
                     if (feature == null)
@@ -1959,6 +1970,10 @@ namespace SolidworksExecution.Services
                                 filletData.PropagateToTangentFaces = propagateTangent;
                                 filletData.OverflowType = (int)swFilletOverFlowType_e.swFilletOverFlowType_Default;
                                 try { filletData.KeepFeatures = keepFeatures; } catch { }
+                                if (conicType != 0)
+                                {
+                                    try { filletData.ConicTypeForCrossSectionProfile = conicType; } catch { }
+                                }
                                 feature = modelDoc.FeatureManager.CreateFeature(filletData) as IFeature;
                                 ExecLog.Write($"add_edge_feature fillet(CreateDefinition fallback): propagate={propagateTangent} r={radiusOrDist.Value} -> {(feature == null ? "NULL" : feature.Name)}");
                             }

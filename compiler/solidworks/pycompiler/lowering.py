@@ -788,6 +788,8 @@ def lower_mate(node, sides):
         params["gear_ratio_den"] = float(node.get("gear_ratio_den") or 1.0)
     if node.get("lock_rotation") is True:
         params["lock_rotation"] = True
+    if node.get("rebuild") is False:
+        params["rebuild"] = False
     return [Op("add_mate", params,
                "%s mate %s[%s#%d] ~ %s[%s#%d]"
                % (node["mate_type"], an, ak, int(ai), bn, bk, int(bi)))]
@@ -814,6 +816,10 @@ def lower_fillet(node, edge_indices=None, resolved_conditions=None):
         params["propagate_tangent"] = bool(node["propagate_tangent"])
     if node.get("keep_features") is not None:
         params["keep_features"] = bool(node["keep_features"])
+    if node.get("conic_type") is not None and int(node["conic_type"]) != 0:
+        params["conic_type"] = int(node["conic_type"])
+        if node.get("conic_rho") is not None:
+            params["conic_rho"] = float(node["conic_rho"])
     if node.get("select_all_edges") is True:
         params["select_all_edges"] = True
         desc = "fillet r=%g on all edges" % float(node["radius"])

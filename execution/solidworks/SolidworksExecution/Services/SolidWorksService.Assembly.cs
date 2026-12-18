@@ -503,6 +503,8 @@ namespace SolidworksExecution.Services
         private static readonly Dictionary<string, JArray> _compEntityCache =
             new Dictionary<string, JArray>(StringComparer.OrdinalIgnoreCase);
 
+        internal static void ClearComponentEntityCache() => _compEntityCache.Clear();
+
         private JObject ReadComponentEntities(IAssemblyDoc asm, string componentName, bool faces,
             out string errCode, out string errMsg)
         {
@@ -524,8 +526,10 @@ namespace SolidworksExecution.Services
             {
                 string cpath = comp.GetPathName() ?? "";
                 string ccfg = comp.ReferencedConfiguration ?? "";
+                int cstamp = 0;
+                try { var cdoc = comp.GetModelDoc2() as IModelDoc2; if (cdoc != null) cstamp = cdoc.GetUpdateStamp(); } catch { }
                 if (!string.IsNullOrEmpty(cpath))
-                    cacheKey = $"{cpath.ToLowerInvariant()}|{ccfg.ToLowerInvariant()}|{(faces ? "faces" : "edges")}";
+                    cacheKey = $"{cpath.ToLowerInvariant()}|{ccfg.ToLowerInvariant()}|{cstamp}|{(faces ? "faces" : "edges")}";
             }
             catch { }
 
@@ -537,7 +541,7 @@ namespace SolidworksExecution.Services
                 return root;
             }
 
-            const long budgetMs = 90000;
+            const long budgetMs = 60000;
             var sw = System.Diagnostics.Stopwatch.StartNew();
             bool budgetExceeded = false;
             var arr = new JArray();
@@ -557,7 +561,7 @@ namespace SolidworksExecution.Services
                         if (fs == null) continue;
                         foreach (var f in fs)
                         {
-                            if ((idx & 15) == 0 && sw.ElapsedMilliseconds >= budgetMs) { budgetExceeded = true; break; }
+                            if ((idx & 3) == 0 && sw.ElapsedMilliseconds >= budgetMs) { budgetExceeded = true; break; }
                             var face = f as IFace2;
                             if (face == null) continue;
                             arr.Add(BuildFaceJson(face, idx++));
@@ -569,7 +573,7 @@ namespace SolidworksExecution.Services
                         if (es == null) continue;
                         foreach (var e in es)
                         {
-                            if ((idx & 15) == 0 && sw.ElapsedMilliseconds >= budgetMs) { budgetExceeded = true; break; }
+                            if ((idx & 3) == 0 && sw.ElapsedMilliseconds >= budgetMs) { budgetExceeded = true; break; }
                             var edge = e as IEdge;
                             if (edge == null) continue;
                             arr.Add(BuildEdgeJson(edge, idx++));
@@ -1134,6 +1138,7 @@ namespace SolidworksExecution.Services
                 double gearRatioDen = p?.Value<double?>("gear_ratio_den") ?? 1.0;
                 bool lockRotation = p?.Value<bool?>("lock_rotation") ?? false;
                 bool forPositioningOnly = p?.Value<bool?>("for_positioning_only") ?? false;
+                bool rebuild = p?.Value<bool?>("rebuild") ?? true;
                 if (mateTypeInt == 10 && (gearRatioNum <= 0.0 || gearRatioDen <= 0.0))
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "INVALID_PARAMETER", "gear mate requires gear_ratio_num > 0 and gear_ratio_den > 0.");
@@ -1168,6 +1173,7 @@ namespace SolidworksExecution.Services
                 if (asm == null)
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "WRONG_DOCUMENT_TYPE", "add_mate requires an ASSEMBLY document to be active.");
+                string asmTitle = modelDoc.GetTitle();
 
                 string errCode, errMsg;
                 object entA = GetComponentEntity(asm, modelDoc, aComp, aKind, aIndex, out errCode, out errMsg);
@@ -1237,7 +1243,22 @@ namespace SolidworksExecution.Services
                         "ADD_MATE_FAILED",
                         $"AddMate5 returned null (ErrorStatus={errStat}, swAddMateError_e). Check the entity kinds fit the mate type (e.g. concentric wants cylindrical faces; coincident/concentric with a circular edge needs anchor.kind='circle' (edge), not 'cylinder') and the alignment.");
 
-                modelDoc.EditRebuild3();
+                if (rebuild)
+                    modelDoc.EditRebuild3();
+
+                // v0.9.1: Some SolidWorks versions (e.g. SW2024 on 74-component assemblies) silently
+                // switch IActiveDoc2 to a component part after AddMate5/EditRebuild3, breaking the next
+                // add_mate with WRONG_DOCUMENT_TYPE. Restore the assembly document without rebuilding.
+                try
+                {
+                    var curActive = _solidWorks.IActiveDoc2 as IModelDoc2;
+                    if (curActive == null || !string.Equals(curActive.GetTitle(), asmTitle, StringComparison.OrdinalIgnoreCase))
+                    {
+                        int actErr = 0;
+                        _solidWorks.ActivateDoc3(asmTitle, false, (int)swRebuildOnActivation_e.swDontRebuildActiveDoc, ref actErr);
+                    }
+                }
+                catch { }
 
                 var features = new List<string>();
                 string mateName = LastMateName(modelDoc);
@@ -1245,6 +1266,7 @@ namespace SolidworksExecution.Services
                 features.Add($"type={MateTypeName(mateTypeInt)}");
                 features.Add($"error_status={errStat}");
                 features.Add($"created={(mate != null).ToString().ToLowerInvariant()}");
+                features.Add($"rebuilt={rebuild.ToString().ToLowerInvariant()}");
                 string solverStatus = errStat == 1 ? "ok"
                     : errStat == 2 ? "overdefined"
                     : errStat == 3 ? "incorrect_selections"
@@ -1258,6 +1280,15 @@ namespace SolidworksExecution.Services
                 var tb = compB != null ? TransformJson(compB) : null;
                 if (ta != null) features.Add("a_transform=" + ta.ToString(Newtonsoft.Json.Formatting.None));
                 if (tb != null) features.Add("b_transform=" + tb.ToString(Newtonsoft.Json.Formatting.None));
+                if (isWidth)
+                {
+                    var compC = string.Equals(cComp, "@assembly", StringComparison.OrdinalIgnoreCase) ? null : FindComponentByName(asm, cComp);
+                    var compD = string.Equals(dComp, "@assembly", StringComparison.OrdinalIgnoreCase) ? null : FindComponentByName(asm, dComp);
+                    var tc = compC != null ? TransformJson(compC) : null;
+                    var td = compD != null ? TransformJson(compD) : null;
+                    if (tc != null) features.Add("c_transform=" + tc.ToString(Newtonsoft.Json.Formatting.None));
+                    if (td != null) features.Add("d_transform=" + td.ToString(Newtonsoft.Json.Formatting.None));
+                }
 
                 var response = new ExecutionResponse
                 {

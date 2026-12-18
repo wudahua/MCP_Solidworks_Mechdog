@@ -1498,7 +1498,47 @@ namespace SolidworksExecution.Services
                 };
                 try { if (def.AsymmetricFillet) { flj["asymmetric"] = true; flj["distance2"] = R6(def.DefaultDistance); } } catch { }
                 try { int ov = def.OverflowType; if (ov != 0) flj["overflow_type"] = ov; } catch { }
-                try { int ct = def.ConicTypeForCrossSectionProfile; if (ct != 0) flj["conic_type"] = ct; } catch { }
+                try
+                {
+                    int ct = def.ConicTypeForCrossSectionProfile;
+                    if (ct != 0)
+                    {
+                        flj["conic_type"] = ct;
+                        // v0.9.1: Read conic rho from D3 display dimension or DefaultConicRhoOrRadius.
+                        double rho = 0.0;
+                        try
+                        {
+                            var dd = feat.GetFirstDisplayDimension() as IDisplayDimension;
+                            while (dd != null)
+                            {
+                                var dim = dd.GetDimension2(0) as IDimension;
+                                if (dim != null)
+                                {
+                                    string dn = dim.Name ?? "";
+                                    if (string.Equals(dn, "D3", StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        double sv = dim.SystemValue;
+                                        if (sv > 0.0 && sv < 1.0) { rho = sv; break; }
+                                    }
+                                }
+                                dd = feat.GetNextDisplayDimension(dd) as IDisplayDimension;
+                            }
+                        }
+                        catch { }
+                        if (rho <= 0.0 || rho >= 1.0)
+                        {
+                            try
+                            {
+                                double dr = def.DefaultConicRhoOrRadius;
+                                if (dr > 0.0 && dr < 1.0) rho = dr;
+                            }
+                            catch { }
+                        }
+                        if (rho > 0.0 && rho < 1.0)
+                            flj["conic_rho"] = R6(rho);
+                    }
+                }
+                catch { }
                 try { if (!def.KeepFeatures) flj["keep_features"] = false; } catch { }
                 try { if (def.ConstantWidth) flj["constant_width"] = true; } catch { }
                 try { int ft = def.Type; if (ft != 0) flj["fillet_type"] = ft; } catch { }
@@ -2442,6 +2482,76 @@ namespace SolidworksExecution.Services
                     {
                         fj["d1_instances"] = ld.D1TotalInstances;
                         fj["d1_spacing_si"] = R6(ld.D1Spacing);
+                        // v0.9.1: Emit structured linear_pattern for auto-IR mapping (e.g. Excavator LPattern1).
+                        if (ld.D1TotalInstances > 1)
+                        {
+                            var lp = new JObject
+                            {
+                                ["count"] = ld.D1TotalInstances,
+                                ["spacing"] = R6(ld.D1Spacing),
+                            };
+                            bool rev = false;
+                            try { rev = ld.D1ReverseDirection; } catch { }
+                            if (rev) lp["flip"] = true;
+                            bool gp = false;
+                            try { gp = ld.GeometryPattern; } catch { }
+                            if (gp) lp["geometry_pattern"] = true;
+                            bool acc = false;
+                            try
+                            {
+                                acc = ld.AccessSelections(modelDoc, null);
+                                object[] pfeats = null;
+                                try { pfeats = ld.PatternFeatureArray as object[]; } catch { }
+                                if (pfeats != null && pfeats.Length > 0)
+                                {
+                                    var farr = new JArray();
+                                    foreach (var o in pfeats)
+                                    {
+                                        var pf = o as IFeature;
+                                        if (pf != null) farr.Add(pf.Name);
+                                    }
+                                    if (farr.Count > 0) lp["features"] = farr;
+                                }
+                                double[] dirVec = null;
+                                object d1Obj = null;
+                                try { d1Obj = ld.D1Axis; } catch { }
+                                if (d1Obj is IEdge de)
+                                {
+                                    var dej = BuildEdgeJson(de, -1);
+                                    var av = dej["axis"] as JArray;
+                                    if (av != null && av.Count >= 3)
+                                    {
+                                        dirVec = new[] { (double)av[0], (double)av[1], (double)av[2] };
+                                    }
+                                    else
+                                    {
+                                        var sp = dej["start"] as JArray;
+                                        var ep = dej["end"] as JArray;
+                                        if (sp != null && ep != null && sp.Count >= 3 && ep.Count >= 3)
+                                            dirVec = new[] { (double)ep[0] - (double)sp[0], (double)ep[1] - (double)sp[1], (double)ep[2] - (double)sp[2] };
+                                    }
+                                }
+                                else if (d1Obj is IFace2 df)
+                                {
+                                    var dfj = BuildFaceJson(df, -1);
+                                    var av = (dfj["axis"] ?? dfj["normal"]) as JArray;
+                                    if (av != null && av.Count >= 3)
+                                        dirVec = new[] { (double)av[0], (double)av[1], (double)av[2] };
+                                }
+                                if (dirVec != null)
+                                {
+                                    string pa = PrincipalAxis(dirVec[0], dirVec[1], dirVec[2]);
+                                    if (pa != null)
+                                        lp["direction"] = pa.ToLowerInvariant();
+                                }
+                            }
+                            catch { }
+                            finally
+                            {
+                                if (acc) { try { ld.ReleaseSelectionAccess(); } catch { } }
+                            }
+                            if (lp["features"] != null) fj["linear_pattern"] = lp;
+                        }
                     }
                 }
             }
@@ -3629,7 +3739,7 @@ namespace SolidworksExecution.Services
             // v0.8.9: 90s soft time budget (well below the 120s MCP client HTTP timeout) so large
             // multi-hundred-face parts (e.g. Excavator offset=25, wheel03 1901 edges) return partial
             // results cleanly with next_offset instead of timing out and blocking the STA queue.
-            const long budgetMs = 90000;
+            const long budgetMs = 60000;
             bool budgetExceeded = false;
             string stoppedAtFeature = null;
             int lastProcessedIdx = startIdx - 1;

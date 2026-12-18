@@ -156,6 +156,7 @@ def map_thin_graph(features: dict, read_sketch) -> dict:
             base_flange = feature.get("base_flange")
             mirror = feature.get("mirror")
             circular_pattern = feature.get("circular_pattern")
+            linear_pattern = feature.get("linear_pattern")
             fillet = feature.get("fillet")
             chamfer = feature.get("chamfer")
             shell = feature.get("shell")
@@ -207,6 +208,8 @@ def map_thin_graph(features: dict, read_sketch) -> dict:
                 node = _mirror_node(feature, mirror, feature_name_to_id)
             elif isinstance(circular_pattern, dict):
                 node = _circular_pattern_node(feature, circular_pattern, feature_name_to_id)
+            elif isinstance(linear_pattern, dict):
+                node = _linear_pattern_node(feature, linear_pattern, feature_name_to_id)
             elif isinstance(fillet, dict):
                 node = _fillet_node(feature, fillet)
             elif isinstance(chamfer, dict):
@@ -428,6 +431,42 @@ def _circular_pattern_node(feature: dict, block: dict, feature_name_to_id: dict[
     return node
 
 
+def _linear_pattern_node(feature: dict, block: dict, feature_name_to_id: dict[str, str]) -> dict:
+    name = feature.get("name")
+    count = block.get("count")
+    spacing = block.get("spacing")
+    direction = block.get("direction")
+    seed_names = block.get("features")
+    if not isinstance(count, int) or isinstance(count, bool) or count < 2:
+        raise ThinIrMappingError("RESOLVER_GAP", f"{name}: linear_pattern requires integer count >= 2")
+    if not isinstance(spacing, (int, float)) or spacing <= 0:
+        raise ThinIrMappingError("RESOLVER_GAP", f"{name}: linear_pattern requires positive spacing")
+    if direction not in ("x", "y", "z"):
+        raise ThinIrMappingError("RESOLVER_GAP", f"{name}: linear_pattern requires principal direction x/y/z (got {direction!r})")
+    if not isinstance(seed_names, list) or not seed_names:
+        raise ThinIrMappingError("RESOLVER_GAP", f"{name}: linear_pattern requires non-empty features list")
+    mapped_ids = []
+    for sn in seed_names:
+        nid = feature_name_to_id.get(sn)
+        if not nid:
+            raise ThinIrMappingError(
+                "RESOLVER_GAP", f"{name}: patterned seed feature {sn!r} was not mapped to an earlier node")
+        mapped_ids.append(nid)
+    if len(mapped_ids) != 1:
+        raise ThinIrMappingError(
+            "VOCABULARY_GAP", f"{name}: linear_pattern IR currently supports 1 seed feature (got {len(mapped_ids)})")
+    node = {
+        "type": "linear_pattern",
+        "feature": mapped_ids[0],
+        "direction": direction,
+        "spacing": float(spacing),
+        "count": count,
+    }
+    if block.get("flip") is True:
+        node["flip"] = True
+    return node
+
+
 def _fillet_node(feature: dict, block: dict) -> dict:
     name = feature.get("name")
     radius = block.get("radius")
@@ -451,6 +490,27 @@ def _fillet_node(feature: dict, block: dict) -> dict:
         node["propagate_tangent"] = False
     if block.get("keep_features") is False:
         node["keep_features"] = False
+    ct = block.get("conic_type")
+    if isinstance(ct, int) and not isinstance(ct, bool) and ct in (1, 2, 3):
+        node["conic_type"] = ct
+        rho = block.get("conic_rho")
+        if not isinstance(rho, (int, float)):
+            # Fallback to D3 / D3@<FeatureName> dimension when conic_rho wasn't pre-populated.
+            for dim in (feature.get("dimensions") or []):
+                if not isinstance(dim, dict):
+                    continue
+                dn = str(dim.get("name") or "")
+                if dn.upper() == "D3" or dn.upper().startswith("D3@"):
+                    val = dim.get("value_si") if "value_si" in dim else dim.get("value")
+                    if isinstance(val, (int, float)):
+                        rho = float(val)
+                        break
+        if isinstance(rho, (int, float)):
+            if (ct == 1 and 0.0 < float(rho) < 1.0) or (ct == 2 and float(rho) > 0.0):
+                node["conic_rho"] = float(rho)
+        if ct in (1, 2) and "conic_rho" not in node:
+            raise ThinIrMappingError(
+                "RESOLVER_GAP", f"{name}: fillet conic_type={ct} requires valid conic_rho (or D3 dimension)")
     return node
 
 

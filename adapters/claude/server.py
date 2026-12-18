@@ -460,6 +460,7 @@ def add_mate(
     gear_ratio_den: float = 1.0,
     lock_rotation: bool = False,
     for_positioning_only: bool = False,
+    rebuild: bool = True,
 ) -> str:
     """Add a mate between two component entities in the ACTIVE assembly.
     PathMate is NOT supported for creation; analyze_assembly(mates) reports it as type='path'.
@@ -476,10 +477,12 @@ def add_mate(
       a_* / b_* are the width-pair entities selected with mark 1; centered WidthMateOption=0).
     lock_rotation: True locks rotation on concentric mates.
     for_positioning_only: True positions once without adding a persistent mate constraint.
+    rebuild: True (default) calls EditRebuild3() after AddMate5; set False to defer full rebuild
+      while batching mates on large assemblies (then call edit/rebuild once at the end).
     alignment 'closest' lets SolidWorks pick the nearer solution; the mates reader reports the
     RESOLVED alignment afterwards.
-    Returns the mate name + both components' post-rebuild transforms — compare against the
-    original's readback after EVERY mate (the stop-check discipline)."""
+    Restores the active assembly document if SolidWorks switches focus to a component part.
+    Returns the mate name + a_transform/b_transform (plus c_transform/d_transform for width mates)."""
     params = {"mate_type": mate_type, "alignment": alignment,
               "a_component": a_component, "a_kind": a_kind, "a_index": a_index,
               "b_component": b_component, "b_kind": b_kind, "b_index": b_index}
@@ -506,6 +509,8 @@ def add_mate(
         params["lock_rotation"] = True
     if for_positioning_only:
         params["for_positioning_only"] = True
+    if not rebuild:
+        params["rebuild"] = False
     return _call("add_mate", params)
 
 
@@ -1260,10 +1265,14 @@ def add_edge_feature(
     reference_guard_json: str = "",
     propagate_tangent: bool = True,
     keep_features: bool | None = None,
+    conic_type: int = 0,
+    conic_rho: float = 0.0,
     resolve_only: bool = False,
 ) -> str:
     """Apply a 3D edge modifier to solid body edges (post-extrusion). Distinct from sketch fillet/chamfer.
-    feature_type='fillet': rounds selected edge(s) with given radius_or_distance.
+    feature_type='fillet': rounds selected edge(s) with given radius_or_distance. Optional conic_type
+      (0=Circular, 1=ConicRho, 2=ConicRadius, 3=CurvatureContinuous) + conic_rho ((0,1) for conic_type=1,
+      >0 meters for conic_type=2).
     feature_type='chamfer': cuts a chamfer on selected edge(s). Two modes via chamfer_type:
       - 'distance_angle' (default): radius_or_distance = setback (D1), angle = the chamfer angle in DEGREES
         (default 45 → the classic equal 45° chamfer). angle is ignored in the other mode.
@@ -1309,6 +1318,9 @@ def add_edge_feature(
     params["propagate_tangent"] = propagate_tangent
     if keep_features is not None:
         params["keep_features"] = keep_features
+    if feature_type == "fillet" and conic_type != 0:
+        params["conic_type"] = conic_type
+        params["conic_rho"] = conic_rho
     if resolve_only:
         params["resolve_only"] = True
     if feature_type == "chamfer":

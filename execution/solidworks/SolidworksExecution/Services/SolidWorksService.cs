@@ -875,6 +875,7 @@ namespace SolidworksExecution.Services
                     // folder's same-named part (swFileWithSameTitleAlreadyOpen = 65536) and
                     // keeps files locked on disk. Discards unsaved changes (true).
                     _solidWorks.CloseAllDocuments(true);
+                    ClearComponentEntityCache();
                 }
                 else
                 {
@@ -906,6 +907,7 @@ namespace SolidworksExecution.Services
                         modelDoc.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref saveErrors, ref saveWarnings);
                     }
                     _solidWorks.CloseDoc(docTitle);
+                    ClearComponentEntityCache();
                 }
 
                 var remainingActive = _solidWorks.IActiveDoc2 as IModelDoc2;
