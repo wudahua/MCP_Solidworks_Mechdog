@@ -61,6 +61,22 @@ namespace SolidworksExecution.Services
             catch { /* visibility is best-effort; never fail over it */ }
         }
 
+        // v0.9.4: Out-of-process COM performance (SolidWorks API recommendation for standalone EXEs).
+        // Without CommandInProgress=true, SW2024 flushes idle UI notifications between every COM call
+        // (15.8s for GetComponents(true), 14.3s for 74x Name2, >750s for 808 faces). With it enabled
+        // around each STA tool call: 46ms (343x), 24ms (596x), 498ms (>1000x). Always restored in finally.
+        public bool TrySetCommandInProgress(bool value)
+        {
+            if (_solidWorks == null) return false;
+            try
+            {
+                bool prev = _solidWorks.CommandInProgress;
+                if (prev != value) _solidWorks.CommandInProgress = value;
+                return prev;
+            }
+            catch { return false; }
+        }
+
         private bool EnsureConnected()
         {
             if (_solidWorks != null)

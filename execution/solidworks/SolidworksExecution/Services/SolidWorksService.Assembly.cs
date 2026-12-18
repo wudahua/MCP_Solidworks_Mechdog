@@ -162,6 +162,13 @@ namespace SolidworksExecution.Services
         private IComponent2 FindComponentByName(IAssemblyDoc asm, string name)
         {
             if (string.IsNullOrEmpty(name)) return null;
+            // v0.9.4: O(1) direct lookup first (1ms with CommandInProgress=true vs 15.8s+14.3s full scan).
+            try
+            {
+                var direct = asm.GetComponentByName(name) as IComponent2;
+                if (direct != null) return direct;
+            }
+            catch { }
             object[] comps = asm.GetComponents(true) as object[];
             if (comps != null)
             {
@@ -1361,7 +1368,46 @@ namespace SolidworksExecution.Services
         {
             errCode = null; errMsg = null;
             if (kind == "datum_plane")
-                return GetComponentEntity(asm, modelDoc, componentName, kind, index, out errCode, out errMsg);
+            {
+                if (index < 0 || index > 2)
+                {
+                    errCode = "ENTITY_NOT_FOUND";
+                    errMsg = $"datum_plane index must be 0 (front), 1 (top), or 2 (right); got {index}.";
+                    return null;
+                }
+                IFeature df = null;
+                if (string.Equals(componentName, "@assembly", StringComparison.OrdinalIgnoreCase))
+                    df = modelDoc?.FirstFeature() as IFeature;
+                else
+                {
+                    IComponent2 dcomp = null;
+                    if (compCache == null || !compCache.TryGetValue(componentName, out dcomp))
+                    {
+                        dcomp = FindComponentByName(asm, componentName);
+                        if (dcomp != null && compCache != null) compCache[componentName] = dcomp;
+                    }
+                    if (dcomp == null)
+                    {
+                        errCode = "COMPONENT_NOT_FOUND";
+                        errMsg = $"No component named '{componentName}'.";
+                        return null;
+                    }
+                    df = dcomp.FirstFeature() as IFeature;
+                }
+                int pidx = 0, pguard = 0;
+                while (df != null && pguard++ < 500)
+                {
+                    if (string.Equals(df.GetTypeName2(), "RefPlane", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (pidx == index) return df;
+                        pidx++;
+                    }
+                    df = df.GetNextFeature() as IFeature;
+                }
+                errCode = "ENTITY_NOT_FOUND";
+                errMsg = $"datum_plane index {index} not found on '{componentName}' (found {pidx} RefPlane features).";
+                return null;
+            }
 
             IComponent2 comp = null;
             if (compCache == null || !compCache.TryGetValue(componentName, out comp))

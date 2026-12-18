@@ -163,7 +163,18 @@ namespace SolidworksExecution.Controllers
                 var pObj = request.Params as Newtonsoft.Json.Linq.JObject;
                 string atype = pObj?.Value<string>("analysis_type");
                 if (!string.IsNullOrEmpty(atype)) opLabel = $"{request.Tool}({atype})";
-                response = StaExecutor.Instance.Run(() => Dispatch(request), opLabel);
+                response = StaExecutor.Instance.Run(() =>
+                {
+                    bool prevCip = _service.TrySetCommandInProgress(true);
+                    try
+                    {
+                        return Dispatch(request);
+                    }
+                    finally
+                    {
+                        if (!prevCip) _service.TrySetCommandInProgress(false);
+                    }
+                }, opLabel);
             }
             catch (System.Exception ex)
             {

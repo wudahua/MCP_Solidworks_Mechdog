@@ -314,8 +314,14 @@
   - **新增 `add_mates` 批量配合工具（`SolidWorksService.Assembly.cs` / `ToolController.cs` / `server.py` / `tool-schemas.json`）**：与 `insert_components` 对齐，单次调用批量执行多条 `AddMate5`；批内缓存组件句柄（`GetComponents(true)`）与各组件面/边数组（避免 181 条配合重复封送 `GetBodies3`/`GetFaces`/`GetEdges`）；默认冻结 `EnableFeatureTree` 与 `EnableGraphicsUpdate`（`try/finally` 保证恢复）；每条配合后防焦点漂移 `RestoreActiveDoc`；批次末尾统一执行**一次** `EditRebuild3()`。
   - **`add_mate` 分阶段耗时打点与延迟重建提速（`SolidWorksService.Assembly.cs`）**：记录 `resolve` / `select` / `solve` / `rebuild` / `readback` / `total`（ms）写入 `execution.log` 与 `timing_ms={...}`；单次调用内复用 `compCache` 消除重复 `FindComponentByName`；当 `rebuild=false` 时跳过 `LastMateName` 全树扫描与 `TransformJson` 回读；`RestoreActiveDoc` 移入 `finally` 确保持久恢复装配体焦点（即使配合失败）。
   - **`submit_feature_graph` / 编译器新增 `defer_mate_rebuild`（`compiler.py` / `server.py` / `tool-schemas.json`）**：开启后自动对除最后一条外的所有 `mate` 节点下发 `rebuild=false`，无需改写现有 IR 文件即可消除 180 次冗余整装重建。
+- `v0.9.4` **重大性能突破 — 全局 `ISldWorks.CommandInProgress` 作用域 + `GetComponentByName` O(1) 查找（78 工具，SW2024 SP4 实机验证 ~400×–8000× 提速）**：
+  - **根治跨进程 COM 性能瓶颈（`SolidWorksService.cs` / `ToolController.cs`）**：在 STA 单线程入口围绕每次工具调用启用 `ISldWorks.CommandInProgress = true`（`try/finally` 保证恢复），避免 SolidWorks 在每两条跨进程 COM 调用之间刷新空闲 UI/OLE 消息泵。
+  - **组件查找 O(1) 优先 + `datum_plane` 复用批内缓存（`SolidWorksService.Assembly.cs`）**：`FindComponentByName` 优先调用 `asm.GetComponentByName(name)`（1ms），未命中再回退 `GetComponents(true/false)`；`GetComponentEntityCached` 的 `datum_plane` 分支同步复用 `compCache`。
+  - **SW2024 SP4 `H-845`（74 组件）实机对比**：
+    - 808 面 `H-845 Bottom Platform-1` `analyze_assembly(faces)`：`>750s` 假死 / `117s` 截断 → **`5.25s` 全量 `808/808`（零截断）**
+    - `m1..m29`（28 条索引配合，`add_mates`）：`1334.9s`（22m15s）→ **`3.34s`（28/28 PASS，末批 `rebuild_ms=18ms`）**；最慢单条 `m28` `338.94s → 74ms`（4580×）、`m29` `332.19s → 41ms`（8102×）。
 
-上述修改已通过全量离线测试（含 `test_schema_contract.py`）。历史跨版本核心能力已在三版本验证；12 项实机冒烟基线已在 **SolidWorks 2024 SP4** 与 **SolidWorks 2026 SP0** 全量 **12/12 PASS**，**SolidWorks 2025 SP5** 详见 `docs/LIVE_SMOKE_BASELINE.md` 待复测项。`v0.9.3`（78 个 MCP 工具）离线契约 **78 工具 + 14 资源 + 2 模板 + VERSION=0.9.3 同步**，Release 校验清单同时包含执行层 ZIP 与 `execution/MCP_Solidworks_Mechdog.exe` 单文件 SHA-256。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
+上述修改已通过全量离线测试（含 `test_schema_contract.py`）。历史跨版本核心能力已在三版本验证；12 项实机冒烟基线已在 **SolidWorks 2024 SP4** 与 **SolidWorks 2026 SP0** 全量 **12/12 PASS**，**SolidWorks 2025 SP5** 详见 `docs/LIVE_SMOKE_BASELINE.md` 待复测项。`v0.9.4`（78 个 MCP 工具）离线契约 **78 工具 + 14 资源 + 2 模板 + VERSION=0.9.4 同步**，Release 校验清单同时包含执行层 ZIP 与 `execution/MCP_Solidworks_Mechdog.exe` 单文件 SHA-256。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
 
 2026-12-06，`v0.1.0` 已在 SolidWorks 2024 SP4 上通过新零件、文档比较、索引边圆角、装配批量写入、up_to_body、圆形几何阵列、抽壳和 15 实例输送机只读实机回归。
 
