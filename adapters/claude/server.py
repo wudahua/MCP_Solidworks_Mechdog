@@ -545,7 +545,7 @@ def add_mates(
     if not isinstance(parsed, list) or not parsed:
         _fail("FAILED | INVALID_PARAMETER | mates_json must be a non-empty JSON array")
     return _call("add_mates", {
-        "mates": parsed,
+        "mates_json": mates_json,
         "rebuild": rebuild,
         "freeze_ui": freeze_ui,
         "stop_on_error": stop_on_error,

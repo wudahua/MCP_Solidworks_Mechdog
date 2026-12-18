@@ -846,6 +846,8 @@ def validate(graph, *, require_sketch_frame=False):
             elif datum not in DATUMS:
                 errors.append("%s: plane.datum must be one of %s (or provide plane.face anchor; got %r)."
                               % (label, sorted(DATUMS), datum))
+            elif plane.get("offset") is not None and not _is_number(plane.get("offset")):
+                errors.append("%s: plane.offset must be a number (meters)." % label)
             feats = node.get("features")
             if not isinstance(feats, list) or len(feats) == 0:
                 errors.append("%s: 'features' must be a non-empty array of earlier "

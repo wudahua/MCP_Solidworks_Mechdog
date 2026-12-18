@@ -723,6 +723,18 @@ def lower_mirror(node, feature_names, plane_face_index=None):
                     "plane_face_index": int(plane_face_index)},
                    "mirror %s about face #%d" % (feature_names, int(plane_face_index)))]
     d = node["plane"]["datum"]
+    offset = float(node["plane"].get("offset") or 0.0)
+    if abs(offset) > 1e-9:
+        return [
+            Op("add_reference_geometry",
+               {"type": "plane", "ref_plane_name": _PLANE[d], "offset": offset},
+               "mirror: offset plane %s %+g m" % (_PLANE[d], offset)),
+            Op("create_pattern",
+               {"pattern_type": "mirror",
+                "features_json": json.dumps(feature_names),
+                "plane": FROM_PREV_FEATURE},
+               "mirror %s about %s %+g m" % (feature_names, _PLANE[d], offset)),
+        ]
     return [Op("create_pattern",
                {"pattern_type": "mirror",
                 "features_json": json.dumps(feature_names),

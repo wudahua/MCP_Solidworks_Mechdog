@@ -162,11 +162,25 @@ namespace SolidworksExecution.Services
         private IComponent2 FindComponentByName(IAssemblyDoc asm, string name)
         {
             if (string.IsNullOrEmpty(name)) return null;
-            // v0.9.4: O(1) direct lookup first (1ms with CommandInProgress=true vs 15.8s+14.3s full scan).
+            bool isNested = name.IndexOf('/') >= 0;
+            // v0.9.4 + v0.9.5: O(1) direct lookup first (1ms with CommandInProgress=true).
+            // For bare top-level names (no '/'), strictly reject nested occurrences (e.g.
+            // 'tyre motor assembly-1/motor-1' when caller asked for top-level 'motor-1', ROVER fix).
             try
             {
                 var direct = asm.GetComponentByName(name) as IComponent2;
-                if (direct != null) return direct;
+                if (direct != null)
+                {
+                    string dn = direct.Name2 ?? "";
+                    if (isNested)
+                    {
+                        if (string.Equals(dn, name, StringComparison.OrdinalIgnoreCase)) return direct;
+                    }
+                    else
+                    {
+                        if (dn.IndexOf('/') < 0 && string.Equals(dn, name, StringComparison.OrdinalIgnoreCase)) return direct;
+                    }
+                }
             }
             catch { }
             object[] comps = asm.GetComponents(true) as object[];
@@ -176,11 +190,13 @@ namespace SolidworksExecution.Services
                 {
                     var comp = c as IComponent2;
                     if (comp == null) continue;
-                    if (string.Equals(comp.Name2, name, StringComparison.OrdinalIgnoreCase)) return comp;
+                    string cn = comp.Name2 ?? "";
+                    if (!isNested && cn.IndexOf('/') >= 0) continue;
+                    if (string.Equals(cn, name, StringComparison.OrdinalIgnoreCase)) return comp;
                 }
             }
             // v0.8.4 (A3): Nested subassembly child component lookup (e.g. "scissor assem 1-1/ELBOW-1").
-            if (name.IndexOf('/') >= 0)
+            if (isNested)
             {
                 object[] allComps = asm.GetComponents(false) as object[];
                 if (allComps != null)
@@ -449,7 +465,21 @@ namespace SolidworksExecution.Services
                             int mtype = -1;
                             try { mtype = mate.Type; } catch { }
                             mj["type"] = MateTypeName(mtype);
-                            try { mj["alignment"] = MateAlignName(mate.Alignment); } catch { }
+                            try
+                            {
+                                string rawAlign = MateAlignName(mate.Alignment);
+                                if (mtype == 11) // swMateWIDTH (Centered): normalize alignment to 'closest'
+                                {
+                                    mj["alignment"] = "closest";
+                                    mj["width_option"] = 0;
+                                    if (rawAlign != "closest") mj["raw_alignment"] = rawAlign;
+                                }
+                                else
+                                {
+                                    mj["alignment"] = rawAlign;
+                                }
+                            }
+                            catch { }
                             if (mtype == 5 || mtype == 6) // distance / angle carry a driving dimension
                             {
                                 try

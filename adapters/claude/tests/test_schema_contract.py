@@ -233,8 +233,42 @@ def find_doc_drift():
     return errors
 
 
+def find_payload_drift():
+    """Static AST check: literal dict keys passed to _call('<tool>', {...}) in server.py must exist
+    in tool-schemas.json for that tool (v0.9.5, catches e.g. 'mates' vs 'mates_json' drift)."""
+    import ast
+    errors = []
+    contract = _contract_tools()
+    srv_path = os.path.join(_REPO_ROOT, "adapters", "claude", "server.py")
+    with open(srv_path, encoding="utf-8") as fh:
+        tree = ast.parse(fh.read(), filename=srv_path)
+    # Known legacy wire aliases where adapter parses a *_json param into a structured key.
+    allow = {
+        ("add_edge_feature", "reference_guard"),
+        ("add_edge_feature", "edge_conditions"),
+        ("extrude_feature", "reference_guard"),
+        ("insert_component", "transform"),
+        ("insert_components", "components"),
+    }
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "_call":
+            if len(node.args) >= 2 and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+                tname = node.args[0].value
+                if tname not in contract:
+                    continue
+                parg = node.args[1]
+                if isinstance(parg, ast.Dict):
+                    for k in parg.keys:
+                        if isinstance(k, ast.Constant) and isinstance(k.value, str):
+                            kv = k.value
+                            if kv not in contract[tname] and (tname, kv) not in allow:
+                                errors.append(f"server.py _call('{tname}') sends undeclared param '{kv}'")
+    return errors
+
+
 if __name__ == "__main__":
-    errs = find_drift() + find_resource_drift() + find_drawing_api_drift() + find_version_drift() + find_doc_drift()
+    errs = (find_drift() + find_resource_drift() + find_drawing_api_drift()
+            + find_version_drift() + find_doc_drift() + find_payload_drift())
     if errs:
         print("CONTRACT DRIFT DETECTED:")
         for e in errs:

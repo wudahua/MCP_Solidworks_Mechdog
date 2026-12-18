@@ -37,26 +37,20 @@ class TestV092ThinIrMapper(unittest.TestCase):
         nd = thin_ir_mapper._extrude_node(feat, blk)
         self.assertEqual(nd["region_indices"], [5])
 
-    def test_from_offset_shifts_sketch_plane_and_respects_reverse(self):
-        # Forward offset (+0.02 along +Z)
+    def test_from_offset_preserves_sketch_plane_v095(self):
+        # v0.9.5: from_type='offset' must NOT shift sketch.ref/frame (Wheel n11 / wheel03 n16 fix).
         features = {"features": [
             {"name": "Sketch1", "type": "ProfileFeature", "sketch": {"segment_count": 1}},
-            {"name": "Cut1", "type": "ICE", "parent_sketch": "Sketch1", "extrude": {
-                "operation": "cut", "end": "blind", "depth": 0.01,
-                "from_type": "offset", "from_offset": 0.02, "from_offset_reverse": False,
+            {"name": "Boss1", "type": "ICE", "parent_sketch": "Sketch1", "extrude": {
+                "operation": "boss", "end": "up_to_surface",
+                "up_to_face": {"near": [0.4, 0.0, 0.0]},
+                "from_type": "offset", "from_offset": 0.17, "from_offset_reverse": False,
             }},
         ]}
         g = thin_ir_mapper.map_thin_graph(features, lambda _: self._sketch_detail(offset=0.0))
         sk = g["nodes"][0]
-        self.assertAlmostEqual(sk["ref"]["offset"], 0.02)
-        self.assertEqual(sk["frame"]["origin"], [0.0, 0.0, 0.02])
-
-        # Reversed offset (-0.02 along -Z)
-        features["features"][1]["extrude"]["from_offset_reverse"] = True
-        g2 = thin_ir_mapper.map_thin_graph(features, lambda _: self._sketch_detail(offset=0.05))
-        sk2 = g2["nodes"][0]
-        self.assertAlmostEqual(sk2["ref"]["offset"], 0.03)
-        self.assertEqual(sk2["frame"]["origin"], [0.0, 0.0, 0.03])
+        self.assertAlmostEqual(sk["ref"]["offset"], 0.0)
+        self.assertEqual(sk["frame"]["origin"], [0.0, 0.0, 0.0])
 
     def test_from_surface_parallel_shifts_like_wheel_cut2(self):
         # Simulates Wheel Sketch2<2> at z=0.334 starting From back face z=0.0

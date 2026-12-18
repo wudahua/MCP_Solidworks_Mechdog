@@ -381,9 +381,15 @@ def _mirror_node(feature: dict, block: dict, feature_name_to_id: dict[str, str])
     name = feature.get("name")
     plane_raw = block.get("plane")
     datum = _DATUMS.get(plane_raw) if isinstance(plane_raw, str) else None
+    plane_ref = _DATUMS.get(block.get("plane_ref")) if isinstance(block.get("plane_ref"), str) else None
     plane_face = block.get("plane_face")
     if datum is not None:
         plane_spec = {"datum": datum}
+    elif plane_ref is not None:
+        plane_spec = {"datum": plane_ref}
+        poff = block.get("plane_offset")
+        if isinstance(poff, (int, float)) and abs(float(poff)) > 1e-9:
+            plane_spec["offset"] = float(poff)
     elif isinstance(plane_face, dict) and isinstance(plane_face.get("near"), list) and len(plane_face["near"]) == 3:
         plane_spec = {"face": copy.deepcopy(plane_face)}
     else:
@@ -610,11 +616,11 @@ def _apply_extrude_from_condition(sketch_node: dict, extrude_block: dict, featur
 
     delta = None
     if from_type == "offset":
-        off = extrude_block.get("from_offset")
-        if not isinstance(off, (int, float)):
-            raise ThinIrMappingError("RESOLVER_GAP", f"{feature_name}: from_type='offset' lacks from_offset")
-        rev = extrude_block.get("from_offset_reverse") is True
-        delta = -float(off) if rev else float(off)
+        # v0.9.5: Do NOT shift sketch.ref/frame for from_type='offset'.
+        # Verified on SW2026 Wheel n11 (Right Plane) & wheel03 n16 (Top Plane): both spoke bosses
+        # (from_offset=0.17, up_to_surface) must stay on their canonical datum plane to match EXACT.
+        # Only from_type='surface' (and 'vertex') are safely shifted to the start plane.
+        return
     elif from_type == "surface":
         pt = extrude_block.get("from_plane_point")
         pn = extrude_block.get("from_plane_normal")

@@ -1442,6 +1442,31 @@ namespace SolidworksExecution.Services
                     var planeObj = def.Plane;
                     string planeName = (planeObj as IFeature)?.Name;
                     if (planeName != null) mj["plane"] = planeName;
+                    // v0.9.5: Extract user-created RefPlane geometry (e.g. Excavator Mirror1 'Plane3')
+                    // so auto-IR can emit {datum, offset} for axis-aligned user planes.
+                    var rp = planeObj as IRefPlane ?? (planeObj as IFeature)?.GetSpecificFeature2() as IRefPlane;
+                    if (rp != null)
+                    {
+                        try
+                        {
+                            double[] td = rp.Transform?.ArrayData as double[];
+                            if (td != null && td.Length >= 12)
+                            {
+                                double ox = td[9], oy = td[10], oz = td[11];
+                                double nx = td[6], ny = td[7], nz = td[8];
+                                mj["plane_point"] = new JArray { R6(ox), R6(oy), R6(oz) };
+                                mj["plane_normal"] = new JArray { R6(nx), R6(ny), R6(nz) };
+                                string ax = PrincipalAxis(nx, ny, nz);
+                                string defRef = DefaultPlaneForAxis(ax);
+                                if (defRef != null)
+                                {
+                                    mj["plane_ref"] = defRef;
+                                    mj["plane_offset"] = R6(ax == "X" ? ox : ax == "Y" ? oy : oz);
+                                }
+                            }
+                        }
+                        catch { }
+                    }
                     else if (planeObj is IFace2 pf)
                     {
                         mj["plane_is_face"] = true;

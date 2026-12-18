@@ -1085,7 +1085,7 @@
       "operation_id": "string (required, unique idempotency key)",
       "state_version": "integer (required, must match current execution state)",
       "params": {
-        "mates_json": "string (required — JSON array of mate objects sharing add_mate's parameter schema: mate_type, a_component, a_kind?, a_index, b_component, b_kind?, b_index, plus optional c_*/d_* for width, alignment?, flip?, value?, value_min?, value_max?, gear_ratio_num?, gear_ratio_den?, lock_rotation?, for_positioning_only?)",
+        "mates_json": "string (required — JSON array of mate objects sharing add_mate's parameter schema: mate_type, a_component, a_kind?, a_index, b_component, b_kind?, b_index, plus optional c_*/d_* for width, alignment?, flip?, value?, value_min?, value_max?, gear_ratio_num?, gear_ratio_den?, lock_rotation?, for_positioning_only?; execution layer also accepts a direct 'mates' JSON array alias on raw HTTP)",
         "rebuild": "boolean (optional, default true — call EditRebuild3() once after the batch if >=1 mate succeeded)",
         "freeze_ui": "boolean (optional, default true — temporarily disable EnableFeatureTree and EnableGraphicsUpdate during the batch)",
         "stop_on_error": "boolean (optional, default true — stop on first failed mate; false continues remaining mates)"

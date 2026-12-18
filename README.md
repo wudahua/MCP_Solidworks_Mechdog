@@ -320,8 +320,14 @@
   - **SW2024 SP4 `H-845`（74 组件）实机对比**：
     - 808 面 `H-845 Bottom Platform-1` `analyze_assembly(faces)`：`>750s` 假死 / `117s` 截断 → **`5.25s` 全量 `808/808`（零截断）**
     - `m1..m29`（28 条索引配合，`add_mates`）：`1334.9s`（22m15s）→ **`3.34s`（28/28 PASS，末批 `rebuild_ms=18ms`）**；最慢单条 `m28` `338.94s → 74ms`（4580×）、`m29` `332.19s → 41ms`（8102×）。
+- `v0.9.5` 实机验收收敛 — 同名组件顶层优先 + `from_type=offset` 回归修复 + 用户基准面镜像 + `width` 对齐归一化 + 载荷契约门禁（78 工具）：
+  - **顶层同名组件优先（`SolidWorksService.Assembly.cs` `FindComponentByName`）**：当传入不含 `/` 的裸名称（如 `motor-1`）时，严格拒绝 `asm.GetComponentByName` 返回的嵌套子件（如 `tyre motor assembly-1/motor-1`），仅匹配顶层组件；根治 `ROVER_no_toolbox` 顶层与子装配同名组件配合静默错配（171mm 偏移）。
+  - **修复 `from_type=offset` 草图平移回归（`thin_ir_mapper.py`）**：保留已验证通过的 `from_type=surface` 与 `vertex` 平移；不再对 `from_type=offset`（如 `Wheel n11` / `wheel03 n16` 辐条拉伸）平移 `sketch.ref/frame`。
+  - **用户创建基准面镜像支持（`SolidWorksService.Analyze.cs` / `thin_ir_mapper.py` / `ir_schema.py` / `lowering.py`）**：`TryReadMirror` 读取 `IRefPlane.Transform` 输出 `plane_ref` / `plane_offset`（及 `plane_point` / `plane_normal`）；IR `mirror.plane` 支持可选 `offset`，`lower_mirror` 自动插入偏移基准面并镜像（解锁 `Excavator Mirror1` 的 `Plane3`）。
+  - **`width` 配合 `alignment` 归一化（`SolidWorksService.Assembly.cs`）**：`analyze_assembly(mates)` 对 Centered `width` 配合统一输出 `alignment="closest"` 与 `width_option=0`（原始值不同时记录在 `raw_alignment`），消除 48 条 `width` 中的 35 条假差异。
+  - **`add_mates` 载荷契约对齐与 AST 门禁（`server.py` / `tool-schemas.json` / `test_schema_contract.py`）**：`server.py` 改传与 `tool-schemas.json` 一致的 `mates_json`（C# 仍保留 `mates` 数组直调别名）；新增 `find_payload_drift()` 静态 AST 门禁，校验 `_call("<tool>", {...})` 字面量键与契约一致。
 
-上述修改已通过全量离线测试（含 `test_schema_contract.py`）。历史跨版本核心能力已在三版本验证；12 项实机冒烟基线已在 **SolidWorks 2024 SP4** 与 **SolidWorks 2026 SP0** 全量 **12/12 PASS**，**SolidWorks 2025 SP5** 详见 `docs/LIVE_SMOKE_BASELINE.md` 待复测项。`v0.9.4`（78 个 MCP 工具）离线契约 **78 工具 + 14 资源 + 2 模板 + VERSION=0.9.4 同步**，Release 校验清单同时包含执行层 ZIP 与 `execution/MCP_Solidworks_Mechdog.exe` 单文件 SHA-256。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
+上述修改已通过全量离线测试（含 `test_schema_contract.py`）。历史跨版本核心能力已在三版本验证；12 项实机冒烟基线已在 **SolidWorks 2024 SP4** 与 **SolidWorks 2026 SP0** 全量 **12/12 PASS**，**SolidWorks 2025 SP5** 详见 `docs/LIVE_SMOKE_BASELINE.md` 待复测项。`v0.9.5`（78 个 MCP 工具）离线契约 **78 工具 + 14 资源 + 2 模板 + VERSION=0.9.5 同步**，Release 校验清单同时包含执行层 ZIP 与 `execution/MCP_Solidworks_Mechdog.exe` 单文件 SHA-256。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
 
 2026-12-06，`v0.1.0` 已在 SolidWorks 2024 SP4 上通过新零件、文档比较、索引边圆角、装配批量写入、up_to_body、圆形几何阵列、抽壳和 15 实例输送机只读实机回归。
 

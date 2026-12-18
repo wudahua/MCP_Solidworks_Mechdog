@@ -46,7 +46,7 @@ class TestV093BatchMates(unittest.TestCase):
             server.add_mates(json.dumps(mates), rebuild=False, freeze_ui=True, stop_on_error=False)
         tool, params = mc.call_args[0]
         self.assertEqual(tool, "add_mates")
-        self.assertEqual(params["mates"], mates)
+        self.assertEqual(json.loads(params["mates_json"]), mates)
         self.assertIs(params["rebuild"], False)
         self.assertIs(params["freeze_ui"], True)
         self.assertIs(params["stop_on_error"], False)
