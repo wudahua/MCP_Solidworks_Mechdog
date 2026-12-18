@@ -1433,7 +1433,53 @@ namespace SolidworksExecution.Services
             try
             {
                 var def = feat.GetDefinition() as IMirrorPatternFeatureData;
-                if (def == null) return;
+                if (def == null)
+                {
+                    var sdef = feat.GetDefinition() as IMirrorSolidFeatureData;
+                    if (sdef == null) return;
+                    var smj = new JObject { ["mirror_bodies"] = true };
+                    bool sacc = false;
+                    try { sacc = sdef.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
+                    try
+                    {
+                        var po = sdef.Face;
+                        string pn = (po as IFeature)?.Name;
+                        if (pn != null) smj["plane"] = pn;
+                        var srp = po as IRefPlane ?? (po as IFeature)?.GetSpecificFeature2() as IRefPlane;
+                        if (srp != null)
+                        {
+                            double[] td = srp.Transform?.ArrayData as double[];
+                            if (td != null && td.Length >= 12)
+                            {
+                                string ax = PrincipalAxis(td[6], td[7], td[8]);
+                                string defRef = DefaultPlaneForAxis(ax);
+                                if (defRef != null)
+                                {
+                                    smj["plane_ref"] = defRef;
+                                    smj["plane_offset"] = R6(ax == "X" ? td[9] : ax == "Y" ? td[10] : td[11]);
+                                }
+                            }
+                        }
+                        else if (po is IFace2 spf)
+                        {
+                            smj["plane_is_face"] = true;
+                            var fj2 = BuildFaceJson(spf, -1);
+                            if (fj2["point"] is JArray pt2 && pt2.Count >= 3)
+                            {
+                                var anc = new JObject { ["near"] = pt2 };
+                                if (fj2["normal"] != null) anc["normal"] = fj2["normal"];
+                                smj["plane_face"] = anc;
+                            }
+                        }
+                        try { smj["body_count"] = sdef.GetPatternBodyCount(); } catch { }
+                    }
+                    finally
+                    {
+                        if (sacc) { try { sdef.ReleaseSelectionAccess(); } catch { } }
+                    }
+                    fj["mirror"] = smj;
+                    return;
+                }
                 var mj = new JObject();
                 bool acc = false;
                 try { acc = def.AccessSelections(modelDoc as ModelDoc2, null); } catch { }

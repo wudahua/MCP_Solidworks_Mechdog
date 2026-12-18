@@ -679,16 +679,15 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
                                                       node_id=node.get("id"))
         return lowering.lower_hem(node, edge_indices)
     if ntype == "mirror":
-        # Like loft's profiles: the mirrored features ran earlier, so their runtime names are
-        # already in node_features. Resolve now; the tool selects by name (localization-proof).
         names = []
-        for fid in node["features"]:
-            nm = node_features.get(fid)
-            if not nm:
-                raise FeatureError("mirror feature '%s' has no recorded runtime feature name "
-                                   "(it must be an earlier feature-producing node)" % fid,
-                                   code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
-            names.append(nm)
+        if node.get("bodies") is None:
+            for fid in node["features"]:
+                nm = node_features.get(fid)
+                if not nm:
+                    raise FeatureError("mirror feature '%s' has no recorded runtime feature name "
+                                       "(it must be an earlier feature-producing node)" % fid,
+                                       code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
+                names.append(nm)
         pface = (node.get("plane") or {}).get("face")
         plane_face_index = None
         if pface is not None:

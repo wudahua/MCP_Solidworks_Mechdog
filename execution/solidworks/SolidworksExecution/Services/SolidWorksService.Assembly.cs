@@ -1235,6 +1235,13 @@ namespace SolidworksExecution.Services
                     if (entD == null)
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(), errCode, "side D (tab 2): " + errMsg);
                 }
+                string kindErr = CheckEntityExpectedKind(entA, p?.Value<string>("a_expected_kind"), "side A")
+                    ?? CheckEntityExpectedKind(entB, p?.Value<string>("b_expected_kind"), "side B")
+                    ?? (isWidth ? CheckEntityExpectedKind(entC, p?.Value<string>("c_expected_kind"), "side C") : null)
+                    ?? (isWidth ? CheckEntityExpectedKind(entD, p?.Value<string>("d_expected_kind"), "side D") : null);
+                if (kindErr != null)
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(), "ENTITY_KIND_MISMATCH", kindErr);
+
                 resolveMs = swStage.ElapsedMilliseconds;
                 swStage.Restart();
 
@@ -1375,6 +1382,46 @@ namespace SolidworksExecution.Services
                 return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                     "UNEXPECTED_ERROR", ex.Message);
             }
+        }
+
+        // v0.9.6: Optional expected_kind fail-fast check for direct face_index/edge_index anchors
+        // (prevents wrong-index hangs like H-845 Concentric40 >200s inside AddMate5).
+        private static string CheckEntityExpectedKind(object ent, string expectedKind, string sideLabel)
+        {
+            if (ent == null || string.IsNullOrWhiteSpace(expectedKind)) return null;
+            string ek = expectedKind.Trim().ToLowerInvariant();
+            if (ek == "face" || ek == "edge" || ek == "datum_plane") return null;
+            try
+            {
+                if (ent is IFace2 f)
+                {
+                    var surf = f.IGetSurface();
+                    if (surf != null)
+                    {
+                        string actual = surf.IsPlane() ? "plane"
+                            : surf.IsCylinder() ? "cylinder"
+                            : surf.IsCone() ? "cone"
+                            : surf.IsSphere() ? "sphere"
+                            : "surface";
+                        if (ek != actual && !(ek == "swept_surface" && actual == "surface"))
+                            return $"{sideLabel}: expected face kind '{ek}', but resolved face_index has actual kind '{actual}'.";
+                    }
+                }
+                else if (ent is IEdge e)
+                {
+                    var cv = e.IGetCurve();
+                    if (cv != null)
+                    {
+                        string actual = cv.IsLine() ? "line"
+                            : cv.IsCircle() ? "circle"
+                            : "curve";
+                        if (ek != actual && !(ek == "arc" && actual == "circle"))
+                            return $"{sideLabel}: expected edge kind '{ek}', but resolved edge_index has actual kind '{actual}'.";
+                    }
+                }
+            }
+            catch { }
+            return null;
         }
 
         private void RestoreActiveDoc(string asmTitle)
@@ -1631,6 +1678,18 @@ namespace SolidworksExecution.Services
                         if (entA == null || entB == null || (isWidth && (entC == null || entD == null)))
                         {
                             mres["status"] = "FAILED"; mres["error_code"] = ec ?? "ENTITY_NOT_FOUND"; mres["message"] = em;
+                            results.Add(mres); failed++;
+                            if (stopOnError) break;
+                            continue;
+                        }
+
+                        string kindErr = CheckEntityExpectedKind(entA, mp.Value<string>("a_expected_kind"), "side A")
+                            ?? CheckEntityExpectedKind(entB, mp.Value<string>("b_expected_kind"), "side B")
+                            ?? (isWidth ? CheckEntityExpectedKind(entC, mp.Value<string>("c_expected_kind"), "side C") : null)
+                            ?? (isWidth ? CheckEntityExpectedKind(entD, mp.Value<string>("d_expected_kind"), "side D") : null);
+                        if (kindErr != null)
+                        {
+                            mres["status"] = "FAILED"; mres["error_code"] = "ENTITY_KIND_MISMATCH"; mres["message"] = kindErr;
                             results.Add(mres); failed++;
                             if (stopOnError) break;
                             continue;

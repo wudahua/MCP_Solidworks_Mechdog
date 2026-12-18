@@ -783,6 +783,38 @@ namespace SolidworksExecution.Services
                         }
                     }
 
+                    if (feature == null && throughAllBoth && !thin && !upToSurface && !upToBody && !string.IsNullOrEmpty(activeProfileSketchName))
+                    {
+                        // v0.9.6: On offset RefPlane sketches whose contour touches a solid boundary (e.g. 05Shoes Cut-Extrude2),
+                        // FeatureCut4 with singleDir=true + swEndCondThroughAllBoth (9) can return null even on a 1-region
+                        // closed polygon. Retry with dual swEndCondThroughAll, then swEndCondMidPlane (10m).
+                        Action reselectForCut = () =>
+                        {
+                            modelDoc.ClearSelection2(true);
+                            if (!string.IsNullOrEmpty(regionSpec))
+                            {
+                                int sr; string re;
+                                SelectSketchRegions(modelDoc, activeProfileSketchName, regionSpec, out sr, out re);
+                            }
+                            else
+                            {
+                                modelDoc.Extension.SelectByID2(activeProfileSketchName, "SKETCH", 0, 0, 0, false, 0, null, 0);
+                            }
+                        };
+                        reselectForCut();
+                        int ta = (int)swEndConditions_e.swEndCondThroughAll;
+                        feature = FeatureCutOnce(featureMgr, dir, false, flipSideToCut, ta, ta,
+                            0.0, 0.0, draftEnable, draftOutward, draftRad, normalCut);
+                        if (feature == null)
+                        {
+                            reselectForCut();
+                            feature = FeatureCutOnce(featureMgr, dir, true, flipSideToCut,
+                                (int)swEndConditions_e.swEndCondMidPlane, 0,
+                                10.0, 0.0, draftEnable, draftOutward, draftRad, normalCut);
+                        }
+                        ExecLog.Write($"cut: through_all_both fallback -> feature={(feature != null)}");
+                    }
+
                     // Restore the rollback bar to the end so Flat-Pattern (and its sub-features) re-apply.
                     if (rolledBack)
                     {
@@ -2725,10 +2757,10 @@ namespace SolidworksExecution.Services
                     }
                     else if (!string.IsNullOrEmpty(featureName))
                         mirrorNames.Add(featureName);
-                    if (mirrorNames.Count == 0)
+                    if (mirrorNames.Count == 0 && !hasBodyArray)
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                             "MISSING_PARAMETER",
-                            "mirror requires features_json (JSON array of feature tree names, e.g. '[\"Edge-Flange1\",\"Sketched Bend2\"]') or feature_name.");
+                            "mirror requires features_json, feature_name, or bodies_json (e.g. '[0]' for solid-body mirror).");
 
                     // Sheet-metal parts keep a (suppressed) Flat-Pattern as the LAST feature with the
                     // rollback bar AFTER it; the generic InsertMirrorFeature2 would insert after
@@ -2749,20 +2781,31 @@ namespace SolidworksExecution.Services
                     try
                     {
                         modelDoc.ClearSelection2(true);
-                        foreach (var nm in mirrorNames)
+                        if (hasBodyArray)
                         {
-                            bool sel = modelDoc.Extension.SelectByID2(nm, "BODYFEATURE", 0, 0, 0, true, 1, null, 0);
-                            if (!sel)
-                            {
-                                // Fallback for feature types BODYFEATURE won't match: the same tree walk
-                                // analyze uses + IFeature.Select2 with the mark.
-                                var mf = FindFeatureByName(modelDoc, nm, null);
-                                sel = mf != null && mf.Select2(true, 1);
-                            }
-                            if (!sel)
+                            // v0.9.6: Solid-body mirror (mark 256, MirrorBody=true, MergeSolid=true).
+                            int bSel; string bErr;
+                            if (!SelectSolidBodiesForPattern(modelDoc, patternBodiesJson, 256, out bSel, out bErr))
                                 return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                                    "FEATURE_NOT_FOUND",
-                                    $"Feature '{nm}' not found for mirror. Names must match the feature tree exactly.");
+                                    "BODY_SELECTION_FAILED", bErr);
+                        }
+                        else
+                        {
+                            foreach (var nm in mirrorNames)
+                            {
+                                bool sel = modelDoc.Extension.SelectByID2(nm, "BODYFEATURE", 0, 0, 0, true, 1, null, 0);
+                                if (!sel)
+                                {
+                                    // Fallback for feature types BODYFEATURE won't match: the same tree walk
+                                    // analyze uses + IFeature.Select2 with the mark.
+                                    var mf = FindFeatureByName(modelDoc, nm, null);
+                                    sel = mf != null && mf.Select2(true, 1);
+                                }
+                                if (!sel)
+                                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                        "FEATURE_NOT_FOUND",
+                                        $"Feature '{nm}' not found for mirror. Names must match the feature tree exactly.");
+                            }
                         }
 
                         int planeFaceIndex = p?.Value<int?>("plane_face_index") ?? -1;
@@ -2784,8 +2827,8 @@ namespace SolidworksExecution.Services
                                 "PLANE_NOT_FOUND",
                                 $"Mirror plane '{planeName}' not found. Use a default plane name, a created reference plane's name, or plane_face_index.");
 
-                        feature = featureMgr.InsertMirrorFeature2(false, geometryPattern, false, false, 0) as IFeature;
-                        ExecLog.Write($"mirror: features=[{string.Join(",", mirrorNames)}] plane={planeName} faceIdx={planeFaceIndex} geoPat={geometryPattern} rolled={mirrorRolled} -> {(feature == null ? "NULL" : feature.Name)}");
+                        feature = featureMgr.InsertMirrorFeature2(hasBodyArray, geometryPattern, hasBodyArray, false, 0) as IFeature;
+                        ExecLog.Write($"mirror: bodies={hasBodyArray} features=[{string.Join(",", mirrorNames)}] plane={planeName} faceIdx={planeFaceIndex} geoPat={geometryPattern} rolled={mirrorRolled} -> {(feature == null ? "NULL" : feature.Name)}");
                         if (feature == null && !geometryPattern)
                             return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                                 "PATTERN_FAILED",

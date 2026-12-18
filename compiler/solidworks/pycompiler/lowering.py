@@ -713,15 +713,16 @@ def lower_move_copy_body(node, body_names):
 
 def lower_mirror(node, feature_names, plane_face_index=None):
     """mirror -> ONE create_pattern(mirror) over the referenced nodes' RUNTIME feature names
-    (resolved by the compiler from node_features — localization/numbering-proof, same principle
-    as circular_pattern's seed / loft's profiles). Serialized as a JSON-array STRING (ADR-022).
-    v0.5.9: supports planar face mirror via plane_face_index in addition to canonical datum."""
+    (or solid bodies via bodies_json, v0.9.6). v0.5.9: supports planar face mirror via plane_face_index;
+    v0.9.5: supports datum + offset via add_reference_geometry."""
+    bodies = node.get("bodies")
+    seed_params = ({"bodies_json": json.dumps(bodies)} if bodies is not None
+                   else {"features_json": json.dumps(feature_names)})
+    seed_desc = "bodies %s" % bodies if bodies is not None else "%s" % feature_names
     if plane_face_index is not None:
         return [Op("create_pattern",
-                   {"pattern_type": "mirror",
-                    "features_json": json.dumps(feature_names),
-                    "plane_face_index": int(plane_face_index)},
-                   "mirror %s about face #%d" % (feature_names, int(plane_face_index)))]
+                   {"pattern_type": "mirror", **seed_params, "plane_face_index": int(plane_face_index)},
+                   "mirror %s about face #%d" % (seed_desc, int(plane_face_index)))]
     d = node["plane"]["datum"]
     offset = float(node["plane"].get("offset") or 0.0)
     if abs(offset) > 1e-9:
@@ -730,16 +731,12 @@ def lower_mirror(node, feature_names, plane_face_index=None):
                {"type": "plane", "ref_plane_name": _PLANE[d], "offset": offset},
                "mirror: offset plane %s %+g m" % (_PLANE[d], offset)),
             Op("create_pattern",
-               {"pattern_type": "mirror",
-                "features_json": json.dumps(feature_names),
-                "plane": FROM_PREV_FEATURE},
-               "mirror %s about %s %+g m" % (feature_names, _PLANE[d], offset)),
+               {"pattern_type": "mirror", **seed_params, "plane": FROM_PREV_FEATURE},
+               "mirror %s about %s %+g m" % (seed_desc, _PLANE[d], offset)),
         ]
     return [Op("create_pattern",
-               {"pattern_type": "mirror",
-                "features_json": json.dumps(feature_names),
-                "plane": _PLANE[d]},
-               "mirror %s about %s" % (feature_names, _PLANE[d]))]
+               {"pattern_type": "mirror", **seed_params, "plane": _PLANE[d]},
+               "mirror %s about %s" % (seed_desc, _PLANE[d]))]
 
 
 def lower_component(node, resolved_source_path=None):
@@ -802,6 +799,13 @@ def lower_mate(node, sides):
         params["lock_rotation"] = True
     if node.get("rebuild") is False:
         params["rebuild"] = False
+    # v0.9.6: Forward expected geometric kind for direct face_index/edge_index anchors (fail-fast).
+    for pfx, side_def in zip(("a", "b", "c", "d"), node.get("sides") or []):
+        anc = side_def.get("anchor") if isinstance(side_def, dict) else None
+        if isinstance(anc, dict) and ("face_index" in anc or "edge_index" in anc):
+            akind = anc.get("kind")
+            if isinstance(akind, str) and akind not in ("", "datum_plane"):
+                params[f"{pfx}_expected_kind"] = akind
     return [Op("add_mate", params,
                "%s mate %s[%s#%d] ~ %s[%s#%d]"
                % (node["mate_type"], an, ak, int(ai), bn, bk, int(bi)))]

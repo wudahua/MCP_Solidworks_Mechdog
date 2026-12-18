@@ -397,6 +397,8 @@ def _mirror_node(feature: dict, block: dict, feature_name_to_id: dict[str, str])
             "RESOLVER_GAP",
             f"{name}: mirror requires canonical datum plane or plane_face anchor (got {plane_raw!r})")
     seed_names = block.get("features")
+    if block.get("mirror_bodies") is True and (not isinstance(seed_names, list) or not seed_names):
+        return {"type": "mirror", "plane": plane_spec, "bodies": [0]}
     if not isinstance(seed_names, list) or not seed_names:
         raise ThinIrMappingError("RESOLVER_GAP", f"{name}: mirror requires non-empty features list")
     mapped_ids = []

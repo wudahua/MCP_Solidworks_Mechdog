@@ -849,9 +849,19 @@ def validate(graph, *, require_sketch_frame=False):
             elif plane.get("offset") is not None and not _is_number(plane.get("offset")):
                 errors.append("%s: plane.offset must be a number (meters)." % label)
             feats = node.get("features")
-            if not isinstance(feats, list) or len(feats) == 0:
-                errors.append("%s: 'features' must be a non-empty array of earlier "
-                              "feature-producing node ids." % label)
+            bodies = node.get("bodies")
+            if bodies is not None:
+                if feats is not None:
+                    errors.append("%s: 'features' and 'bodies' are mutually exclusive." % label)
+                if not isinstance(bodies, list) or not bodies:
+                    errors.append("%s: 'bodies' must be a non-empty array of body indices (>=0) or body names." % label)
+                else:
+                    for bi, b in enumerate(bodies):
+                        ok_b = (isinstance(b, int) and not isinstance(b, bool) and b >= 0) or (isinstance(b, str) and bool(b.strip()))
+                        if not ok_b:
+                            errors.append("%s.bodies[%d]: must be an integer >= 0 or non-empty body name." % (label, bi))
+            elif not isinstance(feats, list) or len(feats) == 0:
+                errors.append("%s: 'features' (or 'bodies') must be a non-empty array." % label)
             else:
                 for fid in feats:
                     if not isinstance(fid, str) or not fid:
