@@ -661,6 +661,8 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
             return lowering.lower_fillet(node, full_round_face_sets=resolved_sets)
         if node.get("select_all_edges") is True:
             return lower_fn(node)
+        if node.get("edge_indices") is not None:
+            return lower_fn(node, [int(i) for i in node["edge_indices"]])
         if node.get("edge_conditions") is not None:
             cond = dict(node["edge_conditions"])
             if "face" in cond:

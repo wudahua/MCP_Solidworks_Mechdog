@@ -110,19 +110,25 @@ _EDGE_CONDITION_LOOPS = frozenset({"outer", "inner", "all"})
 
 
 def _validate_edge_selection(node, label, errors):
-    """Validate fillet/chamfer edge selection: exactly one of 'edges', 'edge_conditions', or 'select_all_edges=True'."""
+    """Validate fillet/chamfer edge selection: exactly one of 'edges', 'edge_indices', 'edge_conditions', or 'select_all_edges=True'."""
     has_edges = node.get("edges") is not None
+    has_eidx = node.get("edge_indices") is not None
     has_cond = node.get("edge_conditions") is not None
     sel_all = node.get("select_all_edges")
     if sel_all is not None and not isinstance(sel_all, bool):
         errors.append("%s: 'select_all_edges' must be a boolean." % label)
     has_all = sel_all is True
-    modes = sum(1 for x in (has_edges, has_cond, has_all) if x)
+    modes = sum(1 for x in (has_edges, has_eidx, has_cond, has_all) if x)
     if modes == 0:
-        errors.append("%s: specify exactly one of 'edges', 'edge_conditions', or 'select_all_edges: true'." % label)
+        errors.append("%s: specify exactly one of 'edges', 'edge_indices', 'edge_conditions', or 'select_all_edges: true'." % label)
         return
     if modes > 1:
-        errors.append("%s: 'edges', 'edge_conditions', and 'select_all_edges' are mutually exclusive." % label)
+        errors.append("%s: 'edges', 'edge_indices', 'edge_conditions', and 'select_all_edges' are mutually exclusive." % label)
+        return
+    if has_eidx:
+        eidx = node.get("edge_indices")
+        if not isinstance(eidx, list) or len(eidx) == 0 or not all(isinstance(x, int) and not isinstance(x, bool) and x >= 0 for x in eidx):
+            errors.append("%s: 'edge_indices' must be a non-empty array of non-negative integers." % label)
         return
     if has_edges:
         edges = node.get("edges")
@@ -312,6 +318,10 @@ def validate(graph, *, require_sketch_frame=False):
                 errors.append("%s: 'offset_reverse' must be a boolean." % label)
             if node.get("translate_surface") is not None and not isinstance(node.get("translate_surface"), bool):
                 errors.append("%s: 'translate_surface' must be a boolean." % label)
+            if node.get("from_offset") is not None and not _is_pos_number(node.get("from_offset")):
+                errors.append("%s: 'from_offset' must be a positive number (meters)." % label)
+            if node.get("from_offset_reverse") is not None and not isinstance(node.get("from_offset_reverse"), bool):
+                errors.append("%s: 'from_offset_reverse' must be a boolean." % label)
             if node.get("flip_side_to_cut") is not None:
                 if not isinstance(node.get("flip_side_to_cut"), bool):
                     errors.append("%s: 'flip_side_to_cut' must be a boolean." % label)
@@ -585,6 +595,8 @@ def validate(graph, *, require_sketch_frame=False):
                               % (label, "/".join(sorted(FEATURE_PRODUCERS)), tgt))
             if node.get("geometry_pattern") is not None and not isinstance(node.get("geometry_pattern"), bool):
                 errors.append("%s: 'geometry_pattern' must be a boolean." % label)
+            if node.get("knit_surfaces") is not None and not isinstance(node.get("knit_surfaces"), bool):
+                errors.append("%s: 'knit_surfaces' must be a boolean." % label)
             axis = node.get("axis")
             datums = axis.get("datums") if isinstance(axis, dict) else None
             if (not isinstance(datums, list) or len(datums) != 2
@@ -879,6 +891,8 @@ def validate(graph, *, require_sketch_frame=False):
                 errors.append("%s: plane.offset must be a number (meters)." % label)
             if node.get("geometry_pattern") is not None and not isinstance(node.get("geometry_pattern"), bool):
                 errors.append("%s: 'geometry_pattern' must be a boolean." % label)
+            if node.get("knit_surfaces") is not None and not isinstance(node.get("knit_surfaces"), bool):
+                errors.append("%s: 'knit_surfaces' must be a boolean." % label)
             feats = node.get("features")
             bodies = node.get("bodies")
             if bodies is not None:

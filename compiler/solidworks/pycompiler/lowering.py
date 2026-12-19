@@ -228,6 +228,10 @@ def lower_extrude(node, up_to_face_index=None):
         extra["depth2"] = float(node["depth2"])
     if node.get("merge_result") is False:
         extra["merge_result"] = False
+    if node.get("from_offset") is not None and float(node["from_offset"]) > 0:
+        extra["from_offset"] = float(node["from_offset"])
+        if node.get("from_offset_reverse") is True:
+            extra["from_offset_reverse"] = True
     reg_anchors = node.get("region_anchors")
     reg_idx = node.get("region_indices")
     if isinstance(reg_anchors, list) and len(reg_anchors) > 0:
@@ -727,6 +731,8 @@ def lower_mirror(node, feature_names, plane_face_index=None):
                    else {"features_json": json.dumps(feature_names)})
     if node.get("geometry_pattern") is True:
         seed_params["geometry_pattern"] = True
+    if node.get("knit_surfaces") is True:
+        seed_params["knit_surfaces"] = True
     seed_desc = "bodies %s" % bodies if bodies is not None else "%s" % feature_names
     if plane_face_index is not None:
         return [Op("create_pattern",

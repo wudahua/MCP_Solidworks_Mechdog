@@ -347,6 +347,11 @@ namespace SolidworksExecution.Services
                 bool? offsetReverseParam = p?.Value<bool?>("offset_reverse");
                 bool offsetReverse = offsetReverseParam ?? false;
                 bool translateSurface = p?.Value<bool?>("translate_surface") ?? false;
+                double fromOffset = p?.Value<double?>("from_offset") ?? 0.0;
+                bool fromOffsetReverse = p?.Value<bool?>("from_offset_reverse") ?? false;
+                int startCond = fromOffset > 1e-9
+                    ? (int)swStartConditions_e.swStartOffset
+                    : (int)swStartConditions_e.swStartSketchPlane;
                 // v0.2.6 (#1): native flip_side_to_cut (cut outside contour), draft_angle_deg + draft_outward,
                 // and depth2 (asymmetric two-direction extrude) backed by FeatureExtrusion3 / FeatureCut4.
                 bool flipSideToCut = p?.Value<bool?>("flip_side_to_cut") ?? false;
@@ -837,10 +842,11 @@ namespace SolidworksExecution.Services
                     feature = thin
                         ? FeatureCutThinOnce(featureMgr, dir, singleDir, flipSideToCut, endCond, endCond2,
                             depthVal, depth2Val, draftEnable, draftOutward, draftRad,
-                            thinThickness, thinThickness2, thinTypeValue, useFeatScope: true)
+                            thinThickness, thinThickness2, thinTypeValue, useFeatScope: true,
+                            startCond: startCond, startOffset: fromOffset, flipStartOffset: fromOffsetReverse)
                         : FeatureCutOnce(featureMgr, dir, singleDir, flipSideToCut, endCond, endCond2,
                             depthVal, depth2Val, draftEnable, draftOutward, draftRad, normalCut,
-                            offsetReverse, translateSurface);
+                            offsetReverse, translateSurface, startCond, fromOffset, fromOffsetReverse);
                     if (feature == null && offsetFromSurface && !thin && !offsetReverseParam.HasValue && !string.IsNullOrEmpty(activeProfileSketchName))
                     {
                         modelDoc.ClearSelection2(true);
@@ -855,7 +861,7 @@ namespace SolidworksExecution.Services
                         {
                             feature = FeatureCutOnce(featureMgr, dir, singleDir, flipSideToCut, endCond, endCond2,
                                 depthVal, depth2Val, draftEnable, draftOutward, draftRad, normalCut,
-                                !offsetReverse, translateSurface);
+                                !offsetReverse, translateSurface, startCond, fromOffset, fromOffsetReverse);
                             ExecLog.Write($"cut: offset_from_surface OffsetReverse1={!offsetReverse} retry -> feature={(feature != null)}");
                         }
                     }
@@ -995,7 +1001,8 @@ namespace SolidworksExecution.Services
                     feature = thin
                         ? FeatureExtrusionThinOnce(featureMgr, singleDir, reverse, endCond, endCond2,
                             depthVal, depth2Val, draftEnable, draftOutward, draftRad,
-                            thinThickness, thinThickness2, thinTypeValue, merge, useFeatScope, useAutoSelect)
+                            thinThickness, thinThickness2, thinTypeValue, merge, useFeatScope, useAutoSelect,
+                            startCond: startCond, startOffset: fromOffset, flipStartOffset: fromOffsetReverse)
                         : featureMgr.FeatureExtrusion3(
                             singleDir, false, reverse,
                             endCond, endCond2,
@@ -1005,8 +1012,8 @@ namespace SolidworksExecution.Services
                             draftRad, (!singleDir && draftEnable) ? draftRad : 0.0,
                             offsetReverse, false, translateSurface, false,
                             merge, useFeatScope, useAutoSelect,
-                            (int)swStartConditions_e.swStartSketchPlane, 0,
-                            false) as IFeature;
+                            startCond, fromOffset,
+                            fromOffsetReverse) as IFeature;
                     // v0.9.8: For offset_from_surface boss, if OffsetReverse1=false fails (e.g. sketch closer to
                     // target face than offset_distance, like Excavator Boss-Extrude9), retry with OffsetReverse1=true
                     // (and flipped reverse if still null) before giving up.
@@ -1039,8 +1046,8 @@ namespace SolidworksExecution.Services
                                     draftRad, (!singleDir && draftEnable) ? draftRad : 0.0,
                                     tor, false, translateSurface, false,
                                     merge, useFeatScope, useAutoSelect,
-                                    (int)swStartConditions_e.swStartSketchPlane, 0,
-                                    false) as IFeature;
+                                    startCond, fromOffset,
+                                    fromOffsetReverse) as IFeature;
                                 ExecLog.Write($"boss: offset_from_surface retry (rev={tr}, offRev={tor}) -> feature={(feature != null)}");
                                 if (feature != null) break;
                             }
@@ -2891,6 +2898,13 @@ namespace SolidworksExecution.Services
                 {
                     string bname = arr[i].ToString().Trim();
                     target = solidBodies.FirstOrDefault(b => string.Equals(b.Name, bname, StringComparison.OrdinalIgnoreCase));
+                    if (target == null && arr.Count == 1 && solidBodies.Count == 1)
+                    {
+                        // v0.9.9: Localized body-name fallback (e.g. EN 'Cut-Extrude22' vs ZH '切除-拉伸12')
+                        // safe ONLY when the part has a single solid body.
+                        target = solidBodies[0];
+                        ExecLog.Write($"SelectSolidBodiesForPattern: single-body fallback '{bname}' -> '{target.Name}'");
+                    }
                     if (target == null)
                     {
                         error = $"Solid body '{bname}' not found (available: {string.Join(", ", solidBodies.Select(b => b.Name))}).";
@@ -3140,13 +3154,14 @@ namespace SolidworksExecution.Services
                             }
                         };
 
-                        feature = featureMgr.InsertMirrorFeature2(hasBodyArray, geometryPattern, hasBodyArray, false, 0) as IFeature;
+                        bool knitSurfaces = p?.Value<bool?>("knit_surfaces") ?? false;
+                        feature = featureMgr.InsertMirrorFeature2(hasBodyArray, geometryPattern, hasBodyArray, knitSurfaces, 0) as IFeature;
                         if (feature == null && hasBodyArray)
                         {
                             // v0.9.7: Disjoint/offset bodies cannot merge into one solid (Merge=true returns null
                             // in SW2024 & SW2026). Re-select and retry with Merge=false to create the mirrored body.
                             selectMirrorPlaneAndSeeds();
-                            feature = featureMgr.InsertMirrorFeature2(true, geometryPattern, false, false, 0) as IFeature;
+                            feature = featureMgr.InsertMirrorFeature2(true, geometryPattern, false, knitSurfaces, 0) as IFeature;
                             ExecLog.Write($"mirror: body retry(merge=false) bodies={patternBodiesJson} plane={planeName} -> {(feature == null ? "NULL" : feature.Name)}");
                         }
                         ExecLog.Write($"mirror: bodies={hasBodyArray} features=[{string.Join(",", mirrorNames)}] plane={planeName} faceIdx={planeFaceIndex} geoPat={geometryPattern} rolled={mirrorRolled} -> {(feature == null ? "NULL" : feature.Name)}");
@@ -3880,7 +3895,8 @@ namespace SolidworksExecution.Services
             int endCond, int endCond2, double depthVal, double depth2Val,
             bool draftEnable, bool draftOutward, double draftRad,
             double thickness1, double thickness2, int thinType,
-            bool merge, bool useFeatScope, bool useAutoSelect)
+            bool merge, bool useFeatScope, bool useAutoSelect,
+            int startCond = (int)swStartConditions_e.swStartSketchPlane, double startOffset = 0.0, bool flipStartOffset = false)
         {
             return featureMgr.FeatureExtrusionThin2(
                 singleDir, false, reverse,
@@ -3893,13 +3909,14 @@ namespace SolidworksExecution.Services
                 merge,
                 thickness1, thickness2, 0.0, thinType, 0, false, 0.0,
                 useFeatScope, useAutoSelect,
-                (int)swStartConditions_e.swStartSketchPlane, 0, false) as IFeature;
+                startCond, startOffset, flipStartOffset) as IFeature;
         }
 
         private IFeature FeatureCutThinOnce(IFeatureManager featureMgr, bool dir, bool singleDir, bool flipSideToCut,
             int endCond, int endCond2, double depthVal, double depth2Val,
             bool draftEnable, bool draftOutward, double draftRad,
-            double thickness1, double thickness2, int thinType, bool useFeatScope)
+            double thickness1, double thickness2, int thinType, bool useFeatScope,
+            int startCond = (int)swStartConditions_e.swStartSketchPlane, double startOffset = 0.0, bool flipStartOffset = false)
         {
             // FeatureCutThin2 has the FeatureExtrusionThin2 shape minus Merge. It has no
             // Normal Cut switch; sheet-metal requests are rejected before entering this path.
@@ -3913,7 +3930,7 @@ namespace SolidworksExecution.Services
                 false, false, false, false,
                 thickness1, thickness2, 0.0, thinType, 0, false, 0.0,
                 useFeatScope, true,
-                (int)swStartConditions_e.swStartSketchPlane, 0, false) as IFeature;
+                startCond, startOffset, flipStartOffset) as IFeature;
         }
 
         // -----------------------------------------------------------------------
@@ -4315,7 +4332,8 @@ namespace SolidworksExecution.Services
         private IFeature FeatureCutOnce(IFeatureManager featureMgr, bool dir, bool singleDir, bool flipSideToCut,
             int endCond, int endCond2, double depthVal, double depth2Val,
             bool draftEnable, bool draftOutward, double draftRad, bool normalCut,
-            bool offsetReverse = false, bool translateSurface = false)
+            bool offsetReverse = false, bool translateSurface = false,
+            int startCond = (int)swStartConditions_e.swStartSketchPlane, double startOffset = 0.0, bool flipStartOffset = false)
         {
             return featureMgr.FeatureCut4(
                 singleDir, flipSideToCut, dir,
@@ -4327,8 +4345,8 @@ namespace SolidworksExecution.Services
                 offsetReverse, false, translateSurface, false,
                 normalCut, true, true,
                 false, false, false,
-                (int)swStartConditions_e.swStartSketchPlane, 0,
-                false, false) as IFeature;
+                startCond, startOffset,
+                flipStartOffset, false) as IFeature;
         }
     }
 }

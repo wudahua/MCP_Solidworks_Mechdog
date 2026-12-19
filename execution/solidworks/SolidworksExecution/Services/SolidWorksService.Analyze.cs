@@ -1437,20 +1437,31 @@ namespace SolidworksExecution.Services
                 var hj = new JObject();
                 int htype = 0;
                 try { htype = def.Type; } catch { }
+                // v0.9.9: IWizardHoleFeatureData2.Type returns swWzdHoleTypes_e (0..90, e.g. 22=swHoleBlind, 25=swHoleThru),
+                // not swWzdGeneralHoleTypes_e (0..8). Normalize all standard codes to canonical hole_type names.
                 string htypeName;
-                switch (htype)
-                {
-                    case 0: htypeName = "counterbore"; break;
-                    case 1: htypeName = "countersink"; break;
-                    case 2: htypeName = "hole"; break;
-                    case 3: htypeName = "tap"; break;
-                    case 4: htypeName = "pipe_tap"; break;
-                    case 5: htypeName = "legacy"; break;
-                    case 6: htypeName = "counterbore_slot"; break;
-                    case 7: htypeName = "countersink_slot"; break;
-                    case 8: htypeName = "hole_slot"; break;
-                    default: htypeName = $"type_{htype}"; break;
-                }
+                if (htype == 0 || htype == 5 || htype == 22 || htype == 23 || (htype >= 25 && htype <= 28))
+                    htypeName = "hole";
+                else if (htype == 1 || htype == 6)
+                    htypeName = "tapered";
+                else if (htype == 2 || htype == 7 || (htype >= 10 && htype <= 21))
+                    htypeName = "counterbore";
+                else if (htype == 3 || htype == 8 || htype == 24 || htype == 29 || htype == 30 || (htype >= 43 && htype <= 45))
+                    htypeName = "countersink";
+                else if (htype == 4 || htype == 9)
+                    htypeName = "counterdrill";
+                else if ((htype >= 31 && htype <= 36) || (htype >= 46 && htype <= 56))
+                    htypeName = "tap";
+                else if (htype >= 37 && htype <= 42)
+                    htypeName = "pipe_tap";
+                else if (htype >= 57 && htype <= 68)
+                    htypeName = "counterbore_slot";
+                else if (htype == 69 || htype == 70 || (htype >= 72 && htype <= 75))
+                    htypeName = "hole_slot";
+                else if (htype == 71 || (htype >= 76 && htype <= 79) || htype == 90)
+                    htypeName = "countersink_slot";
+                else
+                    htypeName = $"type_{htype}";
                 hj["hole_type"] = htypeName;
                 hj["hole_type_code"] = htype;
 
@@ -1590,6 +1601,8 @@ namespace SolidworksExecution.Services
                             }
                         }
                         try { smj["body_count"] = sdef.GetPatternBodyCount(); } catch { }
+                        try { if (sdef.KnitSurface) smj["knit_surfaces"] = true; } catch { }
+                        try { smj["merge_solids"] = sdef.Merge; } catch { }
                         try
                         {
                             var pbArr = sdef.PatternBodyArray as object[];
@@ -2244,18 +2257,72 @@ namespace SolidworksExecution.Services
                                             for (int ri = 0; ri < allRegions.Length; ri++)
                                                 regSigs[ri] = sigOf(allRegions[ri]);
 
+                                            var regCenters = new double[allRegions.Length][];
+                                            var regEdges = new int[allRegions.Length];
+                                            var regPerims = new double[allRegions.Length];
+                                            for (int ri = 0; ri < allRegions.Length; ri++)
+                                                TryGetRegionAnchor(allRegions[ri] as ISketchRegion, out regCenters[ri], out regEdges[ri], out regPerims[ri]);
+
                                             var matched = new SortedSet<int>();
                                             foreach (var co in contours)
                                             {
                                                 if (co == null) continue;
+                                                bool hit = false;
                                                 string csig = sigOf(co);
-                                                if (string.IsNullOrEmpty(csig)) continue;
-                                                for (int ri = 0; ri < regSigs.Length; ri++)
+                                                if (!string.IsNullOrEmpty(csig))
                                                 {
-                                                    if (string.Equals(regSigs[ri], csig, StringComparison.Ordinal))
+                                                    for (int ri = 0; ri < regSigs.Length; ri++)
                                                     {
-                                                        matched.Add(ri);
-                                                        break;
+                                                        if (!matched.Contains(ri) && string.Equals(regSigs[ri], csig, StringComparison.Ordinal))
+                                                        {
+                                                            matched.Add(ri);
+                                                            hit = true;
+                                                            break;
+                                                        }
+                                                    }
+                                                }
+                                                // v0.9.9: Fallback to 3D centroid proximity (<5mm) when exact edge-signature
+                                                // string misses a contour (e.g. Boss-Extrude9 4th contour with inner/outer loop diff).
+                                                if (!hit)
+                                                {
+                                                    double[] cCenter = null; int cEdges = 0; double cPerim = 0;
+                                                    if (co is ISketchRegion csr)
+                                                        TryGetRegionAnchor(csr, out cCenter, out cEdges, out cPerim);
+                                                    else if (co is ISketchContour csc)
+                                                    {
+                                                        var cEdgeObjs = csc.GetEdges() as object[];
+                                                        if (cEdgeObjs != null && cEdgeObjs.Length > 0)
+                                                        {
+                                                            double sx = 0, sy = 0, sz = 0, ws = 0;
+                                                            foreach (var eo in cEdgeObjs)
+                                                            {
+                                                                var ced = eo as IEdge;
+                                                                if (ced == null) continue;
+                                                                var ejE = BuildEdgeJson(ced, -1);
+                                                                var mid = ejE["mid"] as JArray;
+                                                                double len = ejE.Value<double?>("length") ?? 0.0;
+                                                                if (mid != null && mid.Count >= 3)
+                                                                {
+                                                                    double w = len > 1e-9 ? len : 1.0;
+                                                                    sx += (double)mid[0] * w; sy += (double)mid[1] * w; sz += (double)mid[2] * w; ws += w;
+                                                                }
+                                                            }
+                                                            if (ws > 0) cCenter = new[] { R6(sx / ws), R6(sy / ws), R6(sz / ws) };
+                                                        }
+                                                    }
+                                                    if (cCenter != null)
+                                                    {
+                                                        int bestRi = -1; double bestD = 0.005;
+                                                        for (int ri = 0; ri < allRegions.Length; ri++)
+                                                        {
+                                                            if (matched.Contains(ri) || regCenters[ri] == null) continue;
+                                                            double dx = regCenters[ri][0] - cCenter[0];
+                                                            double dy = regCenters[ri][1] - cCenter[1];
+                                                            double dz = regCenters[ri][2] - cCenter[2];
+                                                            double d = Math.Sqrt(dx * dx + dy * dy + dz * dz);
+                                                            if (d < bestD) { bestD = d; bestRi = ri; }
+                                                        }
+                                                        if (bestRi >= 0) matched.Add(bestRi);
                                                     }
                                                 }
                                             }
@@ -2266,16 +2333,13 @@ namespace SolidworksExecution.Services
                                                 foreach (int mi in matched)
                                                 {
                                                     rarr.Add(mi);
-                                                    double[] rCenter;
-                                                    int rEdges;
-                                                    double rPerim;
-                                                    if (TryGetRegionAnchor(allRegions[mi] as ISketchRegion, out rCenter, out rEdges, out rPerim))
+                                                    if (regCenters[mi] != null)
                                                     {
                                                         aarr.Add(new JObject
                                                         {
-                                                            ["center"] = new JArray { rCenter[0], rCenter[1], rCenter[2] },
-                                                            ["edge_count"] = rEdges,
-                                                            ["perimeter"] = rPerim
+                                                            ["center"] = new JArray { regCenters[mi][0], regCenters[mi][1], regCenters[mi][2] },
+                                                            ["edge_count"] = regEdges[mi],
+                                                            ["perimeter"] = regPerims[mi]
                                                         });
                                                     }
                                                 }

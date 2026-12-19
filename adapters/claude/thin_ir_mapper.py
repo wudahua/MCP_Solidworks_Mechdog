@@ -338,11 +338,26 @@ def _extrude_node(feature: dict, block: dict) -> dict:
         node["offset_reverse"] = True
     if block.get("translate_surface") is True:
         node["translate_surface"] = True
+    if block.get("from_type") == "offset":
+        foff = block.get("from_offset")
+        if isinstance(foff, (int, float)) and float(foff) > 1e-9:
+            node["from_offset"] = float(foff)
+            if block.get("from_offset_reverse") is True:
+                node["from_offset_reverse"] = True
     reg_anchors = block.get("region_anchors")
+    reg_indices = block.get("region_indices")
+    contour_count = block.get("contour_count")
+    matched_count = (
+        len(reg_anchors) if isinstance(reg_anchors, list) and reg_anchors
+        else (len(reg_indices) if isinstance(reg_indices, list) and reg_indices else 0)
+    )
+    if isinstance(contour_count, int) and contour_count > 0 and matched_count > 0 and matched_count < contour_count:
+        raise ThinIrMappingError(
+            "RESOLVER_GAP",
+            f"{feature.get('name')}: contour_count={contour_count} but only {matched_count} region(s) matched (refusing to silently drop contours)")
     if isinstance(reg_anchors, list) and reg_anchors:
         node["region_anchors"] = copy.deepcopy(reg_anchors)
     else:
-        reg_indices = block.get("region_indices")
         if (
             isinstance(reg_indices, list)
             and reg_indices
@@ -420,10 +435,13 @@ def _mirror_node(feature: dict, block: dict, feature_name_to_id: dict[str, str])
     if block.get("mirror_bodies") is True and (not isinstance(seed_names, list) or not seed_names):
         bnames = block.get("body_names")
         bcount = block.get("body_count")
-        if isinstance(bnames, list) and bnames and all(isinstance(b, str) and b.strip() for b in bnames):
-            return {"type": "mirror", "plane": plane_spec, "bodies": list(bnames)}
+        extra_m = {"knit_surfaces": True} if block.get("knit_surfaces") is True else {}
+        # v0.9.9: For single-body parts (body_count==1), prefer locale-independent [0] over localized
+        # body_names (e.g. EN 'Cut-Extrude22' vs ZH '切除-拉伸12'). Keep body_names for multi-body parts.
         if bcount == 1:
-            return {"type": "mirror", "plane": plane_spec, "bodies": [0]}
+            return {"type": "mirror", "plane": plane_spec, "bodies": [0], **extra_m}
+        if isinstance(bnames, list) and bnames and all(isinstance(b, str) and b.strip() for b in bnames):
+            return {"type": "mirror", "plane": plane_spec, "bodies": list(bnames), **extra_m}
         raise ThinIrMappingError(
             "RESOLVER_GAP",
             f"{name}: mirror_bodies requires explicit body_names (got body_count={bcount!r}); refusing to guess bodies=[0]")
