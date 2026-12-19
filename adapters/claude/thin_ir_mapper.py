@@ -398,7 +398,15 @@ def _mirror_node(feature: dict, block: dict, feature_name_to_id: dict[str, str])
             f"{name}: mirror requires canonical datum plane or plane_face anchor (got {plane_raw!r})")
     seed_names = block.get("features")
     if block.get("mirror_bodies") is True and (not isinstance(seed_names, list) or not seed_names):
-        return {"type": "mirror", "plane": plane_spec, "bodies": [0]}
+        bnames = block.get("body_names")
+        bcount = block.get("body_count")
+        if isinstance(bnames, list) and bnames and all(isinstance(b, str) and b.strip() for b in bnames):
+            return {"type": "mirror", "plane": plane_spec, "bodies": list(bnames)}
+        if bcount == 1:
+            return {"type": "mirror", "plane": plane_spec, "bodies": [0]}
+        raise ThinIrMappingError(
+            "RESOLVER_GAP",
+            f"{name}: mirror_bodies requires explicit body_names (got body_count={bcount!r}); refusing to guess bodies=[0]")
     if not isinstance(seed_names, list) or not seed_names:
         raise ThinIrMappingError("RESOLVER_GAP", f"{name}: mirror requires non-empty features list")
     mapped_ids = []
@@ -408,7 +416,10 @@ def _mirror_node(feature: dict, block: dict, feature_name_to_id: dict[str, str])
             raise ThinIrMappingError(
                 "RESOLVER_GAP", f"{name}: mirrored seed feature {sn!r} was not mapped to an earlier node")
         mapped_ids.append(nid)
-    return {"type": "mirror", "plane": plane_spec, "features": mapped_ids}
+    mnode = {"type": "mirror", "plane": plane_spec, "features": mapped_ids}
+    if block.get("geometry_pattern") is True:
+        mnode["geometry_pattern"] = True
+    return mnode
 
 
 def _circular_pattern_node(feature: dict, block: dict, feature_name_to_id: dict[str, str]) -> dict:
@@ -486,6 +497,23 @@ def _linear_pattern_node(feature: dict, block: dict, feature_name_to_id: dict[st
 
 def _fillet_node(feature: dict, block: dict) -> dict:
     name = feature.get("name")
+    # v0.9.7: Full-round fillet (fillet_type=3, radius=0.0) uses 3 face sets instead of radius + edges.
+    if block.get("fillet_type") == 3:
+        fs1, fs2, fs3 = block.get("face_set1"), block.get("face_set2"), block.get("face_set3")
+        if all(isinstance(fs, list) and fs for fs in (fs1, fs2, fs3)):
+            node = {
+                "type": "fillet",
+                "mode": "full_round",
+                "face_sets": [copy.deepcopy(fs1), copy.deepcopy(fs2), copy.deepcopy(fs3)],
+            }
+            if block.get("propagate_tangent") is False:
+                node["propagate_tangent"] = False
+            if block.get("keep_features") is False:
+                node["keep_features"] = False
+            return node
+        raise ThinIrMappingError(
+            "RESOLVER_GAP",
+            f"{name}: full_round fillet (fillet_type=3) requires face_set1/face_set2/face_set3 anchors (re-run save_analysis with v0.9.7+)")
     radius = block.get("radius")
     edges = block.get("edges")
     if not isinstance(radius, (int, float)) or radius <= 0:

@@ -1537,10 +1537,13 @@ namespace SolidworksExecution.Services
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "MISSING_PARAMETER", "feature_type is required: 'fillet' or 'chamfer'.");
 
+                string fullRoundFacesJson = (p?.Value<string>("full_round_faces_json") ?? "").Trim();
+                bool isFullRound = featureType == "fillet" && !string.IsNullOrEmpty(fullRoundFacesJson);
                 double? radiusOrDist = p?.Value<double?>("radius_or_distance");
-                if (radiusOrDist == null)
+                if (!isFullRound && (radiusOrDist == null || radiusOrDist.Value <= 0.0))
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                        "MISSING_PARAMETER", "radius_or_distance is required.");
+                        "MISSING_PARAMETER", "radius_or_distance (> 0) is required (unless full_round_faces_json is provided for a full-round fillet).");
+                double radVal = radiusOrDist ?? 0.0;
 
                 var modelDoc = _solidWorks.IActiveDoc2 as IModelDoc2;
                 if (modelDoc == null)
@@ -1557,6 +1560,113 @@ namespace SolidworksExecution.Services
                     modelDoc.SketchManager.InsertSketch(true);
 
                 modelDoc.ClearSelection2(true);
+
+                // v0.9.7: Full-round fillet (swFeatureFilletType_FullRound=3, 3 face sets: marks 1, 2, 4).
+                if (isFullRound)
+                {
+                    JArray setsArr;
+                    try { setsArr = JArray.Parse(fullRoundFacesJson); }
+                    catch (Exception ex)
+                    {
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "INVALID_PARAMETER", $"full_round_faces_json must be a JSON array of 3 face-index arrays: {ex.Message}");
+                    }
+                    if (setsArr.Count != 3)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "INVALID_PARAMETER", $"full_round_faces_json must contain exactly 3 face-index arrays (got {setsArr.Count}).");
+
+                    var allFacesFR = CollectSolidFaces(modelDoc);
+                    var selMgrFR = modelDoc.SelectionManager as ISelectionMgr;
+                    // SolidWorks official selection marks for Full Round Fillet:
+                    // Side Face Set 1 = 2, Center Face Set = 512, Side Face Set 2 = 4.
+                    int[] marks = new[] { 2, 512, 4 };
+                    var faceSetsObj = new object[3][];
+                    int totalSelFR = 0;
+                    for (int si = 0; si < 3; si++)
+                    {
+                        var set = setsArr[si] as JArray;
+                        if (set == null || set.Count == 0)
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "INVALID_PARAMETER", $"full_round_faces_json[{si}] must be a non-empty array of face indices.");
+                        var sdFR = selMgrFR?.CreateSelectData();
+                        if (sdFR != null) sdFR.Mark = marks[si];
+                        var setList = new List<object>();
+                        foreach (var tok in set)
+                        {
+                            int fi = tok.Value<int>();
+                            if (fi < 0 || fi >= allFacesFR.Count)
+                                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                    "FACE_NOT_FOUND", $"full_round_faces_json[{si}] index {fi} out of range (0..{allFacesFR.Count - 1}).");
+                            if (!((allFacesFR[fi] as IEntity)?.Select4(true, sdFR) ?? false))
+                                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                    "FACE_SELECTION_FAILED", $"Failed to select face index {fi} in full-round set {si + 1} (mark {marks[si]}).");
+                            setList.Add(new System.Runtime.InteropServices.DispatchWrapper(allFacesFR[fi]));
+                            totalSelFR++;
+                        }
+                        faceSetsObj[si] = setList.ToArray();
+                    }
+
+                    bool propFR = p?.Value<bool?>("propagate_tangent") ?? true;
+                    bool keepFR = p?.Value<bool?>("keep_features") ?? true;
+                    int optsFR = 0;
+                    if (propFR) optsFR |= (int)swFeatureFilletOptions_e.swFeatureFilletPropagate;
+                    if (keepFR) optsFR |= (int)swFeatureFilletOptions_e.swFeatureFilletKeepFeatures;
+
+                    IFeature frFeat = modelDoc.FeatureManager.FeatureFillet3(
+                        optsFR, 0.0, 0.0, 0.0,
+                        (int)swFeatureFilletType_e.swFeatureFilletType_FullRound,
+                        0, 0,
+                        null, null, null, null, null, null, null) as IFeature;
+                    ExecLog.Write($"add_edge_feature full_round(FeatureFillet3): opts={optsFR} faces={totalSelFR} -> {(frFeat == null ? "NULL" : frFeat.Name)}");
+                    if (frFeat == null)
+                    {
+                        try
+                        {
+                            var fd = modelDoc.FeatureManager.CreateDefinition((int)swFeatureNameID_e.swFmFillet) as ISimpleFilletFeatureData2;
+                            if (fd != null)
+                            {
+                                fd.Initialize((int)swSimpleFilletType_e.swFullRoundFillet);
+                                fd.SetFaces((int)swSimpleFilletWhichFaces_e.swFullRoundFilletSet1, faceSetsObj[0]);
+                                fd.SetFaces((int)swSimpleFilletWhichFaces_e.swFullRoundFilletCenterSet, faceSetsObj[1]);
+                                fd.SetFaces((int)swSimpleFilletWhichFaces_e.swFullRoundFilletSet2, faceSetsObj[2]);
+                                fd.PropagateToTangentFaces = propFR;
+                                try { fd.KeepFeatures = keepFR; } catch { }
+                                frFeat = modelDoc.FeatureManager.CreateFeature(fd) as IFeature;
+                                ExecLog.Write($"add_edge_feature full_round(CreateDefinition fallback): -> {(frFeat == null ? "NULL" : frFeat.Name)}");
+                            }
+                        }
+                        catch (Exception exFR)
+                        {
+                            ExecLog.Write($"add_edge_feature full_round fallback exception: {exFR.Message}");
+                        }
+                    }
+                    modelDoc.ClearSelection2(true);
+                    if (frFeat == null)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "FEATURE_CREATION_FAILED", "Full-round fillet creation returned null after selecting all 3 face sets.",
+                            stage: "create_edge_feature", selectedCount: totalSelFR, requiredCount: totalSelFR);
+
+                    modelDoc.EditRebuild3();
+                    var frResp = new ExecutionResponse
+                    {
+                        OperationId = request.OperationId,
+                        Status = "COMPLETED",
+                        Verified = true,
+                        StateVersion = _guard.GetCurrentStateVersion() + 1,
+                        CadState = new CadState
+                        {
+                            StateVersion = _guard.GetCurrentStateVersion() + 1,
+                            ActiveDocument = modelDoc.GetTitle(),
+                            DocumentType = "PART",
+                            ActiveSketch = null,
+                            Features = new List<string> { frFeat.Name, "mode=full_round", $"selected_faces={totalSelFR}" },
+                            Dimensions = new List<string>()
+                        },
+                        Error = null
+                    };
+                    _guard.RegisterCompleted(request.OperationId, frResp);
+                    return frResp;
+                }
 
                 // Selection priority: edge_indices (robust) → edges_json (coords) → ex/ey/ez (single coord).
                 // edge_indices is a JSON array of integers matching the `i` field from analyze_model(edges).
@@ -2827,13 +2937,51 @@ namespace SolidworksExecution.Services
                                 "PLANE_NOT_FOUND",
                                 $"Mirror plane '{planeName}' not found. Use a default plane name, a created reference plane's name, or plane_face_index.");
 
+                        Action selectMirrorPlaneAndSeeds = () =>
+                        {
+                            modelDoc.ClearSelection2(true);
+                            if (hasBodyArray)
+                            {
+                                int bSel2; string bErr2;
+                                SelectSolidBodiesForPattern(modelDoc, patternBodiesJson, 256, out bSel2, out bErr2);
+                            }
+                            if (planeFaceIndex >= 0)
+                            {
+                                var af2 = CollectSolidFaces(modelDoc);
+                                if (planeFaceIndex < af2.Count)
+                                {
+                                    var sm2 = modelDoc.SelectionManager as ISelectionMgr;
+                                    var sd2 = sm2?.CreateSelectData();
+                                    if (sd2 != null) sd2.Mark = 2;
+                                    (af2[planeFaceIndex] as IEntity)?.Select4(true, sd2);
+                                }
+                            }
+                            else
+                            {
+                                SelectPlaneFlexible(modelDoc, planeName, true, 2);
+                            }
+                        };
+
                         feature = featureMgr.InsertMirrorFeature2(hasBodyArray, geometryPattern, hasBodyArray, false, 0) as IFeature;
+                        if (feature == null && hasBodyArray)
+                        {
+                            // v0.9.7: Disjoint/offset bodies cannot merge into one solid (Merge=true returns null
+                            // in SW2024 & SW2026). Re-select and retry with Merge=false to create the mirrored body.
+                            selectMirrorPlaneAndSeeds();
+                            feature = featureMgr.InsertMirrorFeature2(true, geometryPattern, false, false, 0) as IFeature;
+                            ExecLog.Write($"mirror: body retry(merge=false) bodies={patternBodiesJson} plane={planeName} -> {(feature == null ? "NULL" : feature.Name)}");
+                        }
                         ExecLog.Write($"mirror: bodies={hasBodyArray} features=[{string.Join(",", mirrorNames)}] plane={planeName} faceIdx={planeFaceIndex} geoPat={geometryPattern} rolled={mirrorRolled} -> {(feature == null ? "NULL" : feature.Name)}");
-                        if (feature == null && !geometryPattern)
+                        if (feature == null)
+                        {
+                            string seedDesc = hasBodyArray ? $"bodies={patternBodiesJson}" : $"features=[{string.Join(", ", mirrorNames)}]";
+                            string hint = hasBodyArray
+                                ? "Check that the body index/name exists and the mirror plane is valid."
+                                : (!geometryPattern ? " When mirroring multi-feature seeds across an offset plane or planar face, retry with geometry_pattern=true." : "");
                             return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                                 "PATTERN_FAILED",
-                                $"InsertMirrorFeature2 returned null for [{string.Join(", ", mirrorNames)}] about '{(planeFaceIndex >= 0 ? $"face#{planeFaceIndex}" : planeName)}'. " +
-                                "When mirroring multi-feature seeds across an offset plane or planar face, retry with geometry_pattern=true.");
+                                $"InsertMirrorFeature2 returned null for {seedDesc} about '{(planeFaceIndex >= 0 ? $"face#{planeFaceIndex}" : planeName)}'.{hint}");
+                        }
                     }
                     finally
                     {

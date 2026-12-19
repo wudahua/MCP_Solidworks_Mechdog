@@ -885,6 +885,15 @@ namespace SolidworksExecution.Services
                     }
 
                     createdFeat = featureMgr.InsertMirrorFeature2(true, false, mergeSolids, knitSurfaces, 0) as IFeature;
+                    if (createdFeat == null && mergeSolids)
+                    {
+                        // v0.9.7: Disjoint/offset bodies cannot merge into one solid; retry with mergeSolids=false.
+                        modelDoc.ClearSelection2(true);
+                        SelectPlaneFlexible(modelDoc, planeName, false, 2);
+                        for (int i = 0; i < bodyArr.Count; i++)
+                            SelectBodyByName(modelDoc, bodyArr[i].Value<string>(), true, 256, null);
+                        createdFeat = featureMgr.InsertMirrorFeature2(true, false, false, knitSurfaces, 0) as IFeature;
+                    }
                 }
                 else if (operation == "combine")
                 {

@@ -723,7 +723,7 @@ namespace SolidworksExecution.Services
                 TryReadBaseFlange(feat, fj);
             else if (type == "EdgeFlange")
                 TryReadEdgeFlange(feat, modelDoc, fj);
-            else if (type == "MirrorPattern")
+            else if (type == "MirrorPattern" || type == "MirrorSolid")
                 TryReadMirror(feat, modelDoc, fj);
 
             // Extrude/cut end-condition + depth (blind) + reverse flag, so a rebuild knows HOW it was made.
@@ -1472,6 +1472,21 @@ namespace SolidworksExecution.Services
                             }
                         }
                         try { smj["body_count"] = sdef.GetPatternBodyCount(); } catch { }
+                        try
+                        {
+                            var pbArr = sdef.PatternBodyArray as object[];
+                            if (pbArr != null && pbArr.Length > 0)
+                            {
+                                var bnames = new JArray();
+                                foreach (var bo in pbArr)
+                                {
+                                    var bn = (bo as IBody2)?.Name;
+                                    if (!string.IsNullOrEmpty(bn)) bnames.Add(bn);
+                                }
+                                if (bnames.Count > 0) smj["body_names"] = bnames;
+                            }
+                        }
+                        catch { }
                     }
                     finally
                     {
@@ -1525,6 +1540,7 @@ namespace SolidworksExecution.Services
                             mj["plane_face"] = anc;
                         }
                     }
+                    try { if (def.GeometryPattern) mj["geometry_pattern"] = true; } catch { }
                     var feats = def.PatternFeatureArray as object[];
                     if (feats != null)
                     {
@@ -1660,6 +1676,44 @@ namespace SolidworksExecution.Services
                             srcEdges = edges.Length;
                             foreach (var eo in edges)
                                 addEdge(eo as IEdge);
+                        }
+
+                        // v0.9.7: Full-round fillet (fillet_type=3) uses swSimpleFilletWhichFaces_e:
+                        // swFullRoundFilletSet1=3, swFullRoundFilletCenterSet=4, swFullRoundFilletSet2=5.
+                        int ftVal = 0;
+                        try { ftVal = def.Type; } catch { }
+                        if (ftVal == (int)swSimpleFilletType_e.swFullRoundFillet)
+                        {
+                            int[] whichOnes = new[]
+                            {
+                                (int)swSimpleFilletWhichFaces_e.swFullRoundFilletSet1,
+                                (int)swSimpleFilletWhichFaces_e.swFullRoundFilletCenterSet,
+                                (int)swSimpleFilletWhichFaces_e.swFullRoundFilletSet2
+                            };
+                            for (int fsi = 0; fsi < 3; fsi++)
+                            {
+                                object[] fsObjs = null;
+                                try { fsObjs = def.GetFaces(whichOnes[fsi]) as object[]; } catch { }
+                                if (fsObjs != null && fsObjs.Length > 0)
+                                {
+                                    var fsArr = new JArray();
+                                    foreach (var fo in fsObjs)
+                                    {
+                                        var face = fo as IFace2;
+                                        if (face == null) continue;
+                                        var fjFace = BuildFaceJson(face, -1);
+                                        var pt = fjFace["point"] as JArray;
+                                        if (pt != null && pt.Count == 3)
+                                        {
+                                            var fanc = new JObject { ["near"] = pt };
+                                            if (fjFace["kind"] != null) fanc["kind"] = fjFace["kind"];
+                                            if (fjFace["normal"] != null) fanc["normal"] = fjFace["normal"];
+                                            fsArr.Add(fanc);
+                                        }
+                                    }
+                                    if (fsArr.Count > 0) flj[$"face_set{fsi + 1}"] = fsArr;
+                                }
+                            }
                         }
 
                         object[] fObjs = null;

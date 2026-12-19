@@ -718,6 +718,8 @@ def lower_mirror(node, feature_names, plane_face_index=None):
     bodies = node.get("bodies")
     seed_params = ({"bodies_json": json.dumps(bodies)} if bodies is not None
                    else {"features_json": json.dumps(feature_names)})
+    if node.get("geometry_pattern") is True:
+        seed_params["geometry_pattern"] = True
     seed_desc = "bodies %s" % bodies if bodies is not None else "%s" % feature_names
     if plane_face_index is not None:
         return [Op("create_pattern",
@@ -824,8 +826,20 @@ def lower_hole(node, face_index, center2d):
     ]
 
 
-def lower_fillet(node, edge_indices=None, resolved_conditions=None):
-    """fillet -> ONE add_edge_feature over resolved edge_indices, edge_conditions, or select_all_edges."""
+def lower_fillet(node, edge_indices=None, resolved_conditions=None, full_round_face_sets=None):
+    """fillet -> ONE add_edge_feature over resolved edge_indices, edge_conditions, select_all_edges,
+    or full_round_face_sets (3 face-index lists, v0.9.7)."""
+    if full_round_face_sets is not None:
+        params = {
+            "feature_type": "fillet",
+            "radius_or_distance": 0.0,
+            "full_round_faces_json": json.dumps([[int(i) for i in fs] for fs in full_round_face_sets]),
+        }
+        if node.get("propagate_tangent") is not None:
+            params["propagate_tangent"] = bool(node["propagate_tangent"])
+        if node.get("keep_features") is not None:
+            params["keep_features"] = bool(node["keep_features"])
+        return [Op("add_edge_feature", params, "full-round fillet on 3 face sets %s" % (full_round_face_sets,))]
     params = {"feature_type": "fillet",
               "radius_or_distance": float(node["radius"])}
     if node.get("propagate_tangent") is not None:

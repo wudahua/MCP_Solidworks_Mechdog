@@ -461,6 +461,10 @@ def add_mate(
     lock_rotation: bool = False,
     for_positioning_only: bool = False,
     rebuild: bool = True,
+    a_expected_kind: str = "",
+    b_expected_kind: str = "",
+    c_expected_kind: str = "",
+    d_expected_kind: str = "",
 ) -> str:
     """Add a mate between two component entities in the ACTIVE assembly.
     PathMate is NOT supported for creation; analyze_assembly(mates) reports it as type='path'.
@@ -511,6 +515,14 @@ def add_mate(
         params["for_positioning_only"] = True
     if not rebuild:
         params["rebuild"] = False
+    for ek_key, ek_val in (
+        ("a_expected_kind", a_expected_kind),
+        ("b_expected_kind", b_expected_kind),
+        ("c_expected_kind", c_expected_kind),
+        ("d_expected_kind", d_expected_kind),
+    ):
+        if ek_val:
+            params[ek_key] = ek_val
     return _call("add_mate", params)
 
 
@@ -1288,7 +1300,7 @@ def create_rib(
 @mcp.tool(structured_output=False)
 def add_edge_feature(
     feature_type: Literal["fillet", "chamfer"],
-    radius_or_distance: Annotated[float, Field(gt=0, description="Fillet radius / chamfer FIRST-face setback (D1) in METERS (e.g. 0.01 = 10mm)")],
+    radius_or_distance: Annotated[float, Field(ge=0, description="Fillet radius / chamfer FIRST-face setback (D1) in METERS (e.g. 0.01 = 10mm); 0 allowed only with full_round_faces_json")],
     edge_indices: str = "",
     ex: float = 0.0,
     ey: float = 0.0,
@@ -1305,6 +1317,7 @@ def add_edge_feature(
     keep_features: bool | None = None,
     conic_type: int = 0,
     conic_rho: float = 0.0,
+    full_round_faces_json: str = "",
     resolve_only: bool = False,
 ) -> str:
     """Apply a 3D edge modifier to solid body edges (post-extrusion). Distinct from sketch fillet/chamfer.
@@ -1356,6 +1369,10 @@ def add_edge_feature(
     params["propagate_tangent"] = propagate_tangent
     if keep_features is not None:
         params["keep_features"] = keep_features
+    if feature_type == "fillet" and full_round_faces_json:
+        params["full_round_faces_json"] = full_round_faces_json
+    elif radius_or_distance <= 0:
+        _fail("FAILED | INVALID_PARAMETER | radius_or_distance must be > 0 (unless full_round_faces_json is provided)")
     if feature_type == "fillet" and conic_type != 0:
         params["conic_type"] = conic_type
         params["conic_rho"] = conic_rho

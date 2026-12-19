@@ -317,6 +317,7 @@
         "keep_features": "boolean (optional — defaults to true for fillet and false for chamfer, matching SolidWorks UI defaults; controls swFeatureFilletKeepFeatures / swFeatureChamferKeepFeatures)",
         "conic_type": "integer (fillet only, optional, default 0 — cross-section profile: 0=Circular, 1=ConicRho, 2=ConicRadius, 3=CurvatureContinuous)",
         "conic_rho": "number (fillet only, optional, default 0.0 — rho in (0, 1) when conic_type=1, or conic radius in meters > 0 when conic_type=2)",
+        "full_round_faces_json": "string (fillet only, optional — JSON array of 3 non-empty solid face-index arrays [[side1...],[center...],[side2...]] for a FullRound fillet; radius_or_distance may be 0)",
         "resolve_only": "boolean (optional, default false — resolve and report matched edges without creating a feature or bumping state_version)"
       }
     },
@@ -625,7 +626,7 @@
         "angle": "number (circular only — degrees; with equal_spacing=true this is the TOTAL spread (use 360 for a full ring), with equal_spacing=false it is the angle BETWEEN adjacent instances)",
         "equal_spacing": "boolean (circular only, default true — true: angle=total spread, evenly divided; false: angle=per-instance spacing, may wrap/overlap)",
         "features_json": "string (mirror/circular/curve — JSON array of feature tree names, e.g. '[\"Edge-Flange1\",\"Sketched Bend2\"]'; ADR-022 JSON-string idiom)",
-        "bodies_json": "string (linear/circular, optional — JSON array of 0-based solid body indices or body names for multi-body patterns, e.g. '[0]' or '[\"Boss-Extrude2\"]')",
+        "bodies_json": "string (linear/circular/mirror, optional — JSON array of 0-based solid body indices or body names for multi-body patterns/body mirror, e.g. '[0]' or '[\"Boss-Extrude2\"]')",
         "plane": "string (mirror only — mirror plane name; canonical English default-plane names resolve on any localization; default 'Right Plane')",
         "geometry_pattern": "boolean (mirror/circular, default false — true mirrors/patterns geometry without solving each feature)",
         "skip_instances": "string (linear/circular/curve, optional, default '[]' -- JSON array of 1-based instance indices to skip, e.g. '[2,4]')",
@@ -1074,7 +1075,11 @@
         "c_index": "integer (optional; required for 'width' mate — tab 1 entity index)",
         "d_component": "string (optional; required for 'width' mate — tab 2 component Name2, nested path, or '@assembly')",
         "d_kind": "string (optional, default 'face'): 'face' | 'edge' | 'datum_plane'",
-        "d_index": "integer (optional; required for 'width' mate — tab 2 entity index)"
+        "d_index": "integer (optional; required for 'width' mate — tab 2 entity index)",
+        "a_expected_kind": "string (optional — expected face/edge geometric kind e.g. 'plane'|'cylinder'|'line'|'circle' for fail-fast ENTITY_KIND_MISMATCH before AddMate5)",
+        "b_expected_kind": "string (optional — expected face/edge geometric kind for side B)",
+        "c_expected_kind": "string (optional — expected face/edge geometric kind for side C)",
+        "d_expected_kind": "string (optional — expected face/edge geometric kind for side D)"
       }
     },
     "output": "-> see execution-response.json - Features = ['mate=<name>', 'type=...', 'error_status=...', 'created=true', 'rebuilt=true|false', 'solver_status=...', 'a_transform=[...]', 'b_transform=[...]', plus optional 'c_transform=[...]', 'd_transform=[...]' for width, 'timing_ms={resolve,select,solve,rebuild,readback,total}']"
@@ -1085,7 +1090,7 @@
       "operation_id": "string (required, unique idempotency key)",
       "state_version": "integer (required, must match current execution state)",
       "params": {
-        "mates_json": "string (required — JSON array of mate objects sharing add_mate's parameter schema: mate_type, a_component, a_kind?, a_index, b_component, b_kind?, b_index, plus optional c_*/d_* for width, alignment?, flip?, value?, value_min?, value_max?, gear_ratio_num?, gear_ratio_den?, lock_rotation?, for_positioning_only?; execution layer also accepts a direct 'mates' JSON array alias on raw HTTP)",
+        "mates_json": "string (required — JSON array of mate objects sharing add_mate's parameter schema: mate_type, a_component, a_kind?, a_index, b_component, b_kind?, b_index, plus optional c_*/d_* for width, a_expected_kind..d_expected_kind, alignment?, flip?, value?, value_min?, value_max?, gear_ratio_num?, gear_ratio_den?, lock_rotation?, for_positioning_only?; execution layer also accepts a direct 'mates' JSON array alias on raw HTTP)",
         "rebuild": "boolean (optional, default true — call EditRebuild3() once after the batch if >=1 mate succeeded)",
         "freeze_ui": "boolean (optional, default true — temporarily disable EnableFeatureTree and EnableGraphicsUpdate during the batch)",
         "stop_on_error": "boolean (optional, default true — stop on first failed mate; false continues remaining mates)"

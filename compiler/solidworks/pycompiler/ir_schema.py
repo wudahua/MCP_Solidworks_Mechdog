@@ -606,29 +606,42 @@ def validate(graph, *, require_sketch_frame=False):
                         errors.append("%s.remove_faces[%d]: must be an integer >= 0 or a face anchor ({near:[x,y,z]} or {face_index:N})." % (label, rj))
 
         elif ntype == "fillet":
-            if not _is_pos_number(node.get("radius")):
-                errors.append("%s: 'radius' must be a positive number (meters)." % label)
             if node.get("propagate_tangent") is not None and not isinstance(node.get("propagate_tangent"), bool):
                 errors.append("%s: 'propagate_tangent' must be a boolean." % label)
             if node.get("keep_features") is not None and not isinstance(node.get("keep_features"), bool):
                 errors.append("%s: 'keep_features' must be a boolean." % label)
-            ct = node.get("conic_type")
-            if ct is not None:
-                if not (isinstance(ct, int) and not isinstance(ct, bool) and 0 <= ct <= 3):
-                    errors.append("%s: 'conic_type' must be an integer in 0..3 (got %r)." % (label, ct))
-            cr = node.get("conic_rho")
-            if cr is not None:
-                if not _is_number(cr):
-                    errors.append("%s: 'conic_rho' must be a number (got %r)." % (label, cr))
-                elif ct == 1 and not (0.0 < float(cr) < 1.0):
-                    errors.append("%s: 'conic_rho' must be strictly in (0, 1) when conic_type == 1 (got %r)." % (label, cr))
-                elif ct == 2 and float(cr) <= 0.0:
-                    errors.append("%s: 'conic_rho' must be > 0 (meters) when conic_type == 2 (got %r)." % (label, cr))
-            elif ct == 1:
-                errors.append("%s: 'conic_rho' in (0, 1) is required when conic_type == 1." % label)
-            elif ct == 2:
-                errors.append("%s: 'conic_rho' > 0 is required when conic_type == 2." % label)
-            _validate_edge_selection(node, label, errors)
+            if node.get("mode") == "full_round":
+                fsets = node.get("face_sets")
+                if not isinstance(fsets, list) or len(fsets) != 3:
+                    errors.append("%s: full_round fillet requires 'face_sets' with exactly 3 non-empty face-anchor arrays." % label)
+                else:
+                    for si, fset in enumerate(fsets):
+                        if not isinstance(fset, list) or not fset:
+                            errors.append("%s.face_sets[%d]: must be a non-empty array of face anchors." % (label, si))
+                        else:
+                            for fi, fa in enumerate(fset):
+                                if not _is_face_anchor(fa):
+                                    errors.append("%s.face_sets[%d][%d]: must be a valid face anchor ({near:[x,y,z]} or {face_index:N})." % (label, si, fi))
+            else:
+                if not _is_pos_number(node.get("radius")):
+                    errors.append("%s: 'radius' must be a positive number (meters)." % label)
+                ct = node.get("conic_type")
+                if ct is not None:
+                    if not (isinstance(ct, int) and not isinstance(ct, bool) and 0 <= ct <= 3):
+                        errors.append("%s: 'conic_type' must be an integer in 0..3 (got %r)." % (label, ct))
+                cr = node.get("conic_rho")
+                if cr is not None:
+                    if not _is_number(cr):
+                        errors.append("%s: 'conic_rho' must be a number (got %r)." % (label, cr))
+                    elif ct == 1 and not (0.0 < float(cr) < 1.0):
+                        errors.append("%s: 'conic_rho' must be strictly in (0, 1) when conic_type == 1 (got %r)." % (label, cr))
+                    elif ct == 2 and float(cr) <= 0.0:
+                        errors.append("%s: 'conic_rho' must be > 0 (meters) when conic_type == 2 (got %r)." % (label, cr))
+                elif ct == 1:
+                    errors.append("%s: 'conic_rho' in (0, 1) is required when conic_type == 1." % label)
+                elif ct == 2:
+                    errors.append("%s: 'conic_rho' > 0 is required when conic_type == 2." % label)
+                _validate_edge_selection(node, label, errors)
 
         elif ntype == "chamfer":
             # Same hybrid edge anchors / edge_conditions / select_all_edges as fillet (IR-ADR-008 + v0.6.0).
@@ -848,6 +861,8 @@ def validate(graph, *, require_sketch_frame=False):
                               % (label, sorted(DATUMS), datum))
             elif plane.get("offset") is not None and not _is_number(plane.get("offset")):
                 errors.append("%s: plane.offset must be a number (meters)." % label)
+            if node.get("geometry_pattern") is not None and not isinstance(node.get("geometry_pattern"), bool):
+                errors.append("%s: 'geometry_pattern' must be a boolean." % label)
             feats = node.get("features")
             bodies = node.get("bodies")
             if bodies is not None:

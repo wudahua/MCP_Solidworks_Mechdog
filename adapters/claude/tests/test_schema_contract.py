@@ -263,6 +263,24 @@ def find_payload_drift():
                             kv = k.value
                             if kv not in contract[tname] and (tname, kv) not in allow:
                                 errors.append(f"server.py _call('{tname}') sends undeclared param '{kv}'")
+    # v0.9.7: Also scan compiler lowering.py Op('<tool>', {...}) literal keys against tool-schemas.json.
+    low_path = os.path.join(_REPO_ROOT, "compiler", "solidworks", "pycompiler", "lowering.py")
+    if os.path.isfile(low_path):
+        with open(low_path, encoding="utf-8") as fh:
+            ltree = ast.parse(fh.read(), filename=low_path)
+        for node in ast.walk(ltree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "Op":
+                if len(node.args) >= 2 and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+                    tname = node.args[0].value
+                    if tname not in contract:
+                        continue
+                    parg = node.args[1]
+                    if isinstance(parg, ast.Dict):
+                        for k in parg.keys:
+                            if isinstance(k, ast.Constant) and isinstance(k.value, str):
+                                kv = k.value
+                                if kv not in contract[tname] and (tname, kv) not in allow:
+                                    errors.append(f"lowering.py Op('{tname}') sends undeclared param '{kv}'")
     return errors
 
 

@@ -49,7 +49,7 @@ class TestV096MirrorAndMateKind(unittest.TestCase):
         self.assertTrue(any("mutually exclusive" in e for e in errs), errs)
 
     def test_thin_ir_mirror_bodies(self):
-        nd = thin_ir_mapper._mirror_node({"name": "Mirror1"}, {"plane": "Front Plane", "mirror_bodies": True}, {})
+        nd = thin_ir_mapper._mirror_node({"name": "Mirror1"}, {"plane": "Front Plane", "mirror_bodies": True, "body_count": 1}, {})
         self.assertEqual(nd, {"type": "mirror", "plane": {"datum": "front"}, "bodies": [0]})
 
     def test_lower_mate_forwards_expected_kind(self):

@@ -650,6 +650,15 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
         return lowering.lower_hole(node, face_index, center2d)
     if ntype in ("fillet", "chamfer"):
         lower_fn = lowering.lower_fillet if ntype == "fillet" else lowering.lower_chamfer
+        if ntype == "fillet" and node.get("mode") == "full_round":
+            resolved_sets = []
+            for fset in node["face_sets"]:
+                rset = []
+                for fa in fset:
+                    fi, _ev = resolve_face_by_anchor(port, state_version, fa, node_id=node.get("id"))
+                    rset.append(fi)
+                resolved_sets.append(rset)
+            return lowering.lower_fillet(node, full_round_face_sets=resolved_sets)
         if node.get("select_all_edges") is True:
             return lower_fn(node)
         if node.get("edge_conditions") is not None:
