@@ -228,8 +228,11 @@ def lower_extrude(node, up_to_face_index=None):
         extra["depth2"] = float(node["depth2"])
     if node.get("merge_result") is False:
         extra["merge_result"] = False
+    reg_anchors = node.get("region_anchors")
     reg_idx = node.get("region_indices")
-    if reg_idx is not None:
+    if isinstance(reg_anchors, list) and len(reg_anchors) > 0:
+        extra["region_indices"] = json.dumps(reg_anchors)
+    elif reg_idx is not None:
         if isinstance(reg_idx, list):
             extra["region_indices"] = json.dumps([int(i) for i in reg_idx])
         elif isinstance(reg_idx, str) and reg_idx.strip():
@@ -242,6 +245,10 @@ def lower_extrude(node, up_to_face_index=None):
         if end == "offset_from_surface":
             params["offset_from_surface"] = True
             params["depth"] = float(node["offset_distance"])
+            if node.get("offset_reverse") is True:
+                params["offset_reverse"] = True
+            if node.get("translate_surface") is True:
+                params["translate_surface"] = True
         params.update(extra)
         return [Op("extrude_feature", params,
                    "extrude %s %s face #%d" % (op, end, int(up_to_face_index)))]

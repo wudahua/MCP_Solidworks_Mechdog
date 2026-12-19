@@ -15,10 +15,60 @@ namespace SolidworksExecution.Services
     public partial class SolidWorksService
     {
 
-        // v0.3.2: Explicit or fallback ISketchRegion selection for multi-contour / self-tangent sketches
-        // (e.g. 4-way tangent-point profiles where selecting the sketch as a whole makes FeatureExtrusion3
-        // return null, while ISketchRegion::Select2 selects every closed region cleanly).
-        // regionSpec: "all" or JSON array of 0-based region indices like "[0,1,2]".
+        // v0.9.8: Extract a 3D geometric anchor {center:[x,y,z], edge_count, perimeter} for an ISketchRegion
+        // (invariant to sketch 2D frame flips, region array reordering, and extra solid-boundary regions).
+        private bool TryGetRegionAnchor(ISketchRegion reg, out double[] center, out int edgeCount, out double perimeter)
+        {
+            center = null;
+            edgeCount = 0;
+            perimeter = 0.0;
+            if (reg == null) return false;
+            try
+            {
+                double sx = 0, sy = 0, sz = 0, wSum = 0;
+                var lp = reg.GetFirstLoop();
+                int guard = 0;
+                while (lp != null && guard++ < 64)
+                {
+                    var edges = lp.GetEdges() as object[];
+                    if (edges != null)
+                    {
+                        foreach (var eo in edges)
+                        {
+                            var ed = eo as IEdge;
+                            if (ed == null) continue;
+                            var ej = BuildEdgeJson(ed, -1);
+                            var mid = ej["mid"] as JArray;
+                            double len = ej.Value<double?>("length") ?? 0.0;
+                            if (mid != null && mid.Count >= 3)
+                            {
+                                double w = len > 1e-9 ? len : 1.0;
+                                sx += (double)mid[0] * w;
+                                sy += (double)mid[1] * w;
+                                sz += (double)mid[2] * w;
+                                wSum += w;
+                            }
+                            perimeter += len;
+                            edgeCount++;
+                        }
+                    }
+                    // Outer loop is first; include all loops for complete centroid
+                    lp = lp.GetNext() as Loop2;
+                }
+                if (wSum <= 0 || edgeCount == 0) return false;
+                center = new[] { R6(sx / wSum), R6(sy / wSum), R6(sz / wSum) };
+                perimeter = R6(perimeter);
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        // v0.3.2 / v0.9.8: Explicit or fallback ISketchRegion selection for multi-contour / self-tangent sketches.
+        // regionSpec: "all", JSON array of 0-based indices "[0,1,2]", or JSON array of geometric anchors
+        // '[{"center":[x,y,z],"edge_count":4,"perimeter":0.12},...]'.
         private bool SelectSketchRegions(IModelDoc2 modelDoc, string sketchName, string regionSpec,
             out int selectedCount, out string error)
         {
@@ -49,15 +99,72 @@ namespace SolidworksExecution.Services
                 try
                 {
                     var arr = JArray.Parse(spec);
+                    double[][] regCenters = null;
+                    int[] regEdges = null;
+                    double[] regPerims = null;
+                    Action ensureAnchors = () =>
+                    {
+                        if (regCenters != null) return;
+                        regCenters = new double[regions.Length][];
+                        regEdges = new int[regions.Length];
+                        regPerims = new double[regions.Length];
+                        for (int ri = 0; ri < regions.Length; ri++)
+                            TryGetRegionAnchor(regions[ri] as ISketchRegion, out regCenters[ri], out regEdges[ri], out regPerims[ri]);
+                    };
+
                     foreach (var tok in arr)
                     {
-                        int idx = tok.Value<int>();
-                        if (idx < 0 || idx >= regions.Length)
+                        if (tok.Type == JTokenType.Object)
                         {
-                            error = $"region_indices contains {idx}, out of range for sketch '{sketchName}' ({regions.Length} regions).";
-                            return false;
+                            ensureAnchors();
+                            var obj = (JObject)tok;
+                            var cArr = obj["center"] as JArray ?? obj["near"] as JArray;
+                            if (cArr == null || cArr.Count != 3)
+                            {
+                                error = $"region_anchors entry requires 3D 'center' [x,y,z].";
+                                return false;
+                            }
+                            double tx = (double)cArr[0], ty = (double)cArr[1], tz = (double)cArr[2];
+                            int? wantEdges = obj.Value<int?>("edge_count");
+                            double? wantPerim = obj.Value<double?>("perimeter");
+                            int bestIdx = -1;
+                            double bestScore = double.MaxValue;
+                            for (int ri = 0; ri < regions.Length; ri++)
+                            {
+                                if (wanted.Contains(ri) || regCenters[ri] == null) continue;
+                                double dx = regCenters[ri][0] - tx;
+                                double dy = regCenters[ri][1] - ty;
+                                double dz = regCenters[ri][2] - tz;
+                                double dist = Math.Sqrt(dx * dx + dy * dy + dz * dz);
+                                if (dist > 0.05) continue; // 50mm max anchor radius
+                                double penalty = dist;
+                                if (wantEdges.HasValue && regEdges[ri] != wantEdges.Value)
+                                    penalty += 0.002;
+                                if (wantPerim.HasValue && wantPerim.Value > 1e-6)
+                                    penalty += 0.001 * Math.Abs(regPerims[ri] - wantPerim.Value) / wantPerim.Value;
+                                if (penalty < bestScore)
+                                {
+                                    bestScore = penalty;
+                                    bestIdx = ri;
+                                }
+                            }
+                            if (bestIdx < 0)
+                            {
+                                error = $"No sketch region in '{sketchName}' matched anchor center=[{tx:G6},{ty:G6},{tz:G6}] within 50mm ({regions.Length} regions available).";
+                                return false;
+                            }
+                            wanted.Add(bestIdx);
                         }
-                        if (!wanted.Contains(idx)) wanted.Add(idx);
+                        else
+                        {
+                            int idx = tok.Value<int>();
+                            if (idx < 0 || idx >= regions.Length)
+                            {
+                                error = $"region_indices contains {idx}, out of range for sketch '{sketchName}' ({regions.Length} regions).";
+                                return false;
+                            }
+                            if (!wanted.Contains(idx)) wanted.Add(idx);
+                        }
                     }
                 }
                 catch (Exception ex)
@@ -237,6 +344,9 @@ namespace SolidworksExecution.Services
                 // (needed e.g. for a cut sketched on a part FACE, where "into the body" is the opposite
                 // side from a cut sketched on a boundary plane). through = through-all (depth ignored).
                 bool reverse = p?.Value<bool?>("reverse") ?? false;
+                bool? offsetReverseParam = p?.Value<bool?>("offset_reverse");
+                bool offsetReverse = offsetReverseParam ?? false;
+                bool translateSurface = p?.Value<bool?>("translate_surface") ?? false;
                 // v0.2.6 (#1): native flip_side_to_cut (cut outside contour), draft_angle_deg + draft_outward,
                 // and depth2 (asymmetric two-direction extrude) backed by FeatureExtrusion3 / FeatureCut4.
                 bool flipSideToCut = p?.Value<bool?>("flip_side_to_cut") ?? false;
@@ -286,6 +396,14 @@ namespace SolidworksExecution.Services
                                 : throughAll
                                     ? (int)swEndConditions_e.swEndCondThroughAll
                                     : (int)swEndConditions_e.swEndCondBlind;
+                // v0.9.8: FeatureCut4(Sd=true, T1=swEndCondThroughAllBoth, T2=0) only cuts in Direction 1 in SolidWorks!
+                // True bidirectional Through All Both requires Sd=false with T1=ThroughAll and T2=ThroughAll.
+                if (throughAllBoth)
+                {
+                    singleDir = false;
+                    endCond = (int)swEndConditions_e.swEndCondThroughAll;
+                    endCond2 = (int)swEndConditions_e.swEndCondThroughAll;
+                }
                 // Through-all ignores depth; a blind boss/cut already validated depth > 0 above.
                 // Default a missing depth to 0 so the API call is safe (e.g. a REST through-cut with no depth).
                 double depthVal = depth ?? 0.0;
@@ -721,7 +839,26 @@ namespace SolidworksExecution.Services
                             depthVal, depth2Val, draftEnable, draftOutward, draftRad,
                             thinThickness, thinThickness2, thinTypeValue, useFeatScope: true)
                         : FeatureCutOnce(featureMgr, dir, singleDir, flipSideToCut, endCond, endCond2,
-                            depthVal, depth2Val, draftEnable, draftOutward, draftRad, normalCut);
+                            depthVal, depth2Val, draftEnable, draftOutward, draftRad, normalCut,
+                            offsetReverse, translateSurface);
+                    if (feature == null && offsetFromSurface && !thin && !offsetReverseParam.HasValue && !string.IsNullOrEmpty(activeProfileSketchName))
+                    {
+                        modelDoc.ClearSelection2(true);
+                        if (!string.IsNullOrEmpty(regionSpec))
+                        {
+                            int sr; string re;
+                            SelectSketchRegions(modelDoc, activeProfileSketchName, regionSpec, out sr, out re);
+                        }
+                        else
+                            modelDoc.Extension.SelectByID2(activeProfileSketchName, "SKETCH", 0, 0, 0, false, 0, null, 0);
+                        if (SelectFaceByIndexAppend(modelDoc, upToFaceIndex, 1))
+                        {
+                            feature = FeatureCutOnce(featureMgr, dir, singleDir, flipSideToCut, endCond, endCond2,
+                                depthVal, depth2Val, draftEnable, draftOutward, draftRad, normalCut,
+                                !offsetReverse, translateSurface);
+                            ExecLog.Write($"cut: offset_from_surface OffsetReverse1={!offsetReverse} retry -> feature={(feature != null)}");
+                        }
+                    }
                     if (feature == null && allowDirectionRecovery)
                     {
                         // v0.4.4 (B4-1 fix): Flipped-direction recovery MUST run BEFORE ISketchRegion("all")!
@@ -750,10 +887,43 @@ namespace SolidworksExecution.Services
                                 depthVal, depth2Val, draftEnable, draftOutward, draftRad, normalCut);
                         ExecLog.Write($"cut: flipped-direction retry (sheetMetal={isSheetMetal}, thin={thin}) → feature={(feature != null)}");
                     }
+                    if (feature == null && throughAllBoth && !thin && !upToSurface && !upToBody && !string.IsNullOrEmpty(activeProfileSketchName))
+                    {
+                        // v0.9.6 / v0.9.8: On offset RefPlane sketches (e.g. 05Shoes Cut-Extrude2, Excavator Cut-Extrude7),
+                        // FeatureCut4 with singleDir=true + swEndCondThroughAllBoth (9) can return null.
+                        // MUST run BEFORE ISketchRegion("all") so nested contours (e.g. pentagon inside circle)
+                        // preserve SolidWorks' native XOR parity instead of cutting all regions!
+                        Action reselectForCut = () =>
+                        {
+                            modelDoc.ClearSelection2(true);
+                            if (!string.IsNullOrEmpty(regionSpec))
+                            {
+                                int sr; string re;
+                                SelectSketchRegions(modelDoc, activeProfileSketchName, regionSpec, out sr, out re);
+                            }
+                            else
+                            {
+                                modelDoc.Extension.SelectByID2(activeProfileSketchName, "SKETCH", 0, 0, 0, false, 0, null, 0);
+                            }
+                        };
+                        reselectForCut();
+                        int ta = (int)swEndConditions_e.swEndCondThroughAll;
+                        feature = FeatureCutOnce(featureMgr, dir, false, flipSideToCut, ta, ta,
+                            0.0, 0.0, draftEnable, draftOutward, draftRad, normalCut);
+                        if (feature == null)
+                        {
+                            reselectForCut();
+                            feature = FeatureCutOnce(featureMgr, dir, true, flipSideToCut,
+                                (int)swEndConditions_e.swEndCondMidPlane, 0,
+                                10.0, 0.0, draftEnable, draftOutward, draftRad, normalCut);
+                        }
+                        ExecLog.Write($"cut: through_all_both fallback -> feature={(feature != null)}");
+                    }
+
                     if (feature == null && string.IsNullOrEmpty(regionSpec) && !string.IsNullOrEmpty(activeProfileSketchName))
                     {
                         // v0.3.2: Self-tangent / multi-region sketch recovery via ISketchRegion::Select2("all"),
-                        // only after standard sketch selection (and direction recovery if allowed) failed.
+                        // only after standard sketch selection, direction recovery, and through_all_both fallback failed.
                         int selRegs; string regErr;
                         if (SelectSketchRegions(modelDoc, activeProfileSketchName, "all", out selRegs, out regErr) && selRegs > 0)
                         {
@@ -781,38 +951,6 @@ namespace SolidworksExecution.Services
                                 ExecLog.Write($"cut: ISketchRegion('all', {selRegs} regions) retry -> feature={(feature != null)}");
                             }
                         }
-                    }
-
-                    if (feature == null && throughAllBoth && !thin && !upToSurface && !upToBody && !string.IsNullOrEmpty(activeProfileSketchName))
-                    {
-                        // v0.9.6: On offset RefPlane sketches whose contour touches a solid boundary (e.g. 05Shoes Cut-Extrude2),
-                        // FeatureCut4 with singleDir=true + swEndCondThroughAllBoth (9) can return null even on a 1-region
-                        // closed polygon. Retry with dual swEndCondThroughAll, then swEndCondMidPlane (10m).
-                        Action reselectForCut = () =>
-                        {
-                            modelDoc.ClearSelection2(true);
-                            if (!string.IsNullOrEmpty(regionSpec))
-                            {
-                                int sr; string re;
-                                SelectSketchRegions(modelDoc, activeProfileSketchName, regionSpec, out sr, out re);
-                            }
-                            else
-                            {
-                                modelDoc.Extension.SelectByID2(activeProfileSketchName, "SKETCH", 0, 0, 0, false, 0, null, 0);
-                            }
-                        };
-                        reselectForCut();
-                        int ta = (int)swEndConditions_e.swEndCondThroughAll;
-                        feature = FeatureCutOnce(featureMgr, dir, false, flipSideToCut, ta, ta,
-                            0.0, 0.0, draftEnable, draftOutward, draftRad, normalCut);
-                        if (feature == null)
-                        {
-                            reselectForCut();
-                            feature = FeatureCutOnce(featureMgr, dir, true, flipSideToCut,
-                                (int)swEndConditions_e.swEndCondMidPlane, 0,
-                                10.0, 0.0, draftEnable, draftOutward, draftRad, normalCut);
-                        }
-                        ExecLog.Write($"cut: through_all_both fallback -> feature={(feature != null)}");
                     }
 
                     // Restore the rollback bar to the end so Flat-Pattern (and its sub-features) re-apply.
@@ -865,10 +1003,50 @@ namespace SolidworksExecution.Services
                             draftEnable, !singleDir && draftEnable,
                             draftOutward, draftOutward,
                             draftRad, (!singleDir && draftEnable) ? draftRad : 0.0,
-                            false, false, false, false,
+                            offsetReverse, false, translateSurface, false,
                             merge, useFeatScope, useAutoSelect,
                             (int)swStartConditions_e.swStartSketchPlane, 0,
                             false) as IFeature;
+                    // v0.9.8: For offset_from_surface boss, if OffsetReverse1=false fails (e.g. sketch closer to
+                    // target face than offset_distance, like Excavator Boss-Extrude9), retry with OffsetReverse1=true
+                    // (and flipped reverse if still null) before giving up.
+                    if (feature == null && offsetFromSurface && !thin && !string.IsNullOrEmpty(activeProfileSketchName))
+                    {
+                        bool[] tryOffRev = offsetReverseParam.HasValue ? new[] { offsetReverse } : new[] { !offsetReverse, offsetReverse };
+                        bool[] tryRev = new[] { reverse, !reverse };
+                        foreach (bool tr in tryRev)
+                        {
+                            foreach (bool tor in tryOffRev)
+                            {
+                                if (tr == reverse && tor == offsetReverse) continue;
+                                modelDoc.ClearSelection2(true);
+                                if (!string.IsNullOrEmpty(regionSpecBoss))
+                                {
+                                    int sr; string re;
+                                    if (!SelectSketchRegions(modelDoc, activeProfileSketchName, regionSpecBoss, out sr, out re))
+                                        continue;
+                                }
+                                else
+                                    modelDoc.Extension.SelectByID2(activeProfileSketchName, "SKETCH", 0, 0, 0, false, 0, null, 0);
+                                if (!SelectFaceByIndexAppend(modelDoc, upToFaceIndex, 1))
+                                    continue;
+                                feature = featureMgr.FeatureExtrusion3(
+                                    singleDir, false, tr,
+                                    endCond, endCond2,
+                                    depthVal, depth2Val,
+                                    draftEnable, !singleDir && draftEnable,
+                                    draftOutward, draftOutward,
+                                    draftRad, (!singleDir && draftEnable) ? draftRad : 0.0,
+                                    tor, false, translateSurface, false,
+                                    merge, useFeatScope, useAutoSelect,
+                                    (int)swStartConditions_e.swStartSketchPlane, 0,
+                                    false) as IFeature;
+                                ExecLog.Write($"boss: offset_from_surface retry (rev={tr}, offRev={tor}) -> feature={(feature != null)}");
+                                if (feature != null) break;
+                            }
+                            if (feature != null) break;
+                        }
+                    }
                     if (feature == null && string.IsNullOrEmpty(regionSpecBoss) && !string.IsNullOrEmpty(activeProfileSketchName))
                     {
                         int selRegs; string regErr;
@@ -4136,7 +4314,8 @@ namespace SolidworksExecution.Services
 
         private IFeature FeatureCutOnce(IFeatureManager featureMgr, bool dir, bool singleDir, bool flipSideToCut,
             int endCond, int endCond2, double depthVal, double depth2Val,
-            bool draftEnable, bool draftOutward, double draftRad, bool normalCut)
+            bool draftEnable, bool draftOutward, double draftRad, bool normalCut,
+            bool offsetReverse = false, bool translateSurface = false)
         {
             return featureMgr.FeatureCut4(
                 singleDir, flipSideToCut, dir,
@@ -4145,7 +4324,7 @@ namespace SolidworksExecution.Services
                 draftEnable, !singleDir && draftEnable,
                 draftOutward, draftOutward,
                 draftRad, (!singleDir && draftEnable) ? draftRad : 0.0,
-                false, false, false, false,
+                offsetReverse, false, translateSurface, false,
                 normalCut, true, true,
                 false, false, false,
                 (int)swStartConditions_e.swStartSketchPlane, 0,

@@ -49,7 +49,7 @@ _DATUMS = {
     "right": "right",
 }
 _THIN_FIELDS = ("thin", "thin_type", "thin_thickness", "thin_thickness2")
-_MAPPABLE_BLOCKS = ("extrude", "revolve", "base_flange", "mirror", "fillet", "chamfer", "shell")
+_MAPPABLE_BLOCKS = ("extrude", "revolve", "base_flange", "mirror", "fillet", "chamfer", "shell", "hole_wizard")
 
 
 class ThinIrMappingError(ValueError):
@@ -129,6 +129,13 @@ def map_thin_graph(features: dict, read_sketch) -> dict:
     unconsumed_sketches: dict[str, dict] = {}
     seen_sketches: dict[str, dict] = {}
     preconsumed_sketches: set[str] = set()
+    # v0.9.8: Collect HoleWzd names so absorbed child placement sketches (2D ProfileFeature or
+    # 3DProfileFeature with in_folder == hole_name) are not treated as orphan sketches.
+    hole_wizard_names: set[str] = set()
+    for _f in source_features:
+        if isinstance(_f, dict) and _f.get("type") == "HoleWzd" and isinstance(_f.get("name"), str):
+            hole_wizard_names.add(_f["name"])
+
     try:
         for feature in source_features:
             if not isinstance(feature, dict):
@@ -136,6 +143,8 @@ def map_thin_graph(features: dict, read_sketch) -> dict:
             feature_name = feature.get("name") or "<unnamed>"
             feature_type = feature.get("type") or "<missing>"
             if feature_type in _IGNORED_TYPES:
+                continue
+            if feature.get("in_folder") in hole_wizard_names and feature_type in ("ProfileFeature", "3DProfileFeature"):
                 continue
             if feature.get("suppressed") is True:
                 raise ThinIrMappingError(
@@ -160,6 +169,7 @@ def map_thin_graph(features: dict, read_sketch) -> dict:
             fillet = feature.get("fillet")
             chamfer = feature.get("chamfer")
             shell = feature.get("shell")
+            hole_wizard = feature.get("hole_wizard")
 
             if isinstance(extrude, dict) or isinstance(revolve, dict) or isinstance(base_flange, dict):
                 if isinstance(extrude, dict):
@@ -218,6 +228,8 @@ def map_thin_graph(features: dict, read_sketch) -> dict:
                 node = _chamfer_node(feature, chamfer)
             elif isinstance(shell, dict):
                 node = _shell_node(feature, shell)
+            elif isinstance(hole_wizard, dict) or feature_type == "HoleWzd":
+                node = _hole_wizard_node(feature, hole_wizard if isinstance(hole_wizard, dict) else {})
             else:
                 raise ThinIrMappingError(
                     "VOCABULARY_GAP",
@@ -322,13 +334,21 @@ def _extrude_node(feature: dict, block: dict) -> dict:
         node["depth2"] = block["depth2"]
     if block.get("merge_result") is False:
         node["merge_result"] = False
-    reg_indices = block.get("region_indices")
-    if (
-        isinstance(reg_indices, list)
-        and reg_indices
-        and all(isinstance(i, int) and not isinstance(i, bool) and i >= 0 for i in reg_indices)
-    ):
-        node["region_indices"] = [int(i) for i in reg_indices]
+    if block.get("offset_reverse") is True:
+        node["offset_reverse"] = True
+    if block.get("translate_surface") is True:
+        node["translate_surface"] = True
+    reg_anchors = block.get("region_anchors")
+    if isinstance(reg_anchors, list) and reg_anchors:
+        node["region_anchors"] = copy.deepcopy(reg_anchors)
+    else:
+        reg_indices = block.get("region_indices")
+        if (
+            isinstance(reg_indices, list)
+            and reg_indices
+            and all(isinstance(i, int) and not isinstance(i, bool) and i >= 0 for i in reg_indices)
+        ):
+            node["region_indices"] = [int(i) for i in reg_indices]
     node.update(_thin_fields(feature, block))
     return node
 
@@ -592,6 +612,69 @@ def _chamfer_node(feature: dict, block: dict) -> dict:
         node["propagate_tangent"] = False
     if block.get("keep_features") is True:
         node["keep_features"] = True
+    return node
+
+
+def _hole_wizard_node(feature: dict, block: dict) -> dict:
+    """v0.9.8: Map simple 2D-plane HoleWzd features to IR 'hole' nodes; fail closed on 3D/complex holes."""
+    name = feature.get("name")
+    if not block:
+        raise ThinIrMappingError(
+            "RESOLVER_GAP",
+            f"{name}: HoleWzd lacks hole_wizard metadata (re-run save_analysis with v0.9.8+)")
+    htype = block.get("hole_type")
+    if htype != "hole":
+        raise ThinIrMappingError(
+            "VOCABULARY_GAP",
+            f"{name}: HoleWzd hole_type={htype!r} is outside automatic IR hole mapping (only simple/dowel 'hole' supported)")
+    if block.get("placement_is_3d") is True:
+        raise ThinIrMappingError(
+            "RESOLVER_GAP",
+            f"{name}: HoleWzd placed via 3DProfileFeature ({block.get('placement_sketch')!r}) lacks planar face frame for automatic IR")
+    pts = block.get("points")
+    if not isinstance(pts, list) or len(pts) != 1 or not isinstance(pts[0], list) or len(pts[0]) != 3:
+        raise ThinIrMappingError(
+            "RESOLVER_GAP",
+            f"{name}: HoleWzd automatic IR requires exactly 1 placement point (got {len(pts) if isinstance(pts, list) else 0})")
+    dia = block.get("diameter")
+    if not isinstance(dia, (int, float)) or dia <= 0:
+        raise ThinIrMappingError("RESOLVER_GAP", f"{name}: HoleWzd requires positive diameter")
+    plane_info = block.get("placement_plane")
+    if not isinstance(plane_info, dict) or not isinstance(plane_info.get("frame"), dict):
+        raise ThinIrMappingError("RESOLVER_GAP", f"{name}: HoleWzd requires placement_plane frame")
+    frame = plane_info["frame"]
+    origin = frame.get("origin")
+    xdir = frame.get("xdir")
+    ydir = frame.get("ydir")
+    if not (isinstance(origin, list) and len(origin) == 3 and isinstance(xdir, list) and len(xdir) == 3 and isinstance(ydir, list) and len(ydir) == 3):
+        raise ThinIrMappingError("RESOLVER_GAP", f"{name}: HoleWzd placement_plane frame is malformed")
+    dx = float(pts[0][0]) - float(origin[0])
+    dy = float(pts[0][1]) - float(origin[1])
+    dz = float(pts[0][2]) - float(origin[2])
+    cx = round(dx * float(xdir[0]) + dy * float(xdir[1]) + dz * float(xdir[2]), 6)
+    cy = round(dx * float(ydir[0]) + dy * float(ydir[1]) + dz * float(ydir[2]), 6)
+    ref_raw = plane_info.get("ref")
+    datum = _DATUMS.get(ref_raw) if isinstance(ref_raw, str) else None
+    if datum is not None:
+        ref = {"datum": datum}
+        off = plane_info.get("offset")
+        if isinstance(off, (int, float)) and abs(float(off)) > 1e-9:
+            ref["offset"] = float(off)
+    else:
+        ref = {"face": {"near": [float(pts[0][0]), float(pts[0][1]), float(pts[0][2])]}}
+    node = {
+        "type": "hole",
+        "on": ref,
+        "center": [cx, cy],
+        "diameter": float(dia),
+    }
+    if block.get("through_all") is True:
+        node["through"] = True
+    else:
+        depth = block.get("depth")
+        if not isinstance(depth, (int, float)) or depth <= 0:
+            raise ThinIrMappingError("RESOLVER_GAP", f"{name}: blind HoleWzd requires positive depth")
+        node["depth"] = float(depth)
     return node
 
 

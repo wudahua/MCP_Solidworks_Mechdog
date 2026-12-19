@@ -230,6 +230,8 @@
         "through_all_both": "boolean (optional, default false; boss/cut — swEndCondThroughAllBoth; depth ignored)",
         "up_to_face_index": "integer (optional, default -1 = off; boss/cut — >= 0 selects the UP-TO-SURFACE end condition terminating exactly on that model face; index from analyze_model(faces), same enumeration as create_sketch face_index; depth ignored unless offset_from_surface=true. The face is append-selected with Mark=1, the FeatureExtrusion3/FeatureCut4 end-condition reference mark)",
         "offset_from_surface": "boolean (optional, default false; boss/cut — requires up_to_face_index >= 0 and depth > 0; selects swEndCondOffsetFromSurface with depth as offset distance in meters)",
+        "offset_reverse": "boolean (optional, default false; boss/cut with offset_from_surface — FeatureExtrusion3/FeatureCut4 OffsetReverse1: flip offset side relative to target face)",
+        "translate_surface": "boolean (optional, default false; boss/cut with offset_from_surface — FeatureExtrusion3/FeatureCut4 TranslateSurface1: translate surface instead of true offset)",
         "up_to_body_index": "integer (optional, default -1 = off; BOSS only — >= 0 selects swEndCondUpToBody against the WHOLE body from analyze_model(bodies); SOLIDBODY append-selected with mark=1 and UseFeatScope=false; conflicts with through/up_to_face_index/mid_plane; depth ignored)",
         "mid_plane": "boolean (optional, default false; boss/cut — swEndCondMidPlane: extrudes SYMMETRICALLY about the sketch plane, depth = TOTAL width; conflicts with through/up_to_face_index)",
         "flip_side_to_cut": "boolean (optional, default false; cut only — FeatureCut4 Flip: remove material OUTSIDE the sketch contour)",
@@ -252,7 +254,7 @@
         "reverse_start_tangent": "boolean (optional, loft — default false)",
         "reverse_end_tangent": "boolean (optional, loft — default false)",
         "merge_result": "boolean (optional, boss/sweep/loft — default true)",
-        "region_indices": "string (optional, boss/cut — 'all' or JSON int array '[0,1,...]' for ISketchRegion::Select2 on multi-contour / self-tangent sketches)"
+        "region_indices": "string (optional, boss/cut — 'all', JSON int array '[0,1,...]', or JSON geometric region_anchors array '[{\"center\":[x,y,z],\"edge_count\":4,\"perimeter\":0.12},...]' for ISketchRegion::Select2 on multi-contour / self-tangent sketches)"
       }
     },
     "output": "→ see execution-response.json"

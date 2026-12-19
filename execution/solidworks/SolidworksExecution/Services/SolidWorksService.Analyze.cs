@@ -725,6 +725,8 @@ namespace SolidworksExecution.Services
                 TryReadEdgeFlange(feat, modelDoc, fj);
             else if (type == "MirrorPattern" || type == "MirrorSolid")
                 TryReadMirror(feat, modelDoc, fj);
+            else if (type == "HoleWzd")
+                TryReadHoleWizard(feat, modelDoc, fj);
 
             // Extrude/cut end-condition + depth (blind) + reverse flag, so a rebuild knows HOW it was made.
             var ex = ReadExtrude(feat, type, modelDoc);
@@ -1424,6 +1426,122 @@ namespace SolidworksExecution.Services
             catch { }
         }
 
+        // v0.9.8: Extract Hole Wizard (HoleWzd) definition + placement sketch points (2D or 3D)
+        // so save_analysis / thin_ir_mapper can map HoleWzd features deterministically.
+        private void TryReadHoleWizard(IFeature feat, IModelDoc2 modelDoc, JObject fj)
+        {
+            try
+            {
+                var def = feat.GetDefinition() as IWizardHoleFeatureData2;
+                if (def == null) return;
+                var hj = new JObject();
+                int htype = 0;
+                try { htype = def.Type; } catch { }
+                string htypeName;
+                switch (htype)
+                {
+                    case 0: htypeName = "counterbore"; break;
+                    case 1: htypeName = "countersink"; break;
+                    case 2: htypeName = "hole"; break;
+                    case 3: htypeName = "tap"; break;
+                    case 4: htypeName = "pipe_tap"; break;
+                    case 5: htypeName = "legacy"; break;
+                    case 6: htypeName = "counterbore_slot"; break;
+                    case 7: htypeName = "countersink_slot"; break;
+                    case 8: htypeName = "hole_slot"; break;
+                    default: htypeName = $"type_{htype}"; break;
+                }
+                hj["hole_type"] = htypeName;
+                hj["hole_type_code"] = htype;
+
+                double dia = 0.0;
+                try { dia = def.HoleDiameter; } catch { }
+                if (dia <= 0) { try { dia = def.Diameter; } catch { } }
+                if (dia <= 0) { try { dia = def.ThruHoleDiameter; } catch { } }
+                if (dia > 0) hj["diameter"] = R6(dia);
+
+                double depth = 0.0;
+                try { depth = def.HoleDepth; } catch { }
+                if (depth <= 0) { try { depth = def.Depth; } catch { } }
+                if (depth <= 0) { try { depth = def.ThruHoleDepth; } catch { } }
+                if (depth > 0) hj["depth"] = R6(depth);
+
+                int ec = 0;
+                try { ec = def.EndCondition; } catch { }
+                hj["end"] = EndConditionName(ec);
+                hj["end_code"] = ec;
+                if (ec == (int)swEndConditions_e.swEndCondThroughAll || ec == (int)swEndConditions_e.swEndCondThroughAllBoth)
+                    hj["through_all"] = true;
+
+                try { string sz = def.FastenerSize; if (!string.IsNullOrEmpty(sz)) hj["fastener_size"] = sz; } catch { }
+                try { int std = def.Standard2; hj["standard_code"] = std; } catch { }
+                try { int ft = def.FastenerType2; hj["fastener_type_code"] = ft; } catch { }
+                if (htype == 0 || htype == 6)
+                {
+                    try { double cbd = def.CounterBoreDiameter; if (cbd > 0) hj["cbore_diameter"] = R6(cbd); } catch { }
+                    try { double cbh = def.CounterBoreDepth; if (cbh > 0) hj["cbore_depth"] = R6(cbh); } catch { }
+                }
+                if (htype == 1 || htype == 7)
+                {
+                    try { double csd = def.CounterSinkDiameter; if (csd > 0) hj["csink_diameter"] = R6(csd); } catch { }
+                    try { double csa = def.CounterSinkAngle; if (csa > 0) hj["csink_angle_deg"] = R6(csa * 180.0 / Math.PI); } catch { }
+                }
+
+                // Read placement points from child placement sketch (2D ProfileFeature or 3D 3DProfileFeature).
+                var ptsArr = new JArray();
+                try
+                {
+                    var sub = feat.GetFirstSubFeature() as IFeature;
+                    int sguard = 0;
+                    while (sub != null && sguard++ < 16)
+                    {
+                        string st = sub.GetTypeName2();
+                        if (st == "ProfileFeature" || st == "3DProfileFeature")
+                        {
+                            var sk = sub.GetSpecificFeature2() as ISketch;
+                            var skPts = sk?.GetSketchPoints2() as object[];
+                            if (skPts != null && skPts.Length > 0)
+                            {
+                                var xform = sk.ModelToSketchTransform?.Inverse() as MathTransform;
+                                bool is3d = (st == "3DProfileFeature");
+                                hj["placement_sketch"] = sub.Name;
+                                hj["placement_is_3d"] = is3d;
+                                if (!is3d)
+                                {
+                                    var planeInfo = ReadSketchPlane(sk);
+                                    if (planeInfo != null) hj["placement_plane"] = planeInfo;
+                                }
+                                foreach (var po in skPts)
+                                {
+                                    var sp = po as ISketchPoint;
+                                    if (sp == null) continue;
+                                    double px = sp.X, py = sp.Y, pz = sp.Z;
+                                    if (!is3d && xform != null)
+                                    {
+                                        var d = xform.ArrayData as double[];
+                                        if (d != null && d.Length >= 12)
+                                        {
+                                            double wx = d[0] * px + d[3] * py + d[6] * pz + d[9];
+                                            double wy = d[1] * px + d[4] * py + d[7] * pz + d[10];
+                                            double wz = d[2] * px + d[5] * py + d[8] * pz + d[11];
+                                            px = wx; py = wy; pz = wz;
+                                        }
+                                    }
+                                    ptsArr.Add(new JArray { R6(px), R6(py), R6(pz) });
+                                }
+                                if (ptsArr.Count > 0) break;
+                            }
+                        }
+                        sub = sub.GetNextSubFeature() as IFeature;
+                    }
+                }
+                catch { }
+                if (ptsArr.Count > 0) hj["points"] = ptsArr;
+                fj["hole_wizard"] = hj;
+            }
+            catch { }
+        }
+
         // MirrorPattern — the mirror PLANE name + the mirrored (seed) feature names, so a mirror is
         // reproducible without guessing what it mirrors. Plane/PatternFeatureArray sit behind
         // AccessSelections (temporarily rolls the model back); always released in finally — same
@@ -1933,7 +2051,14 @@ namespace SolidworksExecution.Services
                 bool isUpToOrOffset = endc == (int)swEndConditions_e.swEndCondUpToSurface
                     || endc == (int)swEndConditions_e.swEndCondOffsetFromSurface;
                 if (endc == (int)swEndConditions_e.swEndCondOffsetFromSurface)
+                {
                     ej["offset_distance"] = R6(ed.GetDepth(true));
+                    if (ed2 != null)
+                    {
+                        try { if (ed2.GetReverseOffset(true)) ej["offset_reverse"] = true; } catch { }
+                        try { if (ed2.GetTranslateSurface(true)) ej["translate_surface"] = true; } catch { }
+                    }
+                }
 
                 // v0.9.2: Read extrude start condition (FromType: 0=sketch_plane, 1=surface, 2=vertex, 3=offset)
                 // and parent sketch region count so shared-sketch / From-offset cuts and multi-region extrudes
@@ -2137,8 +2262,26 @@ namespace SolidworksExecution.Services
                                             if (matched.Count > 0)
                                             {
                                                 var rarr = new JArray();
-                                                foreach (int mi in matched) rarr.Add(mi);
+                                                var aarr = new JArray();
+                                                foreach (int mi in matched)
+                                                {
+                                                    rarr.Add(mi);
+                                                    double[] rCenter;
+                                                    int rEdges;
+                                                    double rPerim;
+                                                    if (TryGetRegionAnchor(allRegions[mi] as ISketchRegion, out rCenter, out rEdges, out rPerim))
+                                                    {
+                                                        aarr.Add(new JObject
+                                                        {
+                                                            ["center"] = new JArray { rCenter[0], rCenter[1], rCenter[2] },
+                                                            ["edge_count"] = rEdges,
+                                                            ["perimeter"] = rPerim
+                                                        });
+                                                    }
+                                                }
                                                 ej["region_indices"] = rarr;
+                                                if (aarr.Count == matched.Count)
+                                                    ej["region_anchors"] = aarr;
                                             }
                                         }
                                     }

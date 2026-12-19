@@ -296,6 +296,22 @@ def validate(graph, *, require_sketch_frame=False):
                     pass
                 else:
                     errors.append("%s: 'region_indices' must be 'all' or a non-empty array of non-negative integers." % label)
+            if node.get("region_anchors") is not None:
+                ra = node.get("region_anchors")
+                if not isinstance(ra, list) or len(ra) == 0:
+                    errors.append("%s: 'region_anchors' must be a non-empty array of {center:[x,y,z], ...} objects." % label)
+                else:
+                    for ai, aobj in enumerate(ra):
+                        if not isinstance(aobj, dict):
+                            errors.append("%s.region_anchors[%d]: must be an object." % (label, ai))
+                            continue
+                        ctr = aobj.get("center") or aobj.get("near")
+                        if not (isinstance(ctr, list) and len(ctr) == 3 and all(_is_number(x) for x in ctr)):
+                            errors.append("%s.region_anchors[%d]: requires 3D 'center' [x,y,z]." % (label, ai))
+            if node.get("offset_reverse") is not None and not isinstance(node.get("offset_reverse"), bool):
+                errors.append("%s: 'offset_reverse' must be a boolean." % label)
+            if node.get("translate_surface") is not None and not isinstance(node.get("translate_surface"), bool):
+                errors.append("%s: 'translate_surface' must be a boolean." % label)
             if node.get("flip_side_to_cut") is not None:
                 if not isinstance(node.get("flip_side_to_cut"), bool):
                     errors.append("%s: 'flip_side_to_cut' must be a boolean." % label)

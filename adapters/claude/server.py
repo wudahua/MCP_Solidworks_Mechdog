@@ -906,6 +906,8 @@ def extrude_feature(
     through_all_both: bool = False,
     up_to_face_index: int = -1,
     offset_from_surface: bool = False,
+    offset_reverse: bool = False,
+    translate_surface: bool = False,
     up_to_body_index: Annotated[int, Field(ge=-1, description="Boss only: terminate at the WHOLE solid body with this analyze_model(bodies) index; -1 = off")] = -1,
     mid_plane: bool = False,
     flip_side_to_cut: bool = False,
@@ -983,6 +985,8 @@ def extrude_feature(
         "through_all_both": through_all_both,
         "up_to_face_index": up_to_face_index,
         "offset_from_surface": offset_from_surface,
+        "offset_reverse": offset_reverse,
+        "translate_surface": translate_surface,
         "up_to_body_index": up_to_body_index,
         "mid_plane": mid_plane,
     }
