@@ -1210,6 +1210,8 @@ def surface_feature(
     try_to_form_solid: bool = False,
     merge_result: bool = False,
     direction2_curves: str = "",
+    profile_edge_indices: str = "",
+    dir2_edge_indices: str = "",
     wants_solid: bool = False,
     merge_body: bool = True,
     ruled_type: Literal["tangent", "normal", "tapered", "perpendicular", "sweep"] = "normal",
@@ -1290,7 +1292,12 @@ def surface_feature(
         if edge_indices and edge_indices.strip():
             params["edge_indices"] = edge_indices.strip()
     elif feature_type == "boundary":
-        params["profiles"] = profiles
+        if profiles and profiles.strip():
+            params["profiles"] = profiles.strip()
+        if profile_edge_indices and profile_edge_indices.strip():
+            params["profile_edge_indices"] = profile_edge_indices.strip()
+        if dir2_edge_indices and dir2_edge_indices.strip():
+            params["dir2_edge_indices"] = dir2_edge_indices.strip()
         params["wants_solid"] = wants_solid
         params["merge_body"] = merge_body
         d2 = (direction2_curves or guide_curves or "").strip()

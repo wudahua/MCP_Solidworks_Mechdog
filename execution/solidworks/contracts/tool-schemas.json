@@ -1267,6 +1267,8 @@
         "try_to_form_solid": "boolean (optional, default false; fill)",
         "merge_result": "boolean (optional, default false; fill)",
         "direction2_curves": "string (optional JSON array of Direction-2 sketch/3D sketch names; boundary)",
+        "profile_edge_indices": "string (optional JSON array of Direction-1 surface edge indices; boundary)",
+        "dir2_edge_indices": "string (optional JSON array of Direction-2 surface edge indices; boundary)",
         "wants_solid": "boolean (optional, default false; boundary)",
         "merge_body": "boolean (optional, default true; boundary)",
         "ruled_type": "string (optional, default 'normal' — 'tangent' | 'normal' | 'tapered' | 'perpendicular' | 'sweep'; ruled_surface)",

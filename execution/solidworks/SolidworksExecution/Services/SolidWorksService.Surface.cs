@@ -895,9 +895,12 @@ namespace SolidworksExecution.Services
                 }
                 else if (featureType == "boundary")
                 {
-                    // Stage S5 (v0.15.0): Boundary Surface / NetBlend (IFeatureManager.InsertNetBlend2)
+                    // Stage S5 (v0.15.0) + Wave S5-D/v0.16.0: Boundary Surface / NetBlend (InsertNetBlend2)
+                    // Supports mixing sketch/3D-sketch/curve profiles AND upstream surface edges (profile_edge_indices / dir2_edge_indices).
                     string profilesRaw = (p?.Value<string>("profiles") ?? "").Trim();
                     string dir2Raw = (p?.Value<string>("direction2_curves") ?? p?.Value<string>("guide_curves") ?? "").Trim();
+                    string profEdgesRaw = (p?.Value<string>("profile_edge_indices") ?? "").Trim();
+                    string dir2EdgesRaw = (p?.Value<string>("dir2_edge_indices") ?? "").Trim();
                     bool wantsSolid = p?.Value<bool?>("wants_solid") ?? false;
                     bool mergeBody = p?.Value<bool?>("merge_body") ?? true;
 
@@ -910,9 +913,16 @@ namespace SolidworksExecution.Services
                             if (!string.IsNullOrEmpty(nm)) dir1.Add(nm);
                         }
                     }
-                    if (dir1.Count < 2)
+                    var dir1EdgeIdx = new List<int>();
+                    if (!string.IsNullOrEmpty(profEdgesRaw))
+                    {
+                        foreach (var tok in JArray.Parse(profEdgesRaw))
+                            dir1EdgeIdx.Add(tok.Value<int>());
+                    }
+                    int totalDir1 = dir1.Count + dir1EdgeIdx.Count;
+                    if (totalDir1 < 2)
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                            "MISSING_PARAMETER", "surface_feature(boundary) requires 'profiles' JSON array of >= 2 Direction-1 sketch/3D-sketch names.");
+                            "MISSING_PARAMETER", "surface_feature(boundary) requires >= 2 Direction-1 curves across 'profiles' and/or 'profile_edge_indices'.");
 
                     var dir2 = new List<string>();
                     if (!string.IsNullOrEmpty(dir2Raw))
@@ -923,20 +933,73 @@ namespace SolidworksExecution.Services
                             if (!string.IsNullOrEmpty(nm)) dir2.Add(nm);
                         }
                     }
-
-                    modelDoc.ClearSelection2(true);
-                    // Select Direction-1 profiles (Mark=1) and optional Direction-2 curves (Mark=2).
-                    for (int i = 0; i < dir1.Count; i++)
+                    var dir2EdgeIdx = new List<int>();
+                    if (!string.IsNullOrEmpty(dir2EdgesRaw))
                     {
-                        if (!SelectFeatureOrSketchByName(modelDoc, dir1[i], i > 0, 1))
-                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                                "SKETCH_NOT_FOUND", $"Direction-1 profile '{dir1[i]}' not found for surface_boundary.");
+                        foreach (var tok in JArray.Parse(dir2EdgesRaw))
+                            dir2EdgeIdx.Add(tok.Value<int>());
                     }
-                    for (int i = 0; i < dir2.Count; i++)
+                    int totalDir2 = dir2.Count + dir2EdgeIdx.Count;
+
+                    // Pre-collect all solid+sheet edges only if edge indices were requested.
+                    List<IEdge> bAllEdges = null;
+                    if (dir1EdgeIdx.Count > 0 || dir2EdgeIdx.Count > 0)
                     {
-                        if (!SelectFeatureOrSketchByName(modelDoc, dir2[i], true, 2))
-                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                                "SKETCH_NOT_FOUND", $"Direction-2 curve '{dir2[i]}' not found for surface_boundary.");
+                        bAllEdges = new List<IEdge>();
+                        foreach (int bt in new[] { (int)swBodyType_e.swSolidBody, (int)swBodyType_e.swSheetBody })
+                        {
+                            var bodies = partDoc.GetBodies2(bt, true) as object[];
+                            if (bodies == null) continue;
+                            foreach (var bObj in bodies)
+                            {
+                                var bEdges = (bObj as IBody2)?.GetEdges() as object[];
+                                if (bEdges == null) continue;
+                                foreach (var eObj in bEdges)
+                                    if (eObj is IEdge ee) bAllEdges.Add(ee);
+                            }
+                        }
+                    }
+
+                    Action selectBoundaryEntities = () =>
+                    {
+                        modelDoc.ClearSelection2(true);
+                        var selMgr = modelDoc.SelectionManager as ISelectionMgr;
+                        var sd1 = selMgr?.CreateSelectData();
+                        if (sd1 != null) sd1.Mark = 1;
+                        var sd2 = selMgr?.CreateSelectData();
+                        if (sd2 != null) sd2.Mark = 2;
+                        int cnt = 0;
+                        foreach (var nm in dir1)
+                        {
+                            if (!SelectFeatureOrSketchByName(modelDoc, nm, cnt > 0, 1))
+                                throw new InvalidOperationException($"Direction-1 profile '{nm}' not found for surface_boundary.");
+                            cnt++;
+                        }
+                        foreach (int ei in dir1EdgeIdx)
+                        {
+                            if (bAllEdges == null || ei < 0 || ei >= bAllEdges.Count || !((IEntity)bAllEdges[ei]).Select4(cnt > 0, sd1))
+                                throw new InvalidOperationException($"Direction-1 edge index {ei} out of range or failed to select (total={bAllEdges?.Count ?? 0}).");
+                            cnt++;
+                        }
+                        foreach (var nm in dir2)
+                        {
+                            if (!SelectFeatureOrSketchByName(modelDoc, nm, true, 2))
+                                throw new InvalidOperationException($"Direction-2 curve '{nm}' not found for surface_boundary.");
+                            cnt++;
+                        }
+                        foreach (int ei in dir2EdgeIdx)
+                        {
+                            if (bAllEdges == null || ei < 0 || ei >= bAllEdges.Count || !((IEntity)bAllEdges[ei]).Select4(true, sd2))
+                                throw new InvalidOperationException($"Direction-2 edge index {ei} out of range or failed to select (total={bAllEdges?.Count ?? 0}).");
+                            cnt++;
+                        }
+                    };
+
+                    try { selectBoundaryEntities(); }
+                    catch (InvalidOperationException selEx)
+                    {
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "SELECTION_FAILED", selEx.Message);
                     }
 
                     // Wave S5-D (v0.15.3): Optional G1/G2 boundary tangency constraints via SetNetBlendCurveData.
@@ -959,15 +1022,15 @@ namespace SolidworksExecution.Services
                     if (bStartTan != 0)
                         try { featureMgr.SetNetBlendCurveData(0, 0, bStartTan, startDraftRad, startTanLen, false); } catch { }
                     if (bEndTan != 0)
-                        try { featureMgr.SetNetBlendCurveData(0, (short)(dir1.Count - 1), bEndTan, endDraftRad, endTanLen, false); } catch { }
+                        try { featureMgr.SetNetBlendCurveData(0, (short)(totalDir1 - 1), bEndTan, endDraftRad, endTanLen, false); } catch { }
 
                     // Safe non-crashing NetBlend surface call (all unused enum/thickness params = 0);
                     // falls back cleanly to InsertLoftRefSurface2 (same Mark=1/2 selection contract)
                     // when SolidWorks requires SelectionManager OpenGroup for NetBlend.
                     createdFeat = featureMgr.InsertNetBlend2(
                         (short)(wantsSolid ? 1 : 2),
-                        (short)dir1.Count,
-                        (short)dir2.Count,
+                        (short)totalDir1,
+                        (short)totalDir2,
                         false,
                         1.0,
                         wantsSolid,
@@ -986,13 +1049,17 @@ namespace SolidworksExecution.Services
                         0.0,
                         false,
                         wantsSolid) as IFeature;
+                    // InsertNetBlend2 can succeed and add a NetBlend feature while returning null;
+                    // check GetLastTopLevelFeature before falling back to InsertLoftRefSurface2.
+                    if (createdFeat == null)
+                    {
+                        IFeature afterNb = GetLastTopLevelFeature(modelDoc);
+                        if (afterNb != null && !string.Equals(afterNb.Name, prevLastName, StringComparison.Ordinal))
+                            createdFeat = afterNb;
+                    }
                     if (createdFeat == null && !wantsSolid)
                     {
-                        modelDoc.ClearSelection2(true);
-                        for (int i = 0; i < dir1.Count; i++)
-                            SelectFeatureOrSketchByName(modelDoc, dir1[i], i > 0, 1);
-                        for (int i = 0; i < dir2.Count; i++)
-                            SelectFeatureOrSketchByName(modelDoc, dir2[i], true, 2);
+                        selectBoundaryEntities();
                         short fbStart = bStartTan == 1 ? (short)1 : (bStartTan >= 3 ? (short)3 : (short)0);
                         short fbEnd = bEndTan == 1 ? (short)1 : (bEndTan >= 3 ? (short)3 : (short)0);
                         modelDoc.InsertLoftRefSurface2(false, bStartTan >= 3 || bEndTan >= 3, false, 0.0, fbStart, fbEnd);

@@ -1391,6 +1391,8 @@ namespace SolidworksExecution.Services
                         ["knit_tolerance"] = R6(def.KnitTolerance),
                     };
                     try { kj["entity_count"] = def.GetEntitiesCount(); } catch { }
+                    var kpfs = ParentFeatureNames(feat, curvesOnly: false);
+                    if (kpfs.Count > 0) kj["parent_features"] = kpfs;
                     fj["knit_surface"] = kj;
                 }
                 finally
@@ -1415,6 +1417,8 @@ namespace SolidworksExecution.Services
                     ["fill_volume"] = def.FillVolume,
                     ["merge_result"] = def.Merge,
                 };
+                var tpfs = ParentFeatureNames(feat, curvesOnly: false);
+                if (tpfs.Count > 0) tj["parent_features"] = tpfs;
                 fj["thicken"] = tj;
             }
             catch { }
@@ -3361,6 +3365,28 @@ namespace SolidworksExecution.Services
                             // center+start+end describe TWO arcs (minor/major), so a deterministic
                             // rebuild via add_sketch_entity(arc_center, direction=dir) needs the sign.
                             try { ej["dir"] = ((ISketchArc)seg).GetRotationDir(); } catch { }
+                            // v0.16.0: For 3D sketch arcs, also export midpoint (xm, ym, zm) so thin_ir_mapper
+                            // can emit lossless IR sketch_3d arc_3point entities.
+                            if (is3d)
+                            {
+                                try
+                                {
+                                    var ac = seg.GetCurve() as ICurve;
+                                    double at0 = 0.0, at1 = 0.0;
+                                    bool aClosed = false, aPer = false;
+                                    if (ac != null && ac.GetEndParams(out at0, out at1, out aClosed, out aPer))
+                                    {
+                                        var midEv = ac.Evaluate2(0.5 * (at0 + at1), 0) as double[];
+                                        if (midEv != null && midEv.Length >= 3)
+                                        {
+                                            ej["xm"] = R6(midEv[0]);
+                                            ej["ym"] = R6(midEv[1]);
+                                            ej["zm"] = R6(midEv[2]);
+                                        }
+                                    }
+                                }
+                                catch { }
+                            }
                         }
                         break;
                     case 2:

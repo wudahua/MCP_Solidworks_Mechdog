@@ -955,7 +955,7 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
         return lowering.lower_surface_fill(node, boundary_names=b_names)
     if ntype == "surface_boundary":
         p_names = []
-        for pid in node["profiles"]:
+        for pid in (node.get("profiles") or []):
             nm = node_features.get(pid)
             if not nm:
                 raise FeatureError("surface_boundary profile '%s' has no recorded runtime sketch name" % pid,
@@ -970,7 +970,22 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
                     raise FeatureError("surface_boundary direction2_curve '%s' has no recorded runtime sketch name" % gid,
                                        code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
                 d2_names.append(nm)
-        return lowering.lower_surface_boundary(node, p_names, dir2_names=d2_names)
+        p_eidx = [int(i) for i in (node.get("profile_edge_indices") or [])]
+        d2_eidx = [int(i) for i in (node.get("dir2_edge_indices") or [])]
+        if node.get("profile_edges") or node.get("direction2_edges"):
+            edges_resp = client.execute("analyze_model", {"analysis_type": "edges"}, state_version)
+            if edges_resp.get("status") != "COMPLETED":
+                raise FeatureError("surface_boundary edge resolution failed: analyze_model(edges) did not complete",
+                                   code="EDGE_RESOLVE_FAILED", node_id=node.get("id"))
+            for anc in (node.get("profile_edges") or []):
+                p_eidx.append(resolver.resolve_edge(edges_resp, anc))
+            for anc in (node.get("direction2_edges") or []):
+                d2_eidx.append(resolver.resolve_edge(edges_resp, anc))
+        return lowering.lower_surface_boundary(
+            node, p_names, dir2_names=d2_names,
+            profile_edge_indices=p_eidx or None,
+            dir2_edge_indices=d2_eidx or None,
+        )
     if ntype == "projected_curve":
         sk_names = None
         if node.get("sketches"):

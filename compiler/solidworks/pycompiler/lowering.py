@@ -1266,16 +1266,21 @@ def lower_surface_fill(node, boundary_names=None):
     return [Op("surface_feature", params, "surface_fill")]
 
 
-def lower_surface_boundary(node, profile_names, dir2_names=None):
+def lower_surface_boundary(node, profile_names, dir2_names=None, profile_edge_indices=None, dir2_edge_indices=None):
     """surface_boundary -> surface_feature(feature_type='boundary')."""
     params = {
         "feature_type": "boundary",
-        "profiles": json.dumps(list(profile_names)),
         "wants_solid": bool(node.get("wants_solid", False)),
         "merge_body": bool(node.get("merge_body", True)),
     }
+    if profile_names:
+        params["profiles"] = json.dumps(list(profile_names))
     if dir2_names:
         params["direction2_curves"] = json.dumps(list(dir2_names))
+    if profile_edge_indices:
+        params["profile_edge_indices"] = json.dumps([int(i) for i in profile_edge_indices])
+    if dir2_edge_indices:
+        params["dir2_edge_indices"] = json.dumps([int(i) for i in dir2_edge_indices])
     if node.get("start_tangency") is not None:
         params["start_tangency"] = str(node["start_tangency"])
     if node.get("end_tangency") is not None:
@@ -1288,7 +1293,8 @@ def lower_surface_boundary(node, profile_names, dir2_names=None):
         params["start_draft_angle_deg"] = float(node["start_draft_angle_deg"])
     if node.get("end_draft_angle_deg") is not None:
         params["end_draft_angle_deg"] = float(node["end_draft_angle_deg"])
-    return [Op("surface_feature", params, "surface_boundary profiles=%d" % len(profile_names))]
+    total_d1 = len(profile_names or []) + len(profile_edge_indices or [])
+    return [Op("surface_feature", params, "surface_boundary profiles=%d" % total_d1)]
 
 
 def lower_projected_curve(node, sketch_names=None, sketch_name=None, surface_body_name=None):

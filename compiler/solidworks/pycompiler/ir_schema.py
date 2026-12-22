@@ -1283,14 +1283,22 @@ def validate(graph, *, require_sketch_frame=False):
                     errors.append("%s: '%s' must be a boolean." % (label, bk))
 
         elif ntype == "surface_boundary":
-            # Stage S5 (v0.15.0) + Wave S5-D (v0.15.3 G1/G2 tangency): Boundary Surface / NetBlend
-            profiles = node.get("profiles")
-            if not isinstance(profiles, list) or len(profiles) < 2:
-                errors.append("%s: 'profiles' must be an array of >= 2 earlier sketch/sketch_3d/curve node ids." % label)
+            # Stage S5 (v0.15.0) + Wave S5-D (v0.15.3 G1/G2 tangency) + v0.16.0 (surface-edge anchors)
+            profiles = node.get("profiles") or []
+            p_eidx = node.get("profile_edge_indices") or []
+            p_edges = node.get("profile_edges") or []
+            if not isinstance(profiles, list):
+                errors.append("%s: 'profiles' must be an array of earlier sketch/sketch_3d/curve node ids." % label)
             else:
                 for pid in profiles:
                     if not isinstance(pid, str) or seen.get(pid) not in ("sketch", "sketch_3d", "projected_curve", "intersection_curve"):
                         errors.append("%s: profile '%s' must reference an earlier sketch, sketch_3d, projected_curve, or intersection_curve node." % (label, pid))
+            if not isinstance(p_eidx, list) or not all(isinstance(i, int) and not isinstance(i, bool) and i >= 0 for i in p_eidx):
+                errors.append("%s: 'profile_edge_indices' must be an array of non-negative integers." % label)
+            if not isinstance(p_edges, list) or not all(isinstance(e, dict) and _is_point3(e.get("near")) for e in p_edges):
+                errors.append("%s: 'profile_edges' must be an array of edge anchors with near=[x,y,z]." % label)
+            if (len(profiles) if isinstance(profiles, list) else 0) + (len(p_eidx) if isinstance(p_eidx, list) else 0) + (len(p_edges) if isinstance(p_edges, list) else 0) < 2:
+                errors.append("%s: requires >= 2 Direction-1 curves across 'profiles', 'profile_edge_indices', and/or 'profile_edges'." % label)
             d2 = node.get("direction2_curves")
             if d2 is not None:
                 if not isinstance(d2, list) or not d2:
@@ -1299,6 +1307,12 @@ def validate(graph, *, require_sketch_frame=False):
                     for gid in d2:
                         if not isinstance(gid, str) or seen.get(gid) not in ("sketch", "sketch_3d", "projected_curve", "intersection_curve"):
                             errors.append("%s: direction2_curve '%s' must reference an earlier sketch, sketch_3d, projected_curve, or intersection_curve node." % (label, gid))
+            d2_eidx = node.get("dir2_edge_indices")
+            if d2_eidx is not None and (not isinstance(d2_eidx, list) or not all(isinstance(i, int) and not isinstance(i, bool) and i >= 0 for i in d2_eidx)):
+                errors.append("%s: 'dir2_edge_indices' must be an array of non-negative integers." % label)
+            d2_edges = node.get("direction2_edges")
+            if d2_edges is not None and (not isinstance(d2_edges, list) or not all(isinstance(e, dict) and _is_point3(e.get("near")) for e in d2_edges)):
+                errors.append("%s: 'direction2_edges' must be an array of edge anchors with near=[x,y,z]." % label)
             for tk in ("start_tangency", "end_tangency"):
                 if node.get(tk) is not None and node.get(tk) not in LOFT_TANGENCY_TYPES:
                     errors.append("%s: '%s' must be one of %s." % (label, tk, sorted(LOFT_TANGENCY_TYPES)))

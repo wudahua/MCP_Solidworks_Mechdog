@@ -36,6 +36,8 @@ _IGNORED_TYPES = frozenset({
     "NativeConfigurationTableFeature",
     "SheetMetal",
     "FlatPattern",
+    "SketchBitmap",
+    "SketchBlockDef",
 })
 _DATUMS = {
     "Front Plane": "front",
@@ -52,6 +54,7 @@ _THIN_FIELDS = ("thin", "thin_type", "thin_thickness", "thin_thickness2")
 _MAPPABLE_BLOCKS = (
     "extrude", "revolve", "base_flange", "mirror", "fillet", "chamfer", "shell", "hole_wizard",
     "surface_extrude", "surface_offset", "surface_extend",
+    "projected_curve", "surface_boundary", "surface_fill", "knit_surface", "thicken", "ruled_surface", "delete_body", "loft",
 )
 
 
@@ -119,19 +122,51 @@ def map_thin_graph(features: dict, read_sketch) -> dict:
 
     all_sketches: dict[str, dict] = {}
     all_sketches_base: dict[str, dict] = {}
+    all_sketches_3d: dict[str, dict] = {}
     for sf in source_features:
-        if isinstance(sf, dict) and sf.get("type") in ("ProfileFeature", "BeltProfileFeature") and isinstance(sf.get("sketch"), dict):
-            sn = sf.get("name") or ""
-            if sn:
-                all_sketches[sn] = sf
-                bn = _sketch_base_name(sn)
-                all_sketches_base.setdefault(bn, sf)
+        if not isinstance(sf, dict):
+            continue
+        sft = sf.get("type")
+        sn = sf.get("name") or ""
+        if sft in ("ProfileFeature", "BeltProfileFeature") and isinstance(sf.get("sketch"), dict) and sn:
+            all_sketches[sn] = sf
+            bn = _sketch_base_name(sn)
+            all_sketches_base.setdefault(bn, sf)
+        elif sft == "3DProfileFeature" and sn:
+            all_sketches_3d[sn] = sf
 
     nodes = []
     feature_name_to_id: dict[str, str] = {}
     unconsumed_sketches: dict[str, dict] = {}
     seen_sketches: dict[str, dict] = {}
     preconsumed_sketches: set[str] = set()
+
+    def _ensure_curve_or_sketch_id(cname: str) -> Optional[str]:
+        """Resolve an already-mapped node ID or emit a 2D/3D sketch node on demand."""
+        if cname in feature_name_to_id:
+            return feature_name_to_id[cname]
+        if cname in all_sketches_3d:
+            sk3_feat = all_sketches_3d[cname]
+            unconsumed_sketches.pop(cname, None)
+            preconsumed_sketches.add(cname)
+            sid = "n%d" % (len(nodes) + 1)
+            nodes.append(_sketch_3d_node(sk3_feat, sid, read_sketch))
+            feature_name_to_id[cname] = sid
+            return sid
+        if cname in unconsumed_sketches:
+            sk_feat = unconsumed_sketches.pop(cname)
+            sid = "n%d" % (len(nodes) + 1)
+            nodes.append(_sketch_node(sk_feat, sid, read_sketch))
+            feature_name_to_id[cname] = sid
+            return sid
+        if cname in seen_sketches or cname in all_sketches:
+            sk_feat = seen_sketches.get(cname) or all_sketches[cname]
+            preconsumed_sketches.add(cname)
+            sid = "n%d" % (len(nodes) + 1)
+            nodes.append(_sketch_node(sk_feat, sid, read_sketch))
+            feature_name_to_id[cname] = sid
+            return sid
+        return None
     # v0.9.8: Collect HoleWzd names so absorbed child placement sketches (2D ProfileFeature or
     # 3DProfileFeature with in_folder == hole_name) are not treated as orphan sketches.
     hole_wizard_names: set[str] = set()
@@ -163,6 +198,11 @@ def map_thin_graph(features: dict, read_sketch) -> dict:
                     unconsumed_sketches[feature_name] = feature
                 continue
 
+            if feature_type == "3DProfileFeature":
+                if feature_name not in preconsumed_sketches:
+                    unconsumed_sketches[feature_name] = feature
+                continue
+
             extrude = feature.get("extrude")
             revolve = feature.get("revolve")
             base_flange = feature.get("base_flange")
@@ -176,6 +216,14 @@ def map_thin_graph(features: dict, read_sketch) -> dict:
             surface_extrude = feature.get("surface_extrude")
             surface_offset = feature.get("surface_offset")
             surface_extend = feature.get("surface_extend")
+            projected_curve = feature.get("projected_curve")
+            surface_boundary = feature.get("surface_boundary")
+            surface_fill = feature.get("surface_fill")
+            knit_surface = feature.get("knit_surface")
+            thicken = feature.get("thicken")
+            ruled_surface = feature.get("ruled_surface")
+            delete_body = feature.get("delete_body")
+            loft = feature.get("loft")
 
             if isinstance(extrude, dict) or isinstance(revolve, dict) or isinstance(base_flange, dict) or isinstance(surface_extrude, dict):
                 if isinstance(extrude, dict):
@@ -246,6 +294,22 @@ def map_thin_graph(features: dict, read_sketch) -> dict:
                 node = _surface_offset_node(feature, surface_offset, feature_name_to_id)
             elif isinstance(surface_extend, dict):
                 node = _surface_extend_node(feature, surface_extend, feature_name_to_id)
+            elif isinstance(projected_curve, dict):
+                node = _projected_curve_node(feature, projected_curve, _ensure_curve_or_sketch_id, feature_name_to_id)
+            elif isinstance(surface_boundary, dict):
+                node = _surface_boundary_node(feature, surface_boundary, _ensure_curve_or_sketch_id)
+            elif isinstance(surface_fill, dict):
+                node = _surface_fill_node(feature, surface_fill, _ensure_curve_or_sketch_id)
+            elif isinstance(knit_surface, dict):
+                node = _knit_surface_node(feature, knit_surface, feature_name_to_id)
+            elif isinstance(thicken, dict):
+                node = _thicken_node(feature, thicken, feature_name_to_id)
+            elif isinstance(ruled_surface, dict):
+                node = _ruled_surface_node(feature, ruled_surface, feature_name_to_id)
+            elif isinstance(delete_body, dict):
+                node = _delete_body_node(feature, delete_body, feature_name_to_id)
+            elif isinstance(loft, dict) and loft.get("is_surface") is True:
+                node = _surface_loft_node(feature, loft, _ensure_curve_or_sketch_id)
             else:
                 raise ThinIrMappingError(
                     "VOCABULARY_GAP",
@@ -819,6 +883,213 @@ def _surface_extend_node(feature: dict, block: dict, feature_name_to_id: dict[st
     node = {"type": "surface_extend", "surface": sid, "distance": float(dist)}
     if block.get("extend_linear") is True:
         node["extend_linear"] = True
+    return node
+
+
+def _sketch_3d_node(feature: dict, node_id: str, read_sketch) -> dict:
+    """v0.16.0: Map 3DProfileFeature -> IR sketch_3d node."""
+    name = feature.get("name")
+    detail = read_sketch(name)
+    if not isinstance(detail, dict) or not isinstance(detail.get("sketch"), dict):
+        raise ThinIrMappingError("RESOLVER_GAP", f"{name}: 3D sketch detail lacks sketch payload")
+    segments = detail["sketch"].get("segments")
+    if not isinstance(segments, list) or not segments:
+        raise ThinIrMappingError("RESOLVER_GAP", f"{name}: 3D sketch has no readable segments")
+    entities = []
+    for seg in segments:
+        if not isinstance(seg, dict):
+            continue
+        sk = seg.get("kind")
+        if sk == "line" and all(isinstance(seg.get(k), (int, float)) for k in ("x1", "y1", "z1", "x2", "y2", "z2")):
+            ent = {"kind": "line", **{k: float(seg[k]) for k in ("x1", "y1", "z1", "x2", "y2", "z2")}}
+        elif sk == "spline" and isinstance(seg.get("points"), list) and len(seg["points"]) >= 6 and len(seg["points"]) % 3 == 0:
+            ent = {"kind": "spline", "points": [float(v) for v in seg["points"]]}
+        elif sk == "arc/circle" and all(isinstance(seg.get(k), (int, float)) for k in ("x1", "y1", "z1", "xm", "ym", "zm", "x2", "y2", "z2")):
+            ent = {"kind": "arc_3point", **{k: float(seg[k]) for k in ("x1", "y1", "z1", "xm", "ym", "zm", "x2", "y2", "z2")}}
+        elif sk == "point" and all(isinstance(seg.get(k), (int, float)) for k in ("x", "y", "z")):
+            ent = {"kind": "point", "x": float(seg["x"]), "y": float(seg["y"]), "z": float(seg["z"])}
+        else:
+            raise ThinIrMappingError("VOCABULARY_GAP", f"{name}: unsupported 3D sketch segment kind {sk!r}")
+        if seg.get("construction") is True:
+            ent["construction"] = True
+        entities.append(ent)
+    if not entities:
+        raise ThinIrMappingError("RESOLVER_GAP", f"{name}: 3D sketch yielded 0 mappable entities")
+    return {"id": node_id, "type": "sketch_3d", "profile": entities}
+
+
+def _projected_curve_node(feature: dict, block: dict, ensure_curve_id, feature_name_to_id: dict[str, str]) -> dict:
+    """v0.16.0: Map IProjectionCurveFeatureData -> IR projected_curve node."""
+    name = feature.get("name")
+    pfs = [p for p in (block.get("parent_features") or []) if isinstance(p, str)]
+    sk_ids = []
+    surf_id = None
+    for pn in pfs:
+        cid = ensure_curve_id(pn)
+        if cid:
+            if cid not in sk_ids:
+                sk_ids.append(cid)
+        elif pn in feature_name_to_id and surf_id is None:
+            surf_id = feature_name_to_id[pn]
+    if len(sk_ids) >= 2:
+        node = {"type": "projected_curve", "sketches": sk_ids[:2]}
+    elif len(sk_ids) == 1 and surf_id:
+        node = {"type": "projected_curve", "sketch": sk_ids[0], "surface": surf_id}
+    else:
+        raise ThinIrMappingError(
+            "RESOLVER_GAP",
+            f"{name}: projected_curve requires 2 parent sketches or 1 sketch + 1 surface (got parents={pfs})")
+    if block.get("reverse") is True:
+        node["reversed"] = True
+    return node
+
+
+def _surface_boundary_node(feature: dict, block: dict, ensure_curve_id) -> dict:
+    """v0.16.0: Map IBoundaryBossFeatureData -> IR surface_boundary node (curve profiles)."""
+    name = feature.get("name")
+    pcurves = [p for p in (block.get("parent_curves") or []) if isinstance(p, str)]
+    cids = []
+    for pn in pcurves:
+        cid = ensure_curve_id(pn)
+        if cid and cid not in cids:
+            cids.append(cid)
+    if len(cids) < 2:
+        raise ThinIrMappingError(
+            "RESOLVER_GAP",
+            f"{name}: surface_boundary requires >= 2 resolvable curve profiles (got {len(cids)} from {pcurves}; surface-edge profiles need explicit edge anchors)")
+    d1_cnt = block.get("d1_curves_count")
+    if isinstance(d1_cnt, int) and 2 <= d1_cnt < len(cids):
+        node = {"type": "surface_boundary", "profiles": cids[:d1_cnt], "direction2_curves": cids[d1_cnt:]}
+    else:
+        # Preserve feature-tree creation order so the boundary surface normal (and downstream thicken side) matches the source.
+        cids_ordered = sorted(cids, key=lambda cid: int(cid[1:]) if cid.startswith("n") and cid[1:].isdigit() else 0)
+        node = {"type": "surface_boundary", "profiles": cids_ordered}
+    return node
+
+
+def _surface_loft_node(feature: dict, block: dict, ensure_curve_id) -> dict:
+    """v0.16.0: Map surface loft (BlendRefSurface) -> IR surface_boundary/surface_loft node."""
+    name = feature.get("name")
+    pcurves = [p for p in (block.get("parent_curves") or block.get("parent_features") or []) if isinstance(p, str)]
+    cids = []
+    for pn in pcurves:
+        cid = ensure_curve_id(pn)
+        if cid and cid not in cids:
+            cids.append(cid)
+    if len(cids) < 2:
+        raise ThinIrMappingError(
+            "RESOLVER_GAP",
+            f"{name}: surface loft requires >= 2 resolvable curve profiles (got {len(cids)} from {pcurves})")
+    return {"type": "surface_boundary", "profiles": cids}
+
+
+def _surface_fill_node(feature: dict, block: dict, ensure_curve_id) -> dict:
+    """v0.16.0: Map IFillSurfaceFeatureData -> IR surface_fill node."""
+    name = feature.get("name")
+    pfs = [p for p in (block.get("parent_features") or []) if isinstance(p, str)]
+    cids = []
+    for pn in pfs:
+        cid = ensure_curve_id(pn)
+        if cid and cid not in cids:
+            cids.append(cid)
+    if not cids:
+        raise ThinIrMappingError(
+            "RESOLVER_GAP",
+            f"{name}: surface_fill requires >= 1 resolvable boundary curve/sketch (got parents={pfs})")
+    node = {
+        "type": "surface_fill",
+        "boundaries": cids,
+        "resolution": int(block.get("resolution") or 3),
+        "optimize_surface": bool(block.get("optimize_surface", True)),
+    }
+    if block.get("try_to_form_solid") is True:
+        node["try_to_form_solid"] = True
+    if block.get("merge") is True:
+        node["merge_result"] = True
+    return node
+
+
+def _knit_surface_node(feature: dict, block: dict, feature_name_to_id: dict[str, str]) -> dict:
+    """v0.16.0: Map ISurfaceKnitFeatureData -> IR knit_surface node."""
+    name = feature.get("name")
+    pfs = [p for p in (block.get("parent_features") or []) if isinstance(p, str)]
+    sids = []
+    for pn in pfs:
+        sid = feature_name_to_id.get(pn)
+        if sid and sid not in sids:
+            sids.append(sid)
+    if not sids:
+        raise ThinIrMappingError("RESOLVER_GAP", f"{name}: knit_surface lacks mapped parent surface nodes (parents={pfs})")
+    node = {"type": "knit_surface", "surfaces": sids}
+    if block.get("try_to_form_solid") is True:
+        node["try_to_form_solid"] = True
+    if block.get("merge_entities") is False:
+        node["merge_entities"] = False
+    if block.get("gap_control") is True:
+        node["gap_control"] = True
+    tol = block.get("knit_tolerance")
+    if isinstance(tol, (int, float)) and tol > 0:
+        node["knit_tolerance"] = float(tol)
+    return node
+
+
+def _thicken_node(feature: dict, block: dict, feature_name_to_id: dict[str, str]) -> dict:
+    """v0.16.0: Map IThickenFeatureData -> IR thicken node."""
+    name = feature.get("name")
+    th = block.get("thickness")
+    if not isinstance(th, (int, float)) or th <= 0:
+        raise ThinIrMappingError("RESOLVER_GAP", f"{name}: thicken requires positive thickness")
+    pfs = [p for p in (block.get("parent_features") or []) if isinstance(p, str)]
+    sid = next((feature_name_to_id[p] for p in pfs if p in feature_name_to_id), None)
+    if not sid:
+        raise ThinIrMappingError("RESOLVER_GAP", f"{name}: thicken lacks mapped parent surface node (parents={pfs})")
+    node = {"type": "thicken", "surface": sid, "thickness": float(th)}
+    if block.get("side") in ("side1", "side2", "both"):
+        node["side"] = block["side"]
+    if block.get("fill_volume") is True:
+        node["fill_volume"] = True
+    if block.get("merge_result") is False:
+        node["merge_result"] = False
+    return node
+
+
+def _ruled_surface_node(feature: dict, block: dict, feature_name_to_id: dict[str, str]) -> dict:
+    """v0.16.0: Map IRuledSurfaceFeatureData -> IR ruled_surface node."""
+    name = feature.get("name")
+    dist = block.get("distance")
+    if not isinstance(dist, (int, float)) or dist <= 0:
+        raise ThinIrMappingError("RESOLVER_GAP", f"{name}: ruled_surface requires positive distance")
+    pfs = [p for p in (block.get("parent_features") or []) if isinstance(p, str)]
+    sid = next((feature_name_to_id[p] for p in pfs if p in feature_name_to_id), None)
+    if not sid:
+        raise ThinIrMappingError("RESOLVER_GAP", f"{name}: ruled_surface lacks mapped parent surface node (parents={pfs})")
+    node = {
+        "type": "ruled_surface",
+        "surface": sid,
+        "ruled_type": str(block.get("ruled_type") or "normal"),
+        "distance": float(dist),
+    }
+    if block.get("trim_and_knit") is True:
+        node["trim_and_knit"] = True
+    if block.get("connect_surface") is False:
+        node["connect_surface"] = False
+    return node
+
+
+def _delete_body_node(feature: dict, block: dict, feature_name_to_id: dict[str, str]) -> dict:
+    """v0.16.0: Map IDeleteBodyFeatureData -> IR delete_body node."""
+    name = feature.get("name")
+    pfs = [p for p in (block.get("parent_features") or []) if isinstance(p, str)]
+    bids = []
+    for pn in pfs:
+        bid = feature_name_to_id.get(pn)
+        if bid and bid not in bids:
+            bids.append(bid)
+    if not bids:
+        raise ThinIrMappingError("RESOLVER_GAP", f"{name}: delete_body lacks mapped parent body nodes (parents={pfs})")
+    node = {"type": "delete_body", "bodies": bids}
+    if block.get("keep_bodies") is True:
+        node["keep_bodies"] = True
     return node
 
 
