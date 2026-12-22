@@ -346,24 +346,59 @@ def validate(graph, *, require_sketch_frame=False):
             _check_thin(node, label, errors)
 
         elif ntype == "hole":
-            ref = node.get("ref") or {}
-            nf = ref.get("node_face") or {}
-            tgt = nf.get("node")
-            if not isinstance(tgt, str) or not tgt:
-                errors.append("%s: ref.node_face.node (an earlier node id) is required." % label)
-            elif seen.get(tgt) not in BODY_PRODUCERS:
-                errors.append("%s: ref.node_face.node '%s' must reference an earlier box/extrude node." % (label, tgt))
-            if nf.get("selector") not in FACE_SELECTORS:
-                errors.append("%s: ref.node_face.selector %r unsupported in v0.5 (only %s)."
-                              % (label, nf.get("selector"), sorted(FACE_SELECTORS)))
-            if ref.get("position") not in POSITIONS:
-                errors.append("%s: ref.position %r unsupported in v0.5 (only %s)."
-                              % (label, ref.get("position"), sorted(POSITIONS)))
             if not _is_pos_number(node.get("diameter")):
                 errors.append("%s: 'diameter' must be a positive number (meters)." % label)
-            depth = node.get("depth")
-            if depth not in THROUGH_DEPTHS:
-                errors.append("%s: 'depth' must be 'through_all' in v0.5 (got %r)." % (label, depth))
+            has_point = node.get("point") is not None
+            has_on = node.get("on") is not None
+            if has_point:
+                # v0.9.10: Mode C — 3D point + axis hole (e.g. 3DSketch HoleWzd)
+                if not _is_point3(node.get("point")):
+                    errors.append("%s: 'point' must be a 3D coordinate [x, y, z] (meters)." % label)
+                ax = node.get("axis")
+                if not _is_point3(ax) or (ax[0] == 0 and ax[1] == 0 and ax[2] == 0):
+                    errors.append("%s: 'axis' must be a non-zero 3D vector [ax, ay, az]." % label)
+                thr = node.get("through")
+                if thr is not None and not isinstance(thr, bool):
+                    errors.append("%s: 'through' must be a boolean." % label)
+                if thr is not True and not _is_pos_number(node.get("depth")):
+                    errors.append("%s: 3D hole requires 'through: true' or positive 'depth' (meters)." % label)
+            elif has_on:
+                # v0.9.8/v0.9.10: Mode B — 2D planar hole on datum/offset or face anchor
+                on = node.get("on")
+                if not isinstance(on, dict):
+                    errors.append("%s: 'on' must be a datum/face reference object." % label)
+                else:
+                    if on.get("face") is not None:
+                        if not _is_face_anchor(on.get("face")):
+                            errors.append("%s: on.face must be a valid face anchor." % label)
+                    elif on.get("datum") not in DATUMS:
+                        errors.append("%s: on.datum must be one of %s (got %r)." % (label, sorted(DATUMS), on.get("datum")))
+                ctr = node.get("center")
+                if not (isinstance(ctr, list) and len(ctr) == 2 and all(_is_number(v) for v in ctr)):
+                    errors.append("%s: 'center' must be [cx, cy] (meters)." % label)
+                thr = node.get("through")
+                if thr is not None and not isinstance(thr, bool):
+                    errors.append("%s: 'through' must be a boolean." % label)
+                if thr is not True and not _is_pos_number(node.get("depth")):
+                    errors.append("%s: planar hole requires 'through: true' or positive 'depth' (meters)." % label)
+            else:
+                # Mode A (legacy v0.5): ref.node_face + depth='through_all'
+                ref = node.get("ref") or {}
+                nf = ref.get("node_face") or {}
+                tgt = nf.get("node")
+                if not isinstance(tgt, str) or not tgt:
+                    errors.append("%s: ref.node_face.node (an earlier node id) is required." % label)
+                elif seen.get(tgt) not in BODY_PRODUCERS:
+                    errors.append("%s: ref.node_face.node '%s' must reference an earlier box/extrude node." % (label, tgt))
+                if nf.get("selector") not in FACE_SELECTORS:
+                    errors.append("%s: ref.node_face.selector %r unsupported in v0.5 (only %s)."
+                                  % (label, nf.get("selector"), sorted(FACE_SELECTORS)))
+                if ref.get("position") not in POSITIONS:
+                    errors.append("%s: ref.position %r unsupported in v0.5 (only %s)."
+                                  % (label, ref.get("position"), sorted(POSITIONS)))
+                depth = node.get("depth")
+                if depth not in THROUGH_DEPTHS:
+                    errors.append("%s: 'depth' must be 'through_all' in v0.5 (got %r)." % (label, depth))
 
         elif ntype == "revolve":
             sk = node.get("sketch")

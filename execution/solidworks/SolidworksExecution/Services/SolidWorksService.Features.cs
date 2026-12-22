@@ -1714,6 +1714,7 @@ namespace SolidworksExecution.Services
             // Catch handlers must retain selection diagnostics even when selection or COM fails.
             int requiredCount = 0;
             int selectedCount = 0;
+            var swEdgeTotal = System.Diagnostics.Stopwatch.StartNew();
             try
             {
                 var p = request.Params as JObject;
@@ -2221,6 +2222,7 @@ namespace SolidworksExecution.Services
                     };
                 }
 
+                long resolveMs = swEdgeTotal.ElapsedMilliseconds;
                 // v0.8.1: Pre-capture compact edge diagnostics BEFORE FeatureFillet3 / CreateDefinition fallback /
                 // InsertFeatureChamfer runs. On SW2026, a failed CreateDefinition(swFmFillet) fallback can invalidate
                 // previously cached IEdge COM proxies, causing post-failure DescribeEdgeCompact to lose mid/width.
@@ -2461,10 +2463,14 @@ namespace SolidworksExecution.Services
                         "REBUILD_FAILED", $"Edge feature '{feature.Name}' was created, but the post-feature rebuild returned false.",
                         stage: "rebuild_edge_feature", selectedCount: selectionSetCount, requiredCount: requiredCount);
 
+                long totalEdgeMs = swEdgeTotal.ElapsedMilliseconds;
+                long createEdgeMs = Math.Max(0, totalEdgeMs - resolveMs);
+                ExecLog.Write($"add_edge_feature timing: type={featureType} mode={selectionMode} selected={selectionSetCount} resolve_ms={resolveMs} create_ms={createEdgeMs} total_ms={totalEdgeMs}");
                 var resultGeometry = BuildBodySummary(modelDoc);
                 resultGeometry["selection_mode"] = selectionMode;
                 resultGeometry["selected_count"] = selectionSetCount;
                 resultGeometry["selected_edge_indices"] = new JArray(selectedEdgeIndices);
+                resultGeometry["timing_ms"] = new JObject { ["resolve"] = resolveMs, ["create"] = createEdgeMs, ["total"] = totalEdgeMs };
                 if (featureType == "fillet")
                     resultGeometry["propagate_tangent"] = propagateTangent;
                 // v0.3.2: Echo newly created chamfer/fillet faces (normal, area, bbox) so asymmetric chamfers
@@ -4132,18 +4138,27 @@ namespace SolidworksExecution.Services
                             modelDoc.ClearSelection2(true);
                             if (!string.IsNullOrEmpty(skName))
                                 modelDoc.Extension.SelectByID2(skName, "SKETCH", 0, 0, 0, false, 0, null, 0);
-                            int cutEndCond = through
-                                ? (int)swEndConditions_e.swEndCondThroughAll
-                                : (int)swEndConditions_e.swEndCondBlind;
-                            feat = FeatureCutOnce(modelDoc.FeatureManager, true, true, false, cutEndCond, 0,
-                                dVal, 0.0, false, false, 0.0, false);
-                            if (feat == null)
+                            if (through)
                             {
-                                modelDoc.ClearSelection2(true);
-                                if (!string.IsNullOrEmpty(skName))
-                                    modelDoc.Extension.SelectByID2(skName, "SKETCH", 0, 0, 0, false, 0, null, 0);
-                                feat = FeatureCutOnce(modelDoc.FeatureManager, false, true, false, cutEndCond, 0,
+                                // v0.9.10: Use true bidirectional ThroughAll so holes on interior/mid-wall faces
+                                // cut cleanly through all walls in both directions.
+                                int ta = (int)swEndConditions_e.swEndCondThroughAll;
+                                feat = FeatureCutOnce(modelDoc.FeatureManager, true, false, false, ta, ta,
+                                    0.0, 0.0, false, false, 0.0, false);
+                            }
+                            else
+                            {
+                                int cutEndCond = (int)swEndConditions_e.swEndCondBlind;
+                                feat = FeatureCutOnce(modelDoc.FeatureManager, true, true, false, cutEndCond, 0,
                                     dVal, 0.0, false, false, 0.0, false);
+                                if (feat == null)
+                                {
+                                    modelDoc.ClearSelection2(true);
+                                    if (!string.IsNullOrEmpty(skName))
+                                        modelDoc.Extension.SelectByID2(skName, "SKETCH", 0, 0, 0, false, 0, null, 0);
+                                    feat = FeatureCutOnce(modelDoc.FeatureManager, false, true, false, cutEndCond, 0,
+                                        dVal, 0.0, false, false, 0.0, false);
+                                }
                             }
                             if (feat != null)
                             {

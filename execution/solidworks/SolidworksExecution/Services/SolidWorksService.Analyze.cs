@@ -1548,6 +1548,35 @@ namespace SolidworksExecution.Services
                 }
                 catch { }
                 if (ptsArr.Count > 0) hj["points"] = ptsArr;
+                // v0.9.10: Extract hole axis direction & origin from the HoleWzd feature's cylindrical face(s)
+                // so 3D-placed HoleWzd (3DProfileFeature) carries full axis geometry for auto-IR mapping.
+                try
+                {
+                    var hFaces = feat.GetFaces() as object[];
+                    if (hFaces != null)
+                    {
+                        foreach (var fo in hFaces)
+                        {
+                            var hf = fo as IFace2;
+                            var hs = hf?.GetSurface() as ISurface;
+                            if (hs != null && hs.IsCylinder())
+                            {
+                                var cp = hs.CylinderParams as double[];
+                                if (cp != null && cp.Length >= 7)
+                                {
+                                    double len = Math.Sqrt(cp[3] * cp[3] + cp[4] * cp[4] + cp[5] * cp[5]);
+                                    if (len > 1e-9)
+                                    {
+                                        hj["axis_origin"] = new JArray { R6(cp[0]), R6(cp[1]), R6(cp[2]) };
+                                        hj["axis"] = new JArray { R6(cp[3] / len), R6(cp[4] / len), R6(cp[5] / len) };
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                catch { }
                 fj["hole_wizard"] = hj;
             }
             catch { }

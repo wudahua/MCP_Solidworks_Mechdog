@@ -827,7 +827,7 @@ def lower_mate(node, sides):
 
 
 def lower_hole(node, face_index, center2d):
-    """hole -> create_sketch(on_face, face_index) + circle at the resolved centre + through cut."""
+    """hole (Mode A legacy) -> create_sketch(on_face, face_index) + circle at the resolved centre + through cut."""
     r = float(node["diameter"]) / 2.0
     cx, cy = center2d
     return [
@@ -839,7 +839,79 @@ def lower_hole(node, face_index, center2d):
     ]
 
 
-def lower_fillet(node, edge_indices=None, resolved_conditions=None, full_round_face_sets=None):
+def lower_hole_on_plane(node, face_index=None):
+    """v0.9.10: hole (Mode B planar) -> sketch on datum/offset or face + circle + cut."""
+    r = float(node["diameter"]) / 2.0
+    cx, cy = float(node["center"][0]), float(node["center"][1])
+    on = node["on"]
+    ops = []
+    if face_index is not None:
+        ops.append(Op("create_sketch", {"on_face": True, "face_index": int(face_index)},
+                      "hole: sketch on face #%d" % int(face_index)))
+    else:
+        datum = on["datum"]
+        off = float(on.get("offset") or 0.0)
+        if abs(off) > 1e-9:
+            ops.append(Op("add_reference_geometry",
+                          {"type": "plane", "ref_plane_name": _PLANE[datum], "offset": off},
+                          "hole: offset plane %s %+g m" % (_PLANE[datum], off)))
+            ops.append(Op("create_sketch", {"plane": FROM_PREV_FEATURE}, "hole: sketch on offset plane"))
+        else:
+            ops.append(Op("create_sketch", {"plane": _PLANE[datum]}, "hole: sketch on %s" % _PLANE[datum]))
+    ops.append(Op("add_sketch_entity", {"entity_type": "circle", "cx": cx, "cy": cy, "radius": r},
+                  "hole: circle d=%g" % float(node["diameter"])))
+    if node.get("through") is True:
+        ops.append(Op("extrude_feature", {"feature_type": "cut", "through_all_both": True},
+                      "hole: through-all-both cut"))
+    else:
+        ops.append(Op("extrude_feature", {"feature_type": "cut", "depth": float(node["depth"])},
+                      "hole: blind cut depth=%g" % float(node["depth"])))
+    return ops
+
+
+def lower_hole_3d(node, face_index=None, principal_datum=None):
+    """v0.9.10: hole (Mode C 3D point + axis) -> either datum-plane circle + through_all_both cut
+    (for principal-axis through holes, works even on curved/filleted 3DSketch points like Excavator HoleWzd1/2)
+    or create_hole_wizard on the resolved planar face."""
+    px, py, pz = [float(v) for v in node["point"]]
+    diam = float(node["diameter"])
+    through = node.get("through") is True
+    if through and principal_datum is not None and face_index is None:
+        # Project 3D point onto canonical SolidWorks datum sketch coordinates:
+        # front (Z): u=x, v=y; top (Y): u=x, v=-z; right (X): u=-z, v=y
+        if principal_datum == "front":
+            u, v = px, py
+        elif principal_datum == "top":
+            u, v = px, -pz
+        else:  # right
+            u, v = -pz, py
+        return [
+            Op("create_sketch", {"plane": _PLANE[principal_datum]},
+               "hole_3d: sketch on %s" % _PLANE[principal_datum]),
+            Op("add_sketch_entity", {"entity_type": "circle", "cx": round(u, 9), "cy": round(v, 9), "radius": diam / 2.0},
+               "hole_3d: circle d=%g at (%g,%g)" % (diam, u, v)),
+            Op("extrude_feature", {"feature_type": "cut", "through_all_both": True},
+               "hole_3d: through-all-both cut"),
+        ]
+    params = {
+        "hole_type": "hole",
+        "size": "%g" % round(diam * 1000.0, 3),
+        "standard": "iso",
+        "through": through,
+        "diameter": diam,
+        "x": px,
+        "y": py,
+        "z": pz,
+    }
+    if not through:
+        params["depth"] = float(node["depth"])
+    if face_index is not None:
+        params["face_index"] = int(face_index)
+    return [Op("create_hole_wizard", params,
+               "hole_3d: create_hole_wizard d=%g at (%g,%g,%g)" % (diam, px, py, pz))]
+
+
+def lower_fillet(node, edge_indices=None, resolved_conditions=None, full_round_face_sets=None, direct_edges=None):
     """fillet -> ONE add_edge_feature over resolved edge_indices, edge_conditions, select_all_edges,
     or full_round_face_sets (3 face-index lists, v0.9.7)."""
     if full_round_face_sets is not None:
@@ -869,6 +941,9 @@ def lower_fillet(node, edge_indices=None, resolved_conditions=None, full_round_f
     elif resolved_conditions is not None:
         params["edge_conditions_json"] = json.dumps(resolved_conditions)
         desc = "fillet r=%g on edge_conditions %s" % (float(node["radius"]), sorted(resolved_conditions.keys()))
+    elif direct_edges is not None:
+        params["edges_json"] = json.dumps(direct_edges)
+        desc = "fillet r=%g on %d direct edge coord(s)" % (float(node["radius"]), len(direct_edges))
     else:
         idx = sorted(int(i) for i in (edge_indices or []))
         params["edge_indices"] = "[%s]" % ",".join(str(i) for i in idx)
@@ -887,7 +962,7 @@ def lower_shell(node, resolved_remove_faces=None):
                (node["thickness"], node.get("outward", False), faces))]
 
 
-def lower_chamfer(node, edge_indices=None, resolved_conditions=None):
+def lower_chamfer(node, edge_indices=None, resolved_conditions=None, direct_edges=None):
     """chamfer -> ONE add_edge_feature(chamfer) over resolved edge_indices, edge_conditions, or select_all_edges."""
     ctype = node.get("chamfer_type", "distance_angle")
     params = {"feature_type": "chamfer",
@@ -903,6 +978,9 @@ def lower_chamfer(node, edge_indices=None, resolved_conditions=None):
     elif resolved_conditions is not None:
         params["edge_conditions_json"] = json.dumps(resolved_conditions)
         target_desc = "edge_conditions %s" % sorted(resolved_conditions.keys())
+    elif direct_edges is not None:
+        params["edges_json"] = json.dumps(direct_edges)
+        target_desc = "%d direct edge coord(s)" % len(direct_edges)
     else:
         idx = sorted(int(i) for i in (edge_indices or []))
         params["edge_indices"] = "[%s]" % ",".join(str(i) for i in idx)

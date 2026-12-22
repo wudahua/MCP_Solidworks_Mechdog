@@ -645,10 +645,6 @@ def _hole_wizard_node(feature: dict, block: dict) -> dict:
         raise ThinIrMappingError(
             "VOCABULARY_GAP",
             f"{name}: HoleWzd hole_type={htype!r} is outside automatic IR hole mapping (only simple/dowel 'hole' supported)")
-    if block.get("placement_is_3d") is True:
-        raise ThinIrMappingError(
-            "RESOLVER_GAP",
-            f"{name}: HoleWzd placed via 3DProfileFeature ({block.get('placement_sketch')!r}) lacks planar face frame for automatic IR")
     pts = block.get("points")
     if not isinstance(pts, list) or len(pts) != 1 or not isinstance(pts[0], list) or len(pts[0]) != 3:
         raise ThinIrMappingError(
@@ -657,6 +653,26 @@ def _hole_wizard_node(feature: dict, block: dict) -> dict:
     dia = block.get("diameter")
     if not isinstance(dia, (int, float)) or dia <= 0:
         raise ThinIrMappingError("RESOLVER_GAP", f"{name}: HoleWzd requires positive diameter")
+    if block.get("placement_is_3d") is True:
+        axis = block.get("axis")
+        if isinstance(axis, list) and len(axis) == 3 and any(abs(float(v)) > 1e-9 for v in axis):
+            node3d = {
+                "type": "hole",
+                "point": [float(pts[0][0]), float(pts[0][1]), float(pts[0][2])],
+                "axis": [float(axis[0]), float(axis[1]), float(axis[2])],
+                "diameter": float(dia),
+            }
+            if block.get("through_all") is True:
+                node3d["through"] = True
+            else:
+                depth = block.get("depth")
+                if not isinstance(depth, (int, float)) or depth <= 0:
+                    raise ThinIrMappingError("RESOLVER_GAP", f"{name}: blind 3D HoleWzd requires positive depth")
+                node3d["depth"] = float(depth)
+            return node3d
+        raise ThinIrMappingError(
+            "RESOLVER_GAP",
+            f"{name}: HoleWzd placed via 3DProfileFeature ({block.get('placement_sketch')!r}) lacks extracted 'axis' (re-run save_analysis with v0.9.10+)")
     plane_info = block.get("placement_plane")
     if not isinstance(plane_info, dict) or not isinstance(plane_info.get("frame"), dict):
         raise ThinIrMappingError("RESOLVER_GAP", f"{name}: HoleWzd requires placement_plane frame")

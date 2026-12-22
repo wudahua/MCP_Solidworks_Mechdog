@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import re
+import math
 import tempfile
 import time
 
@@ -295,7 +296,8 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                              component_entity_cache=component_entity_cache,
                              node_defs=node_defs,
                              resolved_subasm_path=resolved_subasm_path,
-                             prefer_plane=bool(graph.get("prefer_plane")))  # may do a live (read-only) resolve
+                             prefer_plane=bool(graph.get("prefer_plane")),
+                             direct_edge_coords=bool(graph.get("direct_edge_coords")))  # may do a live (read-only) resolve
             if defer_mate_rebuild and ntype == "mate" and idx_node != last_mate_idx and "rebuild" not in node:
                 for _op in ops:
                     if _op.tool == "add_mate":
@@ -532,7 +534,7 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
     return result
 
 
-def _plan_node(port, node, state_version, node_features, rec=None, component_entity_cache=None, node_defs=None, resolved_subasm_path=None, prefer_plane=False):
+def _plan_node(port, node, state_version, node_features, rec=None, component_entity_cache=None, node_defs=None, resolved_subasm_path=None, prefer_plane=False, direct_edge_coords=False):
     ntype = node["type"]
     if ntype == "box":
         return lowering.lower_box(node)
@@ -637,6 +639,35 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
             rec["resolution"] = resolutions
         return lowering.lower_shell(node, resolved_remove_faces=resolved_rf)
     if ntype == "hole":
+        # v0.9.10: Mode C — 3D point + axis hole
+        if node.get("point") is not None:
+            ax = [float(v) for v in node["axis"]]
+            alen = math.sqrt(ax[0] * ax[0] + ax[1] * ax[1] + ax[2] * ax[2]) or 1.0
+            ux, uy, uz = abs(ax[0]) / alen, abs(ax[1]) / alen, abs(ax[2]) / alen
+            pdatum = None
+            if ux > 0.999 and uy < 0.01 and uz < 0.01:
+                pdatum = "right"
+            elif uy > 0.999 and ux < 0.01 and uz < 0.01:
+                pdatum = "top"
+            elif uz > 0.999 and ux < 0.01 and uy < 0.01:
+                pdatum = "front"
+            if node.get("through") is True and pdatum is not None:
+                return lowering.lower_hole_3d(node, principal_datum=pdatum)
+            fi, f_ev = resolve_face_by_anchor(
+                port, state_version, {"near": list(node["point"])}, node_id=node.get("id"))
+            if rec is not None:
+                rec["resolution"] = f_ev
+            return lowering.lower_hole_3d(node, face_index=fi, principal_datum=pdatum)
+        # v0.9.10: Mode B — 2D planar hole on datum/offset or face anchor
+        if node.get("on") is not None:
+            on = node["on"]
+            if on.get("face") is not None:
+                fi, f_ev = resolve_face_by_anchor(port, state_version, on["face"], node_id=node.get("id"))
+                if rec is not None:
+                    rec["resolution"] = f_ev
+                return lowering.lower_hole_on_plane(node, face_index=fi)
+            return lowering.lower_hole_on_plane(node)
+        # Mode A (legacy v0.5): ref.node_face + position=center
         target_normal = None
         nf = (node.get("ref") or {}).get("node_face") if isinstance(node.get("ref"), dict) else None
         if isinstance(nf, dict) and node_defs:
@@ -671,6 +702,21 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
                 if rec is not None:
                     rec["resolution"] = {"edge_conditions_face": f_ev}
             return lower_fn(node, resolved_conditions=cond)
+        # v0.9.10: Opt-in direct_edge_coords fast path — pass pure [x,y,z] coordinates directly
+        # to C# add_edge_feature(edges_json=...) and skip per-node analyze_model(edges) HTTP round-trips.
+        use_direct = bool(direct_edge_coords or node.get("direct_edge_coords") is True)
+        if use_direct and isinstance(node.get("edges"), list):
+            if all(
+                isinstance(e, dict)
+                and isinstance(e.get("near"), list) and len(e["near"]) == 3
+                and not any(k in e for k in ("kind", "length", "radius", "snap_tol"))
+                for e in node["edges"]
+            ):
+                coords = [
+                    {"ex": float(e["near"][0]), "ey": float(e["near"][1]), "ez": float(e["near"][2])}
+                    for e in node["edges"]
+                ]
+                return lower_fn(node, direct_edges=coords)
         edge_indices, edge_info = resolve_edges_by_anchor(port, state_version, node["edges"],
                                                           node_id=node.get("id"))
         if rec is not None and edge_info.get("snaps"):
