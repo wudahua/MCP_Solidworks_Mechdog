@@ -1780,10 +1780,219 @@ namespace SolidworksExecution.Services
                             "DELETE_FACE_FAILED", $"InsertDeleteFace2(option={optStr}) returned false.");
                     createdFeat = GetLastTopLevelFeature(modelDoc);
                 }
+                else if (operation == "surface_cut")
+                {
+                    // Wave S5-B (v0.15.1): Cut With Surface (IFeatureManager.InsertCutSurface)
+                    string surfBody = (p?.Value<string>("surface_body") ?? "").Trim();
+                    if (string.IsNullOrEmpty(surfBody))
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "MISSING_PARAMETER", "surface_finish_feature(surface_cut) requires 'surface_body' (sheet body name).");
+                    bool flip = p?.Value<bool?>("flip") ?? false;
+                    int keepPiece = p?.Value<int?>("keep_piece_index") ?? 0;
+
+                    modelDoc.ClearSelection2(true);
+                    if (!SelectBodyByName(modelDoc, surfBody, false, 0, (int)swBodyType_e.swSheetBody))
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "BODY_NOT_FOUND", $"Surface body '{surfBody}' not found for surface_cut.");
+
+                    int cutErr = 0;
+                    createdFeat = featureMgr.InsertCutSurface(flip, keepPiece, false, true, null, out cutErr) as IFeature;
+                    modelDoc.ClearSelection2(true);
+                    if (createdFeat == null)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "SURFACE_CUT_FAILED", $"InsertCutSurface returned null for '{surfBody}' (error={cutErr}). Ensure the surface completely intersects the solid body.");
+                }
+                else if (operation == "split_line")
+                {
+                    // Wave S5-B (v0.15.1): Projection Split Line (IModelDoc2.InsertSplitLineProject)
+                    string skName = (p?.Value<string>("sketch_name") ?? "").Trim();
+                    string fIdxRaw = (p?.Value<string>("face_indices") ?? "").Trim();
+                    bool singleDir = p?.Value<bool?>("single_direction") ?? false;
+                    bool flipDir = p?.Value<bool?>("flip_direction") ?? false;
+
+                    if (string.IsNullOrEmpty(skName) || string.IsNullOrEmpty(fIdxRaw))
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "MISSING_PARAMETER", "surface_finish_feature(split_line) requires 'sketch_name' and 'face_indices'.");
+
+                    var idxArr = JArray.Parse(fIdxRaw);
+                    var allFaces = new List<IFace2>();
+                    foreach (int bt in new[] { (int)swBodyType_e.swSolidBody, (int)swBodyType_e.swSheetBody })
+                    {
+                        var bodies = partDoc.GetBodies2(bt, true) as object[];
+                        if (bodies == null) continue;
+                        foreach (var bObj in bodies)
+                        {
+                            var bFaces = (bObj as IBody2)?.GetFaces() as object[];
+                            if (bFaces == null) continue;
+                            foreach (var fObj in bFaces)
+                                if (fObj is IFace2 ff) allFaces.Add(ff);
+                        }
+                    }
+
+                    string prevFeatName = GetLastTopLevelFeature(modelDoc)?.Name ?? "";
+                    modelDoc.ClearSelection2(true);
+                    if (!SelectFeatureOrSketchByName(modelDoc, skName, false, 4))
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "SKETCH_NOT_FOUND", $"Sketch '{skName}' not found for split_line.");
+
+                    var selMgr = modelDoc.SelectionManager as ISelectionMgr;
+                    var sd1 = selMgr?.CreateSelectData();
+                    if (sd1 != null) sd1.Mark = 1;
+                    int selFaces = 0;
+                    foreach (var tok in idxArr)
+                    {
+                        int fi = tok.Value<int>();
+                        if (fi >= 0 && fi < allFaces.Count && ((IEntity)allFaces[fi]).Select4(true, sd1))
+                            selFaces++;
+                    }
+                    if (selFaces == 0)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "SELECTION_FAILED", $"split_line selected 0 faces from face_indices={fIdxRaw} (total={allFaces.Count}).");
+
+                    modelDoc.InsertSplitLineProject(singleDir, flipDir);
+                    modelDoc.ClearSelection2(true);
+                    var afterFeat = GetLastTopLevelFeature(modelDoc);
+                    if (afterFeat == null || string.Equals(afterFeat.Name, prevFeatName, StringComparison.Ordinal))
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "SPLIT_LINE_FAILED", $"InsertSplitLineProject did not create a split line feature for sketch '{skName}'.");
+                    createdFeat = afterFeat;
+                }
+                else if (operation == "move_face")
+                {
+                    // Wave S5-B (v0.15.1): Move Face (IFeatureManager.InsertMoveFace3)
+                    string moveTypeStr = (p?.Value<string>("move_type") ?? "offset").Trim().ToLowerInvariant();
+                    string fIdxRaw = (p?.Value<string>("face_indices") ?? "").Trim();
+                    if (string.IsNullOrEmpty(fIdxRaw))
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "MISSING_PARAMETER", "surface_finish_feature(move_face) requires 'face_indices'.");
+
+                    int moveTypeInt = moveTypeStr == "translate" ? 1 : (moveTypeStr == "rotate" ? 2 : 0);
+                    bool rev = p?.Value<bool?>("reverse") ?? false;
+                    double dist = p?.Value<double?>("distance") ?? 0.0;
+                    double angDeg = p?.Value<double?>("angle_deg") ?? 0.0;
+                    double angRad = angDeg * Math.PI / 180.0;
+
+                    var idxArr = JArray.Parse(fIdxRaw);
+                    var allFaces = new List<IFace2>();
+                    foreach (int bt in new[] { (int)swBodyType_e.swSolidBody, (int)swBodyType_e.swSheetBody })
+                    {
+                        var bodies = partDoc.GetBodies2(bt, true) as object[];
+                        if (bodies == null) continue;
+                        foreach (var bObj in bodies)
+                        {
+                            var bFaces = (bObj as IBody2)?.GetFaces() as object[];
+                            if (bFaces == null) continue;
+                            foreach (var fObj in bFaces)
+                                if (fObj is IFace2 ff) allFaces.Add(ff);
+                        }
+                    }
+
+                    modelDoc.ClearSelection2(true);
+                    var selMgr = modelDoc.SelectionManager as ISelectionMgr;
+                    var sd1 = selMgr?.CreateSelectData();
+                    if (sd1 != null) sd1.Mark = 1;
+                    int selFaces = 0;
+                    foreach (var tok in idxArr)
+                    {
+                        int fi = tok.Value<int>();
+                        if (fi >= 0 && fi < allFaces.Count && ((IEntity)allFaces[fi]).Select4(selFaces > 0, sd1))
+                            selFaces++;
+                    }
+                    if (selFaces == 0)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "SELECTION_FAILED", $"move_face selected 0 faces from face_indices={fIdxRaw} (total={allFaces.Count}).");
+
+                    object transParams = null;
+                    object rotParams = null;
+                    if (moveTypeInt == 1)
+                    {
+                        double tx = p?.Value<double?>("translate_x") ?? 0.0;
+                        double ty = p?.Value<double?>("translate_y") ?? 0.0;
+                        double tz = p?.Value<double?>("translate_z") ?? 0.0;
+                        transParams = new double[] { tx, ty, tz };
+                        if (dist <= 0.0)
+                            dist = Math.Sqrt(tx * tx + ty * ty + tz * tz);
+                    }
+                    else if (moveTypeInt == 2)
+                    {
+                        double ox = p?.Value<double?>("rot_origin_x") ?? 0.0;
+                        double oy = p?.Value<double?>("rot_origin_y") ?? 0.0;
+                        double oz = p?.Value<double?>("rot_origin_z") ?? 0.0;
+                        double ax = p?.Value<double?>("rot_x_deg") ?? 0.0;
+                        double ay = p?.Value<double?>("rot_y_deg") ?? 0.0;
+                        double az = p?.Value<double?>("rot_z_deg") ?? 0.0;
+                        rotParams = new double[] { ox, oy, oz, ax * Math.PI / 180.0, ay * Math.PI / 180.0, az * Math.PI / 180.0 };
+                    }
+
+                    createdFeat = featureMgr.InsertMoveFace3(
+                        moveTypeInt, rev, angRad, dist, transParams, rotParams, 0, 0.0) as IFeature;
+                    modelDoc.ClearSelection2(true);
+                    if (createdFeat == null)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "MOVE_FACE_FAILED", $"InsertMoveFace3(move_type={moveTypeStr}, dist={dist}, angle_deg={angDeg}) returned null.");
+                }
+                else if (operation == "var_fillet")
+                {
+                    // Wave S5-B (v0.15.1): Variable Radius Fillet (IFeatureManager.FeatureFillet3, Ftyp=1)
+                    string eIdxRaw = (p?.Value<string>("edge_indices") ?? "").Trim();
+                    string radiiRaw = (p?.Value<string>("radii") ?? "").Trim();
+                    bool propTan = p?.Value<bool?>("propagate_tangent") ?? true;
+                    if (string.IsNullOrEmpty(eIdxRaw) || string.IsNullOrEmpty(radiiRaw))
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "MISSING_PARAMETER", "surface_finish_feature(var_fillet) requires 'edge_indices' and 'radii' (JSON array of >= 2 radii in meters).");
+
+                    var idxArr = JArray.Parse(eIdxRaw);
+                    var radArrJson = JArray.Parse(radiiRaw);
+                    var radList = new List<double>();
+                    foreach (var rTok in radArrJson)
+                        radList.Add(rTok.Value<double>());
+                    if (radList.Count < 2)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "INVALID_PARAMETER", "var_fillet requires 'radii' with >= 2 positive radii (start/end vertex radii in meters).");
+
+                    var allEdges = new List<IEdge>();
+                    foreach (int bt in new[] { (int)swBodyType_e.swSolidBody, (int)swBodyType_e.swSheetBody })
+                    {
+                        var bodies = partDoc.GetBodies2(bt, true) as object[];
+                        if (bodies == null) continue;
+                        foreach (var bObj in bodies)
+                        {
+                            var bEdges = (bObj as IBody2)?.GetEdges() as object[];
+                            if (bEdges == null) continue;
+                            foreach (var eObj in bEdges)
+                                if (eObj is IEdge ee) allEdges.Add(ee);
+                        }
+                    }
+
+                    modelDoc.ClearSelection2(true);
+                    var selMgr = modelDoc.SelectionManager as ISelectionMgr;
+                    var sd1 = selMgr?.CreateSelectData();
+                    if (sd1 != null) sd1.Mark = 1;
+                    int selEdges = 0;
+                    foreach (var tok in idxArr)
+                    {
+                        int ei = tok.Value<int>();
+                        if (ei >= 0 && ei < allEdges.Count && ((IEntity)allEdges[ei]).Select4(selEdges > 0, sd1))
+                            selEdges++;
+                    }
+                    if (selEdges == 0)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "SELECTION_FAILED", $"var_fillet selected 0 edges from edge_indices={eIdxRaw} (total={allEdges.Count}).");
+
+                    int vfOpts = (propTan ? 2 : 0) | 128; // swFeatureFilletPropagate(2) | swFeatureFilletKeepFeatures(128)
+                    double[] radiiArr = radList.ToArray();
+                    createdFeat = featureMgr.FeatureFillet3(
+                        vfOpts, radiiArr[0], 0.0, 0.0, 1 /* swFeatureFilletType_VariableRadius */,
+                        0 /* Default overflow */, 0, radiiArr, null, null, null, null, null, null) as IFeature;
+                    modelDoc.ClearSelection2(true);
+                    if (createdFeat == null)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "VAR_FILLET_FAILED", $"FeatureFillet3(variable_radius, radii={radiiRaw}) returned null.");
+                }
                 else
                 {
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                        "INVALID_PARAMETER", $"Unsupported surface finish operation '{operation}'. Expected: knit, thicken, mirror_body, combine, trim, move_copy_body, split_body, delete_face.");
+                        "INVALID_PARAMETER", $"Unsupported surface finish operation '{operation}'. Expected: knit, thicken, mirror_body, combine, trim, move_copy_body, split_body, delete_face, surface_cut, split_line, move_face, var_fillet.");
                 }
 
                 if (createdFeat == null)

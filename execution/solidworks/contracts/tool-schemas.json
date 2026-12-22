@@ -1271,7 +1271,7 @@
       "operation_id": "string (required)",
       "state_version": "integer (required)",
       "params": {
-        "operation": "string (required: 'knit', 'thicken', 'mirror_body', 'combine', 'trim', 'move_copy_body', 'split_body', or 'delete_face')",
+        "operation": "string (required: 'knit', 'thicken', 'mirror_body', 'combine', 'trim', 'move_copy_body', 'split_body', 'delete_face', 'surface_cut', 'split_line', 'move_face', or 'var_fillet')",
         "surface_bodies": "string (JSON array of surface body names; knit)",
         "try_to_form_solid": "boolean (optional, default false; knit)",
         "merge_entities": "boolean (optional, default true; knit)",
@@ -1308,7 +1308,19 @@
         "num_copies": "integer (move_copy_body only, default 1 -- number of copies when copy=true)",
         "tool_names": "string (split_body only -- JSON array of trim tool names: planes, sketches, or surface bodies)",
         "consume_cut_bodies": "boolean (split_body only, default false)",
-        "option": "string (delete_face only, default 'delete' -- 'delete' | 'delete_and_patch' | 'delete_and_fill')"
+        "option": "string (delete_face only, default 'delete' -- 'delete' | 'delete_and_patch' | 'delete_and_fill')",
+        "flip": "boolean (surface_cut only, default false -- flip cutting side)",
+        "keep_piece_index": "integer (surface_cut only, default 0)",
+        "sketch_name": "string (split_line only -- sketch feature name to project)",
+        "single_direction": "boolean (split_line only, default false)",
+        "flip_direction": "boolean (split_line only, default false)",
+        "move_type": "string (move_face only, default 'offset' -- 'offset' | 'translate' | 'rotate')",
+        "distance": "number >= 0 meters (move_face only)",
+        "angle_deg": "number degrees (move_face rotate only)",
+        "reverse": "boolean (move_face only, default false)",
+        "edge_indices": "string (var_fillet only -- JSON array of edge indices)",
+        "radii": "string (var_fillet only -- JSON array of >= 2 positive radii in meters)",
+        "propagate_tangent": "boolean (var_fillet only, default true)"
       }
     },
     "output": "-> see execution-response.json - cadState.features[0] = new solid/sheet body runtime name"

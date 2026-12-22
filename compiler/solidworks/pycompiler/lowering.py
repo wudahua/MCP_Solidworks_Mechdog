@@ -1287,3 +1287,68 @@ def lower_delete_face(node):
         "option": node.get("option", "delete"),
     }
     return [Op("surface_finish_feature", params, "delete_face(%s)" % params["option"])]
+
+
+def lower_surface_cut(node, surface_body_name):
+    """surface_cut -> surface_finish_feature(operation='surface_cut')."""
+    params = {
+        "operation": "surface_cut",
+        "surface_body": surface_body_name,
+        "flip": bool(node.get("flip", False)),
+        "keep_piece_index": int(node.get("keep_piece_index", 0)),
+    }
+    return [Op("surface_finish_feature", params, "surface_cut %s flip=%s" % (surface_body_name, params["flip"]))]
+
+
+def lower_split_line(node, sketch_name):
+    """split_line -> surface_finish_feature(operation='split_line')."""
+    params = {
+        "operation": "split_line",
+        "sketch_name": sketch_name,
+        "face_indices": json.dumps([int(i) for i in node["face_indices"]]),
+        "single_direction": bool(node.get("single_direction", False)),
+        "flip_direction": bool(node.get("flip_direction", False)),
+    }
+    return [Op("surface_finish_feature", params, "split_line sketch=%s" % sketch_name)]
+
+
+def lower_move_face(node):
+    """move_face -> surface_finish_feature(operation='move_face')."""
+    mt = node.get("move_type", "offset")
+    params = {
+        "operation": "move_face",
+        "move_type": mt,
+        "face_indices": json.dumps([int(i) for i in node["face_indices"]]),
+        "reverse": bool(node.get("reversed", False)),
+    }
+    if node.get("distance") is not None:
+        params["distance"] = float(node["distance"])
+    if node.get("angle") is not None:
+        params["angle_deg"] = math.degrees(float(node["angle"]))
+    tr = node.get("translate")
+    if isinstance(tr, list) and len(tr) == 3:
+        params["translate_x"] = float(tr[0])
+        params["translate_y"] = float(tr[1])
+        params["translate_z"] = float(tr[2])
+    ro = node.get("rot_origin")
+    if isinstance(ro, list) and len(ro) == 3:
+        params["rot_origin_x"] = float(ro[0])
+        params["rot_origin_y"] = float(ro[1])
+        params["rot_origin_z"] = float(ro[2])
+    ra = node.get("rot_angles")
+    if isinstance(ra, list) and len(ra) == 3:
+        params["rot_x_deg"] = math.degrees(float(ra[0]))
+        params["rot_y_deg"] = math.degrees(float(ra[1]))
+        params["rot_z_deg"] = math.degrees(float(ra[2]))
+    return [Op("surface_finish_feature", params, "move_face(%s)" % mt)]
+
+
+def lower_var_fillet(node):
+    """var_fillet -> surface_finish_feature(operation='var_fillet')."""
+    params = {
+        "operation": "var_fillet",
+        "edge_indices": json.dumps([int(i) for i in node["edge_indices"]]),
+        "radii": json.dumps([float(r) for r in node["radii"]]),
+        "propagate_tangent": bool(node.get("propagate_tangent", True)),
+    }
+    return [Op("surface_finish_feature", params, "var_fillet radii=%s" % node["radii"])]

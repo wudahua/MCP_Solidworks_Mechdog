@@ -1290,7 +1290,7 @@ def surface_feature(
 # ---------------------------------------------------------------------------
 @mcp.tool(structured_output=False)
 def surface_finish_feature(
-    operation: Literal["knit", "thicken", "mirror_body", "combine", "trim", "move_copy_body", "split_body", "delete_face"],
+    operation: Literal["knit", "thicken", "mirror_body", "combine", "trim", "move_copy_body", "split_body", "delete_face", "surface_cut", "split_line", "move_face", "var_fillet"],
     surface_bodies: str = "",
     try_to_form_solid: bool = False,
     merge_entities: bool = True,
@@ -1328,6 +1328,18 @@ def surface_finish_feature(
     tool_names: str = "[]",
     consume_cut_bodies: bool = False,
     option: Literal["delete", "delete_and_patch", "delete_and_fill"] = "delete",
+    flip: bool = False,
+    keep_piece_index: int = 0,
+    sketch_name: str = "",
+    single_direction: bool = False,
+    flip_direction: bool = False,
+    move_type: Literal["offset", "translate", "rotate"] = "offset",
+    distance: Annotated[float, Field(ge=0, description="Move face offset/translate distance in METERS")] = 0.0,
+    angle_deg: float = 0.0,
+    reverse: bool = False,
+    edge_indices: str = "[]",
+    radii: str = "[]",
+    propagate_tangent: bool = True,
 ) -> str:
     """Finish surfaces into solids or perform body-level mirror/combine/trim/move_copy_body (Stage S3+).
     operation:
@@ -1401,6 +1413,42 @@ def surface_finish_feature(
         params.update({
             "face_indices": face_indices,
             "option": option,
+        })
+    elif operation == "surface_cut":
+        params.update({
+            "surface_body": surface_body,
+            "flip": flip,
+            "keep_piece_index": keep_piece_index,
+        })
+    elif operation == "split_line":
+        params.update({
+            "sketch_name": sketch_name,
+            "face_indices": face_indices,
+            "single_direction": single_direction,
+            "flip_direction": flip_direction,
+        })
+    elif operation == "move_face":
+        params.update({
+            "move_type": move_type,
+            "face_indices": face_indices,
+            "distance": distance,
+            "angle_deg": angle_deg,
+            "reverse": reverse,
+            "translate_x": translate_x,
+            "translate_y": translate_y,
+            "translate_z": translate_z,
+            "rot_origin_x": rot_origin_x,
+            "rot_origin_y": rot_origin_y,
+            "rot_origin_z": rot_origin_z,
+            "rot_x_deg": rot_x_deg,
+            "rot_y_deg": rot_y_deg,
+            "rot_z_deg": rot_z_deg,
+        })
+    elif operation == "var_fillet":
+        params.update({
+            "edge_indices": edge_indices,
+            "radii": radii,
+            "propagate_tangent": propagate_tangent,
         })
     return _call("surface_finish_feature", params)
 

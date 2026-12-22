@@ -62,6 +62,7 @@
       "mirror",
       "mirror_body",
       "move_copy_body",
+      "move_face",
       "revolve",
       "rib",
       "sheet_metal",
@@ -69,7 +70,9 @@
       "sketch",
       "sketch_3d",
       "sketched_bend",
+      "split_line",
       "surface_boundary",
+      "surface_cut",
       "surface_extend",
       "surface_extrude",
       "surface_fill",
@@ -79,7 +82,8 @@
       "surface_revolve",
       "sweep",
       "thicken",
-      "trim_surface"
+      "trim_surface",
+      "var_fillet"
     ],
     "assembly_node_types": [
       "belt_chain",
@@ -245,12 +249,15 @@
       "mirror",
       "mirror_body",
       "move_copy_body",
+      "move_face",
       "revolve",
       "rib",
       "sheet_metal",
       "shell",
       "sketched_bend",
+      "split_line",
       "surface_boundary",
+      "surface_cut",
       "surface_extend",
       "surface_extrude",
       "surface_fill",
@@ -260,7 +267,8 @@
       "surface_revolve",
       "sweep",
       "thicken",
-      "trim_surface"
+      "trim_surface",
+      "var_fillet"
     ],
     "_grammar_note": "body_producers = node types whose body a 'hole' may reference (ref.node_face.node). feature_producers = node types that CREATE a named feature, so they are valid seeds for linear_pattern/circular_pattern/mirror (the compiler substitutes the seed's runtime feature name). Patterns are producers themselves — that is what lets a grid compose as a pattern OF a pattern.",
     "assumptions": "box centred on the datum origin ('center' -> sketch (0,0)); 'top' bound to global +Y; single body. Path-profile sketches carry EXACT 2D coordinates (from analyze_model(sketch)) — the sketch plane's 2D frame is assumed identical between original and rebuild (same datum/offset => same frame). General 3D-point->sketch-2D resolution for arbitrary faces remains P1.5 option B.",

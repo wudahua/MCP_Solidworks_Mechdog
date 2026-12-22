@@ -43,7 +43,8 @@ NODE_TYPES = frozenset(("box", "sketch", "sketch_3d", "helix", "extrude", "revol
                         "sketched_bend", "mirror", "edge_flange", "hem",
                         "surface_extrude", "surface_revolve", "surface_loft", "surface_planar",
                         "surface_offset", "surface_extend", "surface_fill", "surface_boundary",
-                        "knit_surface", "thicken", "mirror_body", "combine", "trim_surface", "move_copy_body", "delete_face")) \
+                        "knit_surface", "thicken", "mirror_body", "combine", "trim_surface", "move_copy_body",
+                        "delete_face", "surface_cut", "split_line", "move_face", "var_fillet")) \
     | ASSEMBLY_NODE_TYPES
 PROFILE_KINDS = frozenset(("rectangle", "circle", "line", "arc", "arc_3point", "ellipse", "spline", "slot", "slot_arc", "point"))
 SKETCH_3D_PROFILE_KINDS = frozenset(("line", "spline", "arc_3point", "point"))
@@ -76,7 +77,8 @@ FEATURE_PRODUCERS = frozenset(("box", "extrude", "revolve", "sweep", "rib", "hol
                                "sketched_bend", "mirror", "edge_flange", "hem", "belt_chain",
                                "surface_extrude", "surface_revolve", "surface_loft", "surface_planar",
                                "surface_offset", "surface_extend", "surface_fill", "surface_boundary",
-                               "knit_surface", "thicken", "mirror_body", "combine", "trim_surface", "move_copy_body", "delete_face"))
+                               "knit_surface", "thicken", "mirror_body", "combine", "trim_surface", "move_copy_body",
+                               "delete_face", "surface_cut", "split_line", "move_face", "var_fillet"))
 CHAMFER_TYPES = frozenset(("distance_angle", "distance_distance"))
 BEND_POSITIONS = frozenset(("centerline", "material_inside", "material_outside", "bend_outside"))
 # Edge flange adds 'bend_sharp' (swFlangePositionTypes_e 5) to the shared position set.
@@ -1307,6 +1309,50 @@ def validate(graph, *, require_sketch_frame=False):
             opt = node.get("option")
             if opt is not None and opt not in ("delete", "delete_and_patch", "delete_and_fill"):
                 errors.append("%s: 'option' must be 'delete', 'delete_and_patch', or 'delete_and_fill' (got %r)." % (label, opt))
+
+        elif ntype == "surface_cut":
+            # Wave S5-B (v0.15.1): Cut With Surface (InsertCutSurface)
+            surf = node.get("surface")
+            if not isinstance(surf, str) or seen.get(surf) not in SURFACE_PRODUCERS:
+                errors.append("%s: 'surface' (%r) must reference an earlier surface-producing node." % (label, surf))
+            if node.get("flip") is not None and not isinstance(node.get("flip"), bool):
+                errors.append("%s: 'flip' must be a boolean." % label)
+
+        elif ntype == "split_line":
+            # Wave S5-B (v0.15.1): Projection Split Line (InsertSplitLineProject)
+            sk = node.get("sketch")
+            if not isinstance(sk, str) or seen.get(sk) != "sketch":
+                errors.append("%s: 'sketch' (%r) must reference an earlier sketch node." % (label, sk))
+            fidx = node.get("face_indices")
+            if not isinstance(fidx, list) or not fidx or not all(isinstance(i, int) and not isinstance(i, bool) and i >= 0 for i in fidx):
+                errors.append("%s: 'face_indices' must be a non-empty array of non-negative integers." % label)
+            for bk in ("single_direction", "flip_direction"):
+                if node.get(bk) is not None and not isinstance(node.get(bk), bool):
+                    errors.append("%s: '%s' must be a boolean." % (label, bk))
+
+        elif ntype == "move_face":
+            # Wave S5-B (v0.15.1): Move Face (InsertMoveFace3)
+            fidx = node.get("face_indices")
+            if not isinstance(fidx, list) or not fidx or not all(isinstance(i, int) and not isinstance(i, bool) and i >= 0 for i in fidx):
+                errors.append("%s: 'face_indices' must be a non-empty array of non-negative integers." % label)
+            mt = node.get("move_type", "offset")
+            if mt not in ("offset", "translate", "rotate"):
+                errors.append("%s: 'move_type' must be 'offset', 'translate', or 'rotate' (got %r)." % (label, mt))
+            if mt == "offset" and not _is_pos_number(node.get("distance")):
+                errors.append("%s: move_type='offset' requires positive 'distance' (meters)." % label)
+            if node.get("reversed") is not None and not isinstance(node.get("reversed"), bool):
+                errors.append("%s: 'reversed' must be a boolean." % label)
+
+        elif ntype == "var_fillet":
+            # Wave S5-B (v0.15.1): Variable Radius Fillet (FeatureFillet3 Ftyp=1)
+            eidx = node.get("edge_indices")
+            if not isinstance(eidx, list) or not eidx or not all(isinstance(i, int) and not isinstance(i, bool) and i >= 0 for i in eidx):
+                errors.append("%s: 'edge_indices' must be a non-empty array of non-negative integers." % label)
+            radii = node.get("radii")
+            if not isinstance(radii, list) or len(radii) < 2 or not all(_is_pos_number(r) for r in radii):
+                errors.append("%s: 'radii' must be an array of >= 2 positive numbers (meters)." % label)
+            if node.get("propagate_tangent") is not None and not isinstance(node.get("propagate_tangent"), bool):
+                errors.append("%s: 'propagate_tangent' must be a boolean." % label)
 
         elif ntype == "surface_loft":
             profiles = node.get("profiles")

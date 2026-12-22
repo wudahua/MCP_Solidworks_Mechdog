@@ -973,6 +973,24 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
         return lowering.lower_surface_boundary(node, p_names, dir2_names=d2_names)
     if ntype == "delete_face":
         return lowering.lower_delete_face(node)
+    if ntype == "surface_cut":
+        sid = node["surface"]
+        s_nm = node_features.get(sid)
+        if not s_nm:
+            raise FeatureError("surface_cut target '%s' has no recorded runtime surface name" % sid,
+                               code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
+        return lowering.lower_surface_cut(node, s_nm)
+    if ntype == "split_line":
+        sk = node["sketch"]
+        sk_nm = node_features.get(sk)
+        if not sk_nm:
+            raise FeatureError("split_line sketch '%s' has no recorded runtime sketch name" % sk,
+                               code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
+        return lowering.lower_split_line(node, sk_nm)
+    if ntype == "move_face":
+        return lowering.lower_move_face(node)
+    if ntype == "var_fillet":
+        return lowering.lower_var_fillet(node)
     if ntype == "trim_surface":
         if node.get("mutual") is True:
             snames = []
