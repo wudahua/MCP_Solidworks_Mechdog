@@ -90,9 +90,20 @@ def lower_sketch(node, face_index=None, auto_dimension_default=False, fully_defi
     ORIGINAL sketch's `frame`, the compiler transforms every 2D coordinate into the frame
     create_sketch MEASURES on the rebuild.
     v0.9.14: Optional parametric authoring ops (constraints, dimensions, auto_dimension, fully_define)."""
+    ref = node.get("ref") or {}
+    fixed_plane = ref.get("plane") if isinstance(ref, dict) else None
     offset = _offset(node)
     ops = []
-    if face_index is not None:
+    if isinstance(fixed_plane, dict):
+        ops.append(Op("add_reference_geometry", {
+            "type": "plane",
+            "origin_json": json.dumps([float(v) for v in fixed_plane["origin"]]),
+            "xdir_json": json.dumps([float(v) for v in fixed_plane["xdir"]]),
+            "ydir_json": json.dumps([float(v) for v in fixed_plane["ydir"]]),
+        }, "sketch: fixed arbitrary plane via CreatePlaneFixed2"))
+        ops.append(Op("create_sketch", {"plane": FROM_PREV_FEATURE, "on_face": False},
+                      "sketch on the created fixed plane"))
+    elif face_index is not None:
         ops.append(Op("create_sketch", {"on_face": True, "face_index": int(face_index)},
                       "sketch on the existing face #%d at %s %+g m"
                       % (int(face_index), _datum(node), offset)))
@@ -213,14 +224,23 @@ def _profile_op(prim):
             params["construction"] = True
         return Op("add_sketch_entity", params, "construction ellipse" if construction else "ellipse")
     if kind == "spline":
-        # Flat through-points as a REAL JSON array. UNLIKE edge_indices/profiles/features_json
-        # (JSON-string params parsed C#-side), the C# spline case reads `points` as a JArray —
-        # the MCP adapter pre-parses its string param before POSTing, and the IR door posts
-        # straight to /api/tool/execute, so it must send the parsed form (live-caught 2026-07-16).
-        params = {"entity_type": "spline",
-                  "points": [float(v) for v in prim["points"]]}
-        if prim.get("closed") is True:
-            params["closed"] = True
+        # v0.13.0: Support exact B-Spline control_points/order/knots in addition to through-point 'points'.
+        if prim.get("control_points") is not None:
+            params = {
+                "entity_type": "spline",
+                "control_points": [float(v) for v in prim["control_points"]],
+                "order": int(prim.get("order") or 4),
+                "dimension": int(prim.get("dimension") or 2),
+            }
+            if prim.get("knots") is not None:
+                params["knots"] = [float(v) for v in prim["knots"]]
+            if prim.get("periodic") is True:
+                params["periodic"] = True
+        else:
+            params = {"entity_type": "spline",
+                      "points": [float(v) for v in prim["points"]]}
+            if prim.get("closed") is True:
+                params["closed"] = True
         if construction:
             params["construction"] = True
         return Op("add_sketch_entity", params, "construction spline" if construction else "spline")
@@ -423,6 +443,12 @@ def lower_sweep(node, guide_names=None):
         params["guide_curves"] = json.dumps(guide_names)
     if node.get("merge_result") is False:
         params["merge_result"] = False
+    if node.get("twist_ctrl") is not None:
+        params["twist_ctrl"] = str(node["twist_ctrl"])
+    if node.get("twist_angle") is not None:
+        params["twist_angle"] = float(node["twist_angle"])
+    elif node.get("twist_turns") is not None:
+        params["twist_angle"] = float(node["twist_turns"]) * 2.0 * math.pi
     params.update(_thin_params(node))
     return [Op("extrude_feature", params, "sweep along path node %s" % node["path"])]
 

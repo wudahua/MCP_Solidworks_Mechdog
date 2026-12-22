@@ -260,7 +260,9 @@
         "reverse_start_tangent": "boolean (optional, loft — default false)",
         "reverse_end_tangent": "boolean (optional, loft — default false)",
         "merge_result": "boolean (optional, boss/sweep/loft — default true)",
-        "region_indices": "string (optional, boss/cut — 'all', JSON int array '[0,1,...]', or JSON geometric region_anchors array '[{\"center\":[x,y,z],\"edge_count\":4,\"perimeter\":0.12},...]' for ISketchRegion::Select2 on multi-contour / self-tangent sketches)"
+        "region_indices": "string (optional, boss/cut — 'all', JSON int array '[0,1,...]', or JSON geometric region_anchors array '[{\"center\":[x,y,z],\"edge_count\":4,\"perimeter\":0.12},...]' for ISketchRegion::Select2 on multi-contour / self-tangent sketches)",
+        "twist_ctrl": "string (optional, v0.13.0 sweep — 'follow_path'|'keep_normal_constant'|'constant_twist_along_path'|'normal_constant_twist_along_path')",
+        "twist_angle": "number (optional, v0.13.0 sweep — twist angle in RADIANS along the sweep path)"
       }
     },
     "output": "→ see execution-response.json"
@@ -611,7 +613,10 @@
         "entity2_type": "string (axis only — 'PLANE' or 'EDGE', default 'PLANE')",
         "px": "number (point only — X coordinate of vertex)",
         "py": "number (point only — Y coordinate of vertex)",
-        "pz": "number (point only — Z coordinate of vertex)"
+        "pz": "number (point only — Z coordinate of vertex)",
+        "origin_json": "string (plane only, optional, v0.13.0 — JSON '[x,y,z]' origin in meters for CreatePlaneFixed2 arbitrary plane)",
+        "xdir_json": "string (plane only, optional, v0.13.0 — JSON '[x,y,z]' X-axis vector for CreatePlaneFixed2 arbitrary plane)",
+        "ydir_json": "string (plane only, optional, v0.13.0 — JSON '[x,y,z]' Y-axis vector for CreatePlaneFixed2 arbitrary plane)"
       }
     },
     "output": "→ see execution-response.json — created feature name in CadState.Features[0] (e.g. 'Plane1', 'Axis1')"

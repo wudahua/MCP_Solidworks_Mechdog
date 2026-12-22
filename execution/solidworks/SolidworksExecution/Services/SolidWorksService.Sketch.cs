@@ -413,11 +413,52 @@ namespace SolidworksExecution.Services
                 }
                 case "spline":
                 {
+                    // v0.13.0: Exact B-Spline via control_points + order + knots (ISplineParamData -> CreateSplinesByEqnParams2).
+                    var cpTok = p?["control_points"] as JArray;
+                    if (cpTok != null && cpTok.Count >= 4)
+                    {
+                        int order = p?.Value<int?>("order") ?? 4;
+                        int inDim = p?.Value<int?>("dimension") ?? 2;
+                        if (inDim != 2 && inDim != 3) inDim = 2;
+                        if (cpTok.Count % inDim != 0)
+                            return $"INVALID_PARAMETER|spline control_points length ({cpTok.Count}) must be a multiple of dimension ({inDim}).";
+                        int nCp = cpTok.Count / inDim;
+                        var cp3 = new double[nCp * 3];
+                        for (int i = 0; i < nCp; i++)
+                        {
+                            cp3[i * 3] = cpTok[i * inDim].Value<double>();
+                            cp3[i * 3 + 1] = cpTok[i * inDim + 1].Value<double>();
+                            cp3[i * 3 + 2] = (inDim == 3) ? cpTok[i * inDim + 2].Value<double>() : 0.0;
+                        }
+                        var spd = modelDoc.SketchManager.CreateSplineParamData() as SplineParamData;
+                        if (spd == null)
+                            return "SPLINE_PARAM_DATA_FAILED|CreateSplineParamData returned null.";
+                        bool periodic = p?.Value<bool?>("periodic") ?? false;
+                        spd.Dimension = 3;
+                        spd.Order = order;
+                        spd.Periodic = periodic ? 1 : 0;
+                        spd.ControlPointsCount = nCp;
+                        spd.SetControlPoints(cp3);
+                        var knTok = p?["knots"] as JArray;
+                        if (knTok != null && knTok.Count >= nCp + order)
+                        {
+                            var knotsArr = new double[knTok.Count];
+                            for (int i = 0; i < knTok.Count; i++) knotsArr[i] = knTok[i].Value<double>();
+                            spd.SetKnotPoints(knotsArr);
+                        }
+                        object splEqn = modelDoc.SketchManager.CreateSplinesByEqnParams2(spd);
+                        createdSeg = splEqn as ISketchSegment;
+                        if (createdSeg == null && splEqn is object[] arr && arr.Length > 0)
+                            createdSeg = arr[0] as ISketchSegment;
+                        created = splEqn != null;
+                        break;
+                    }
+
                     // Through-point NURBS spline: 'points' = flat [x1,y1,x2,y2,...] (>= 2 points), z=0.
                     // v0.2.7 (#6): optional closed=true closes the loop; uses CreateSpline3 with SimulateNaturalEnds=true.
                     var ptsTok = p?["points"] as JArray;
                     if (ptsTok == null || ptsTok.Count < 4 || ptsTok.Count % 2 != 0)
-                        return "MISSING_PARAMETER|spline requires 'points': a flat list [x1,y1,x2,y2,...] of >= 2 (x,y) pairs.";
+                        return "MISSING_PARAMETER|spline requires 'points' (flat [x1,y1,...]) or 'control_points' + 'order' + 'knots'.";
                     bool closed = p?.Value<bool?>("closed") ?? false;
                     int nPts = ptsTok.Count / 2;
                     bool needClosePt = closed && nPts >= 3 && (

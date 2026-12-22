@@ -1010,6 +1010,8 @@ def extrude_feature(
     reverse_end_tangent: bool = False,
     merge_result: bool = True,
     region_indices: str = "",
+    twist_ctrl: str = "",
+    twist_angle: float = 0.0,
 ) -> str:
     """Extrude/feature the active sketch profile.
     feature_type='boss' (default): solid extrusion, requires depth.
@@ -1022,6 +1024,8 @@ def extrude_feature(
         thin_thickness2 is required > 0 ONLY for 'two_direction'. An OPEN profile is supported for
         typical thin walls. Thin cut on sheet metal (Normal Cut) is explicitly unsupported.
     feature_type='sweep': sweeps profile along a path — requires path_sketch (name of the path sketch).
+        Optional twist_ctrl ('follow_path'|'keep_normal_constant'|'constant_twist_along_path'|'normal_constant_twist_along_path')
+        and twist_angle (radians, e.g. 2*pi*10 for a 10-turn spring) enable native twisted sweeps.
     feature_type='loft': lofts through multiple profiles — requires profiles (JSON array of sketch names, e.g. '[\"Sketch1\",\"Sketch2\"]').
     END CONDITION (boss/cut) — pick ONE; depth is required only for BLIND or mid_plane:
       through=True          through-all; depth ignored. Use it instead of guessing a depth.
@@ -1073,6 +1077,10 @@ def extrude_feature(
         "up_to_body_index": up_to_body_index,
         "mid_plane": mid_plane,
     }
+    if twist_ctrl:
+        params["twist_ctrl"] = twist_ctrl
+    if twist_angle != 0.0:
+        params["twist_angle"] = twist_angle
     if flip_side_to_cut:
         params["flip_side_to_cut"] = True
     if draft_angle_deg > 0:
@@ -2417,10 +2425,15 @@ def add_reference_geometry(
     px: float = 0.0,
     py: float = 0.0,
     pz: float = 0.0,
+    origin_json: str = "",
+    xdir_json: str = "",
+    ydir_json: str = "",
 ) -> str:
     """Create reference geometry (plane, axis, or point) in the active part.
     type='plane': offset plane from ref_plane_name by offset (meters), OR angled plane through
-        axis_name at angle_deg (degrees) from ref_plane_name when axis_name is non-empty.
+        axis_name at angle_deg (degrees) from ref_plane_name when axis_name is non-empty, OR an
+        arbitrary fixed tilted plane via CreatePlaneFixed2 when origin_json + xdir_json + ydir_json
+        (3-element JSON arrays in meters) are provided.
     type='axis': axis at intersection of two entities. Provide entity1_name, entity1_type, entity2_name, entity2_type (e.g. 'Top Plane'/'PLANE' and 'Right Plane'/'PLANE').
     type='point': reference point at vertex (px, py, pz). Coordinates must match an existing vertex exactly.
     Returns the created feature name (e.g. 'Plane1', 'Axis1', 'Point1')."""
@@ -2437,6 +2450,10 @@ def add_reference_geometry(
     if axis_name:
         params["axis_name"] = axis_name
         params["angle_deg"] = angle_deg
+    if origin_json and xdir_json and ydir_json:
+        params["origin_json"] = origin_json
+        params["xdir_json"] = xdir_json
+        params["ydir_json"] = ydir_json
     return _call("add_reference_geometry", params)
 
 

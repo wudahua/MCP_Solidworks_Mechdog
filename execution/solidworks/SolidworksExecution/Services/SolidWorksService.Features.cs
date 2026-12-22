@@ -672,27 +672,41 @@ namespace SolidworksExecution.Services
                         }
                     }
 
+                    // v0.13.0: Optional sweep twist control (swTwistControlType_e: 0=follow_path,
+                    // 1=keep_normal_constant, 8=constant_twist_along_path, 9=normal_constant_twist_along_path).
+                    double twistAngle = p?.Value<double?>("twist_angle") ?? 0.0;
+                    string twistCtrlStr = (p?.Value<string>("twist_ctrl") ?? "").Trim().ToLowerInvariant();
+                    int twistCtrl = 0;
+                    if (twistCtrlStr == "along_path" || twistCtrlStr == "constant_twist" || twistCtrlStr == "constant_twist_along_path")
+                        twistCtrl = 8;
+                    else if (twistCtrlStr == "normal_constant_twist" || twistCtrlStr == "normal_constant_twist_along_path")
+                        twistCtrl = 9;
+                    else if (twistCtrlStr == "keep_normal_constant")
+                        twistCtrl = 1;
+                    else if (Math.Abs(twistAngle) > 1e-9)
+                        twistCtrl = 8;
+
                     if (sweepCut)
                     {
-                        // v0.2.7 (#5) + v0.4.0 thin sweep cut: InsertCutSwept5 supports thin wall parameters.
+                        // v0.2.7 (#5) + v0.4.0 thin sweep cut + v0.13.0 twist control.
                         feature = featureMgr.InsertCutSwept5(
-                            false, false, 0, false, false,
+                            false, false, twistCtrl, false, false,
                             0, 0,
                             thin, thin ? thinThickness : 0.0, thin ? thinThickness2 : 0.0, thin ? thinTypeValue : 0, 0,
                             true, true,
-                            0.0, false,
+                            twistAngle, false,
                             false, false, false,
                             useCircular, useCircular ? circularDiam.Value : 0.0, 0) as IFeature;
                     }
                     else
                     {
-                        // v0.4.0: wire thin wall parameters into InsertProtrusionSwept4 for hollow pipe elbows.
+                        // v0.4.0 thin sweep + v0.13.0 twist control (e.g. exact helical springs).
                         feature = featureMgr.InsertProtrusionSwept4(
-                            false, false, 0, false, false,
+                            false, false, twistCtrl, false, false,
                             0, 0,
                             thin, thin ? thinThickness : 0.0, thin ? thinThickness2 : 0.0, thin ? thinTypeValue : 0, 0,
                             mergeResult, true, true,
-                            0.0, false, useCircular, useCircular ? circularDiam.Value : 0.0, 0) as IFeature;
+                            twistAngle, false, useCircular, useCircular ? circularDiam.Value : 0.0, 0) as IFeature;
                     }
                 }
                 else if (featureType == "loft")
@@ -2716,6 +2730,51 @@ namespace SolidworksExecution.Services
 
                 if (geoType == "plane")
                 {
+                    string originJson = (p?.Value<string>("origin_json") ?? "").Trim();
+                    string xdirJson = (p?.Value<string>("xdir_json") ?? "").Trim();
+                    string ydirJson = (p?.Value<string>("ydir_json") ?? "").Trim();
+                    if (!string.IsNullOrEmpty(originJson) && !string.IsNullOrEmpty(xdirJson) && !string.IsNullOrEmpty(ydirJson))
+                    {
+                        // v0.13.0: Arbitrary fixed reference plane via CreatePlaneFixed2(p0, p0+xdir, p0+ydir, true).
+                        JArray oArr, xArr, yArr;
+                        try
+                        {
+                            oArr = JArray.Parse(originJson);
+                            xArr = JArray.Parse(xdirJson);
+                            yArr = JArray.Parse(ydirJson);
+                        }
+                        catch
+                        {
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "INVALID_PARAMETER", "origin_json, xdir_json, and ydir_json must be valid 3-element JSON arrays.");
+                        }
+                        if (oArr.Count < 3 || xArr.Count < 3 || yArr.Count < 3)
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "INVALID_PARAMETER", "origin_json, xdir_json, and ydir_json each require 3 numbers [x,y,z].");
+                        double[] p1 = new[] { oArr[0].Value<double>(), oArr[1].Value<double>(), oArr[2].Value<double>() };
+                        double[] p2 = new[] { p1[0] + xArr[0].Value<double>(), p1[1] + xArr[1].Value<double>(), p1[2] + xArr[2].Value<double>() };
+                        double[] p3 = new[] { p1[0] + yArr[0].Value<double>(), p1[1] + yArr[1].Value<double>(), p1[2] + yArr[2].Value<double>() };
+                        modelDoc.ClearSelection2(true);
+                        object rpObj = modelDoc.CreatePlaneFixed2(p1, p2, p3, true);
+                        try { modelDoc.ForceRebuild3(false); } catch { }
+                        feature = rpObj as IFeature;
+                        if (feature == null)
+                        {
+                            // Fallback: locate the newest RefPlane feature in the tree
+                            IFeature scan = modelDoc.FirstFeature() as IFeature;
+                            while (scan != null)
+                            {
+                                if (string.Equals(scan.GetTypeName2(), "RefPlane", StringComparison.OrdinalIgnoreCase))
+                                    feature = scan;
+                                scan = scan.GetNextFeature() as IFeature;
+                            }
+                        }
+                        if (feature == null)
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "PLANE_CREATION_FAILED", "CreatePlaneFixed2 failed to create a fixed reference plane.");
+                    }
+                    else
+                    {
                     string refPlaneName = p?.Value<string>("ref_plane_name");
                     double offset = p?.Value<double?>("offset") ?? 0.0;
                     string axisName = (p?.Value<string>("axis_name") ?? "").Trim();
@@ -2723,7 +2782,7 @@ namespace SolidworksExecution.Services
                     if (string.IsNullOrEmpty(refPlaneName))
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                             "MISSING_PARAMETER",
-                            "plane requires ref_plane_name (e.g. 'Front Plane') and offset (meters) or axis_name + angle_deg (degrees).");
+                            "plane requires ref_plane_name (e.g. 'Front Plane') and offset (meters) or axis_name + angle_deg (degrees), or origin_json + xdir_json + ydir_json for a fixed plane.");
 
                     modelDoc.ClearSelection2(true);
                     bool sel = SelectPlaneFlexible(modelDoc, refPlaneName, false, 0); // language-independent (ADR-007)
@@ -2761,6 +2820,7 @@ namespace SolidworksExecution.Services
                             planeConstraint |= (int)swRefPlaneReferenceConstraints_e.swRefPlaneReferenceConstraint_OptionFlip;
                         feature = featureMgr.InsertRefPlane(
                             planeConstraint, Math.Abs(offset), 0, 0, 0, 0) as IFeature;
+                    }
                     }
                 }
                 else if (geoType == "axis")

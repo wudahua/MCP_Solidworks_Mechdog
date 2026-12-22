@@ -564,6 +564,16 @@ def validate(graph, *, require_sketch_frame=False):
                             errors.append("%s: guide curve '%s' must reference an earlier sketch or sketch_3d node." % (label, gid))
             if node.get("merge_result") is not None and not isinstance(node.get("merge_result"), bool):
                 errors.append("%s: 'merge_result' must be a boolean." % label)
+            if node.get("twist_ctrl") is not None and node.get("twist_ctrl") not in (
+                "none", "follow_path", "keep_normal_constant", "along_path",
+                "constant_twist", "constant_twist_along_path",
+                "normal_constant_twist", "normal_constant_twist_along_path",
+            ):
+                errors.append("%s: invalid 'twist_ctrl' %r." % (label, node.get("twist_ctrl")))
+            if node.get("twist_angle") is not None and not _is_number(node.get("twist_angle")):
+                errors.append("%s: 'twist_angle' must be a number (radians)." % label)
+            if node.get("twist_turns") is not None and not _is_number(node.get("twist_turns")):
+                errors.append("%s: 'twist_turns' must be a number (revolutions)." % label)
             _check_thin(node, label, errors)
 
         elif ntype == "linear_pattern":
@@ -1391,6 +1401,16 @@ def _check_datum(node, label, errors):
     # v0.5.5: a sketch may sit on a NON-axis-aligned support (a bent flange's face) via a face
     # anchor instead of datum+offset — {face: {near:[x,y,z], hint?}} or {face:{face_index:N}}.
     # Exactly one selector; mutually exclusive with datum.
+    # v0.13.0: Arbitrary fixed tilted/oblique reference plane:
+    # ref = {plane: {origin:[x,y,z], xdir:[x,y,z], ydir:[x,y,z]}} -> CreatePlaneFixed2.
+    fixed_plane = ref.get("plane")
+    if fixed_plane is not None:
+        if (not isinstance(fixed_plane, dict)
+                or not all(_is_point3(fixed_plane.get(k)) for k in ("origin", "xdir", "ydir"))):
+            errors.append("%s: ref.plane must be {origin:[x,y,z], xdir:[x,y,z], ydir:[x,y,z]}." % label)
+        if ref.get("face") is not None or ref.get("datum") is not None or ref.get("offset") is not None:
+            errors.append("%s: ref.plane is mutually exclusive with ref.face and ref.datum/offset." % label)
+        return
     face = ref.get("face")
     if face is not None:
         if not _is_face_anchor(face):
@@ -1454,12 +1474,31 @@ def _check_profile_prim(prim, label, errors):
                 errors.append("%s: ellipse '%s' must be a number (centre / major-axis point / "
                               "minor-axis point, exact 2D sketch coords)." % (label, k))
     elif kind == "spline":
-        # Flat through-point list [x1, y1, x2, y2, ...] — mirrors the reader's spline 'points'.
+        # v0.13.0: Either through-point 'points' [x1,y1,...] OR exact B-Spline 'control_points' (+ order/knots/periodic).
+        cps = prim.get("control_points")
         pts = prim.get("points")
-        if (not isinstance(pts, list) or len(pts) < 4 or len(pts) % 2 != 0
-                or not all(_is_number(v) for v in pts)):
-            errors.append("%s: spline 'points' must be a FLAT number list [x1, y1, x2, y2, ...] "
-                          "with >= 2 points (even count)." % label)
+        if cps is not None:
+            if pts is not None:
+                errors.append("%s: spline 'points' and 'control_points' are mutually exclusive." % label)
+            dim = prim.get("dimension", 2)
+            if dim not in (2, 3):
+                errors.append("%s: spline 'dimension' must be 2 or 3." % label)
+            elif (not isinstance(cps, list) or len(cps) < 2 * dim or len(cps) % dim != 0
+                  or not all(_is_number(v) for v in cps)):
+                errors.append("%s: spline 'control_points' must be a flat number list of >= 2 points (multiple of dimension %d)." % (label, dim))
+            order = prim.get("order")
+            if order is not None and (not isinstance(order, int) or isinstance(order, bool) or order < 2):
+                errors.append("%s: spline 'order' must be an integer >= 2." % label)
+            knots = prim.get("knots")
+            if knots is not None and (not isinstance(knots, list) or not all(_is_number(v) for v in knots)):
+                errors.append("%s: spline 'knots' must be a list of numbers." % label)
+            if prim.get("periodic") is not None and not isinstance(prim.get("periodic"), bool):
+                errors.append("%s: spline 'periodic' must be a boolean." % label)
+        else:
+            if (not isinstance(pts, list) or len(pts) < 4 or len(pts) % 2 != 0
+                    or not all(_is_number(v) for v in pts)):
+                errors.append("%s: spline 'points' must be a FLAT number list [x1, y1, x2, y2, ...] "
+                              "with >= 2 points (even count)." % label)
         if prim.get("closed") is not None and not isinstance(prim.get("closed"), bool):
             errors.append("%s: spline 'closed' must be a boolean." % label)
     elif kind == "slot":
