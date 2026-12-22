@@ -1732,12 +1732,16 @@ def analyze_model(
     limit: Annotated[int, Field(ge=0, description="Max items to return for features/faces/edges/feature_map (0 = all; e.g. 8-25 to prevent 120s timeout on 600+ face parts)")] = 0,
 ) -> str:
     """Analyze the active SolidWorks PART or ASSEMBLY document (read-only, does NOT change state).
-    analysis_type='mass_properties': returns volume, surface_area, center of gravity (cx, cy, cz).
-        Works for the active ASSEMBLY too (compare_assemblies uses this same path); the other modes
-        require a PART as stated below. Values are SI readback, not display-unit strings.
+    analysis_type='mass_properties': returns volume, surface_area, center of gravity (cx, cy, cz), mass,
+        density, moments/products of inertia (Ixx..Iyz, inertia_frame=center_of_mass_aligned),
+        inertia_product_sign=solidworks_engineering (+∫xy dm), and standard physics/ISO tensor off-diagonals
+        (tensor_Ixy, tensor_Ixz, tensor_Iyz = -Ixy/-Ixz/-Iyz).
+        Works for the active ASSEMBLY too (auto-resolves lightweight components; compare_assemblies uses this
+        same path); the other modes require a PART as stated below. Values are SI readback, not display-unit strings.
     analysis_type='geometry': returns bodies, faces, edges, vertices counts, bounding box, and
         face_type_census (JSON grouped by surface kind: plane/cylinder/cone/torus/sphere/bspline/other
-        with {count, area}) of all solid bodies (or surface bodies when solid bodies == 0).
+        with {count, area}) of all solid bodies (or surface bodies when solid bodies == 0). On large parts
+        (>300 faces), face_type_census is skipped by default and reported via face_type_census_skipped.
     analysis_type='bodies': PER-BODY fingerprints for multibody parts (e.g. a flattened assembly
         STEP import): volume, area, centroid, edge/vertex counts, and the body's face-index RANGE
         in the same enumeration 'faces' walks — segment the faces list per body with it.
@@ -4133,6 +4137,38 @@ def _faces_compatible(fa: dict, fb: dict) -> bool:
         ab = [abs(float(x)) for x in fb["axis"]]
         parallel = sum(x * y for x, y in zip(aa, ab)) > 0.999
         return parallel and abs(float(fa.get("radius", 0)) - float(fb.get("radius", 0))) <= _FACE_RAD_TOL
+    # v0.9.12: Analytic torus/cone matching keys (invariant to UV seam representative point).
+    if ka == "torus" and all(k in fa and k in fb for k in ("center", "axis", "major_radius", "minor_radius")):
+        ca, cb = fa["center"], fb["center"]
+        aa, ab = fa["axis"], fb["axis"]
+        if (isinstance(ca, list) and isinstance(cb, list) and len(ca) >= 3 and len(cb) >= 3
+                and isinstance(aa, list) and isinstance(ab, list) and len(aa) >= 3 and len(ab) >= 3):
+            dot = abs(sum(float(x) * float(y) for x, y in zip(aa[:3], ab[:3])))
+            cdist = sum((float(x) - float(y)) ** 2 for x, y in zip(ca[:3], cb[:3])) ** 0.5
+            r_maj = abs(float(fa["major_radius"]) - float(fb["major_radius"]))
+            r_min = abs(float(fa["minor_radius"]) - float(fb["minor_radius"]))
+            if dot > 0.999 and cdist <= _FACE_POS_TOL and r_maj <= _FACE_RAD_TOL and r_min <= _FACE_RAD_TOL:
+                area_a, area_b = fa.get("area"), fb.get("area")
+                if isinstance(area_a, (int, float)) and isinstance(area_b, (int, float)) and area_a > 0:
+                    return abs(float(area_a) - float(area_b)) / float(area_a) <= 0.01
+                return True
+    if ka == "cone" and all(k in fa and k in fb for k in ("origin", "axis", "half_angle")):
+        oa, ob = fa["origin"], fb["origin"]
+        aa, ab = fa["axis"], fb["axis"]
+        if (isinstance(oa, list) and isinstance(ob, list) and len(oa) >= 3 and len(ob) >= 3
+                and isinstance(aa, list) and isinstance(ab, list) and len(aa) >= 3 and len(ab) >= 3):
+            dot = abs(sum(float(x) * float(y) for x, y in zip(aa[:3], ab[:3])))
+            da = abs(float(fa["half_angle"]) - float(fb["half_angle"]))
+            if dot > 0.999 and da <= 1e-3:
+                # Check coaxiality: perpendicular distance from ob to axis through oa.
+                dv = [float(ob[i]) - float(oa[i]) for i in range(3)]
+                proj = sum(dv[i] * float(aa[i]) for i in range(3))
+                perp = sum((dv[i] - proj * float(aa[i])) ** 2 for i in range(3)) ** 0.5
+                if perp <= _FACE_POS_TOL:
+                    area_a, area_b = fa.get("area"), fb.get("area")
+                    if isinstance(area_a, (int, float)) and isinstance(area_b, (int, float)) and area_a > 0:
+                        return abs(float(area_a) - float(area_b)) / float(area_a) <= 0.01
+                    return True
     pa, pb = fa.get("point"), fb.get("point")
     if isinstance(pa, list) and isinstance(pb, list) and len(pa) >= 3 and len(pb) >= 3:
         if all(abs(float(x) - float(y)) <= _FACE_POS_TOL for x, y in zip(pa[:3], pb[:3])):
@@ -5149,8 +5185,16 @@ def _run_graph(graph_obj, fresh_document, *, close_previous: bool = False,
 
     # NEVER let an exception crash the MCP server; resync state_version regardless (IR-ADR-001) —
     # one run performs MANY state-bumping sub-ops outside _call() (KNOWN-LIMITATIONS #5).
+    auto_ckpt_path = ""
     try:
         ckpt_clean = checkpoint_path.strip() if checkpoint_path else ""
+        # v0.9.12: Auto-enable a recovery checkpoint on large graphs (>= 20 nodes) when caller didn't
+        # pass checkpoint_path so a mid-assembly timeout never loses completed work.
+        if not ckpt_clean and not resume and isinstance(graph_obj, dict) and len(graph_obj.get("nodes") or []) >= 20:
+            import tempfile
+            import uuid
+            auto_ckpt_path = os.path.join(tempfile.gettempdir(), f"mcp_ir_ckpt_{uuid.uuid4().hex[:10]}.json")
+            ckpt_clean = auto_ckpt_path
         if ckpt_clean or resume:
             result = run_feature_graph(
                 graph_obj,
@@ -5188,6 +5232,17 @@ def _run_graph(graph_obj, fresh_document, *, close_previous: bool = False,
         sv = _resync_state_version()
         return (f"FAILED | UNEXPECTED | {type(ex).__name__}: {ex} | state_version resynced to {sv}",
                 False, sv)
+    if auto_ckpt_path:
+        if result.status == "COMPLETED":
+            try:
+                if os.path.isfile(auto_ckpt_path):
+                    os.remove(auto_ckpt_path)
+            except Exception:  # noqa: BLE001
+                pass
+        elif os.path.isfile(auto_ckpt_path):
+            result.warnings.append(
+                f"auto_checkpoint_saved={auto_ckpt_path} (pass checkpoint_path and resume=True to continue)"
+            )
     if opened_doc_title and not result.active_document:
         result.active_document = opened_doc_title
     elif opened_doc_title and result.active_document and opened_doc_title.casefold() != result.active_document.casefold():

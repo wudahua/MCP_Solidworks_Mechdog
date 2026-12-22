@@ -157,6 +157,13 @@ namespace SolidworksExecution.Services
                         results.Add($"Ixz={props[10]:G9}");
                         results.Add($"Iyz={props[11]:G9}");
                         results.Add("inertia_frame=center_of_mass_aligned");
+                        // v0.9.12: Explicit product-of-inertia sign convention. SolidWorks GetMassProperties2
+                        // reports engineering products (+integral(xy dm)), whereas the standard physics/ISO
+                        // inertia tensor uses negated off-diagonal terms (-integral(xy dm)).
+                        results.Add("inertia_product_sign=solidworks_engineering");
+                        results.Add($"tensor_Ixy={-props[9]:G9}");
+                        results.Add($"tensor_Ixz={-props[10]:G9}");
+                        results.Add($"tensor_Iyz={-props[11]:G9}");
                     }
                 }
                 else if (analysisType == "geometry")
@@ -1019,14 +1026,22 @@ namespace SolidworksExecution.Services
             {
                 var def = feat.GetDefinition() as ICombineBodiesFeatureData;
                 if (def == null) return;
+                // v0.9.12: ICombineBodiesFeatureData.OperationType returns 0=add, 1=subtract, 2=common
+                // (distinct from swBodyOperationType_e 15901/15902/15903). Handle both enum families.
+                int rawOp = def.OperationType;
                 string ctype;
-                switch (def.OperationType)
+                switch (rawOp)
                 {
-                    case (int)swBodyOperationType_e.SWBODYCUT:       ctype = "subtract"; break;
-                    case (int)swBodyOperationType_e.SWBODYINTERSECT: ctype = "common"; break;
-                    default:                                         ctype = "add"; break;
+                    case 1:
+                    case (int)swBodyOperationType_e.SWBODYCUT:
+                        ctype = "subtract"; break;
+                    case 2:
+                    case (int)swBodyOperationType_e.SWBODYINTERSECT:
+                        ctype = "common"; break;
+                    default:
+                        ctype = "add"; break;
                 }
-                fj["combine"] = new JObject { ["combine_type"] = ctype };
+                fj["combine"] = new JObject { ["combine_type"] = ctype, ["raw_operation_type"] = rawOp };
             }
             catch { }
         }
@@ -3556,7 +3571,7 @@ namespace SolidworksExecution.Services
                                     ej["length"] = R6(arcLen);
                             }
                         }
-                        if (!gotEdgeMid || chord <= 1e-9)
+                        if (!gotEdgeMid || chord <= 1e-9 || edgeKind == "arc")
                         {
                             var curve = edge.IGetCurve();
                             if (curve != null)
@@ -3589,6 +3604,22 @@ namespace SolidworksExecution.Services
                                                 }
                                             }
                                             catch { }
+                                        }
+                                    }
+                                    catch { }
+                                }
+                                // v0.9.12: Also emit center/axis/radius for circular arcs (interrupted circles)
+                                // so assembly circle anchors can match arc edges by center + radius + axis.
+                                if (edgeKind == "arc")
+                                {
+                                    try
+                                    {
+                                        var cpar = curve.CircleParams as double[];
+                                        if (cpar != null && cpar.Length >= 7)
+                                        {
+                                            ej["center"] = new JArray(R6(cpar[0]), R6(cpar[1]), R6(cpar[2]));
+                                            ej["axis"] = new JArray(R6(cpar[3]), R6(cpar[4]), R6(cpar[5]));
+                                            ej["radius"] = R6(cpar[6]);
                                         }
                                     }
                                     catch { }
@@ -3661,7 +3692,42 @@ namespace SolidworksExecution.Services
                                 fj["radius"] = R6(cp2[6]);
                             }
                         }
-                        else if (surf.IsCone()) fj["kind"] = "cone";
+                        else if (surf.IsCone())
+                        {
+                            fj["kind"] = "cone";
+                            try
+                            {
+                                var cn = surf.ConeParams as double[];
+                                if (cn == null && surf.ConeParams is object[] cno)
+                                    cn = Array.ConvertAll(cno, o => (double)o);
+                                if (cn != null && cn.Length >= 8)
+                                {
+                                    fj["origin"] = new JArray { R6(cn[0]), R6(cn[1]), R6(cn[2]) };
+                                    fj["axis"] = new JArray { R6(cn[3]), R6(cn[4]), R6(cn[5]) };
+                                    fj["radius"] = R6(cn[6]);
+                                    fj["half_angle"] = R6(cn[7]);
+                                }
+                            }
+                            catch { }
+                        }
+                        else if (surf.IsTorus())
+                        {
+                            fj["kind"] = "torus";
+                            try
+                            {
+                                var tp = surf.TorusParams as double[];
+                                if (tp == null && surf.TorusParams is object[] tpo)
+                                    tp = Array.ConvertAll(tpo, o => (double)o);
+                                if (tp != null && tp.Length >= 8)
+                                {
+                                    fj["center"] = new JArray { R6(tp[0]), R6(tp[1]), R6(tp[2]) };
+                                    fj["axis"] = new JArray { R6(tp[3]), R6(tp[4]), R6(tp[5]) };
+                                    fj["major_radius"] = R6(tp[6]);
+                                    fj["minor_radius"] = R6(tp[7]);
+                                }
+                            }
+                            catch { }
+                        }
                         else if (surf.IsSphere()) fj["kind"] = "sphere";
                         var uv2 = face.GetUVBounds() as double[];
                         if (uv2 != null && uv2.Length >= 4)

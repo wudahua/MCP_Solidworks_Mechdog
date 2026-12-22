@@ -9,6 +9,7 @@ from config import (
     HEALTH_ENDPOINT,
     ENSURE_ENDPOINT,
     HTTP_TIMEOUT,
+    MATE_HTTP_TIMEOUT,
     ENSURE_TIMEOUT,
     CONNECT_TIMEOUT,
     EXECUTION_EXE_PATH,
@@ -216,16 +217,22 @@ def call_tool(tool_name: str, operation_id: str, state_version: int, params: dic
 
     _log(f"-> {tool_name} op={operation_id} sv={state_version}")
 
+    effective_timeout = (
+        MATE_HTTP_TIMEOUT
+        if tool_name in ("add_mate", "add_mates", "insert_components", "rebuild_model")
+        else HTTP_TIMEOUT
+    )
+
     def _do():
-        with _http_client(timeout=HTTP_TIMEOUT) as client:
+        with _http_client(timeout=effective_timeout) as client:
             return client.post(EXECUTE_ENDPOINT, json=payload)
 
     try:
         response = _request_with_autostart(_do, tool_name)
     except httpx.TimeoutException:
-        _log(f"<- {tool_name} TIMEOUT after {HTTP_TIMEOUT}s")
+        _log(f"<- {tool_name} TIMEOUT after {effective_timeout}s")
         raise ExecutionLayerError(
-            f"Request to solidworks-execution timed out after {HTTP_TIMEOUT}s."
+            f"Request to solidworks-execution timed out after {effective_timeout}s."
         )
 
     if response.status_code == 400:

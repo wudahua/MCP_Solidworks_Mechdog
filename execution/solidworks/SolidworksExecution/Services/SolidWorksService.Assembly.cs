@@ -552,7 +552,38 @@ namespace SolidworksExecution.Services
             if (comp == null)
             {
                 errCode = "COMPONENT_NOT_FOUND";
-                errMsg = $"No component named '{componentName}'. Use analyze_assembly(components) for the exact Name2 values (e.g. 'Shaft-1' or 'subasm-1/child-1').";
+                string childHint = "";
+                int slashIdx = componentName != null ? componentName.IndexOf('/') : -1;
+                if (slashIdx > 0)
+                {
+                    string rootName = componentName.Substring(0, slashIdx);
+                    var rootComp = FindComponentByName(asm, rootName);
+                    if (rootComp != null)
+                    {
+                        try
+                        {
+                            var rawKids = rootComp.GetChildren() as object[];
+                            if (rawKids != null && rawKids.Length > 0)
+                            {
+                                var sample = new List<string>();
+                                foreach (var rk in rawKids)
+                                {
+                                    var kc = rk as IComponent2;
+                                    if (kc != null && !string.IsNullOrEmpty(kc.Name2))
+                                    {
+                                        sample.Add(kc.Name2);
+                                        if (sample.Count >= 12) break;
+                                    }
+                                }
+                                if (sample.Count > 0)
+                                    childHint = $" Actual children under '{rootName}': [{string.Join(", ", sample)}]. " +
+                                                "Note: in IR mate sides, keep the '<component_node_id>/<child_runtime_name>' form (e.g. 'n35/PCB_txt-1').";
+                            }
+                        }
+                        catch { }
+                    }
+                }
+                errMsg = $"No component named '{componentName}'. Use analyze_assembly(components) for the exact Name2 values (e.g. 'Shaft-1' or 'subasm-1/child-1').{childHint}";
                 return null;
             }
             var root = new JObject();

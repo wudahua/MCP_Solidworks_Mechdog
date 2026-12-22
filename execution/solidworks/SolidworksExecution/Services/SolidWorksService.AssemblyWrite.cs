@@ -293,6 +293,20 @@ namespace SolidworksExecution.Services
                 }
 
                 string asmTitle = modelDoc.GetTitle();
+                // v0.9.12: Snapshot already-open document titles so we can close standalone source
+                // part windows opened solely by AddComponents3 (prevents open_docs bloat on 80+ comp assemblies).
+                var preOpenTitles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                try
+                {
+                    var rawDocs = _solidWorks.GetDocuments() as object[];
+                    if (rawDocs != null)
+                        foreach (var rd in rawDocs)
+                            if (rd is IModelDoc2 md && !string.IsNullOrEmpty(md.GetTitle()))
+                                preOpenTitles.Add(md.GetTitle());
+                }
+                catch { }
+                if (!string.IsNullOrEmpty(asmTitle)) preOpenTitles.Add(asmTitle);
+
                 ExecLog.Write($"insert_components: AddComponents3 count={requiredCount} asm='{asmTitle}'");
                 var raw = asm.AddComponents3(names.ToArray(), expected.SelectMany(v => v).ToArray(),
                     coordinateSystems.ToArray()) as Array;
@@ -380,6 +394,27 @@ namespace SolidworksExecution.Services
                     int actErr = 0;
                     _solidWorks.ActivateDoc3(asmTitle, false, (int)swRebuildOnActivation_e.swDontRebuildActiveDoc, ref actErr);
                 }
+                // v0.9.12: Close standalone component part windows opened solely by AddComponents3 so
+                // large assembly rebuilds do not accumulate 30+ open documents and slow down SOLIDWORKS.
+                try
+                {
+                    var postDocs = _solidWorks.GetDocuments() as object[];
+                    if (postDocs != null)
+                    {
+                        foreach (var rd in postDocs)
+                        {
+                            var md = rd as IModelDoc2;
+                            if (md == null) continue;
+                            string title = md.GetTitle();
+                            if (string.IsNullOrEmpty(title) || preOpenTitles.Contains(title)) continue;
+                            if (md.GetType() == (int)swDocumentTypes_e.swDocPART)
+                            {
+                                try { _solidWorks.CloseDoc(title); } catch { }
+                            }
+                        }
+                    }
+                }
+                catch { }
                 return ComponentWriteResponse(request, modelDoc, features, inserted.Count);
             }
             catch (COMException ex)

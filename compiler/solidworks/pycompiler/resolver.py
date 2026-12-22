@@ -444,12 +444,12 @@ def resolve_component_entity_by_anchor(port, state_version, component_name, anch
             nearest = d if nearest is None or d < nearest else nearest
             if d <= _EDGE_TOL:
                 in_ball.append((d, int(e.get("i", -1)), e))
-        # v0.8.4 (A5): For circle edges, also accept `near` = circle CENTER (from analyze_assembly(mates)
-        # EntityParams) with optional radius and axis-direction filtering — callers no longer need to
-        # manually query analyze_assembly(edges) just to fetch the parametric midpoint.
+        # v0.8.4 (A5) / v0.9.12: For circle edges (and interrupted circular arcs, e.g. Concentric68),
+        # also accept `near` = circle/arc CENTER with optional radius and axis-direction filtering.
+        center_hits_filtered_out = 0
         if not in_ball and kind == "circle":
             for e in edges:
-                if e.get("kind") != "circle":
+                if e.get("kind") not in ("circle", "arc"):
                     continue
                 center = e.get("center")
                 if not (isinstance(center, list) and len(center) >= 3):
@@ -460,10 +460,12 @@ def resolve_component_entity_by_anchor(port, state_version, component_name, anch
                     continue
                 if a_radius is not None and _is_num(e.get("radius")):
                     if abs(float(e["radius"]) - float(a_radius)) > _PLANE_TOL * 2.0:
+                        center_hits_filtered_out += 1
                         continue
                 e_ax = e.get("axis")
                 if a_dir is not None and isinstance(e_ax, list) and len(e_ax) >= 3:
                     if abs(e_ax[0] * a_dir[0] + e_ax[1] * a_dir[1] + e_ax[2] * a_dir[2]) < 0.995:
+                        center_hits_filtered_out += 1
                         continue
                 in_ball.append((dc, int(e.get("i", -1)), e))
             # v0.8.6 (A6): On dense threaded fasteners (e.g. two coaxial same-radius circles 25um apart),
@@ -516,9 +518,13 @@ def resolve_component_entity_by_anchor(port, state_version, component_name, anch
             if narrowed:
                 in_ball = narrowed
         if not in_ball:
-            raise FeatureError("edge anchor %s matched no edge mid%s on '%s' within %g m (nearest %.6f m)"
-                               % (list(near), " or circle center" if kind == "circle" else "",
-                                  component_name, _EDGE_TOL, nearest if nearest is not None else -1),
+            filt_note = (
+                " (%d center match(es) rejected by radius/axis filter)" % center_hits_filtered_out
+                if center_hits_filtered_out > 0 else ""
+            )
+            raise FeatureError("edge anchor %s matched no edge mid%s on '%s' within %g m (nearest %.6f m)%s"
+                               % (list(near), " or circle/arc center" if kind == "circle" else "",
+                                  component_name, _EDGE_TOL, nearest if nearest is not None else -1, filt_note),
                                code="REFERENCE_UNRESOLVED", node_id=node_id, step=step)
         if len(in_ball) > 1:
             hint = " (pass exact edge.mid instead of circle center)" if kind == "circle" else ""

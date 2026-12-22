@@ -345,7 +345,7 @@
       "from_offset_reverse": "boolean (optional, v0.9.9 — FlipStartOffset when from_offset > 0)",
       "body_index": "integer >= 0 — up_to_body only; index from analyze_model(bodies). Lowers to up_to_body_index; selects SOLIDBODY at mark=1 with UseFeatScope=false. Not an edit-durable topological reference.",
       "depth": "number — meters (blind: the one-sided depth; mid_plane: the TOTAL symmetric width)",
-      "reversed": "boolean (optional, default false) — extrude toward the datum's NEGATIVE normal instead of the positive one (maps to the extrude tool's `reverse` param). Default direction is +normal: Front→+Z, Top→+Y, Right→+X. IGNORED by mid_plane (symmetric by construction). THE HIGH-RISK FLAG ON THE REVERSE PATH: a boss on 'front' grows toward the direction the front view is looked at FROM, so WITHOUT `reversed` the sketch plane is the part's BACK face and every subsequent depth is measured from the wrong end — which produces a MIRRORED part that volume, area and topology all report as correct (recipe R6/R14; observed for real on f-2, IR-ADR-019).",
+      "reversed": "boolean (optional, default false) — extrude toward the datum's NEGATIVE normal instead of the positive one (maps to the extrude tool's `reverse` param). Default direction follows SolidWorks datum normal: Front→+Z, Top→+Y, while Right plane normal in SW is -X (so boss on `right` defaults to -X and needs reversed=true for +X). IGNORED by mid_plane (symmetric by construction). THE HIGH-RISK FLAG ON THE REVERSE PATH: a boss on 'front' grows toward the direction the front view is looked at FROM, so WITHOUT `reversed` the sketch plane is the part's BACK face and every subsequent depth is measured from the wrong end — which produces a MIRRORED part that volume, area and topology all report as correct (recipe R6/R14; observed for real on f-2, IR-ADR-019).",
       "up_to": "object (up_to_surface only) — { face: face_anchor } : the face the feature terminates on, as a geometric anchor (+ optional hint)",
       "thin": "boolean (optional, default false) — enable thin-wall extrusion; thin-only fields require thin=true",
       "thin_type": "one_direction | opposite_direction | mid_plane | two_direction (optional, default one_direction); mid_plane thickness is TOTAL",
@@ -539,6 +539,15 @@
       "bodies": "array of >= 1 0-based solid body indices or body names (v0.9.6, mutually exclusive with features; single-body parts prefer [0])",
       "geometry_pattern": "boolean (optional, default false — v0.9.7 InsertMirrorFeature2 GeometryPattern)",
       "knit_surfaces": "boolean (optional, default false — v0.9.9 InsertMirrorFeature2 KnitSurface)"
+    },
+    "move_copy_body": {
+      "description": "Translate and/or rotate solid body(ies) (v0.3.0 / documented v0.9.12). Lowers to move_copy_body. Note: after multi-feature merge_result=true, SolidWorks renames the merged body to the LAST feature that modified it, so `bodies` should reference the latest feature node id (or body index/name).",
+      "bodies": "array of >= 1 earlier feature node ids or body names",
+      "translate": "[dx, dy, dz] in meters (optional, default [0,0,0])",
+      "rotate": "[rx, ry, rz] in RADIANS (optional, default [0,0,0]; compiler converts to degrees for tool boundary)",
+      "rot_origin": "[ox, oy, oz] rotation origin in meters (optional, default [0,0,0])",
+      "copy": "boolean (optional, default false — keep original body and create copy)",
+      "num_copies": "integer >= 1 (optional, default 1 — number of copies when copy=true)"
     },
     "edge_flange": {
       "description": "Edge flange (EdgeFlange; COVERED since v0.5.6 — 4-1's last vocabulary gap). TWO MODES since v0.7.0: (A) CUSTOM PROFILE (the reverse-replay mode) — frame + profile given. SELF-CONTAINED node: no preceding sketch node — the flange API only accepts a profile sketch IT generated (InsertSketchForEdgeFlange), so the compiler generates it, CLEARS the default rectangle, redraws `profile`, then creates the flange (sheet_metal_feature edge_flange_sketch → add_sketch_entity* → edge_flange_finish). The generated sketch's frame is UNPREDICTABLE, hence `frame` is REQUIRED there (IR-ADR-010 transform). (B) SIMPLE LENGTH (the forward mode, v0.7.0/IR-ADR-017) — `length` given INSTEAD of frame+profile: a full-edge-width flange of that length, lowered to ONE sheet_metal_feature(edge_flange) call with the anchor-resolved edge_index. Length mode accepts only edge + angle + length (position stays the tool default material_inside, radius = the sheet default, flip unsupported — use mode A when you need those).",

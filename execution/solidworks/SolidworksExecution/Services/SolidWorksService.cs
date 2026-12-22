@@ -495,11 +495,22 @@ namespace SolidworksExecution.Services
                 }
 
                 if (modelDoc == null)
+                {
+                    if (!foreign)
+                    {
+                        string hint = errors == 2097152
+                            ? "errors=2097152 (swFileRequiresRepairError) on a native SOLIDWORKS file often indicates a transient COM session error or stale '~$' lock file when the file itself is intact; check list_documents / session health or restart SOLIDWORKS and retry (do NOT convert native .SLDPRT/.SLDASM to STEP)."
+                            : $"OpenDoc6 failed on native SOLIDWORKS file (errors={errors}, warnings={warnings}). Verify the file is not locked or corrupted and that the SOLIDWORKS session is healthy.";
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "OPEN_FAILED",
+                            $"Could not open native SOLIDWORKS file '{filePath}' (OpenDoc6 errors={errors}, warnings={warnings}). {hint}");
+                    }
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "OPEN_FAILED",
                         $"Could not open '{filePath}' (OpenDoc6 errors={errors}, then LoadFile4 also null for foreign formats). " +
                         "errors=2097152 is swFileRequiresRepairError — for foreign files this usually means no usable " +
                         "translator; convert to STEP or defer this sample.");
+                }
                 ExecLog.Write($"open_document: '{System.IO.Path.GetFileName(filePath)}' via {openPath}");
 
                 string typeName = modelDoc is IDrawingDoc ? "DRAWING"

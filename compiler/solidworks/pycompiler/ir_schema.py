@@ -1053,7 +1053,13 @@ def validate(graph, *, require_sketch_frame=False):
                     elif "/" in cid:
                         root_cid, child_rel = cid.split("/", 1)
                         if not root_cid or not child_rel or seen.get(root_cid) != "component":
-                            errors.append("%s: nested component path '%s' must start with an earlier component node id." % (swhere, cid))
+                            avail_cids = [k for k, v in seen.items() if v == "component"]
+                            hint = (" Available component node ids: %s." % avail_cids[:12]) if avail_cids else ""
+                            errors.append(
+                                "%s: nested component path '%s' must use '<earlier_component_node_id>/<child_runtime_name>' "
+                                "(e.g. 'n35/PCB_txt-1'; keep the IR node id prefix, not the runtime assembly occurrence name).%s"
+                                % (swhere, cid, hint)
+                            )
                     elif seen.get(cid) != "component":
                         errors.append("%s: component '%s' must reference an earlier component node." % (swhere, cid))
                     anchor = side.get("anchor")
