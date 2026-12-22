@@ -356,7 +356,7 @@
       "from_offset_reverse": "boolean (optional, v0.9.9 — FlipStartOffset when from_offset > 0)",
       "body_index": "integer >= 0 — up_to_body only; index from analyze_model(bodies). Lowers to up_to_body_index; selects SOLIDBODY at mark=1 with UseFeatScope=false. Not an edit-durable topological reference.",
       "depth": "number — meters (blind: the one-sided depth; mid_plane: the TOTAL symmetric width)",
-      "reversed": "boolean (optional, default false) — extrude toward the datum's NEGATIVE normal instead of the positive one (maps to the extrude tool's `reverse` param). Default direction follows SolidWorks datum normal: Front→+Z, Top→+Y, while Right plane normal in SW is -X (so boss on `right` defaults to -X and needs reversed=true for +X). IGNORED by mid_plane (symmetric by construction). THE HIGH-RISK FLAG ON THE REVERSE PATH: a boss on 'front' grows toward the direction the front view is looked at FROM, so WITHOUT `reversed` the sketch plane is the part's BACK face and every subsequent depth is measured from the wrong end — which produces a MIRRORED part that volume, area and topology all report as correct (recipe R6/R14; observed for real on f-2, IR-ADR-019).",
+      "reversed": "boolean (optional, default false) — extrude toward the datum's NEGATIVE normal instead of the positive one (maps to the extrude tool's `reverse` param). Default direction follows SolidWorks canonical datum normals: Front→+Z, Top→+Y, Right→+X (verify sign via analyze_model(mass_properties) CG when in doubt). IGNORED by mid_plane (symmetric by construction). THE HIGH-RISK FLAG ON THE REVERSE PATH: a boss on 'front' grows toward the direction the front view is looked at FROM, so WITHOUT `reversed` the sketch plane is the part's BACK face and every subsequent depth is measured from the wrong end — which produces a MIRRORED part that volume, area and topology all report as correct (recipe R6/R14; observed for real on f-2, IR-ADR-019).",
       "up_to": "object (up_to_surface only) — { face: face_anchor } : the face the feature terminates on, as a geometric anchor (+ optional hint)",
       "thin": "boolean (optional, default false) — enable thin-wall extrusion; thin-only fields require thin=true",
       "thin_type": "one_direction | opposite_direction | mid_plane | two_direction (optional, default one_direction); mid_plane thickness is TOTAL",
@@ -583,7 +583,7 @@
       "description": "Surface revolution (v0.12.1: surface_feature(feature_type='revolve')). Records the runtime sheet body name in node_features for downstream thicken/knit_surface/mirror_body.",
       "sketch": "string — id of the immediately preceding sketch node",
       "angle": "number (optional, default 2*pi) — radians in (0, 2*pi]",
-      "axis": "{x1, y1, x2, y2} (optional, default vertical axis at x=0) — sketch 2D axis segment in meters",
+      "axis": "{x1, y1, x2, y2} (optional — 2D coordinates in meters of the construction centerline in the preceding sketch; the sketch MUST contain a `construction: true` line segment matching this axis or `surface_revolve` fails closed with `SURFACE_CREATION_FAILED`)",
       "reversed": "boolean (optional, default false)"
     },
     "surface_loft": {

@@ -64,8 +64,11 @@ original — these rules replace the readback discipline there. C1–C5 still ap
   name (the compiler substitutes runtime names). Units METERS, angles RADIANS; nodes build in
   array order.
 - **Sketch profiles close by SHARED ENDPOINTS.** Consecutive primitives sharing identical
-  endpoint coordinates close the contour — do NOT add constraints or dimensions
-  (frozen-coordinate discipline). Arcs need `dir` (+1 CCW / −1 CW). OMIT `frame` — it is
+  endpoint coordinates close the contour — for **reverse reconstruction** keep
+  `sketch_mode="frozen"` (do NOT add extra constraints or dimensions); for **forward
+  parametric design**, pass `submit_feature_graph(..., sketch_mode="fully_defined")` (or
+  explicit `constraints`/`dimensions` on sketch nodes) so SolidWorks generates editable
+  driving dimensions and origin-anchored relations. Arcs need `dir` (+1 CCW / −1 CW). OMIT `frame` — it is
   reverse-replay data; a forward sketch on a datum/offset support needs none.
 - **Design anchors from the geometry you are CREATING.** An edge/face anchor's `near` must be
   the target's coordinate IN THE STATE the node executes (after all earlier nodes). Compute it

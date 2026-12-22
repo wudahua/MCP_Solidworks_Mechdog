@@ -1278,8 +1278,13 @@ namespace SolidworksExecution.Services
                     $"entity_index={idx1}",
                     $"name={dimName}",
                     $"value={finalVal:G9}",
-                    $"sketch_status={skStatus}"
+                    $"sketch_status={skStatus}",
+                    $"is_fully_defined={(skStatus == "fully_defined").ToString().ToLowerInvariant()}"
                 };
+                if (skStatus == "over_defined" || skStatus == "no_solution")
+                {
+                    existingDims.Add($"WARNING=OVER_DEFINED_SKETCH(status={skStatus})");
+                }
 
                 var response = new ExecutionResponse
                 {
@@ -1355,9 +1360,8 @@ namespace SolidworksExecution.Services
                     bool useRelations = ctNorm == "fully_define";
                     modelDoc.ClearSelection2(true);
                     // Obtain the sketch origin EXTSKETCHPOINT dispatch object (works in EN/ZH/TR/etc. via
-                    // OriginProfileFeature.Name) and pass it as HorizontalDatumDisp & VerticalDatumDisp
-                    // (wrapped in DispatchWrapper for .NET COM VT_DISPATCH) so FullyDefineSketch anchors
-                    // horizontal & vertical location dimensions to the origin (swFullyConstrained = 3).
+                    // OriginProfileFeature.Name or locale-independent coordinate pick at (0,0,0)).
+                    object originRaw = null;
                     object originDatum = null;
                     try
                     {
@@ -1373,18 +1377,23 @@ namespace SolidworksExecution.Services
                             }
                             f = f.GetNextFeature() as IFeature;
                         }
+                        bool gotOrig = false;
                         if (!string.IsNullOrEmpty(originName))
                         {
-                            bool gotOrig = modelDoc.Extension.SelectByID2($"Point1@{originName}", "EXTSKETCHPOINT", 0, 0, 0, false, 0, null, 0)
-                                        || modelDoc.Extension.SelectByID2($"点1@{originName}", "EXTSKETCHPOINT", 0, 0, 0, false, 0, null, 0);
-                            if (gotOrig)
-                            {
-                                var sm = modelDoc.SelectionManager as ISelectionMgr;
-                                var rawObj = sm?.GetSelectedObject6(1, -1);
-                                if (rawObj != null)
-                                    originDatum = new System.Runtime.InteropServices.DispatchWrapper(rawObj);
-                                modelDoc.ClearSelection2(true);
-                            }
+                            gotOrig = modelDoc.Extension.SelectByID2($"Point1@{originName}", "EXTSKETCHPOINT", 0, 0, 0, false, 0, null, 0)
+                                   || modelDoc.Extension.SelectByID2($"点1@{originName}", "EXTSKETCHPOINT", 0, 0, 0, false, 0, null, 0);
+                        }
+                        if (!gotOrig)
+                        {
+                            gotOrig = modelDoc.Extension.SelectByID2("", "EXTSKETCHPOINT", 0, 0, 0, false, 0, null, 0);
+                        }
+                        if (gotOrig)
+                        {
+                            var sm = modelDoc.SelectionManager as ISelectionMgr;
+                            originRaw = sm?.GetSelectedObject6(1, -1);
+                            if (originRaw != null)
+                                originDatum = new System.Runtime.InteropServices.DispatchWrapper(originRaw);
+                            modelDoc.ClearSelection2(true);
                         }
                     }
                     catch { }
@@ -1396,34 +1405,134 @@ namespace SolidworksExecution.Services
                         useRelations,
                         1023,
                         true,
-                        1, originDatum,
-                        1, originDatum,
+                        1, originRaw ?? originDatum,
+                        1, originRaw ?? originDatum,
                         1, 1);
                     string skStatus = SketchConstrainedStatusName(activeSketch);
-                    // Fallback: if FullyDefineSketch still left translational DOFs (e.g. originDatum null),
-                    // try AutoDimension2 with Mark=8 (swAutodimMarkOriginDatum) on the origin sketch point.
-                    if (skStatus == "under_defined" && originDatum != null)
+                    // Fallback 1: if FullyDefineSketch still left translational DOFs, try AutoDimension2 with
+                    // Mark=8 (swAutodimMarkOriginDatum) on the origin sketch point.
+                    if (skStatus == "under_defined" && originRaw is ISketchPoint origPt)
                     {
                         try
                         {
-                            var rawUnwrapped = ((System.Runtime.InteropServices.DispatchWrapper)originDatum).WrappedObject;
-                            if (rawUnwrapped is ISketchPoint origPt)
+                            modelDoc.ClearSelection2(true);
+                            var sm2 = modelDoc.SelectionManager as ISelectionMgr;
+                            var sd8 = sm2?.CreateSelectData();
+                            if (sd8 != null) sd8.Mark = 8; // swAutodimMarkOriginDatum
+                            if (origPt.Select4(false, sd8))
                             {
-                                modelDoc.ClearSelection2(true);
-                                var sm2 = modelDoc.SelectionManager as ISelectionMgr;
-                                var sd8 = sm2?.CreateSelectData();
-                                if (sd8 != null) sd8.Mark = 8; // swAutodimMarkOriginDatum
-                                if (origPt.Select4(false, sd8))
-                                {
-                                    activeSketch.AutoDimension2(1, 1, 1, 1, 1);
-                                    skStatus = SketchConstrainedStatusName(activeSketch);
-                                }
+                                activeSketch.AutoDimension2(1, 1, 1, 1, 1);
+                                skStatus = SketchConstrainedStatusName(activeSketch);
                             }
                         }
                         catch { }
                     }
+                    // Fallback 2 (v0.13.2): if still under_defined (common in SW2024/SW2026 when FullyDefineSketch
+                    // dimensions size but omits origin-to-profile X/Y location dims), explicitly anchor a
+                    // representative sketch point (circle center or first segment start point) to the origin.
+                    if (skStatus == "under_defined" && originRaw is ISketchPoint origPt2)
+                    {
+                        bool prevInputDimVal = _solidWorks.GetUserPreferenceToggle(
+                            (int)swUserPreferenceToggle_e.swInputDimValOnCreate);
+                        try
+                        {
+                            _solidWorks.SetUserPreferenceToggle(
+                                (int)swUserPreferenceToggle_e.swInputDimValOnCreate, false);
+                            ISketchPoint anchorPt = null;
+                            var segsObj = activeSketch.GetSketchSegments() as object[];
+                            if (segsObj != null)
+                            {
+                                // Prefer an arc/circle center point first, else first line start point
+                                foreach (var sObj in segsObj)
+                                {
+                                    if (sObj is ISketchArc arc)
+                                    {
+                                        anchorPt = arc.GetCenterPoint2() as ISketchPoint;
+                                        if (anchorPt != null) break;
+                                    }
+                                }
+                                if (anchorPt == null)
+                                {
+                                    foreach (var sObj in segsObj)
+                                    {
+                                        if (sObj is ISketchLine ln)
+                                        {
+                                            anchorPt = ln.GetStartPoint2() as ISketchPoint;
+                                            if (anchorPt != null) break;
+                                        }
+                                    }
+                                }
+                            }
+                            if (anchorPt != null)
+                            {
+                                double ax = anchorPt.X;
+                                double ay = anchorPt.Y;
+                                if (Math.Abs(ax) < 1e-7 && Math.Abs(ay) < 1e-7)
+                                {
+                                    modelDoc.ClearSelection2(true);
+                                    origPt2.Select4(false, null);
+                                    anchorPt.Select4(true, null);
+                                    modelDoc.SketchAddConstraints("sgCOINCIDENT");
+                                }
+                                else
+                                {
+                                    if (Math.Abs(ax) >= 1e-7)
+                                    {
+                                        modelDoc.ClearSelection2(true);
+                                        origPt2.Select4(false, null);
+                                        anchorPt.Select4(true, null);
+                                        double[] mp = SketchToModelPoint(activeSketch, ax * 0.5, ay - 0.015);
+                                        modelDoc.AddHorizontalDimension2(mp[0], mp[1], mp[2]);
+                                    }
+                                    else
+                                    {
+                                        modelDoc.ClearSelection2(true);
+                                        origPt2.Select4(false, null);
+                                        anchorPt.Select4(true, null);
+                                        modelDoc.SketchAddConstraints("sgVERTICALPOINTS2D");
+                                    }
+                                    if (Math.Abs(ay) >= 1e-7)
+                                    {
+                                        modelDoc.ClearSelection2(true);
+                                        origPt2.Select4(false, null);
+                                        anchorPt.Select4(true, null);
+                                        double[] mp = SketchToModelPoint(activeSketch, ax - 0.015, ay * 0.5);
+                                        modelDoc.AddVerticalDimension2(mp[0], mp[1], mp[2]);
+                                    }
+                                    else
+                                    {
+                                        modelDoc.ClearSelection2(true);
+                                        origPt2.Select4(false, null);
+                                        anchorPt.Select4(true, null);
+                                        modelDoc.SketchAddConstraints("sgHORIZONTALPOINTS2D");
+                                    }
+                                }
+                                modelDoc.ClearSelection2(true);
+                                skStatus = SketchConstrainedStatusName(activeSketch);
+                            }
+                        }
+                        catch { }
+                        finally
+                        {
+                            _solidWorks.SetUserPreferenceToggle(
+                                (int)swUserPreferenceToggle_e.swInputDimValOnCreate, prevInputDimVal);
+                        }
+                    }
                     int relCount = 0;
                     try { relCount = activeSketch.RelationManager?.GetRelationsCount(0) ?? 0; } catch { }
+                    bool isFullyDefined = skStatus == "fully_defined";
+                    var fdFeatures = new List<string>
+                    {
+                        $"mode={ctNorm}",
+                        $"fully_define_status={fdsStatus}",
+                        $"sketch_status={skStatus}",
+                        $"is_fully_defined={isFullyDefined.ToString().ToLowerInvariant()}",
+                        $"constraint_count={relCount}"
+                    };
+                    if (ctNorm == "fully_define" && !isFullyDefined)
+                    {
+                        fdFeatures.Add($"WARNING=SKETCH_NOT_FULLY_DEFINED(status={skStatus})");
+                    }
                     var responseFd = new ExecutionResponse
                     {
                         OperationId = request.OperationId,
@@ -1436,13 +1545,7 @@ namespace SolidworksExecution.Services
                             ActiveDocument = modelDoc.GetTitle(),
                             DocumentType = "PART",
                             ActiveSketch = activeSketchName,
-                            Features = new List<string>
-                            {
-                                $"mode={ctNorm}",
-                                $"fully_define_status={fdsStatus}",
-                                $"sketch_status={skStatus}",
-                                $"constraint_count={relCount}"
-                            },
+                            Features = fdFeatures,
                             Dimensions = new List<string>()
                         },
                         Error = null

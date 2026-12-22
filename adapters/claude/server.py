@@ -4245,12 +4245,17 @@ def compare_parts(
             if _delta_pct(mass_a[k], mass_b[k]) is not None
         ]
         max_diag = max(diag_pcts) if diag_pcts else None
-        prod_diffs = [
-            abs(float(mass_b[k]) - float(mass_a[k]))
+        prod_by_axis = {
+            k: abs(float(mass_b[k]) - float(mass_a[k]))
             for k in ("Ixy", "Ixz", "Iyz")
             if isinstance(mass_a.get(k), (int, float)) and isinstance(mass_b.get(k), (int, float))
-        ]
+        }
+        prod_diffs = list(prod_by_axis.values())
         max_prod = max(prod_diffs) if prod_diffs else None
+        prod_detail = ""
+        if prod_by_axis:
+            parts = [f"d{k}={prod_by_axis[k]:.3e}({prod_by_axis[k] / 1e-4:.2f}x)" for k in ("Ixy", "Ixz", "Iyz") if k in prod_by_axis]
+            prod_detail = f" [{' '.join(parts)}]"
         dens_a = mass_a.get("density")
         dens_b = mass_b.get("density")
         dens_str = ""
@@ -4269,7 +4274,7 @@ def compare_parts(
         tag = "[gated]" if verification_policy == "strict_extended" else "[informational]"
         line += (
             f"\ninertia: max_diag={fmt(max_diag, '.4f')}% "
-            f"max_prod={fmt(max_prod, '.3e')} kg*m^2{dens_str}{norm_str} {tag}"
+            f"max_prod={fmt(max_prod, '.3e')} kg*m^2{prod_detail}{dens_str}{norm_str} {tag}"
         )
 
     # v0.9.13: Six-criteria strict_extended gate (topology + dV + dA + Ixx/Iyy/Izz + Ixy/Ixz/Iyz + per-body volumes).
@@ -4398,9 +4403,39 @@ def compare_parts(
             geom_eq_str = f" geometry_equivalent=true(face_segmentation_only) tol={geom_eq_tol:g}%"
             if verification_policy == "geometry_equivalent" and not verified:
                 line = line.replace("verified_criteria=FAIL", "verified_criteria=PASS_GEOMETRY_EQUIVALENT", 1)
+        # v0.13.2: Count matched analytic faces whose underlying surface parameterization vector
+        # (plane normal / cylinder axis) is antiparallel (dot < -0.99) — distinguishes Parasolid
+        # historical parameterization flips from geometric/dimension errors.
+        fa_by_key: dict = {}
+        for f in faces_a:
+            fa_by_key.setdefault(_support_key(f), []).append(f)
+        fb_by_key: dict = {}
+        for f in faces_b:
+            fb_by_key.setdefault(_support_key(f), []).append(f)
+        flip_plane = 0
+        flip_cyl = 0
+        for k in set(fa_by_key) & set(fb_by_key):
+            if not (isinstance(k, tuple) and k and k[0] in ("plane", "cylinder")):
+                continue
+            la = sorted(fa_by_key[k], key=lambda x: float(x.get("area") or 0.0))
+            lb = sorted(fb_by_key[k], key=lambda x: float(x.get("area") or 0.0))
+            vec_key = "normal" if k[0] == "plane" else "axis"
+            for fa_i, fb_i in zip(la, lb):
+                va = fa_i.get(vec_key)
+                vb = fb_i.get(vec_key)
+                if isinstance(va, list) and len(va) >= 3 and isinstance(vb, list) and len(vb) >= 3:
+                    dot = float(va[0]) * float(vb[0]) + float(va[1]) * float(vb[1]) + float(va[2]) * float(vb[2])
+                    if dot < -0.99:
+                        if k[0] == "plane":
+                            flip_plane += 1
+                        else:
+                            flip_cyl += 1
+        flip_total = flip_plane + flip_cyl
+        flip_str = f" surface_orientation_flip_count={flip_total}(plane={flip_plane},cylinder={flip_cyl})" if flip_total > 0 else ""
+
         line += (f"\nfaces: matched={len(faces_a) - len(missing)} "
                  f"MISSING(in A only)={len(missing)} EXTRA(in B only)={len(extra)}"
-                 f"{area_ratio_str}{zero_str}{agg_str}{geom_eq_str}")
+                 f"{area_ratio_str}{zero_str}{agg_str}{geom_eq_str}{flip_str}")
 
         def _list(faces, cap=20):
             shown = "; ".join(_face_desc(f) for f in faces[:cap])

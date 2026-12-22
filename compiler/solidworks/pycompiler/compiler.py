@@ -452,6 +452,7 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                                 rec.setdefault("warnings", []).append(warn)
                         if not auto_compensated:
                             frame_note = ""
+                            flipped = False
                             if isinstance(measured, dict):
                                 xd = measured.get("xdir")
                                 yd = measured.get("ydir")
@@ -468,13 +469,31 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                                         "code": "SKETCH_AXIS_FLIPPED",
                                         "measured_frame": measured,
                                     }
-                            warn = (
-                                f"node {nid}: sketch on offset/face omitted 'frame'; 2D coords used verbatim"
-                                f"{frame_note} "
-                                "(pass frame from analyze_model(sketch).plane.frame for reverse reconstruction)"
-                            )
-                            result.warnings.append(warn)
-                            rec.setdefault("warnings", []).append(warn)
+                            if flipped or graph.get("source_mode") != "forward":
+                                warn = (
+                                    f"node {nid}: sketch on offset/face omitted 'frame'; 2D coords used verbatim"
+                                    f"{frame_note} "
+                                    "(pass frame from analyze_model(sketch).plane.frame for reverse reconstruction)"
+                                )
+                                result.warnings.append(warn)
+                                rec.setdefault("warnings", []).append(warn)
+                            else:
+                                rec["frame_info"] = measured
+                # v0.13.2: Propagate sketch_status / is_fully_defined from fully_define / auto_dimension
+                # so submit_feature_graph never silently hides an under_defined sketch in fully_defined mode.
+                if op.tool == "add_sketch_constraint" and (op.params or {}).get("constraint_type") in ("fully_define", "auto_dimension"):
+                    f_list = ((resp.get("cadState") or {}).get("features")) or []
+                    for item in f_list:
+                        if not isinstance(item, str):
+                            continue
+                        if item.startswith("sketch_status="):
+                            rec["sketch_status"] = item.split("=", 1)[1]
+                        elif item.startswith("is_fully_defined="):
+                            rec["is_fully_defined"] = (item.split("=", 1)[1].lower() == "true")
+                        elif item.startswith("WARNING="):
+                            warn_msg = f"node {nid}: {item}"
+                            result.warnings.append(warn_msg)
+                            rec.setdefault("warnings", []).append(warn_msg)
                 rec["ops"].append({"tool": op.tool, "note": op.note, "state_version": sv})
             if nid and nid in node_features:
                 rec["feature_name"] = node_features[nid]

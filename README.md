@@ -1,8 +1,8 @@
-# MCP_Solidworks_Mechdog 0.13.1
+# MCP_Solidworks_Mechdog 0.13.2
 
-![version](https://img.shields.io/badge/version-0.13.1-blue) ![license](https://img.shields.io/badge/license-AGPL--3.0-green) ![platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey) ![python](https://img.shields.io/badge/python-3.9%2B-blue) ![SolidWorks](https://img.shields.io/badge/SolidWorks-2024%20%2F%202025%20%2F%202026-orange) ![MCP](https://img.shields.io/badge/MCP-stdio-purple)
+![version](https://img.shields.io/badge/version-0.13.2-blue) ![license](https://img.shields.io/badge/license-AGPL--3.0-green) ![platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey) ![python](https://img.shields.io/badge/python-3.9%2B-blue) ![SolidWorks](https://img.shields.io/badge/SolidWorks-2024%20%2F%202025%20%2F%202026-orange) ![MCP](https://img.shields.io/badge/MCP-stdio-purple)
 
-当前正式版 **`v0.13.1`**（2026-12-22，公开工具 **80** / `search` 发现模式置顶 **5** 工具，14 个资源 + 2 个模板，预编译执行层 0 残留 Interop DLL）。本版补齐装配体「纯 IR 化」最后两块拼图：**① `@assembly` 侧支持几何 `plane`/`circle`/`cylinder`/`line` 锚点**（零 RPC 解析到装配 Front/Top/Right 基准面或装配原点，并给出精确迁移提示，解除完整 `box` 22 配合图校验阻断）、**② 原生 `Belt/Chain` 皮带链特征**（新增 `create_belt_chain` 工具 + IR `belt_chain` 节点，直通 `IBeltChainFeatureData` / `swFmBeltAndChain=119`）。[实机冒烟基线](docs/LIVE_SMOKE_BASELINE.md) · [GitHub Release](https://github.com/wudahua/MCP_Solidworks_Mechdog/releases/tag/v0.13.1)
+当前正式版 **`v0.13.2`**（2026-12-23，公开工具 **80** / `search` 发现模式置顶 **5** 工具，14 个资源 + 2 个模板，预编译执行层 0 残留 Interop DLL）。本版聚焦 SW2026 实测质量闭环：**① `fully_define` 真正锚定原点实现 `is_fully_defined=true`**（`AddSketchConstraint("fully_define")` 坐标拾取原点 + 欠定义兜底原点 X/Y 定位尺寸/重合约束 + `submit_feature_graph` 透传 `sketch_status`/`WARNING=SKETCH_NOT_FULLY_DEFINED`）、**② `add_dimension` 过定义告警**（回执附带 `is_fully_defined` 与 `WARNING=OVER_DEFINED_SKETCH`）、**③ `compare_parts` 诊断增强**（输出 `inertia` 分项 `dIxy/dIxz/dIyz` 及阈值倍比 + `detail="faces"` 输出 `surface_orientation_flip_count(plane,cylinder)` 区分 Parasolid 历史面写向翻转与尺寸误差）、**④ 前向/契约文档校准**（更新 `recipe://usage/forward` `sketch_mode` 指引、校准 `surface_revolve.axis` 与 `extrude.reversed`、消除前向 offset 草图无害 `frame` 告警）。[实机冒烟基线](docs/LIVE_SMOKE_BASELINE.md) · [GitHub Release](https://github.com/wudahua/MCP_Solidworks_Mechdog/releases/tag/v0.13.2)
 
 > 让 AI 客户端通过 MCP，直接在 SolidWorks 里创建与逆向重建**原生可编辑的参数化特征树**——不是死网格，也不是脚本录屏模拟。
 
