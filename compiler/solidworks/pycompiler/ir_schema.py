@@ -29,7 +29,7 @@ DATUMS = frozenset(("front", "top", "right"))
 # Assembly sub-vocabulary (v0.6.0 — Phase B, ADR-047): component + mate. An assembly graph is
 # components first (tree order) then mates (creation order); part and assembly node types never
 # mix in one graph (a component references its part FILE — part IRs are not embedded).
-ASSEMBLY_NODE_TYPES = frozenset(("component", "mate"))
+ASSEMBLY_NODE_TYPES = frozenset(("component", "mate", "belt_chain"))
 MATE_TYPES = frozenset(("coincident", "concentric", "perpendicular", "parallel", "tangent",
                         "distance", "angle", "gear", "width", "lock"))
 MATE_ALIGNMENTS = frozenset(("aligned", "anti_aligned", "closest"))
@@ -70,7 +70,7 @@ SURFACE_PRODUCERS = frozenset(("surface_extrude", "surface_revolve", "surface_lo
 # producers too: a grid composes as a pattern OF a pattern (the D2-less linear tool).
 FEATURE_PRODUCERS = frozenset(("box", "extrude", "revolve", "sweep", "rib", "hole", "fillet", "chamfer",
                                "shell", "loft", "linear_pattern", "circular_pattern", "curve_pattern", "sheet_metal",
-                               "sketched_bend", "mirror", "edge_flange", "hem",
+                               "sketched_bend", "mirror", "edge_flange", "hem", "belt_chain",
                                "surface_extrude", "surface_revolve", "surface_loft", "surface_planar",
                                "knit_surface", "thicken", "mirror_body", "combine", "trim_surface", "move_copy_body"))
 CHAMFER_TYPES = frozenset(("distance_angle", "distance_distance"))
@@ -1084,13 +1084,12 @@ def validate(graph, *, require_sketch_frame=False):
                     elif anchor.get("kind") == "set":
                         if cid == "@assembly":
                             errors.append("%s: anchor.kind='set' requires a component occurrence, not '@assembly'." % swhere)
-                    elif cid == "@assembly":
-                        errors.append("%s: component '@assembly' currently requires anchor.kind='datum_plane' or 'origin' (got %r)."
-                                      % (swhere, anchor.get("kind")))
                     elif (isinstance(anchor.get("face_index"), int) and not isinstance(anchor.get("face_index"), bool) and anchor["face_index"] >= 0) \
                             or (isinstance(anchor.get("edge_index"), int) and not isinstance(anchor.get("edge_index"), bool) and anchor["edge_index"] >= 0):
                         # v0.9.0: Explicit face_index / edge_index direct escape hatch (zero analyze_assembly RPCs).
-                        if anchor.get("face_index") is not None and anchor.get("edge_index") is not None:
+                        if cid == "@assembly":
+                            errors.append("%s: component '@assembly' does not support raw face_index/edge_index; use datum_plane, origin, or plane/circle/line/cylinder with near." % swhere)
+                        elif anchor.get("face_index") is not None and anchor.get("edge_index") is not None:
                             errors.append("%s: anchor cannot specify both 'face_index' and 'edge_index'." % swhere)
                     elif not _is_point3(anchor.get("near")):
                         errors.append("%s: anchor must be {kind, near:[x,y,z] (COMPONENT-LOCAL "
@@ -1100,6 +1099,9 @@ def validate(graph, *, require_sketch_frame=False):
                             errors.append("%s: anchor.kind must be one of %s (the reader's entity "
                                           "kind, verbatim — got %r)."
                                           % (swhere, sorted(ANCHOR_KINDS), anchor.get("kind")))
+                        elif cid == "@assembly" and anchor.get("kind") not in ("plane", "circle", "cylinder", "line"):
+                            errors.append("%s: component '@assembly' supports anchor.kind in ('datum_plane', 'origin', 'plane', 'circle', 'cylinder', 'line') (got %r)."
+                                          % (swhere, anchor.get("kind")))
                         # dir = the stored plane NORMAL / cylinder AXIS (C7 ground truth) —
                         # disambiguates distinct surfaces through the same point (the 4-1
                         # interior-anchor lesson, hit live on 1-1's shaft flat).
@@ -1107,6 +1109,49 @@ def validate(graph, *, require_sketch_frame=False):
                             errors.append("%s: anchor.dir must be a 3D unit vector when present." % swhere)
                         if anchor.get("radius") is not None and not _is_pos_number(anchor.get("radius")):
                             errors.append("%s: anchor.radius must be a positive number when present." % swhere)
+
+        elif ntype == "belt_chain":
+            # v0.13.1: Native SolidWorks Belt/Chain assembly feature (IBeltChainFeatureData).
+            pulleys = node.get("pulleys")
+            if not isinstance(pulleys, list) or len(pulleys) < 2:
+                errors.append("%s: 'pulleys' must be an array of >= 2 pulley entries "
+                              "[{component: <node_id>, anchor: {kind, near|face_index|edge_index}, flip?}]." % label)
+            else:
+                for j, pul in enumerate(pulleys):
+                    pwhere = "%s.pulleys[%d]" % (label, j)
+                    if not isinstance(pul, dict):
+                        errors.append("%s must be an object." % pwhere)
+                        continue
+                    cid = pul.get("component")
+                    if not isinstance(cid, str) or not cid or cid == "@assembly":
+                        errors.append("%s: 'component' must reference an earlier component node id (or '<node_id>/<child_name>')." % pwhere)
+                    elif "/" in cid:
+                        root_cid, child_rel = cid.split("/", 1)
+                        if not root_cid or not child_rel or seen.get(root_cid) != "component":
+                            errors.append("%s: nested component path '%s' must use '<earlier_component_node_id>/<child_runtime_name>'." % (pwhere, cid))
+                    elif seen.get(cid) != "component":
+                        errors.append("%s: component '%s' must reference an earlier component node." % (pwhere, cid))
+                    anchor = pul.get("anchor")
+                    if not isinstance(anchor, dict):
+                        errors.append("%s: 'anchor' must be an object ({kind:'cylinder'|'circle', near:[x,y,z]} or {face_index|edge_index})." % pwhere)
+                    else:
+                        has_fi = isinstance(anchor.get("face_index"), int) and not isinstance(anchor.get("face_index"), bool) and anchor["face_index"] >= 0
+                        has_ei = isinstance(anchor.get("edge_index"), int) and not isinstance(anchor.get("edge_index"), bool) and anchor["edge_index"] >= 0
+                        if has_fi and has_ei:
+                            errors.append("%s: anchor cannot specify both 'face_index' and 'edge_index'." % pwhere)
+                        elif not (has_fi or has_ei):
+                            if not _is_point3(anchor.get("near")):
+                                errors.append("%s: anchor must provide 'near' [x,y,z] (or 'face_index'/'edge_index')." % pwhere)
+                            if anchor.get("kind") not in ANCHOR_KINDS:
+                                errors.append("%s: anchor.kind must be one of %s (got %r)." % (pwhere, sorted(ANCHOR_KINDS), anchor.get("kind")))
+                    if pul.get("flip") is not None and not isinstance(pul.get("flip"), bool):
+                        errors.append("%s: 'flip' must be a boolean." % pwhere)
+            for bk in ("use_belt_thickness", "driving_length", "engage_belt", "create_belt_part"):
+                if node.get(bk) is not None and not isinstance(node.get(bk), bool):
+                    errors.append("%s: '%s' must be a boolean." % (label, bk))
+            for nk in ("belt_thickness", "belt_length"):
+                if node.get(nk) is not None and not _is_pos_number(node.get(nk)):
+                    errors.append("%s: '%s' must be a positive number (meters)." % (label, nk))
 
         elif ntype == "loft":
             # Multi-profile boss loft (v0.5.4 + Stage S2 guide curves & tangency controls).

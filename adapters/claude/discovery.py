@@ -95,6 +95,7 @@ TOOL_CATEGORIES: dict[str, str] = {
     "create_component_pattern": "assembly",
     "add_mate": "assembly",
     "add_mates": "assembly",
+    "create_belt_chain": "assembly",
     "set_component_fixed": "assembly",
     "set_component_transform": "assembly",
     "analyze_assembly": "assembly",

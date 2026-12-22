@@ -436,6 +436,51 @@ def resolve_component_entity_by_anchor(port, state_version, component_name, anch
     a_dir = anchor.get("dir")
     a_radius = anchor.get("radius")
 
+    # v0.13.1: @assembly geometric anchors ('plane', 'circle', 'cylinder', 'line') resolved against
+    # canonical assembly datum planes (Front/Top/Right) and assembly OriginProfileFeature (zero RPCs).
+    if component_name == "@assembly":
+        if kind == "plane":
+            # Canonical datum planes: Front (z=0, normal [0,0,1])=0, Top (y=0, normal [0,1,0])=1, Right (x=0, normal [1,0,0])=2.
+            canonical = (
+                ("front", 0, (0.0, 0.0, 1.0), 2),
+                ("top", 1, (0.0, 1.0, 0.0), 1),
+                ("right", 2, (1.0, 0.0, 0.0), 0),
+            )
+            hits = []
+            for dname, didx, dnorm, axis_i in canonical:
+                if abs(float(near[axis_i])) > _PLANE_TOL:
+                    continue
+                if a_dir is not None:
+                    dot = abs(a_dir[0] * dnorm[0] + a_dir[1] * dnorm[1] + a_dir[2] * dnorm[2])
+                    if dot < 0.999:
+                        continue
+                hits.append((dname, didx))
+            if len(hits) == 1:
+                return "datum_plane", hits[0][1]
+            if len(hits) > 1:
+                raise FeatureError(
+                    "@assembly plane anchor near=%s matches multiple canonical datum planes %s; "
+                    "add 'dir' (unit normal) or use {kind:'datum_plane', datum:'front'|'top'|'right'}."
+                    % (list(near), [h[0] for h in hits]),
+                    code="REFERENCE_AMBIGUOUS", node_id=node_id, step=step)
+            raise FeatureError(
+                "@assembly plane anchor near=%s (dir=%s) does not lie on canonical assembly datum planes "
+                "(Front z=0, Top y=0, Right x=0). Reference a component face or use datum_plane."
+                % (list(near), a_dir),
+                code="REFERENCE_UNRESOLVED", node_id=node_id, step=step)
+        if kind in ("circle", "line", "cylinder"):
+            if _dist3(near, (0.0, 0.0, 0.0)) <= _EDGE_TOL:
+                return "origin", 0
+            raise FeatureError(
+                "@assembly %s anchor near=%s is not at the assembly origin [0,0,0]. "
+                "Top-level '@assembly' has no solid B-Rep edges/cylinders; if this anchor came from a "
+                "nested subassembly part, set component='<root_node_id>/<child_name>' or use datum_plane/origin."
+                % (kind, list(near)),
+                code="REFERENCE_UNRESOLVED", node_id=node_id, step=step)
+        raise FeatureError(
+            "@assembly anchor kind %r is not supported (use datum_plane, origin, plane, circle, cylinder, or line)." % kind,
+            code="REFERENCE_UNRESOLVED", node_id=node_id, step=step)
+
     if kind in _EDGE_ANCHOR_KINDS:
         data = _analyze_assembly_payload(port, state_version, "edges", component_name, node_id, step, cache=cache, cache_key_override=cache_key_override)
         in_ball = []

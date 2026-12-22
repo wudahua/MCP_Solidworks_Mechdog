@@ -265,7 +265,7 @@ class TestV084AssemblyMates(unittest.TestCase):
                     "type": "mate",
                     "mate_type": "coincident",
                     "sides": [
-                        {"component": "@assembly", "anchor": {"kind": "plane", "near": [0, 0, 0]}},
+                        {"component": "@assembly", "anchor": {"kind": "cone", "near": [0, 0, 0]}},
                         {"component": "c1", "anchor": {"kind": "datum_plane", "datum": "bad_datum"}},
                     ],
                 },

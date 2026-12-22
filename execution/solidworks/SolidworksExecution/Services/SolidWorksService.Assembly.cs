@@ -2159,5 +2159,166 @@ namespace SolidworksExecution.Services
                     "UNEXPECTED_ERROR", ex.Message);
             }
         }
+
+        // v0.13.1: Native SolidWorks Belt/Chain assembly feature (IBeltChainFeatureData,
+        // swFeatureNameID_e.swFmBeltAndChain = 119). Creates a real Belt/Chain feature in the
+        // assembly tree over >= 2 pulley cylindrical faces or circular edges.
+        public ExecutionResponse CreateBeltChainTool(ToolRequest request)
+        {
+            if (_guard.IsDuplicate(request.OperationId))
+                return _guard.GetDuplicate(request.OperationId);
+
+            if (!_guard.IsStateVersionValid(request.StateVersion))
+                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                    "INVALID_STATE_VERSION", "Incoming state_version does not match current state.");
+
+            if (!EnsureConnected())
+                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                    "COM_ATTACH_FAILED", "SolidWorks process not found or COM not registered.");
+
+            try
+            {
+                var p = request.Params as JObject;
+                string pulleysJson = p?.Value<string>("pulleys_json");
+                JArray pulleysArr = null;
+                if (!string.IsNullOrWhiteSpace(pulleysJson))
+                {
+                    pulleysArr = JArray.Parse(pulleysJson);
+                }
+                else if (p?["pulleys"] is JArray directArr)
+                {
+                    pulleysArr = directArr;
+                }
+
+                if (pulleysArr == null || pulleysArr.Count < 2)
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "MISSING_PARAMETER",
+                        "create_belt_chain requires 'pulleys_json' (JSON array of >= 2 pulley specs: [{component, kind:'face'|'edge', index, flip?}]).");
+
+                bool useBeltThickness = p?.Value<bool?>("use_belt_thickness") ?? false;
+                double beltThickness = p?.Value<double?>("belt_thickness") ?? 0.0;
+                bool drivingLength = p?.Value<bool?>("driving_length") ?? false;
+                double beltLength = p?.Value<double?>("belt_length") ?? 0.0;
+                bool engageBelt = p?.Value<bool?>("engage_belt") ?? true;
+                bool createBeltPart = p?.Value<bool?>("create_belt_part") ?? false;
+
+                var modelDoc = _solidWorks.IActiveDoc2 as IModelDoc2;
+                var asm = modelDoc as IAssemblyDoc;
+                if (asm == null)
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "WRONG_DOCUMENT_TYPE", "create_belt_chain requires an ASSEMBLY document to be active.");
+
+                string asmTitle = modelDoc.GetTitle();
+                var compCache = new Dictionary<string, IComponent2>(StringComparer.OrdinalIgnoreCase);
+                var pulleyWrappers = new System.Runtime.InteropServices.DispatchWrapper[pulleysArr.Count];
+                var flipSides = new bool[pulleysArr.Count];
+                bool anyFlip = false;
+
+                for (int i = 0; i < pulleysArr.Count; i++)
+                {
+                    var item = pulleysArr[i] as JObject;
+                    if (item == null)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "INVALID_PARAMETER", $"pulleys[{i}] must be a JSON object.");
+
+                    string compName = item.Value<string>("component");
+                    string entKind = (item.Value<string>("kind") ?? "face").ToLowerInvariant();
+                    int entIndex = item.Value<int?>("index") ?? -1;
+                    bool flip = item.Value<bool?>("flip") ?? false;
+
+                    if (string.IsNullOrEmpty(compName) || entIndex < 0)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "MISSING_PARAMETER", $"pulleys[{i}] requires non-empty 'component' and 'index' >= 0.");
+
+                    string errCode, errMsg;
+                    object ent = GetComponentEntityCached(asm, modelDoc, compName, entKind, entIndex, compCache, null, out errCode, out errMsg);
+                    if (ent == null)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            errCode, $"pulleys[{i}]: " + errMsg);
+
+                    pulleyWrappers[i] = new System.Runtime.InteropServices.DispatchWrapper(ent);
+                    flipSides[i] = flip;
+                    if (flip) anyFlip = true;
+                }
+
+                modelDoc.ClearSelection2(true);
+                var beltData = modelDoc.FeatureManager.CreateDefinition((int)swFeatureNameID_e.swFmBeltAndChain) as IBeltChainFeatureData;
+                if (beltData == null)
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "BELT_CHAIN_DEFINITION_FAILED",
+                        "FeatureManager.CreateDefinition(swFmBeltAndChain) returned null.");
+
+                beltData.PulleyComponents = pulleyWrappers;
+                if (anyFlip)
+                    beltData.FlipSides = flipSides;
+                string locPlane = p?.Value<string>("belt_location_plane");
+                if (!string.IsNullOrWhiteSpace(locPlane))
+                {
+                    int dpIdx = locPlane.Equals("front", StringComparison.OrdinalIgnoreCase) ? 0
+                        : locPlane.Equals("top", StringComparison.OrdinalIgnoreCase) ? 1
+                        : locPlane.Equals("right", StringComparison.OrdinalIgnoreCase) ? 2 : -1;
+                    if (dpIdx >= 0)
+                    {
+                        string pe, pm;
+                        object planeEnt = GetComponentEntityCached(asm, modelDoc, "@assembly", "datum_plane", dpIdx, compCache, null, out pe, out pm);
+                        if (planeEnt != null)
+                            beltData.BeltLocationPlane = planeEnt;
+                    }
+                }
+                beltData.UseBeltThickness = useBeltThickness;
+                if (useBeltThickness && beltThickness > 0)
+                    beltData.BeltThickness = beltThickness;
+                beltData.DrivingLength = drivingLength;
+                if (drivingLength && beltLength > 0)
+                    beltData.BeltLength = beltLength;
+                beltData.EngageBelt = engageBelt;
+                beltData.CreateBeltPart = createBeltPart;
+
+                var feat = modelDoc.FeatureManager.CreateFeature(beltData) as IFeature;
+                modelDoc.ClearSelection2(true);
+                if (feat == null)
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "BELT_CHAIN_CREATION_FAILED",
+                        "FeatureManager.CreateFeature(IBeltChainFeatureData) returned null. Ensure pulley entities are coplanar cylindrical faces or circular edges on at least 2 assembly components.");
+
+                modelDoc.EditRebuild3();
+
+                var features = new List<string> { feat.Name };
+                features.Add($"pulley_count={pulleysArr.Count}");
+                features.Add($"engage_belt={engageBelt.ToString().ToLowerInvariant()}");
+                if (drivingLength && beltLength > 0)
+                    features.Add($"belt_length={beltLength.ToString(System.Globalization.CultureInfo.InvariantCulture)}");
+
+                var response = new ExecutionResponse
+                {
+                    OperationId = request.OperationId,
+                    Status = "COMPLETED",
+                    Verified = true,
+                    StateVersion = _guard.GetCurrentStateVersion() + 1,
+                    CadState = new CadState
+                    {
+                        StateVersion = _guard.GetCurrentStateVersion() + 1,
+                        ActiveDocument = asmTitle,
+                        DocumentType = "ASSEMBLY",
+                        ActiveSketch = null,
+                        Features = features,
+                        Dimensions = new List<string>()
+                    },
+                    Error = null
+                };
+                _guard.RegisterCompleted(request.OperationId, response);
+                return response;
+            }
+            catch (COMException ex)
+            {
+                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                    "COM_ERROR", ex.Message);
+            }
+            catch (Exception ex)
+            {
+                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                    "UNEXPECTED_ERROR", ex.Message);
+            }
+        }
     }
 }

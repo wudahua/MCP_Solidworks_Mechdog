@@ -1195,3 +1195,28 @@ def lower_combine(node, main_body_name, tool_body_names):
     }
     return [Op("surface_finish_feature", params,
                "combine(%s) main=%s tools=%s" % (ctype, main_body_name, list(tool_body_names)))]
+
+
+def lower_belt_chain(node, resolved_pulleys):
+    """belt_chain -> create_belt_chain (IBeltChainFeatureData)."""
+    pulleys_payload = []
+    for comp_name, ent_kind, ent_idx, flip in resolved_pulleys:
+        pulleys_payload.append({
+            "component": comp_name,
+            "kind": ent_kind,
+            "index": int(ent_idx),
+            "flip": bool(flip),
+        })
+    params = {
+        "pulleys_json": json.dumps(pulleys_payload),
+        "use_belt_thickness": bool(node.get("use_belt_thickness", False)),
+        "driving_length": bool(node.get("driving_length", False)),
+        "engage_belt": bool(node.get("engage_belt", True)),
+        "create_belt_part": bool(node.get("create_belt_part", False)),
+    }
+    if node.get("belt_thickness") is not None:
+        params["belt_thickness"] = float(node["belt_thickness"])
+    if node.get("belt_length") is not None:
+        params["belt_length"] = float(node["belt_length"])
+    return [Op("create_belt_chain", params,
+               "belt_chain pulleys=%d engage=%s" % (len(pulleys_payload), params["engage_belt"]))]

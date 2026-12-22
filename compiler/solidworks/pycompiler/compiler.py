@@ -820,6 +820,39 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
                                                              cache_key_override=cache_key_override)
             sides.append((comp_name, kind, index))
         return lowering.lower_mate(node, sides)
+    if ntype == "belt_chain":
+        resolved_pulleys = []
+        for pul in node["pulleys"]:
+            cid = pul["component"]
+            if "/" in cid:
+                root_id, child_rel = cid.split("/", 1)
+                root_name = node_features.get(root_id)
+                if not root_name:
+                    raise FeatureError("belt_chain pulley references nested component path '%s' whose root node '%s' "
+                                       "has no recorded runtime component name" % (cid, root_id),
+                                       code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
+                comp_name = "%s/%s" % (root_name, child_rel)
+            else:
+                comp_name = node_features.get(cid)
+                if not comp_name:
+                    raise FeatureError("belt_chain pulley references component node '%s' with no recorded "
+                                       "runtime component name" % cid,
+                                       code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
+            cache_key_override = None
+            if "/" not in cid and node_defs:
+                cdef = node_defs.get(cid)
+                if isinstance(cdef, dict):
+                    spath = (cdef.get("source") or {}).get("path") if isinstance(cdef.get("source"), dict) else None
+                    scfg = cdef.get("config") or ""
+                    if spath:
+                        cache_key_override = (os.path.normcase(os.path.abspath(spath)), str(scfg).lower())
+            ent_kind, ent_idx = resolve_component_entity_by_anchor(
+                port, state_version, comp_name, pul["anchor"],
+                node_id=node.get("id"), cache=component_entity_cache,
+                cache_key_override=cache_key_override,
+            )
+            resolved_pulleys.append((comp_name, ent_kind, ent_idx, bool(pul.get("flip", False))))
+        return lowering.lower_belt_chain(node, resolved_pulleys)
     if ntype == "loft":
         # The profile sketches (and optional guide curves) ran earlier, so their runtime names
         # are already recorded in node_features.

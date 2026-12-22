@@ -5738,6 +5738,39 @@ def submit_feature_graph(
     return text + f" | state_version={sv}"
 
 
+@mcp.tool(structured_output=False)
+def create_belt_chain(
+    pulleys_json: str,
+    use_belt_thickness: bool = False,
+    belt_thickness: float = 0.0,
+    driving_length: bool = False,
+    belt_length: float = 0.0,
+    engage_belt: bool = True,
+    create_belt_part: bool = False,
+) -> str:
+    """Create a native SolidWorks Belt/Chain assembly feature (IBeltChainFeatureData).
+
+    pulleys_json: JSON array of >= 2 pulley specs:
+        [{"component": "<runtime component Name2>", "kind": "face"|"edge", "index": <int>, "flip": false}, ...].
+        Each entity should be a cylindrical face or circular edge on an assembly component.
+    use_belt_thickness / belt_thickness (meters): optional belt thickness offset.
+    driving_length / belt_length (meters): optional fixed driving belt length.
+    engage_belt (default True): engage belt transmission (generates belt-derived gear mates).
+    create_belt_part (default False): create virtual belt part in the assembly."""
+    params: dict[str, Any] = {
+        "pulleys_json": pulleys_json,
+        "use_belt_thickness": use_belt_thickness,
+        "driving_length": driving_length,
+        "engage_belt": engage_belt,
+        "create_belt_part": create_belt_part,
+    }
+    if belt_thickness > 0:
+        params["belt_thickness"] = belt_thickness
+    if belt_length > 0:
+        params["belt_length"] = belt_length
+    return _call("create_belt_chain", params)
+
+
 # ---------------------------------------------------------------------------
 # Tool-surface normalisation (prompt cost)
 # ---------------------------------------------------------------------------

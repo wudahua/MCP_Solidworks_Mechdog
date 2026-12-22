@@ -1,12 +1,12 @@
-# MCP_Solidworks_Mechdog 0.13.0
+# MCP_Solidworks_Mechdog 0.13.1
 
-![version](https://img.shields.io/badge/version-0.13.0-blue) ![license](https://img.shields.io/badge/license-AGPL--3.0-green) ![platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey) ![python](https://img.shields.io/badge/python-3.9%2B-blue) ![SolidWorks](https://img.shields.io/badge/SolidWorks-2024%20%2F%202025%20%2F%202026-orange) ![MCP](https://img.shields.io/badge/MCP-stdio-purple)
+![version](https://img.shields.io/badge/version-0.13.1-blue) ![license](https://img.shields.io/badge/license-AGPL--3.0-green) ![platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey) ![python](https://img.shields.io/badge/python-3.9%2B-blue) ![SolidWorks](https://img.shields.io/badge/SolidWorks-2024%20%2F%202025%20%2F%202026-orange) ![MCP](https://img.shields.io/badge/MCP-stdio-purple)
 
-当前正式版 **`v0.13.0`**（2026-12-22，公开工具 **79** / `search` 发现模式置顶 **5** 工具，14 个资源 + 2 个模板，预编译执行层 0 残留 Interop DLL）。本版攻克「纯 IR 化」最后 3 块硬骨头：**① 任意固定倾斜基准面草图**（`sketch.ref.plane: {origin, xdir, ydir}` + `add_reference_geometry` 原生 `CreatePlaneFixed2`）、**② 扭转扫描**（`sweep` 新增 `twist_ctrl` / `twist_angle` / `twist_turns`，直通 `InsertProtrusionSwept4` / `InsertCutSwept5` `swTwistControlConstantTwistAlongPath=8`，精确构建螺旋弹簧）、**③ B-Spline 控制点精确写入**（IR `spline` 支持 `control_points` + `order` + `knots` + `periodic`，直通 `CreateSplineParamData` / `CreateSplinesByEqnParams2`）。[实机冒烟基线](docs/LIVE_SMOKE_BASELINE.md) · [GitHub Release](https://github.com/wudahua/MCP_Solidworks_Mechdog/releases/tag/v0.13.0)
+当前正式版 **`v0.13.1`**（2026-12-22，公开工具 **80** / `search` 发现模式置顶 **5** 工具，14 个资源 + 2 个模板，预编译执行层 0 残留 Interop DLL）。本版补齐装配体「纯 IR 化」最后两块拼图：**① `@assembly` 侧支持几何 `plane`/`circle`/`cylinder`/`line` 锚点**（零 RPC 解析到装配 Front/Top/Right 基准面或装配原点，并给出精确迁移提示，解除完整 `box` 22 配合图校验阻断）、**② 原生 `Belt/Chain` 皮带链特征**（新增 `create_belt_chain` 工具 + IR `belt_chain` 节点，直通 `IBeltChainFeatureData` / `swFmBeltAndChain=119`）。[实机冒烟基线](docs/LIVE_SMOKE_BASELINE.md) · [GitHub Release](https://github.com/wudahua/MCP_Solidworks_Mechdog/releases/tag/v0.13.1)
 
 > 让 AI 客户端通过 MCP，直接在 SolidWorks 里创建与逆向重建**原生可编辑的参数化特征树**——不是死网格，也不是脚本录屏模拟。
 
-**MCP_Solidworks_Mechdog** 是由 **[机械狗社区](https://mechdog.cn/about.html)** 发起并开源的本地 MCP 服务（stdio）。本仓库分叉自已归档的上游项目 [eyfel/mcp-server-solidworks](https://github.com/eyfel/mcp-server-solidworks)（SolidPilot，基线 `17656272`），围绕真实工程中的**执行可信度、逆向重建、大装配配合与 Feature Graph IR** 持续深度维护。它通过本机 .NET 4.8 单 STA 执行服务（默认端口 `localhost:5001`）封装 SolidWorks 官方 COM API（当前 79 个公开工具，并支持 `MECHDOG_MCP_DISCOVERY=search` 节省约 94.9% 上下文 Token），让 **WorkBuddy、Claude Desktop、Cursor、Codex** 等 AI 客户端能够直接在本机 SolidWorks 中生成、读取、修改、比较并校验 `.SLDPRT` / `.SLDASM` 原生模型。
+**MCP_Solidworks_Mechdog** 是由 **[机械狗社区](https://mechdog.cn/about.html)** 发起并开源的本地 MCP 服务（stdio）。本仓库分叉自已归档的上游项目 [eyfel/mcp-server-solidworks](https://github.com/eyfel/mcp-server-solidworks)（SolidPilot，基线 `17656272`），围绕真实工程中的**执行可信度、逆向重建、大装配配合与 Feature Graph IR** 持续深度维护。它通过本机 .NET 4.8 单 STA 执行服务（默认端口 `localhost:5001`）封装 SolidWorks 官方 COM API（当前 80 个公开工具，并支持 `MECHDOG_MCP_DISCOVERY=search` 节省约 94.9% 上下文 Token），让 **WorkBuddy、Claude Desktop、Cursor、Codex** 等 AI 客户端能够直接在本机 SolidWorks 中生成、读取、修改、比较并校验 `.SLDPRT` / `.SLDASM` 原生模型。
 
 - **适合**：参数化零件与多级装配建模、已有 `.SLDPRT`/`.SLDASM` 逆向分析与高保真 IR 重建回环、2.5D STEP/哑实体半自动反特征识别、钣金与基础曲面建模、批量改尺寸出变体与自动化质量/惯性核验。
 - **不适合**：高度依赖手工交互的高阶自由曲面造型（如 `Boundary-Surface` / `Surface-Fill` / `DeleteFace` 等，规划在后续版本推进）、无本机 SolidWorks 与许可的纯云端建模、多客户端并发操作同一 SolidWorks 进程。
@@ -31,7 +31,7 @@
 | **草图与实体建模** | 2D/3D 参数化草图（直线/圆/三点弧/槽口/闭合样条/B-Spline 导出/跨基准面标注与 `FullyDefineSketch`）、拉伸/切除（含 `from_offset` / `region_anchors` / 薄壁 / 拔模）、旋转（多构造线自动轴回读）、扫描、放样、筋、异型孔向导（2D/3D）：`create_sketch`、`add_sketch_entities`、`add_dimension`、`extrude_feature`、`create_hole_wizard` |
 | **修饰、阵列与多实体** | 常半径/圆锥/完整圆角（`FullRound`）、倒角、抽壳、线性/圆周/曲线阵列（特征与多实体）、镜像、分割、组合、移动/复制实体：`add_edge_feature`、`shell_feature`、`create_pattern`、`mirror_feature`、`split_body`、`move_copy_body` |
 | **钣金与基础曲面** | 基体法兰、草图折弯、边线法兰、褶边（`hem`）、斜接法兰、闭合角、实体转钣金；曲面拉伸/旋转（含 `surface_revolve` IR）/放样/平面、缝合、加厚、修剪与镜像曲面：`sheet_metal_feature`、`surface_feature`、`surface_finish_feature` |
-| **大装配与配合** | 多层嵌套子装配自底向上重建、批插组件（多语言默认配置别名）、零部件阵列、标准配合 + `width` / `gear` / `set` / `origin` 配合、`add_mates` 批建、世界坐标面/边读取与 `pose_relaxed` 校验：`insert_components`、`add_mate`、`add_mates`、`analyze_assembly` |
+| **大装配与配合** | 多层嵌套子装配自底向上重建、批插组件（多语言默认配置别名）、零部件阵列、标准配合 + `width` / `gear` / `set` / `origin` / `@assembly` 几何锚点配合、原生 `Belt/Chain` 皮带链特征、`add_mates` 批建、世界坐标面/边读取与 `pose_relaxed` 校验：`insert_components`、`add_mate`、`add_mates`、`create_belt_chain`、`analyze_assembly` |
 | **工程图、图纸分析与导出** | DXF/DWG 图纸分析（带 `UP/DOWN` 折弯标注钣金展开图直接构建）、工程图视图与标注、STEP/IGES/STL/PDF/DWG/DXF 批量导出：`analyze_drawing`、`export_document`、`batch_export` |
 
 <details>

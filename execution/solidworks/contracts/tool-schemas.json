@@ -1298,5 +1298,22 @@
       }
     },
     "output": "-> see execution-response.json - cadState.features[0] = new solid/sheet body runtime name"
+  },
+  "create_belt_chain": {
+    "description": "Create a native SolidWorks Belt/Chain assembly feature (IBeltChainFeatureData / swFmBeltAndChain=119) over >= 2 pulley cylindrical faces or circular edges.",
+    "input": {
+      "operation_id": "string (required)",
+      "state_version": "integer (required)",
+      "params": {
+        "pulleys_json": "string (required — JSON array of >= 2 pulley specs: [{component, kind:'face'|'edge', index, flip?}])",
+        "use_belt_thickness": "boolean (optional, default false)",
+        "belt_thickness": "number > 0 meters (optional, used when use_belt_thickness=true)",
+        "driving_length": "boolean (optional, default false)",
+        "belt_length": "number > 0 meters (optional, used when driving_length=true)",
+        "engage_belt": "boolean (optional, default true)",
+        "create_belt_part": "boolean (optional, default false)"
+      }
+    },
+    "output": "-> see execution-response.json - cadState.features[0] = created Belt/Chain feature name"
   }
 }

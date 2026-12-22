@@ -77,6 +77,7 @@
       "trim_surface"
     ],
     "assembly_node_types": [
+      "belt_chain",
       "component",
       "mate"
     ],
@@ -217,6 +218,7 @@
       "trim_surface"
     ],
     "feature_producers": [
+      "belt_chain",
       "box",
       "chamfer",
       "circular_pattern",
@@ -768,12 +770,22 @@
       "rotation_order": "string (optional, v0.5.4, default 'row_major') — 'row_major' | 'column_major'; pass 'column_major' for column-major rotation matrices (e.g. SolidWorks Transform2.ArrayData) so the compiler transposes indices [0,3,6,1,4,7,2,5,8] automatically"
     },
     "mate": {
-      "description": "One mate between two component occurrences. Lowers to add_mate (AddMate5) with INDEX-first entity selection: each side's COMPONENT-LOCAL anchor resolves to a face/edge index via analyze_assembly(faces|edges, component) (KNOWN-LIMITATIONS #6). Read the original's type/alignment/value from the ENUMS verbatim (C7) — display names are localized and unreliable; never derive them from resulting positions.",
-      "mate_type": "'coincident' | 'concentric' | 'perpendicular' | 'parallel' | 'tangent' | 'distance' | 'angle' | 'lock'",
+      "description": "One mate between two component occurrences. Lowers to add_mate (AddMate5) with INDEX-first entity selection: each side's COMPONENT-LOCAL anchor resolves to a face/edge index via analyze_assembly(faces|edges, component) (KNOWN-LIMITATIONS #6). Read the original's type/alignment/value from the ENUMS verbatim (C7) — display names are localized and unreliable; never derive them from resulting positions. Since v0.13.1, '@assembly' sides also accept geometric 'plane'/'circle'/'cylinder'/'line' anchors (resolved to canonical Front/Top/Right datum planes or assembly OriginProfileFeature).",
+      "mate_type": "'coincident' | 'concentric' | 'perpendicular' | 'parallel' | 'tangent' | 'distance' | 'angle' | 'gear' | 'width' | 'lock'",
       "alignment": "'aligned' | 'anti_aligned' | 'closest' (optional; record the reader's RESOLVED alignment verbatim)",
       "value": "number (SI: meters for distance, RADIANS for angle — C4; the compiler converts to the tool boundary) — required for distance/angle",
       "flip": "boolean (optional)",
       "sides": "EXACTLY 2 × (or 4 × for width) { component: <earlier component node id | '<node_id>/<child_name>' | '@assembly'>, anchor: { kind: 'plane'|'cylinder'|'cone'|'sphere'|'line'|'circle'|'datum_plane'|'swept_surface'|'set'|'origin', near?: [x,y,z] COMPONENT-LOCAL meters, datum?: 'front'|'top'|'right', face_index?: int, edge_index?: int, dir?: [dx,dy,dz], radius?: number, hint?: string } }"
+    },
+    "belt_chain": {
+      "description": "v0.13.1: Native SolidWorks Belt/Chain assembly feature (IBeltChainFeatureData / swFmBeltAndChain=119). Lowers to create_belt_chain over >= 2 resolved pulley cylindrical faces or circular edges.",
+      "pulleys": "REQUIRED — array of >= 2 { component: <earlier component node id | '<node_id>/<child_name>'>, anchor: { kind: 'cylinder'|'circle', near?: [x,y,z], face_index?: int, edge_index?: int, dir?: [dx,dy,dz], radius?: number }, flip?: boolean }",
+      "use_belt_thickness": "boolean (optional, default false)",
+      "belt_thickness": "number > 0 meters (optional, when use_belt_thickness=true)",
+      "driving_length": "boolean (optional, default false)",
+      "belt_length": "number > 0 meters (optional, when driving_length=true)",
+      "engage_belt": "boolean (optional, default true)",
+      "create_belt_part": "boolean (optional, default false)"
     }
   }
 }
