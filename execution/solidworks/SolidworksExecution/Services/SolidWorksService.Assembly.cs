@@ -724,7 +724,7 @@ namespace SolidworksExecution.Services
             if (!faces && kind != "edge")
             {
                 errCode = "UNSUPPORTED_ENTITY_KIND";
-                errMsg = $"Entity kind '{kind}' is not supported (supported: face|edge|datum_plane).";
+                errMsg = $"Entity kind '{kind}' is not supported (supported: face|edge|datum_plane|set|origin).";
                 return null;
             }
             int idx = 0;
@@ -1282,16 +1282,16 @@ namespace SolidworksExecution.Services
                 var selMgr = modelDoc.SelectionManager as ISelectionMgr;
                 var sd1 = selMgr?.CreateSelectData();
                 if (sd1 != null) sd1.Mark = 1; // standard mate & width-pair entities carry mark 1
-                bool selA = entA is IFeature fa ? fa.Select2(true, 1) : ((IEntity)entA).Select4(true, sd1);
-                bool selB = entB is IFeature fb ? fb.Select2(true, 1) : ((IEntity)entB).Select4(true, sd1);
+                bool selA = SelectMateObject(modelDoc, entA, 1, sd1);
+                bool selB = SelectMateObject(modelDoc, entB, 1, sd1);
                 bool selC = true, selD = true;
                 if (isWidth)
                 {
                     // SolidWorks AddMate5 swMateWIDTH: width references = Mark 1, tab references = Mark 16.
                     var sd16 = selMgr?.CreateSelectData();
                     if (sd16 != null) sd16.Mark = 16;
-                    selC = entC is IFeature fc ? fc.Select2(true, 16) : ((IEntity)entC).Select4(true, sd16);
-                    selD = entD is IFeature fd ? fd.Select2(true, 16) : ((IEntity)entD).Select4(true, sd16);
+                    selC = SelectMateObject(modelDoc, entC, 16, sd16);
+                    selD = SelectMateObject(modelDoc, entD, 16, sd16);
                 }
                 selectMs = swStage.ElapsedMilliseconds;
                 if (!selA || !selB || !selC || !selD)
@@ -1423,7 +1423,7 @@ namespace SolidworksExecution.Services
         {
             if (ent == null || string.IsNullOrWhiteSpace(expectedKind)) return null;
             string ek = expectedKind.Trim().ToLowerInvariant();
-            if (ek == "face" || ek == "edge" || ek == "datum_plane") return null;
+            if (ek == "face" || ek == "edge" || ek == "datum_plane" || ek == "set" || ek == "origin") return null;
             try
             {
                 if (ent is IFace2 f)
@@ -1472,11 +1472,99 @@ namespace SolidworksExecution.Services
             catch { }
         }
 
+        // v0.9.13: Wrapper for Origin mate references so SelectMateObject selects EXTSKETCHPOINT
+        // ("Point1@<originName>@<comp>@<asm>") — required by AddMate5 for distance/coincident point mates.
+        private sealed class OriginMateRef
+        {
+            public string SelectName;
+            public IFeature Feature;
+        }
+
+        // v0.9.13: Unified selector for face/edge (IEntity), datum_plane (IFeature), origin (OriginMateRef), and component set (IComponent2).
+        private static bool SelectMateObject(IModelDoc2 modelDoc, object ent, int mark, SelectData sd)
+        {
+            if (ent == null) return false;
+            if (ent is OriginMateRef oref)
+            {
+                if (modelDoc != null && !string.IsNullOrEmpty(oref.SelectName))
+                {
+                    if (modelDoc.Extension.SelectByID2(oref.SelectName, "EXTSKETCHPOINT", 0, 0, 0, true, mark, null, 0))
+                        return true;
+                }
+                return oref.Feature != null && oref.Feature.Select2(true, mark);
+            }
+            if (ent is IComponent2 comp) return comp.Select4(true, sd, false);
+            if (ent is IFeature feat) return feat.Select2(true, mark);
+            if (ent is IEntity entity) return entity.Select4(true, sd);
+            return false;
+        }
+
         private object GetComponentEntityCached(IAssemblyDoc asm, IModelDoc2 modelDoc, string componentName, string kind, int index,
             Dictionary<string, IComponent2> compCache, Dictionary<string, List<object>> entityCache,
             out string errCode, out string errMsg)
         {
             errCode = null; errMsg = null;
+            if (kind == "set" || kind == "body_set")
+            {
+                if (string.Equals(componentName, "@assembly", StringComparison.OrdinalIgnoreCase))
+                {
+                    errCode = "INVALID_PARAMETER";
+                    errMsg = "kind='set' requires a component occurrence name, not '@assembly'.";
+                    return null;
+                }
+                IComponent2 scomp = null;
+                if (compCache == null || !compCache.TryGetValue(componentName, out scomp))
+                {
+                    scomp = FindComponentByName(asm, componentName);
+                    if (scomp != null && compCache != null) compCache[componentName] = scomp;
+                }
+                if (scomp == null)
+                {
+                    errCode = "COMPONENT_NOT_FOUND";
+                    errMsg = $"No component named '{componentName}'.";
+                    return null;
+                }
+                return scomp;
+            }
+            if (kind == "origin")
+            {
+                IFeature of = null;
+                if (string.Equals(componentName, "@assembly", StringComparison.OrdinalIgnoreCase))
+                    of = modelDoc?.FirstFeature() as IFeature;
+                else
+                {
+                    IComponent2 ocomp = null;
+                    if (compCache == null || !compCache.TryGetValue(componentName, out ocomp))
+                    {
+                        ocomp = FindComponentByName(asm, componentName);
+                        if (ocomp != null && compCache != null) compCache[componentName] = ocomp;
+                    }
+                    if (ocomp == null)
+                    {
+                        errCode = "COMPONENT_NOT_FOUND";
+                        errMsg = $"No component named '{componentName}'.";
+                        return null;
+                    }
+                    of = ocomp.FirstFeature() as IFeature;
+                }
+                int oguard = 0;
+                while (of != null && oguard++ < 500)
+                {
+                    if (string.Equals(of.GetTypeName2(), "OriginProfileFeature", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string asmBase = System.IO.Path.GetFileNameWithoutExtension(modelDoc?.GetTitle() ?? "");
+                        string originName = of.Name;
+                        string selName = string.Equals(componentName, "@assembly", StringComparison.OrdinalIgnoreCase)
+                            ? $"Point1@{originName}"
+                            : $"Point1@{originName}@{componentName}@{asmBase}";
+                        return new OriginMateRef { SelectName = selName, Feature = of };
+                    }
+                    of = of.GetNextFeature() as IFeature;
+                }
+                errCode = "ENTITY_NOT_FOUND";
+                errMsg = $"OriginProfileFeature not found on '{componentName}'.";
+                return null;
+            }
             if (kind == "datum_plane")
             {
                 if (index < 0 || index > 2)
@@ -1535,7 +1623,7 @@ namespace SolidworksExecution.Services
             if (!faces && kind != "edge")
             {
                 errCode = "UNSUPPORTED_ENTITY_KIND";
-                errMsg = $"Entity kind '{kind}' is not supported (supported: face|edge|datum_plane).";
+                errMsg = $"Entity kind '{kind}' is not supported (supported: face|edge|datum_plane|set|origin).";
                 return null;
             }
             if (entityCache != null)
@@ -1730,13 +1818,13 @@ namespace SolidworksExecution.Services
 
                         swM.Restart();
                         modelDoc.ClearSelection2(true);
-                        bool selA = entA is IFeature fa ? fa.Select2(true, 1) : ((IEntity)entA).Select4(true, sd1);
-                        bool selB = entB is IFeature fb ? fb.Select2(true, 1) : ((IEntity)entB).Select4(true, sd1);
+                        bool selA = SelectMateObject(modelDoc, entA, 1, sd1);
+                        bool selB = SelectMateObject(modelDoc, entB, 1, sd1);
                         bool selC = true, selD = true;
                         if (isWidth)
                         {
-                            selC = entC is IFeature fc ? fc.Select2(true, 16) : ((IEntity)entC).Select4(true, sd16);
-                            selD = entD is IFeature fd ? fd.Select2(true, 16) : ((IEntity)entD).Select4(true, sd16);
+                            selC = SelectMateObject(modelDoc, entC, 16, sd16);
+                            selD = SelectMateObject(modelDoc, entD, 16, sd16);
                         }
                         long sMs = swM.ElapsedMilliseconds;
                         if (!selA || !selB || !selC || !selD)

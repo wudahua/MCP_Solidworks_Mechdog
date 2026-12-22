@@ -801,6 +801,7 @@ namespace SolidworksExecution.Services
                 var activeDoc = _solidWorks.IActiveDoc2 as IModelDoc2;
                 var openDocs = _solidWorks.GetDocuments() as Array;
                 var docsArray = new JArray();
+                int visibleCount = 0;
                 if (openDocs != null)
                 {
                     foreach (var obj in openDocs)
@@ -821,12 +822,16 @@ namespace SolidworksExecution.Services
                         try { cfgName = doc.ConfigurationManager?.ActiveConfiguration?.Name; } catch { }
                         bool? dirty = null;
                         try { dirty = doc.GetSaveFlag(); } catch { }
+                        bool visible = isActive;
+                        try { visible = doc.Visible; } catch { }
+                        if (visible) visibleCount++;
                         docsArray.Add(new JObject
                         {
                             ["title"] = doc.GetTitle() ?? "",
                             ["path"] = doc.GetPathName() ?? "",
                             ["type"] = GetDocTypeString(doc),
                             ["is_active"] = isActive,
+                            ["visible"] = visible,
                             ["dirty"] = dirty,
                             ["configuration"] = cfgName
                         });
@@ -836,6 +841,7 @@ namespace SolidworksExecution.Services
                 var payload = new JObject
                 {
                     ["count"] = docsArray.Count,
+                    ["visible_count"] = visibleCount,
                     ["active_document"] = activeDoc?.GetTitle(),
                     ["active_document_path"] = activeDoc?.GetPathName(),
                     ["documents"] = docsArray

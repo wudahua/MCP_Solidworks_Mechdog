@@ -846,7 +846,7 @@
         "doc_a": "string (required — REFERENCE document: absolute .SLDPRT path or open-doc title; deltas are relative to it — normally the ORIGINAL)",
         "doc_b": "string (required — comparison document: absolute .SLDPRT path or open-doc title — normally the REBUILD)",
         "detail": "string (optional — 'faces' also lists EXTRA (in doc_b only) / MISSING (in doc_a only) surfaces, matched by supporting plane or cylinder axis+radius; blank = summary only)",
-        "verification_policy": "string (optional — 'strict' (default: topology EXACT & |dV|<=1% & |dA|<=1%) or 'geometry_equivalent' (requires detail='faces'; upgrades to PASS_GEOMETRY_EQUIVALENT when |dV|<=1%, |dA|<=1%, and unmatched_area_ratio or agg_area_diff <= geometry_equiv_tol_pct; NOTE: PASS_GEOMETRY_EQUIVALENT is NOT topology EXACT / strict verified))",
+        "verification_policy": "string (optional — 'strict' (default: topology EXACT & |dV|<=1% & |dA|<=1%), 'geometry_equivalent' (requires detail='faces'; upgrades to PASS_GEOMETRY_EQUIVALENT when |dV|<=1%, |dA|<=1%, and unmatched_area_ratio or agg_area_diff <= geometry_equiv_tol_pct; NOT topology EXACT), or 'strict_extended' (v0.9.13 six-criteria gate: topology EXACT + |dV|<=1% + |dA|<=1% + principal inertia max_diag<=1% + inertia products max_prod<=1e-4 kg*m^2 + per-body volume set <=1%))",
         "geometry_equiv_tol_pct": "number (optional, default 0.5 — percentage tolerance for unmatched_area_ratio / agg_area_diff in geometry_equivalent checks)"
       }
     },
@@ -1111,7 +1111,10 @@
       "params": {
         "doc_a": "string (required - the REFERENCE assembly: path or open title; normally the original)",
         "doc_b": "string (required - the candidate assembly: path or open title; normally the rebuild)",
-        "name_map_json": "string (optional - JSON mapping rebuilt basenames to source basenames, or {\"strip_prefix\":\"R1_\"})"
+        "name_map_json": "string (optional - JSON mapping rebuilt basenames to source basenames, or {\"strip_prefix\":\"R1_\"})",
+        "pos_tol_m": "number (optional, default 1e-6 meters - v0.9.13 configurable position tolerance for component transform verification)",
+        "rot_tol_rad": "number (optional, default 1e-6 radians - v0.9.13 configurable rotation tolerance for component transform verification)",
+        "mate_detail": "string (optional, default 'summary' - 'summary' or 'full'; 'full' pairs mates between A and B and reports alignment matches, value max diff, and entity-kind mismatches)"
       }
     },
     "output": "one line: verified_criteria=PASS/FAIL | components/set | transforms max deltas | mates | dV/dA"

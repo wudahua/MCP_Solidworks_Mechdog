@@ -378,7 +378,7 @@ def _analyze_assembly_payload(port, state_version, analysis_type, component, nod
     return payload
 
 
-_FACE_ANCHOR_KINDS = frozenset(("plane", "cylinder", "cone", "sphere", "datum_plane", "swept_surface"))
+_FACE_ANCHOR_KINDS = frozenset(("plane", "cylinder", "cone", "sphere", "datum_plane", "swept_surface", "set", "origin"))
 _EDGE_ANCHOR_KINDS = frozenset(("line", "circle"))
 _DATUM_PLANE_INDEX = {"front": 0, "top": 1, "right": 2}
 
@@ -426,6 +426,11 @@ def resolve_component_entity_by_anchor(port, state_version, component_name, anch
             raise FeatureError("datum_plane anchor requires datum in ('front','top','right') (got %r)" % datum,
                                code="REFERENCE_UNRESOLVED", node_id=node_id, step=step)
         return "datum_plane", _DATUM_PLANE_INDEX[datum]
+    # v0.9.13: Component-level set (for lock mates) and component/@assembly OriginProfileFeature — zero live RPCs.
+    if kind == "set":
+        return "set", 0
+    if kind == "origin":
+        return "origin", 0
 
     near = anchor["near"]
     a_dir = anchor.get("dir")

@@ -3876,7 +3876,7 @@ def compare_parts(
     doc_a: str,
     doc_b: str,
     detail: str = "",
-    verification_policy: Literal["strict", "geometry_equivalent"] = "strict",
+    verification_policy: Literal["strict", "geometry_equivalent", "strict_extended"] = "strict",
     geometry_equiv_tol_pct: float = 0.5,
 ) -> str:
     """Objectively diff two part documents — the round-trip verifier behind the artifact's
@@ -3910,9 +3910,13 @@ def compare_parts(
           OR agg_area_diff <= geometry_equiv_tol_pct), upgrades verdict to PASS_GEOMETRY_EQUIVALENT.
           NOTE: PASS_GEOMETRY_EQUIVALENT is an area-equivalence classification, NOT topology EXACT,
           and does NOT satisfy strict `verified` criteria.
+        - 'strict_extended' (v0.9.13 six-criteria gate): requires ALL 6 criteria to PASS:
+          (1) topology EXACT, (2) |dV| <= 1%, (3) |dA| <= 1%, (4) principal inertia max_diag <= 1%,
+          (5) inertia products max_prod <= 1e-4 kg*m^2, (6) per-body sorted volume set relative diff <= 1%.
+          Returns verified_criteria=PASS_STRICT_EXTENDED or FAIL with per-criterion breakdown.
     geometry_equiv_tol_pct (optional, default 0.5): percentage threshold for unmatched_area_ratio /
         agg_area_diff when evaluating geometry_equivalent=true(face_segmentation_only)."""
-    def _read(ref: dict, label: str, want_faces: bool):
+    def _read(ref: dict, label: str, want_faces: bool, want_bodies: bool):
         identity = _read_compare_identity(ref, label)
         geo = _kv_dict(_analysis_items(_call_raw("analyze_model", {"analysis_type": "geometry", "name": ""})))
         mass = _kv_dict(_analysis_items(_call_raw("analyze_model", {"analysis_type": "mass_properties", "name": ""})))
@@ -3920,13 +3924,21 @@ def compare_parts(
         if want_faces:
             items = _analysis_items(_call_raw("analyze_model", {"analysis_type": "faces", "name": ""}))
             faces = json.loads(items[0]).get("faces", []) if items else []
-        return geo, mass, faces, identity
+        bodies_list = None
+        if want_bodies and isinstance(geo.get("bodies"), (int, float)) and int(geo["bodies"]) > 1:
+            try:
+                bitems = _analysis_items(_call_raw("analyze_model", {"analysis_type": "bodies", "name": ""}))
+                bodies_list = json.loads(bitems[0]).get("bodies", []) if bitems else []
+            except Exception:  # noqa: BLE001
+                bodies_list = []
+        return geo, mass, faces, bodies_list, identity
 
     want_faces = detail == "faces"
+    want_bodies = verification_policy == "strict_extended"
     try:
         ref_a, ref_b = _compare_references(doc_a, doc_b, allow_same_stem_paths=True)
         sequential_same_stem = bool(ref_a.get("same_stem_sequential"))
-        geo_a, mass_a, faces_a, identity_a = _read(ref_a, "A", want_faces)
+        geo_a, mass_a, faces_a, bodies_a, identity_a = _read(ref_a, "A", want_faces, want_bodies)
         if sequential_same_stem:
             # SolidWorks cannot hold two different directories' same-stem .SLDPRT open at once;
             # close A right after sampling so B opens cleanly from its own distinct disk path.
@@ -3936,7 +3948,7 @@ def compare_parts(
                 raise RuntimeError(
                     f"DOC_A_CLOSE_FAILED | could not close '{identity_a['title']}' before opening same-stem B | "
                     f"{err.get('code')}: {err.get('message')}")
-        geo_b, mass_b, faces_b, identity_b = _read(ref_b, "B", want_faces)
+        geo_b, mass_b, faces_b, bodies_b, identity_b = _read(ref_b, "B", want_faces, want_bodies)
         _assert_distinct_compare_documents(identity_a, identity_b, allow_same_stem_paths=sequential_same_stem)
     except RuntimeError as ex:
         _fail(f"FAILED | {ex}")
@@ -3973,6 +3985,8 @@ def compare_parts(
     # v0.4.2 / v0.5.6: Report inertia tensor comparison (informational — not part of verified_criteria).
     # When both sides report positive density and differ, also report density-normalized inertia
     # so identical geometry with unmatched material density is not mistaken for a geometric error.
+    max_diag = None
+    max_prod = None
     if all(isinstance(m.get(k), (int, float)) for m in (mass_a, mass_b) for k in ("Ixx", "Iyy", "Izz")):
         diag_pcts = [
             abs(_delta_pct(mass_a[k], mass_b[k]))
@@ -4001,9 +4015,45 @@ def compare_parts(
                 ]
                 norm_max = max(norm_pcts) if norm_pcts else None
                 norm_str = f" norm_max_diag={fmt(norm_max, '.4f')}% (density_ratio={ratio:.4f})"
+        tag = "[gated]" if verification_policy == "strict_extended" else "[informational]"
         line += (
             f"\ninertia: max_diag={fmt(max_diag, '.4f')}% "
-            f"max_prod={fmt(max_prod, '.3e')} kg*m^2{dens_str}{norm_str} [informational]"
+            f"max_prod={fmt(max_prod, '.3e')} kg*m^2{dens_str}{norm_str} {tag}"
+        )
+
+    # v0.9.13: Six-criteria strict_extended gate (topology + dV + dA + Ixx/Iyy/Izz + Ixy/Ixz/Iyz + per-body volumes).
+    if verification_policy == "strict_extended":
+        c_topo = topology_exact
+        c_vol = dv is not None and abs(dv) <= 1.0
+        c_area = da is not None and abs(da) <= 1.0
+        c_diag = max_diag is not None and max_diag <= 1.0
+        c_prod = max_prod is not None and max_prod <= 1e-4
+        max_body_dv = None
+        if isinstance(geo_a.get("bodies"), (int, float)) and int(geo_a["bodies"]) <= 1 and c_topo:
+            c_bodies = c_vol
+            max_body_dv = abs(dv) if dv is not None else None
+        elif isinstance(bodies_a, list) and isinstance(bodies_b, list) and len(bodies_a) == len(bodies_b) and len(bodies_a) > 0:
+            vols_a = sorted(float(b.get("volume") or 0.0) for b in bodies_a)
+            vols_b = sorted(float(b.get("volume") or 0.0) for b in bodies_b)
+            bdvs = [abs(_delta_pct(va, vb)) for va, vb in zip(vols_a, vols_b) if _delta_pct(va, vb) is not None]
+            if len(bdvs) == len(vols_a):
+                max_body_dv = max(bdvs)
+                c_bodies = max_body_dv <= 1.0
+            else:
+                c_bodies = False
+        else:
+            c_bodies = False
+        all_six = c_topo and c_vol and c_area and c_diag and c_prod and c_bodies
+        line = line.replace(
+            f"verified_criteria={'PASS' if verified else 'FAIL'}",
+            f"verified_criteria={'PASS_STRICT_EXTENDED' if all_six else 'FAIL'}",
+            1,
+        )
+        line += (
+            f"\nsix_criteria: topo={'PASS' if c_topo else 'FAIL'} "
+            f"dV={'PASS' if c_vol else 'FAIL'} dA={'PASS' if c_area else 'FAIL'} "
+            f"inertia_diag={'PASS' if c_diag else 'FAIL'} inertia_prod={'PASS' if c_prod else 'FAIL'} "
+            f"body_volumes={'PASS' if c_bodies else 'FAIL'}(max_dV={fmt(max_body_dv, '.4f')}%)"
         )
 
     if want_faces:
@@ -4263,11 +4313,19 @@ def _pose_delta(ta, tb):
 
 
 @mcp.tool(structured_output=False)
-def compare_assemblies(doc_a: str, doc_b: str, name_map_json: str = "") -> str:
+def compare_assemblies(
+    doc_a: str,
+    doc_b: str,
+    name_map_json: str = "",
+    pos_tol_m: float = 1e-6,
+    rot_tol_rad: float = 1e-6,
+    mate_detail: Literal["summary", "full"] = "summary",
+) -> str:
     """Objectively diff two ASSEMBLY documents against the RATIFIED verified criteria
     (ADR-047): component set EXACT (source file + config + instance counts) AND every
-    component transform within tolerance (position <= 1µm, rotation <= 1e-6) AND mate
-    count + types match AND mass properties within the V1 thresholds (|dV| <= 1%, |dA| <= 1%).
+    component transform within tolerance (default position <= 1µm, rotation <= 1e-6; configurable via
+    pos_tol_m / rot_tol_rad) AND mate count + types match AND mass properties within V1 thresholds
+    (|dV| <= 1%, |dA| <= 1%).
 
     doc_a / doc_b: EITHER an absolute .SLDASM path OR the TITLE of an already-open document
         (e.g. 'Assem2' for an unsaved rebuild). doc_a is the REFERENCE (the original). Both
@@ -4276,9 +4334,13 @@ def compare_assemblies(doc_a: str, doc_b: str, name_map_json: str = "") -> str:
     name_map_json (optional): JSON object mapping rebuilt component basenames to source
         basenames (e.g. '{"r1_shaft.sldprt":"shaft.sldprt"}'), or '{"strip_prefix":"R1_"}'
         when rebuilt parts carry a uniform prefix.
+    pos_tol_m / rot_tol_rad (optional, v0.9.13): configurable position (meters, default 1e-6) and
+        rotation (radians, default 1e-6) tolerances for component transform checks.
+    mate_detail (optional, v0.9.13): 'summary' (default) or 'full' (pairs mates between A and B and
+        reports alignment match count, max distance/angle value delta, and entity-kind mismatches).
 
     Multiple instances of the same component are paired by nearest pose (order-independent);
-    locale default configurations ('Default' / '默认' / 'По умолчанию') are treated as equivalent.
+    locale default configurations ('Default' / '默认' / 'По умолчанию' / 'Varsayılan' etc.) are treated as equivalent.
     The verdict is a REPORT; writing ir.verification into the artifact stays the caller's job."""
     def _read(ref: dict, label: str):
         identity = _read_compare_identity(ref, label)
@@ -4379,18 +4441,65 @@ def compare_assemblies(doc_a: str, doc_b: str, name_map_json: str = "") -> str:
                 paired += 1
                 max_rot = max(max_rot, rot)
                 max_pos = max(max_pos, pos)
-                if rot > 1e-6 or pos > 1e-6:
+                if rot > rot_tol_rad or pos > pos_tol_m:
                     mismatch_pairs.append((pos, rot, ga[i].get("name") or f"A[{i}]", gb[j].get("name") or f"B[{j}]"))
                 if paired == len(ga):
                     break
             if paired != len(ga):
                 transforms_ok = False
                 break
-        transforms_ok = transforms_ok and max_rot <= 1e-6 and max_pos <= 1e-6
+        transforms_ok = transforms_ok and max_rot <= rot_tol_rad and max_pos <= pos_tol_m
 
     types_a = sorted(m.get("type") or "" for m in mates_a)
     types_b = sorted(m.get("type") or "" for m in mates_b)
     mates_ok = len(mates_a) == len(mates_b) and types_a == types_b
+
+    mate_detail_line = ""
+    if mate_detail == "full":
+        def _mate_sig(m: dict):
+            ents = m.get("entities") or []
+            kinds = tuple(sorted(str(e.get("kind") or "") for e in ents if isinstance(e, dict)))
+            return (str(m.get("type") or ""), str(m.get("alignment") or ""), kinds)
+
+        used_mb = [False] * len(mates_b)
+        exact_sig = 0
+        align_match = 0
+        kind_mismatch = 0
+        max_val_diff = 0.0
+        for ma in mates_a:
+            sa = _mate_sig(ma)
+            best_j = None
+            best_score = -1
+            for j, mb in enumerate(mates_b):
+                if used_mb[j]:
+                    continue
+                if (mb.get("type") or "") != (ma.get("type") or ""):
+                    continue
+                sb = _mate_sig(mb)
+                score = 2 if sa == sb else (1 if sa[1] == sb[1] else 0)
+                if score > best_score:
+                    best_score = score
+                    best_j = j
+                    if score == 2:
+                        break
+            if best_j is not None:
+                used_mb[best_j] = True
+                mb = mates_b[best_j]
+                sb = _mate_sig(mb)
+                if sa == sb:
+                    exact_sig += 1
+                if sa[1] == sb[1]:
+                    align_match += 1
+                if sa[2] != sb[2]:
+                    kind_mismatch += 1
+                va, vb = ma.get("value"), mb.get("value")
+                if isinstance(va, (int, float)) and isinstance(vb, (int, float)):
+                    max_val_diff = max(max_val_diff, abs(float(vb) - float(va)))
+        mate_detail_line = (
+            f"\nmate_detail: paired={sum(used_mb)}/{len(mates_a)} "
+            f"exact_type_align_kind={exact_sig} align_match={align_match} "
+            f"entity_kind_mismatch={kind_mismatch} max_val_diff={max_val_diff:.3g}"
+        )
 
     def _delta_pct(a, b):
         if not isinstance(a, (int, float)) or not isinstance(b, (int, float)) or a == 0:
@@ -4418,7 +4527,7 @@ def compare_assemblies(doc_a: str, doc_b: str, name_map_json: str = "") -> str:
             f"{tf_summary} | "
             f"mates A={len(mates_a)} B={len(mates_b)} types={'MATCH' if types_a == types_b else 'DIFFER'} | "
             f"volume dV={fmt(dv, '.4f')}% area dA={fmt(da, '.4f')}% | reference=A ({doc_a})\n"
-            f"documents: {_compare_document_evidence(identity_a, identity_b)}{mismatch_line}")
+            f"documents: {_compare_document_evidence(identity_a, identity_b)}{mismatch_line}{mate_detail_line}")
 
 
 def _load_validation_engine():
@@ -5263,7 +5372,9 @@ def _run_graph(graph_obj, fresh_document, *, close_previous: bool = False,
             ld_items = _analysis_items(ld_resp) if isinstance(ld_resp, dict) and ld_resp.get("status") == "COMPLETED" else []
             if ld_items:
                 ld_obj = json.loads(ld_items[0])
-                open_cnt = int(ld_obj.get("count", len(ld_obj.get("documents") or [])))
+                # v0.9.13: Count only VISIBLE windows for OPEN_DOCUMENTS_HIGH (assemblies keep
+                # invisible referenced component docs in SolidWorks GetDocuments() memory).
+                open_cnt = int(ld_obj.get("visible_count", ld_obj.get("count", len(ld_obj.get("documents") or []))))
                 if open_cnt > 10:
                     summary += (
                         f" | open_docs={open_cnt}"

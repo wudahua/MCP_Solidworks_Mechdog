@@ -35,7 +35,7 @@ MATE_TYPES = frozenset(("coincident", "concentric", "perpendicular", "parallel",
 MATE_ALIGNMENTS = frozenset(("aligned", "anti_aligned", "closest"))
 # Anchor kinds mirror the reader's swMateEntity2ReferenceType_e names verbatim (C7). The kind
 # decides WHERE the resolver searches: face kinds vs edge kinds.
-ANCHOR_KINDS_FACE = frozenset(("plane", "cylinder", "cone", "sphere", "datum_plane", "swept_surface"))
+ANCHOR_KINDS_FACE = frozenset(("plane", "cylinder", "cone", "sphere", "datum_plane", "swept_surface", "set", "origin"))
 ANCHOR_KINDS_EDGE = frozenset(("line", "circle"))
 ANCHOR_KINDS = ANCHOR_KINDS_FACE | ANCHOR_KINDS_EDGE
 NODE_TYPES = frozenset(("box", "sketch", "sketch_3d", "helix", "extrude", "revolve", "sweep", "rib", "hole", "fillet",
@@ -1069,8 +1069,13 @@ def validate(graph, *, require_sketch_frame=False):
                         if anchor.get("datum") not in DATUMS:
                             errors.append("%s: datum_plane anchor requires 'datum' in %s (got %r)."
                                           % (swhere, sorted(DATUMS), anchor.get("datum")))
+                    elif anchor.get("kind") == "origin":
+                        pass  # component or @assembly origin (zero-RPC OriginProfileFeature)
+                    elif anchor.get("kind") == "set":
+                        if cid == "@assembly":
+                            errors.append("%s: anchor.kind='set' requires a component occurrence, not '@assembly'." % swhere)
                     elif cid == "@assembly":
-                        errors.append("%s: component '@assembly' currently requires anchor.kind='datum_plane' (got %r)."
+                        errors.append("%s: component '@assembly' currently requires anchor.kind='datum_plane' or 'origin' (got %r)."
                                       % (swhere, anchor.get("kind")))
                     elif (isinstance(anchor.get("face_index"), int) and not isinstance(anchor.get("face_index"), bool) and anchor["face_index"] >= 0) \
                             or (isinstance(anchor.get("edge_index"), int) and not isinstance(anchor.get("edge_index"), bool) and anchor["edge_index"] >= 0):

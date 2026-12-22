@@ -190,7 +190,9 @@
       "cone",
       "sphere",
       "datum_plane",
-      "swept_surface"
+      "swept_surface",
+      "set",
+      "origin"
     ],
     "anchor_kinds_edge": [
       "line",
@@ -757,7 +759,7 @@
       "alignment": "'aligned' | 'anti_aligned' | 'closest' (optional; record the reader's RESOLVED alignment verbatim)",
       "value": "number (SI: meters for distance, RADIANS for angle — C4; the compiler converts to the tool boundary) — required for distance/angle",
       "flip": "boolean (optional)",
-      "sides": "EXACTLY 2 × { component: <earlier component node id>, anchor: { kind: 'plane'|'cylinder'|'cone'|'sphere'|'line'|'circle' (the reader's swMateEntity2ReferenceType_e name, verbatim), near: [x,y,z] COMPONENT-LOCAL meters (map the original mate's assembly-space EntityParams through the inverse component transform — local anchors are transform-invariant), hint?: string } }"
+      "sides": "EXACTLY 2 × (or 4 × for width) { component: <earlier component node id | '<node_id>/<child_name>' | '@assembly'>, anchor: { kind: 'plane'|'cylinder'|'cone'|'sphere'|'line'|'circle'|'datum_plane'|'swept_surface'|'set'|'origin', near?: [x,y,z] COMPONENT-LOCAL meters, datum?: 'front'|'top'|'right', face_index?: int, edge_index?: int, dir?: [dx,dy,dz], radius?: number, hint?: string } }"
     }
   }
 }
