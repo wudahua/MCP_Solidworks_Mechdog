@@ -1138,6 +1138,22 @@
     },
     "output": "-> see execution-response.json - Features = [file name, 'body_name=<source body name>' when available]"
   },
+  "recognize_features": {
+    "description": "Run SolidWorks FeatureWorks automatic feature recognition on the active imported PART (STEP / dumb solid) inside the single STA thread. Invokes FeatureWorks.FeatureWorksApp via late-bound COM (auto-loading fworks.dll if not yet loaded), defaults to add_constraints=true and allow_fail_creation=false (fail-closed), rebuilds, and reads back actual native_features, residual imported_features, and error_features.",
+    "input": {
+      "operation_id": "string (required, unique idempotency key)",
+      "state_version": "integer (required, must match current execution state)",
+      "params": {
+        "feature_families": "string or array (optional — default 'extrude,revolve,hole,fillet_chamfer'; supported: extrude, revolve, hole, fillet_chamfer, rib, sheet_metal, volume)",
+        "options_mask": "integer (optional — explicit fwAutomaticRecognitionOptions_e bitmask; >0 overrides feature_families)",
+        "add_constraints": "boolean (optional, default true — add sketch constraints during CreateFeatures)",
+        "allow_wizard_holes": "boolean (optional, default true — allow Hole Wizard recognition)",
+        "allow_fail_creation": "boolean (optional, default false — fail-closed; do not create broken features silently)",
+        "document": "string (optional — title or full path of an open PART document)"
+      }
+    },
+    "output": "-> see execution-response.json - Features = [JSON {engine:'featureworks', status_hint:'COMPLETE'|'PARTIAL'|'NO_FEATURES_CREATED', recognized_count, native_feature_count, imported_feature_count, error_feature_count, native_features[], imported_features[], error_features[]}]"
+  },
   "compute_cost_report": {
     "description": "ADAPTER-ONLY (Stage 4) — aggregates verified-model cost metrics across run records; failed/unverified runs stay in numerator and missing readings stay UNKNOWN.",
     "input": {

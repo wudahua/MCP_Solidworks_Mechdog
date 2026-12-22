@@ -86,6 +86,7 @@ TOOL_CATEGORIES: dict[str, str] = {
     "add_reference_geometry": "part_feature",
     "set_part_material": "part_feature",
     "save_body_as_part": "part_feature",
+    "recognize_features": "inspection",
     # sheet metal (1)
     "sheet_metal_feature": "sheet_metal",
     # assembly (7)

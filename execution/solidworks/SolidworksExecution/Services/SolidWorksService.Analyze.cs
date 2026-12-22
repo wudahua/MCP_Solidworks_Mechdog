@@ -4076,6 +4076,7 @@ namespace SolidworksExecution.Services
             }
 
             int idx = 0;
+            int bidx = 0;
             bool budgetExceeded = false;
             if (bodies != null)
             {
@@ -4084,6 +4085,7 @@ namespace SolidworksExecution.Services
                     if (budgetExceeded || (limit > 0 && facesArr.Count >= limit)) break;
                     var body = b as IBody2;
                     if (body == null) continue;
+                    int curBodyIdx = bidx++;
                     object[] faces = body.GetFaces() as object[];
                     if (faces == null) continue;
                     foreach (var f in faces)
@@ -4100,6 +4102,7 @@ namespace SolidworksExecution.Services
                         }
 
                         var fj = BuildFaceJson(face, curIdx);
+                        fj["body_index"] = curBodyIdx;
                         var loopsArr = new JArray();
                         try
                         {

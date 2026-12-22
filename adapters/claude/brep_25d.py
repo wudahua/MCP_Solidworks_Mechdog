@@ -1,11 +1,14 @@
-"""Pure-Python 2.5D B-rep decomposer for dumb solids / SavedExtBody / SplitBody parts.
+"""Pure-Python 2.5D B-rep decomposer for dumb solids / SavedExtBody / SplitBody / STEP parts.
 
 Consumes the JSON payload returned by ``analyze_model(analysis_type="loops")`` and
 reconstructs a validated Feature Graph IR draft (``ir_draft``) consisting of:
   1. Principal extrusion axis detection (Z -> front, Y -> top, X -> right) + coverage ratio.
-  2. Sorted elevation levels and slab boss extrusions (``end="mid_plane"``) from cap outer loops.
-  3. Axial circular hole cuts (through-all-both or mid-plane blind).
-  4. Orthogonal transverse circular hole cuts on perpendicular datum planes.
+  2. Sorted elevation levels and coalesced slab boss extrusions (``end="mid_plane"``).
+  3. Axial circular hole cuts (including SolidWorks split-seam ``['arc','arc']`` loops).
+  4. Non-circular inner pockets / through-slots / blind pockets (rectangles, polygons, obround slots).
+  5. Orthogonal transverse circular hole cuts on perpendicular datum planes.
+  6. Transition face detection (fillets/chamfers) & ``face_accounting`` (explained/transition/unexplained).
+  7. Multibody (``body_index``) per-body independent decomposition.
 
 All coordinates remain in SI meters. No SolidWorks COM calls are made here.
 """
@@ -15,7 +18,7 @@ from __future__ import annotations
 import math
 import os
 import sys
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 _AXIS_SPECS: Dict[str, Dict[str, Any]] = {
     "z": {
@@ -91,7 +94,6 @@ def _face_elevation(face: Dict[str, Any], axis_vec: Tuple[float, float, float]) 
         dn = _dot(n, axis_vec)
         if abs(dn) > _DOT_PARALLEL:
             return float(d) * (1.0 if dn > 0 else -1.0)
-    # Fallback: average of loop edge vertices
     hs: List[float] = []
     for lp in face.get("loops") or []:
         for e in lp.get("edges") or []:
@@ -153,9 +155,8 @@ def _loop_as_full_circle(
     loop: Dict[str, Any],
     spec: Dict[str, Any],
 ) -> Optional[Tuple[float, float, float]]:
-    """Detect whether a B-rep loop represents a full circle (either 1 circle edge
-    or 2+ concentric arc edges sharing center & radius, which is SolidWorks' standard
-    split-seam B-rep representation for circular holes and bosses)."""
+    """Detect whether a B-rep loop represents a full circle (1 circle edge or 2+ concentric
+    semicircular arc edges sharing center & radius, SolidWorks' split-seam B-rep convention)."""
     edges = loop.get("edges") or []
     if not edges:
         return None
@@ -201,6 +202,7 @@ def _loop_to_profile(
             "cy": round(cv, precision),
             "diameter": round(2.0 * r, precision),
         }], 0)
+
     prims: List[Dict[str, Any]] = []
     unsupported = 0
     for edge in loop.get("edges") or []:
@@ -246,7 +248,6 @@ def _loop_to_profile(
             um, vm = _project_uv(pm, spec)
             u2, v2 = _project_uv(p2, spec)
             if _dist2((u1, v1), (u2, v2)) < 1e-7:
-                # Nearly closed arc -> treat as circle if center/radius exist
                 c = _vec3(edge.get("center"))
                 r = edge.get("radius")
                 if c is not None and isinstance(r, (int, float)) and r > 1e-7:
@@ -273,7 +274,7 @@ def _loop_to_profile(
 
 
 def _profile_signature(prims: List[Dict[str, Any]]) -> Tuple[Any, ...]:
-    """Order-independent geometric signature to deduplicate identical 2D outer contours."""
+    """Order-independent geometric signature to deduplicate identical 2D contours."""
     items: List[Tuple[Any, ...]] = []
     for p in prims:
         k = p.get("kind")
@@ -342,25 +343,32 @@ def _validate_ir_draft(ir_draft: Dict[str, Any]) -> List[str]:
         return [f"validator_unavailable: {ex}"]
 
 
-def decompose_25d(
-    loops_data: Dict[str, Any],
-    name: str = "decomposed_25d",
-    precision: int = 6,
+def _decompose_single_body(
+    faces: List[Dict[str, Any]],
+    name: str,
+    precision: int,
+    body_index: Optional[int] = None,
 ) -> Dict[str, Any]:
-    """Decompose B-rep face/loop geometry into a 2.5D Feature Graph IR draft."""
-    faces = loops_data.get("faces") or []
+    """Decompose a single solid body's face/loop list into a 2.5D Feature Graph IR draft."""
     if not faces:
         return {
             "status": "EMPTY",
+            "body_index": body_index,
             "principal_axis": None,
             "datum": None,
             "axis_coverage_ratio": 0.0,
             "levels": [],
             "slab_count": 0,
             "axial_holes": [],
+            "pockets": [],
             "transverse_holes": [],
+            "detected_transitions": {"fillets": [], "chamfers": []},
+            "face_accounting": {
+                "total_faces": 0, "explained_count": 0, "transition_count": 0,
+                "unexplained_count": 0, "explained_ratio": 0.0, "unexplained_faces": [],
+            },
             "unsupported_edge_count": 0,
-            "warnings": ["No solid faces found in loops payload."],
+            "warnings": ["No solid faces found in body."],
             "ir_draft": None,
             "validation_errors": ["empty_faces"],
         }
@@ -397,10 +405,11 @@ def decompose_25d(
     if len(levels) < 2:
         warnings.append(
             f"Fewer than 2 distinct planar cap levels along principal axis '{principal}' "
-            f"(found {len(levels)}); part may be a pure revolve, sphere, or freeform surface."
+            f"(found {len(levels)}); body may be a pure revolve, sphere, or freeform surface."
         )
         return {
             "status": "INSUFFICIENT_LEVELS",
+            "body_index": body_index,
             "principal_axis": principal,
             "datum": datum,
             "axis_coverage_ratio": coverage,
@@ -408,7 +417,14 @@ def decompose_25d(
             "levels": [round(x, precision) for x in levels],
             "slab_count": 0,
             "axial_holes": [],
+            "pockets": [],
             "transverse_holes": [],
+            "detected_transitions": {"fillets": [], "chamfers": []},
+            "face_accounting": {
+                "total_faces": len(faces), "explained_count": 0, "transition_count": 0,
+                "unexplained_count": len(faces), "explained_ratio": 0.0,
+                "unexplained_faces": [f.get("i") for f in faces],
+            },
             "unsupported_edge_count": 0,
             "warnings": warnings,
             "ir_draft": None,
@@ -417,25 +433,32 @@ def decompose_25d(
 
     if coverage < 0.75:
         warnings.append(
-            f"axis_coverage_ratio={coverage} (<0.75): part contains significant non-2.5D faces "
+            f"axis_coverage_ratio={coverage} (<0.75): body contains significant non-2.5D faces "
             f"(fillets/chamfers/drafts/freeform); ir_draft represents the prismatic 2.5D skeleton."
         )
 
-    # Map each cap face to its nearest clustered level index and project loops
+    # Project all cap face loops and index outer/inner signatures by (level_idx, sign)
     caps_by_level_sign: Dict[Tuple[int, int], List[Dict[str, Any]]] = {}
-    outer_circle_keys = set()
+    outer_circle_keys: Set[Tuple[float, float, float]] = set()
     inner_circle_candidates: List[Dict[str, Any]] = []
+    # For non-circular pocket detection: map sig -> list of {lvl_idx, sign, face_i, profile}
+    outer_sigs_by_sign: Dict[Tuple[Any, int], List[Tuple[int, Any]]] = {}
+    inner_noncircle_entries: List[Dict[str, Any]] = []
 
     for cf in cap_faces:
         lvl_idx = min(range(len(levels)), key=lambda i: abs(levels[i] - cf["h"]))
+        fi = cf["face"].get("i")
         outer_profiles: List[List[Dict[str, Any]]] = []
         for lp in cf["face"].get("loops") or []:
             prims, unsup = _loop_to_profile(lp, spec, precision)
             unsupported_edges += unsup
             if not prims:
                 continue
+            sig = _profile_signature(prims)
             if lp.get("is_outer"):
                 outer_profiles.append(prims)
+                if sig:
+                    outer_sigs_by_sign.setdefault((sig, cf["sign"]), []).append((lvl_idx, fi))
                 if len(prims) == 1 and prims[0]["kind"] == "circle":
                     c = prims[0]
                     outer_circle_keys.add(_circle_key(c["cx"], c["cy"], c["diameter"] * 0.5))
@@ -448,13 +471,94 @@ def decompose_25d(
                         "r": c["diameter"] * 0.5,
                         "h": levels[lvl_idx],
                     })
+                elif sig:
+                    inner_noncircle_entries.append({
+                        "sig": sig,
+                        "profile": prims,
+                        "lvl_idx": lvl_idx,
+                        "sign": cf["sign"],
+                        "face_i": fi,
+                    })
         caps_by_level_sign.setdefault((lvl_idx, cf["sign"]), []).append({
-            "face_index": cf["face"].get("i"),
+            "face_index": fi,
             "outer_profiles": outer_profiles,
         })
 
+    # Identify non-circular pockets / slots (blind & through) vs boss footprints
+    pocket_floor_face_ids: Set[Any] = set()
+    pockets_map: Dict[Tuple[Any, float, float], Dict[str, Any]] = {}
+
+    # Index inner non-circle entries by sig for through-pocket matching
+    inner_by_sig: Dict[Any, List[Dict[str, Any]]] = {}
+    for ent in inner_noncircle_entries:
+        inner_by_sig.setdefault(ent["sig"], []).append(ent)
+
+    for sig, entries in inner_by_sig.items():
+        # Check each opening entry
+        for ent in entries:
+            lvl_i = ent["lvl_idx"]
+            sgn = ent["sign"]
+            # Boss footprint check:
+            # If on +A face at lvl_i and there is a +A outer loop with same sig at lvl_j > lvl_i -> raised boss!
+            # If on -A face at lvl_i and there is a -A outer loop with same sig at lvl_j < lvl_i -> downward boss!
+            same_sign_outers = outer_sigs_by_sign.get((sig, sgn), [])
+            if sgn == 1 and any(oj > lvl_i for oj, _ in same_sign_outers):
+                continue
+            if sgn == -1 and any(oj < lvl_i for oj, _ in same_sign_outers):
+                continue
+
+            # Blind pocket check:
+            # Top opening (+A at lvl_i) with a matching +A outer floor at lvl_f < lvl_i
+            if sgn == 1:
+                floors = [(oj, ofi) for oj, ofi in same_sign_outers if oj < lvl_i]
+                if floors:
+                    floor_lvl, floor_fi = max(floors, key=lambda x: x[0])
+                    pocket_floor_face_ids.add(floor_fi)
+                    h_min, h_max = levels[floor_lvl], levels[lvl_i]
+                    pk_key = (sig, round(h_min, 5), round(h_max, 5))
+                    if pk_key not in pockets_map:
+                        pockets_map[pk_key] = {
+                            "profile": ent["profile"],
+                            "through": False,
+                            "h_min": h_min,
+                            "h_max": h_max,
+                        }
+                    continue
+            elif sgn == -1:
+                ceils = [(oj, ofi) for oj, ofi in same_sign_outers if oj > lvl_i]
+                if ceils:
+                    ceil_lvl, ceil_fi = min(ceils, key=lambda x: x[0])
+                    pocket_floor_face_ids.add(ceil_fi)
+                    h_min, h_max = levels[lvl_i], levels[ceil_lvl]
+                    pk_key = (sig, round(h_min, 5), round(h_max, 5))
+                    if pk_key not in pockets_map:
+                        pockets_map[pk_key] = {
+                            "profile": ent["profile"],
+                            "through": False,
+                            "h_min": h_min,
+                            "h_max": h_max,
+                        }
+                    continue
+
+            # Through-pocket check: opposite-sign inner opening with same sig
+            opp = [e2 for e2 in entries if e2["sign"] == -sgn]
+            if opp:
+                all_lvls = [e2["lvl_idx"] for e2 in entries]
+                h_min = levels[min(all_lvls)]
+                h_max = levels[max(all_lvls)]
+                is_through = (min(all_lvls) == 0 and max(all_lvls) == len(levels) - 1)
+                pk_key = (sig, round(h_min, 5), round(h_max, 5))
+                if pk_key not in pockets_map:
+                    pockets_map[pk_key] = {
+                        "profile": ent["profile"],
+                        "through": is_through,
+                        "h_min": h_min,
+                        "h_max": h_max,
+                    }
+
     # Collect axial cylindrical faces to measure exact axial spans of holes
     axial_cyl_spans: Dict[Tuple[float, float, float], Tuple[float, float]] = {}
+    axial_cyl_face_ids: Set[Any] = set()
     for f in faces:
         if f.get("kind") != "cylinder":
             continue
@@ -464,6 +568,7 @@ def decompose_25d(
         if ax is None or orig is None or not isinstance(rad, (int, float)):
             continue
         if abs(_dot(ax, axis_vec)) >= _DOT_PARALLEL:
+            axial_cyl_face_ids.add(f.get("i"))
             cu, cv = _project_uv(orig, spec)
             key = _circle_key(cu, cv, float(rad))
             sp = _cylinder_axial_span(f, axis_vec)
@@ -494,14 +599,12 @@ def decompose_25d(
             rec["h_min"] = min(rec["h_min"], cand["h"])
             rec["h_max"] = max(rec["h_max"], cand["h"])
 
-    # Build IR nodes: slab bosses per consecutive interval [L_k, L_{k+1}]
-    nodes: List[Dict[str, Any]] = []
-    node_idx = 0
-
-    def _next_id(prefix: str) -> str:
-        nonlocal node_idx
-        node_idx += 1
-        return f"{prefix}{node_idx}"
+    # Build slab list per interval [L_k, L_{k+1}], EXCLUDING pocket_floor_face_ids, then coalesce identical adjacent slabs!
+    def _non_pocket_entries(lvl: int, sgn: int) -> List[Dict[str, Any]]:
+        return [
+            e for e in caps_by_level_sign.get((lvl, sgn), [])
+            if e["face_index"] not in pocket_floor_face_ids
+        ]
 
     def _collect_outer_profiles(entries: List[Dict[str, Any]]) -> List[List[Dict[str, Any]]]:
         seen_sigs = set()
@@ -514,23 +617,18 @@ def decompose_25d(
                     out.append(prof)
         return out
 
-    slab_count = 0
+    raw_slabs: List[Dict[str, Any]] = []
     for k in range(len(levels) - 1):
         h0, h1 = levels[k], levels[k + 1]
-        depth = h1 - h0
-        if depth <= _LEVEL_TOL:
+        if (h1 - h0) <= _LEVEL_TOL:
             continue
-        h_mid = 0.5 * (h0 + h1)
-
-        bottom_caps = caps_by_level_sign.get((k, -1), [])
-        top_caps = caps_by_level_sign.get((k + 1, 1), [])
+        bottom_caps = _non_pocket_entries(k, -1)
+        top_caps = _non_pocket_entries(k + 1, 1)
 
         chosen: List[List[Dict[str, Any]]] = []
         if bottom_caps and top_caps:
             b_profs = _collect_outer_profiles(bottom_caps)
             t_profs = _collect_outer_profiles(top_caps)
-            # Deduplicate identical outer loops; if they differ (e.g. step on one end),
-            # prefer the smaller bounding area contour that represents the shared slab cross-section.
             b_sigs = {_profile_signature(p): p for p in b_profs}
             t_sigs = {_profile_signature(p): p for p in t_profs}
             common = [b_sigs[s] for s in b_sigs if s in t_sigs]
@@ -545,38 +643,97 @@ def decompose_25d(
         elif bottom_caps:
             chosen = _collect_outer_profiles(bottom_caps)
         else:
-            # Inherit from nearest lower bottom cap or upper top cap
             for kk in range(k - 1, -1, -1):
-                if caps_by_level_sign.get((kk, -1)):
-                    chosen = _collect_outer_profiles(caps_by_level_sign[(kk, -1)])
+                nc = _non_pocket_entries(kk, -1)
+                if nc:
+                    chosen = _collect_outer_profiles(nc)
                     break
             if not chosen:
                 for kk in range(k + 2, len(levels)):
-                    if caps_by_level_sign.get((kk, 1)):
-                        chosen = _collect_outer_profiles(caps_by_level_sign[(kk, 1)])
+                    nc = _non_pocket_entries(kk, 1)
+                    if nc:
+                        chosen = _collect_outer_profiles(nc)
                         break
 
         for prof in chosen:
-            sk_id = _next_id("sk_slab_")
-            ex_id = _next_id("boss_slab_")
-            plane_obj: Dict[str, Any] = {"datum": datum, "prefer_plane": True}
-            if abs(h_mid) > 1e-7:
-                plane_obj["offset"] = round(h_mid, precision)
-            nodes.append({
-                "id": sk_id,
-                "type": "sketch",
-                "ref": plane_obj,
-                "profile": prof,
-            })
-            nodes.append({
-                "id": ex_id,
-                "type": "extrude",
-                "sketch": sk_id,
-                "operation": "boss",
-                "end": "mid_plane",
-                "depth": round(depth, precision),
-            })
-            slab_count += 1
+            sig = _profile_signature(prof)
+            # Coalesce with previous slab if identical contour and contiguous elevation
+            if (
+                raw_slabs
+                and raw_slabs[-1]["sig"] == sig
+                and abs(raw_slabs[-1]["h1"] - h0) <= _LEVEL_TOL
+            ):
+                raw_slabs[-1]["h1"] = h1
+            else:
+                raw_slabs.append({"sig": sig, "profile": prof, "h0": h0, "h1": h1})
+
+    # Emit IR nodes
+    nodes: List[Dict[str, Any]] = []
+    node_idx = 0
+
+    def _next_id(prefix: str) -> str:
+        nonlocal node_idx
+        node_idx += 1
+        return f"{prefix}{node_idx}"
+
+    for sl in raw_slabs:
+        depth = sl["h1"] - sl["h0"]
+        h_mid = 0.5 * (sl["h0"] + sl["h1"])
+        sk_id = _next_id("sk_slab_")
+        ex_id = _next_id("boss_slab_")
+        plane_obj: Dict[str, Any] = {"datum": datum, "prefer_plane": True}
+        if abs(h_mid) > 1e-7:
+            plane_obj["offset"] = round(h_mid, precision)
+        nodes.append({
+            "id": sk_id,
+            "type": "sketch",
+            "ref": plane_obj,
+            "profile": sl["profile"],
+        })
+        nodes.append({
+            "id": ex_id,
+            "type": "extrude",
+            "sketch": sk_id,
+            "operation": "boss",
+            "end": "mid_plane",
+            "depth": round(depth, precision),
+        })
+    slab_count = len(raw_slabs)
+
+    # Emit non-circular pocket / slot cuts
+    pockets_out: List[Dict[str, Any]] = []
+    for pk in pockets_map.values():
+        h_min, h_max = pk["h_min"], pk["h_max"]
+        span = h_max - h_min
+        if span <= _LEVEL_TOL:
+            continue
+        h_mid = 0.5 * (h_min + h_max)
+        sk_id = _next_id("sk_pocket_")
+        cut_id = _next_id("cut_pocket_")
+        plane_obj = {"datum": datum, "prefer_plane": True}
+        if abs(h_mid) > 1e-7:
+            plane_obj["offset"] = round(h_mid, precision)
+        nodes.append({
+            "id": sk_id,
+            "type": "sketch",
+            "ref": plane_obj,
+            "profile": pk["profile"],
+        })
+        cut_node: Dict[str, Any] = {
+            "id": cut_id,
+            "type": "extrude",
+            "sketch": sk_id,
+            "operation": "cut",
+            "end": "through_all_both" if pk["through"] else "mid_plane",
+        }
+        if not pk["through"]:
+            cut_node["depth"] = round(span, precision)
+        nodes.append(cut_node)
+        pockets_out.append({
+            "primitive_count": len(pk["profile"]),
+            "through": pk["through"],
+            "span": [round(h_min, precision), round(h_max, precision)],
+        })
 
     # Emit axial circular hole cuts
     h_part_min, h_part_max = levels[0], levels[-1]
@@ -607,7 +764,7 @@ def decompose_25d(
                 "diameter": hole["diameter"],
             }],
         })
-        cut_node: Dict[str, Any] = {
+        cut_node = {
             "id": cut_id,
             "type": "extrude",
             "sketch": sk_id,
@@ -627,6 +784,7 @@ def decompose_25d(
 
     # Detect orthogonal transverse circular holes along the other two canonical axes
     transverse_holes_out: List[Dict[str, Any]] = []
+    transverse_cyl_face_ids: Set[Any] = set()
     for other_ax in ("x", "y", "z"):
         if other_ax == principal:
             continue
@@ -634,7 +792,6 @@ def decompose_25d(
         o_vec = ospec["axis"]
         o_datum = ospec["datum"]
 
-        # Collect inner circular loops on planar faces perpendicular to other_ax
         wall_inner_circles = set()
         wall_elevations: List[float] = []
         for f in faces:
@@ -649,13 +806,17 @@ def decompose_25d(
             for lp in f.get("loops") or []:
                 if lp.get("is_outer"):
                     continue
-                for e in lp.get("edges") or []:
-                    if e.get("kind") in ("circle", "arc"):
-                        c = _vec3(e.get("center"))
-                        r = e.get("radius")
-                        if c is not None and isinstance(r, (int, float)) and r > 1e-7:
-                            cu, cv = _project_uv(c, ospec)
-                            wall_inner_circles.add(_circle_key(cu, cv, float(r)))
+                fc = _loop_as_full_circle(lp, ospec)
+                if fc is not None:
+                    wall_inner_circles.add(_circle_key(fc[0], fc[1], fc[2]))
+                else:
+                    for e in lp.get("edges") or []:
+                        if e.get("kind") in ("circle", "arc"):
+                            c = _vec3(e.get("center"))
+                            r = e.get("radius")
+                            if c is not None and isinstance(r, (int, float)) and r > 1e-7:
+                                cu, cv = _project_uv(c, ospec)
+                                wall_inner_circles.add(_circle_key(cu, cv, float(r)))
 
         if not wall_inner_circles:
             continue
@@ -663,7 +824,6 @@ def decompose_25d(
         o_min = min(wall_elevations) if wall_elevations else None
         o_max = max(wall_elevations) if wall_elevations else None
 
-        # Group cylindrical faces along other_ax matching those inner circles
         cyl_groups: Dict[Tuple[float, float, float], Dict[str, Any]] = {}
         for f in faces:
             if f.get("kind") != "cylinder":
@@ -682,6 +842,7 @@ def decompose_25d(
             sp = _cylinder_axial_span(f, o_vec)
             if sp is None:
                 continue
+            transverse_cyl_face_ids.add(f.get("i"))
             if key not in cyl_groups:
                 cyl_groups[key] = {
                     "cx": round(cu, precision),
@@ -741,6 +902,60 @@ def decompose_25d(
                 "span": [round(th["h_min"], precision), round(th["h_max"], precision)],
             })
 
+    # Face accounting & transition face detection (fillets/chamfers)
+    explained_faces: List[Any] = []
+    fillet_transitions: List[Dict[str, Any]] = []
+    chamfer_transitions: List[Dict[str, Any]] = []
+    unexplained_faces: List[Any] = []
+
+    for f in faces:
+        fi = f.get("i")
+        planar = bool(f.get("planar"))
+        kind = str(f.get("kind") or ("plane" if planar else "other"))
+        n = _vec3(f.get("normal"))
+        if planar and n is not None:
+            dn = abs(_dot(n, axis_vec))
+            if dn >= _DOT_PARALLEL or dn <= _DOT_PERP:
+                explained_faces.append(fi)
+            else:
+                chamfer_transitions.append({
+                    "face_index": fi,
+                    "kind": "plane_tilted",
+                    "area": f.get("area"),
+                    "normal": f.get("normal"),
+                    "point": f.get("point"),
+                })
+        elif fi in axial_cyl_face_ids or fi in transverse_cyl_face_ids:
+            explained_faces.append(fi)
+        elif kind in ("torus", "cylinder"):
+            fillet_transitions.append({
+                "face_index": fi,
+                "kind": kind,
+                "radius": f.get("radius"),
+                "area": f.get("area"),
+                "point": f.get("point"),
+            })
+        elif kind == "cone":
+            chamfer_transitions.append({
+                "face_index": fi,
+                "kind": "cone",
+                "area": f.get("area"),
+                "point": f.get("point"),
+            })
+        else:
+            unexplained_faces.append(fi)
+
+    total_f = len(faces)
+    transition_count = len(fillet_transitions) + len(chamfer_transitions)
+    face_accounting = {
+        "total_faces": total_f,
+        "explained_count": len(explained_faces),
+        "transition_count": transition_count,
+        "unexplained_count": len(unexplained_faces),
+        "explained_ratio": round(len(explained_faces) / total_f, 4) if total_f > 0 else 0.0,
+        "unexplained_faces": unexplained_faces,
+    }
+
     ir_draft: Dict[str, Any] = {
         "schema_version": "0.8.0-mechdog-draft",
         "kind": "part",
@@ -753,6 +968,7 @@ def decompose_25d(
 
     return {
         "status": "OK" if not validation_errors else "DRAFT_WITH_WARNINGS",
+        "body_index": body_index,
         "principal_axis": principal,
         "datum": datum,
         "axis_coverage_ratio": coverage,
@@ -760,9 +976,56 @@ def decompose_25d(
         "levels": [round(x, precision) for x in levels],
         "slab_count": slab_count,
         "axial_holes": axial_holes_out,
+        "pockets": pockets_out,
         "transverse_holes": transverse_holes_out,
+        "detected_transitions": {
+            "fillets": fillet_transitions,
+            "chamfers": chamfer_transitions,
+        },
+        "face_accounting": face_accounting,
         "unsupported_edge_count": unsupported_edges,
         "warnings": warnings,
         "ir_draft": ir_draft,
         "validation_errors": validation_errors,
+    }
+
+
+def decompose_25d(
+    loops_data: Dict[str, Any],
+    name: str = "decomposed_25d",
+    precision: int = 6,
+    body_index: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Decompose B-rep face/loop geometry into a 2.5D Feature Graph IR draft.
+
+    Supports multibody parts: if ``body_index`` is given, decomposes only that body;
+    if ``body_index`` is None and multiple distinct ``body_index`` values exist,
+    decomposes each body independently and returns ``multibody=True, bodies=[...]``.
+    """
+    faces = loops_data.get("faces") or []
+    if body_index is not None:
+        filtered = [f for f in faces if f.get("body_index", 0) == body_index]
+        return _decompose_single_body(filtered, name=f"{name}_body{body_index}", precision=precision, body_index=body_index)
+
+    body_ids = sorted({int(f.get("body_index", 0)) for f in faces})
+    if len(body_ids) <= 1:
+        res = _decompose_single_body(faces, name=name, precision=precision, body_index=body_ids[0] if body_ids else None)
+        res["multibody"] = False
+        res["body_count"] = len(body_ids)
+        return res
+
+    bodies_out: List[Dict[str, Any]] = []
+    for bid in body_ids:
+        bfaces = [f for f in faces if int(f.get("body_index", 0)) == bid]
+        bodies_out.append(_decompose_single_body(bfaces, name=f"{name}_body{bid}", precision=precision, body_index=bid))
+
+    all_ok = all(b.get("status") == "OK" for b in bodies_out)
+    any_ok = any(b.get("status") == "OK" for b in bodies_out)
+    return {
+        "status": "OK" if all_ok else ("PARTIAL" if any_ok else "FAILED"),
+        "multibody": True,
+        "body_count": len(body_ids),
+        "bodies": bodies_out,
+        "ir_draft": bodies_out[0].get("ir_draft") if bodies_out else None,
+        "validation_errors": [e for b in bodies_out for e in (b.get("validation_errors") or [])],
     }

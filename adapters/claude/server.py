@@ -590,6 +590,42 @@ def save_body_as_part(body_index: int, file_path: str) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Tool: recognize_features  (v0.12.0 — Phase 1 FeatureWorks thin STA adapter)
+# ---------------------------------------------------------------------------
+@mcp.tool(structured_output=False)
+def recognize_features(
+    feature_families: str = "extrude,revolve,hole,fillet_chamfer",
+    options_mask: int = 0,
+    add_constraints: bool = True,
+    allow_wizard_holes: bool = True,
+    allow_fail_creation: bool = False,
+    document: str = "",
+) -> str:
+    """Run SolidWorks FeatureWorks automatic feature recognition on the active imported PART (STEP / dumb solid).
+    feature_families: comma-separated list from {extrude, revolve, hole, fillet_chamfer, rib, sheet_metal, volume};
+        default 'extrude,revolve,hole,fillet_chamfer' (bitmask 29).
+    options_mask: optional explicit fwAutomaticRecognitionOptions_e bitmask (>0 overrides feature_families).
+    add_constraints: add sketch relations/constraints during CreateFeatures (default True).
+    allow_wizard_holes: allow Hole Wizard recognition (default True).
+    allow_fail_creation: default False (fail-closed — do NOT create broken features silently).
+    document: optional title or full path of an open PART document.
+    Returns structured JSON with recognized_count, native_feature_count, imported_feature_count,
+    error_feature_count, and status_hint (COMPLETE | PARTIAL | NO_FEATURES_CREATED). Increments state_version."""
+    fams = [s.strip() for s in (feature_families or "").split(",") if s.strip()]
+    params: dict = {
+        "feature_families": fams,
+        "add_constraints": add_constraints,
+        "allow_wizard_holes": allow_wizard_holes,
+        "allow_fail_creation": allow_fail_creation,
+    }
+    if options_mask > 0:
+        params["options_mask"] = options_mask
+    if document:
+        params["document"] = document
+    return _call("recognize_features", params)
+
+
+# ---------------------------------------------------------------------------
 # Tool: create_sketch
 # ---------------------------------------------------------------------------
 @mcp.tool(structured_output=False)

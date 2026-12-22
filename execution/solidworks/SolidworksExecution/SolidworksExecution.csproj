@@ -104,6 +104,7 @@
     <Compile Include="Services\SolidWorksService.SheetMetal.cs" />
     <Compile Include="Services\SolidWorksService.Drawing.cs" />
     <Compile Include="Services\SolidWorksService.Analyze.cs" />
+    <Compile Include="Services\SolidWorksService.FeatureWorks.cs" />
     <Compile Include="Services\SolidWorksService.Reference.cs" />
     <Compile Include="Services\SolidWorksService.Assembly.cs" />
     <Compile Include="Services\SolidWorksService.AssemblyWrite.cs" />

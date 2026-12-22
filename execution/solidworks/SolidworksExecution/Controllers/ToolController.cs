@@ -271,6 +271,7 @@ namespace SolidworksExecution.Controllers
                 case "add_mate":               return _service.AddMateTool(request);
                 case "add_mates":              return _service.AddMatesTool(request);
                 case "save_body_as_part":      return _service.SaveBodyAsPart(request);
+                case "recognize_features":     return _service.RecognizeFeatures(request);
                 default:                       return null;
             }
         }
