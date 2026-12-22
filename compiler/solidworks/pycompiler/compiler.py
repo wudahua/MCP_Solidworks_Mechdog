@@ -232,6 +232,7 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
     node_features = {}
     node_defs = {}
     sketch_normal_flipped = {}  # sketch node id -> True when measured_frame normal is anti-parallel to canonical datum normal
+    sketch_frame_fns = {}       # v0.9.16: sketch node id -> 2D frame transform fn (so revolve.axis transforms identically)
     component_entity_cache = {}
     subassembly_cache = {} if _subassembly_cache is None else _subassembly_cache
     ckpt_file = os.path.abspath(checkpoint_path) if checkpoint_path else None
@@ -315,6 +316,20 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                 params = _fill_placeholders(op, last_resp, node_features, nid, ntype)
                 if frame_fn is not None and op.tool == "add_sketch_entity":
                     params = _transform_entity_params(params, frame_fn, frame_mirror)
+                # v0.9.16 (P8): Transform revolve axis coords through the preceding sketch's frame transform
+                # so custom-frame sketches (e.g. Right Plane custom xdir/ydir) match their transformed lines.
+                if (
+                    ntype == "revolve"
+                    and op.tool == "extrude_feature"
+                    and sketch_frame_fns.get(node.get("sketch")) is not None
+                    and all(k in params for k in ("axis_x1", "axis_y1", "axis_x2", "axis_y2"))
+                ):
+                    sk_fn = sketch_frame_fns[node.get("sketch")]
+                    nx1, ny1 = sk_fn(float(params["axis_x1"]), float(params["axis_y1"]))
+                    nx2, ny2 = sk_fn(float(params["axis_x2"]), float(params["axis_y2"]))
+                    params = dict(params)
+                    params["axis_x1"], params["axis_y1"] = nx1, ny1
+                    params["axis_x2"], params["axis_y2"] = nx2, ny2
                 # v0.8.3 / v0.8.5 (P0-1): ReadExtrude normalizes `reversed` to the canonical +datum normal
                 # (Front=+Z, Top=+Y, Right=+X). Only apply automatic FLIPPED_FACE_NORMAL compensation when
                 # the graph explicitly declares `auto_generated: true` (emitted by thin_ir_mapper) or
@@ -394,6 +409,8 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                             code="FRAME_UNAVAILABLE", node_id=nid, node_type=ntype,
                             step=op.tool)
                     frame_fn, frame_mirror = _sketch_frame_transform(src_frame, measured)
+                    if nid and ntype == "sketch" and frame_fn is not None:
+                        sketch_frame_fns[nid] = frame_fn
                 elif _echoes_frame(op) and ntype == "sketch" and not src_frame:
                     ref_obj = node.get("ref") if isinstance(node.get("ref"), dict) else {}
                     if ref_obj.get("offset") or ref_obj.get("face"):
@@ -413,6 +430,8 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                             fn, mir = _sketch_frame_transform(canon_frame, measured)
                             if fn is not None:
                                 frame_fn, frame_mirror = fn, mir
+                                if nid:
+                                    sketch_frame_fns[nid] = fn
                                 auto_compensated = True
                                 rec["frame_compensation"] = {
                                     "code": "SKETCH_AXIS_FLIPPED_COMPENSATED",

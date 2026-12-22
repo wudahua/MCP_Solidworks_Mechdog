@@ -3367,14 +3367,21 @@ def save_analysis(file_path: str, auto_exit_sketch: bool = True, recursive: bool
             if page_offset > 0:
                 notes.append(f"features_paged=true(total={len(merged_features)}, page_limit={page_limit})")
 
-        stage = "analyze_model(mass_properties)"
-        t_stage = time.monotonic()
-        mass_resp = _call_raw("analyze_model", {"analysis_type": "mass_properties", "name": ""})
         stage = "analyze_model(geometry)"
         t_stage = time.monotonic()
         geometry_resp = _call_raw("analyze_model", {"analysis_type": "geometry", "name": ""})
-        mass_kv = _kv_dict(_analysis_items(mass_resp))
         geometry = _kv_dict(_analysis_items(geometry_resp))
+        stage = "analyze_model(mass_properties)"
+        t_stage = time.monotonic()
+        mass_resp = _call_raw("analyze_model", {"analysis_type": "mass_properties", "name": ""})
+        # v0.9.16 (P5): Pure-sketch / surface-only parts (0 solid bodies) fail GetMassProperties2;
+        # emit a valid artifact with mass_properties=null and NO_SOLID_BODY note instead of aborting.
+        if mass_resp.get("status") == "COMPLETED":
+            mass_kv = _kv_dict(_analysis_items(mass_resp))
+        else:
+            mass_kv = {}
+            err_msg = (mass_resp.get("error") or {}).get("message") or "mass_properties unavailable"
+            notes.append(f"NO_SOLID_BODY: {err_msg}")
     except ToolError:
         raise
     except Exception as ex:
@@ -3942,7 +3949,14 @@ def compare_parts(
     def _read(ref: dict, label: str, want_faces: bool, want_bodies: bool):
         identity = _read_compare_identity(ref, label)
         geo = _kv_dict(_analysis_items(_call_raw("analyze_model", {"analysis_type": "geometry", "name": ""})))
-        mass = _kv_dict(_analysis_items(_call_raw("analyze_model", {"analysis_type": "mass_properties", "name": ""})))
+        mass_resp = _call_raw("analyze_model", {"analysis_type": "mass_properties", "name": ""})
+        if mass_resp.get("status") == "COMPLETED":
+            mass = _kv_dict(_analysis_items(mass_resp))
+        elif geo.get("bodies") == 0:
+            # v0.9.16: Surface-only part (0 solid bodies) — allow topology + bbox comparison without aborting.
+            mass = {}
+        else:
+            mass = _kv_dict(_analysis_items(mass_resp))  # raises original ANALYSIS_FAILED
         faces = None
         if want_faces:
             items = _analysis_items(_call_raw("analyze_model", {"analysis_type": "faces", "name": ""}))
@@ -3993,11 +4007,25 @@ def compare_parts(
         cg_dist = ((mass_a["cx"] - mass_b["cx"]) ** 2 + (mass_a["cy"] - mass_b["cy"]) ** 2
                    + (mass_a["cz"] - mass_b["cz"]) ** 2) ** 0.5
 
-    verified = (topology_exact and dv is not None and da is not None
-                and abs(dv) <= 1.0 and abs(da) <= 1.0)
+    surface_only = (geo_a.get("bodies") == 0 and geo_b.get("bodies") == 0 and not mass_a and not mass_b)
+    if surface_only:
+        sb_a = geo_a.get("surface_bodies", 0)
+        sb_b = geo_b.get("surface_bodies", 0)
+        bbox_ok = True
+        for bk in ("bbox_dx", "bbox_dy", "bbox_dz"):
+            va, vb = geo_a.get(bk), geo_b.get(bk)
+            if isinstance(va, (int, float)) and isinstance(vb, (int, float)) and va > 1e-9:
+                if abs(vb - va) / va > 0.01:
+                    bbox_ok = False
+        verified = topology_exact and sb_a == sb_b and bbox_ok
+        verdict_label = "PASS_SURFACE_ONLY" if verified else "FAIL"
+    else:
+        verified = (topology_exact and dv is not None and da is not None
+                    and abs(dv) <= 1.0 and abs(da) <= 1.0)
+        verdict_label = "PASS" if verified else "FAIL"
 
     fmt = lambda v, spec=".6g": ("?" if v is None else format(v, spec))  # noqa: E731
-    line = (f"COMPLETED | verified_criteria={'PASS' if verified else 'FAIL'} | "
+    line = (f"COMPLETED | verified_criteria={verdict_label} | "
             f"topology A={'-'.join(str(t) for t in topo_a)} B={'-'.join(str(t) for t in topo_b)} "
             f"{'EXACT' if topology_exact else 'DIFFER'} | "
             f"volume A={fmt(mass_a.get('volume'))} B={fmt(mass_b.get('volume'))} dV={fmt(dv, '.4f')}% | "

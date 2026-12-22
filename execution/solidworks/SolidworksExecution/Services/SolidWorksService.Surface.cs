@@ -1248,6 +1248,34 @@ namespace SolidworksExecution.Services
                     bool hasTrans = Math.Abs(tx) > 1e-12 || Math.Abs(ty) > 1e-12 || Math.Abs(tz) > 1e-12;
                     bool hasRot = Math.Abs(rax) > 1e-12 || Math.Abs(ray) > 1e-12 || Math.Abs(raz) > 1e-12;
 
+                    // v0.9.16: Snapshot total body bounding box before move so we fail closed with
+                    // MOVE_NO_EFFECT if SolidWorks silently produced a zero-displacement no-op.
+                    Func<double[]> snapUnionBox = () =>
+                    {
+                        var pd = modelDoc as IPartDoc;
+                        if (pd == null) return null;
+                        double[] u = null;
+                        foreach (int bt in new[] { (int)swBodyType_e.swSolidBody, (int)swBodyType_e.swSheetBody })
+                        {
+                            var bs = pd.GetBodies2(bt, true) as object[];
+                            if (bs == null) continue;
+                            foreach (var bo in bs)
+                            {
+                                var b2 = bo as IBody2;
+                                var bx = b2?.GetBodyBox() as double[];
+                                if (bx == null || bx.Length < 6) continue;
+                                if (u == null) u = new double[] { bx[0], bx[1], bx[2], bx[3], bx[4], bx[5] };
+                                else
+                                {
+                                    for (int k = 0; k < 3; k++) u[k] = Math.Min(u[k], bx[k]);
+                                    for (int k = 3; k < 6; k++) u[k] = Math.Max(u[k], bx[k]);
+                                }
+                            }
+                        }
+                        return u;
+                    };
+                    double[] preMoveBox = (!copy && (hasTrans || hasRot)) ? snapUnionBox() : null;
+
                     if (hasTrans && hasRot && !copy)
                     {
                         var moveFeat = featureMgr.InsertMoveCopyBody2(
@@ -1298,6 +1326,24 @@ namespace SolidworksExecution.Services
                             rx0, ry0, rz0,
                             raz, ray, rax,
                             copy, numCopies) as IFeature;
+                    }
+                    if (createdFeat != null && preMoveBox != null)
+                    {
+                        modelDoc.EditRebuild3();
+                        double[] postMoveBox = snapUnionBox();
+                        if (postMoveBox != null)
+                        {
+                            double maxDelta = 0.0;
+                            for (int k = 0; k < 6; k++)
+                                maxDelta = Math.Max(maxDelta, Math.Abs(postMoveBox[k] - preMoveBox[k]));
+                            if (maxDelta < 1e-9)
+                            {
+                                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                    "MOVE_NO_EFFECT",
+                                    $"move_copy_body created '{createdFeat.Name}' but body bounding box did not change (max_delta={maxDelta:G3}m) despite non-zero transform t=({tx},{ty},{tz}) r=({rax},{ray},{raz}). " +
+                                    "Verify the body name matches the latest feature that modified it, or model directly in a local coordinate frame.");
+                            }
+                        }
                     }
                     ExecLog.Write($"move_copy_body: bodies={bArr.Count} t=({tx},{ty},{tz}) rdeg=({p?.Value<double?>("rot_x_deg") ?? 0},{p?.Value<double?>("rot_y_deg") ?? 0},{p?.Value<double?>("rot_z_deg") ?? 0}) copy={copy} n={numCopies} -> {(createdFeat == null ? "NULL" : createdFeat.Name)}");
                 }

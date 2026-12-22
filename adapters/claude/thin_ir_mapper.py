@@ -211,7 +211,11 @@ def map_thin_graph(features: dict, read_sketch) -> dict:
                 consumer["id"] = cid
                 consumer["sketch"] = sketch_id
                 if consumer["type"] == "revolve":
-                    consumer["axis"] = _revolve_axis(sketch_node, feature_name)
+                    ax = _revolve_axis(sketch_node, feature_name, revolve_block=revolve)
+                    if isinstance(ax, str):
+                        consumer["axis_ref"] = ax
+                    else:
+                        consumer["axis"] = ax
                 nodes.append(consumer)
                 feature_name_to_id[feature_name] = cid
                 continue
@@ -874,13 +878,28 @@ def _profile_primitive(segment, sketch_name: str) -> dict:
     return primitive
 
 
-def _revolve_axis(sketch_node: dict, feature_name: str) -> dict:
+def _revolve_axis(sketch_node: dict, feature_name: str, revolve_block: dict = None):
+    # v0.9.16: Prefer authoritative IRevolveFeatureData2.Axis read directly by ReadRevolve
+    # (solves sketches with 2+ construction lines like Part1/Part2).
+    if isinstance(revolve_block, dict):
+        blk_ax = revolve_block.get("axis")
+        if isinstance(blk_ax, dict) and all(isinstance(blk_ax.get(k), (int, float)) for k in ("x1", "y1", "x2", "y2")):
+            return {k: float(blk_ax[k]) for k in ("x1", "y1", "x2", "y2")}
+        blk_ref = revolve_block.get("axis_ref")
+        if isinstance(blk_ref, str) and blk_ref.strip():
+            return blk_ref.strip()
     axes = [primitive for primitive in sketch_node["profile"]
             if primitive.get("kind") == "line" and primitive.get("construction") is True]
     if len(axes) != 1:
+        cands = [
+            {k: axes_i[k] for k in ("x1", "y1", "x2", "y2")}
+            for axes_i in axes
+            if all(k in axes_i for k in ("x1", "y1", "x2", "y2"))
+        ]
+        cand_hint = f"; candidate_axes={cands}" if cands else ""
         raise ThinIrMappingError(
             "RESOLVER_GAP",
-            f"{feature_name}: revolve requires exactly one construction-line axis; got {len(axes)}")
+            f"{feature_name}: revolve requires exactly one construction-line axis; got {len(axes)}{cand_hint}")
     return {key: copy.deepcopy(axes[0][key]) for key in ("x1", "y1", "x2", "y2")}
 
 

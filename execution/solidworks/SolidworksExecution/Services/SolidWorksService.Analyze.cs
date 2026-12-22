@@ -807,7 +807,7 @@ namespace SolidworksExecution.Services
                     else if (op == "cut") fj["effective_type"] = "Cut";
                 }
             }
-            var revolve = ReadRevolve(feat);
+            var revolve = ReadRevolve(feat, modelDoc);
             if (revolve != null) fj["revolve"] = revolve;
 
             // v0.8.3 / v0.8.5: Record parent ProfileFeature name for sketch-consuming features so auto-IR
@@ -2558,7 +2558,11 @@ namespace SolidworksExecution.Services
         // raw reverse flag make unsupported two-direction/mid-plane/reversed sources fail closed
         // in the deterministic mapper instead of silently rebuilding different geometry.
         // The axis remains sketch geometry rather than a guessed model-space vector; angle is radians.
-        private JObject ReadRevolve(IFeature feat)
+        // v0.9.16: Also read actual IRevolveFeatureData2.Axis / GetAxisType() so sketches with multiple
+        // construction lines resolve deterministically without guessing.
+        private JObject ReadRevolve(IFeature feat) => ReadRevolve(feat, null);
+
+        private JObject ReadRevolve(IFeature feat, IModelDoc2 modelDoc)
         {
             try
             {
@@ -2575,6 +2579,41 @@ namespace SolidworksExecution.Services
                     AddThinParameters(rj, thinType, rd.GetWallThickness(true),
                         thinType == (int)swThinWallType_e.swThinWallTwoDirection ? rd.GetWallThickness(false) : 0.0);
                 }
+                try
+                {
+                    int axType = rd.GetAxisType();
+                    rj["axis_type"] = axType;
+                    bool accessed = false;
+                    try
+                    {
+                        if (modelDoc != null)
+                            accessed = rd.AccessSelections(modelDoc, null);
+                        object axObj = rd.Axis;
+                        if (axObj is ISketchLine skLine)
+                        {
+                            var p1 = skLine.IGetStartPoint2();
+                            var p2 = skLine.IGetEndPoint2();
+                            if (p1 != null && p2 != null)
+                            {
+                                rj["axis"] = new JObject
+                                {
+                                    ["x1"] = R6(p1.X), ["y1"] = R6(p1.Y),
+                                    ["x2"] = R6(p2.X), ["y2"] = R6(p2.Y),
+                                };
+                            }
+                        }
+                        else if (axObj is IFeature axFeat && !string.IsNullOrEmpty(axFeat.Name))
+                        {
+                            rj["axis_ref"] = axFeat.Name;
+                        }
+                    }
+                    finally
+                    {
+                        if (accessed)
+                            try { rd.ReleaseSelectionAccess(); } catch { }
+                    }
+                }
+                catch { }
                 return rj;
             }
             catch { return null; }
@@ -3032,6 +3071,35 @@ namespace SolidworksExecution.Services
                                 if (sampled) ej["sampled"] = true;
                                 if (pts.Count / stride <= 2) ej["is_degenerate_2pt"] = true;
                             }
+                            // v0.9.16: Also export B-spline order, control points, and knot vector via early-bound
+                            // ICurve.GetBCurveParams5 -> ISplineParamData.GetControlPoints / GetKnotPoints.
+                            try
+                            {
+                                var spCurve2 = seg.GetCurve() as ICurve;
+                                var spd = spCurve2?.GetBCurveParams5(false, false, false, false) as ISplineParamData;
+                                if (spd != null)
+                                {
+                                    ej["order"] = spd.Order;
+                                    ej["dimension"] = spd.Dimension;
+                                    ej["control_points_count"] = spd.ControlPointsCount;
+                                    ej["knot_count"] = spd.KnotPointsCount;
+                                    object cpObj;
+                                    if (spd.GetControlPoints(out cpObj) && cpObj is double[] cpArr && cpArr.Length > 0)
+                                    {
+                                        var cpj = new JArray();
+                                        foreach (double v in cpArr) cpj.Add(R6(v));
+                                        ej["control_points"] = cpj;
+                                    }
+                                    object kpObj;
+                                    if (spd.GetKnotPoints(out kpObj) && kpObj is double[] kpArr && kpArr.Length > 0)
+                                    {
+                                        var kpj = new JArray();
+                                        foreach (double v in kpArr) kpj.Add(R6(v));
+                                        ej["knots"] = kpj;
+                                    }
+                                }
+                            }
+                            catch { }
                         }
                         catch { }
                         break;

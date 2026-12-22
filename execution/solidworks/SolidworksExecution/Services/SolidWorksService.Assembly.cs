@@ -545,7 +545,7 @@ namespace SolidworksExecution.Services
         internal static void ClearComponentEntityCache() => _compEntityCache.Clear();
 
         private JObject ReadComponentEntities(IAssemblyDoc asm, string componentName, bool faces,
-            out string errCode, out string errMsg)
+            out string errCode, out string errMsg, int offset = 0, int limit = 0)
         {
             errCode = null; errMsg = null;
             var comp = FindComponentByName(asm, componentName);
@@ -605,9 +605,28 @@ namespace SolidworksExecution.Services
 
             if (cacheKey != null && _compEntityCache.TryGetValue(cacheKey, out var cachedArr))
             {
-                root[faces ? "face_count" : "edge_count"] = cachedArr.Count;
+                var fullCopy = (JArray)cachedArr.DeepClone();
+                int totalCached = fullCopy.Count;
+                root[faces ? "total_face_count" : "total_edge_count"] = totalCached;
                 root["cached"] = true;
-                root[faces ? "faces" : "edges"] = cachedArr.DeepClone();
+                if (offset > 0 || limit > 0)
+                {
+                    var sliced = new JArray();
+                    int end = limit > 0 ? Math.Min(totalCached, offset + limit) : totalCached;
+                    for (int si = Math.Min(offset, totalCached); si < end; si++)
+                        sliced.Add(fullCopy[si]);
+                    root[faces ? "face_count" : "edge_count"] = sliced.Count;
+                    root["returned_count"] = sliced.Count;
+                    root["offset"] = offset;
+                    if (limit > 0) root["limit"] = limit;
+                    root["has_more"] = end < totalCached;
+                    root[faces ? "faces" : "edges"] = sliced;
+                }
+                else
+                {
+                    root[faces ? "face_count" : "edge_count"] = totalCached;
+                    root[faces ? "faces" : "edges"] = fullCopy;
+                }
                 return root;
             }
 
@@ -662,8 +681,26 @@ namespace SolidworksExecution.Services
                 root["budget_exceeded"] = true;
                 root["elapsed_ms"] = sw.ElapsedMilliseconds;
             }
-            root[faces ? "face_count" : "edge_count"] = arr.Count;
-            root[faces ? "faces" : "edges"] = arr;
+            int totalFound = arr.Count;
+            root[faces ? "total_face_count" : "total_edge_count"] = totalFound;
+            if (offset > 0 || limit > 0)
+            {
+                var sliced = new JArray();
+                int end = limit > 0 ? Math.Min(totalFound, offset + limit) : totalFound;
+                for (int si = Math.Min(offset, totalFound); si < end; si++)
+                    sliced.Add(arr[si]);
+                root[faces ? "face_count" : "edge_count"] = sliced.Count;
+                root["returned_count"] = sliced.Count;
+                root["offset"] = offset;
+                if (limit > 0) root["limit"] = limit;
+                root["has_more"] = end < totalFound || budgetExceeded;
+                root[faces ? "faces" : "edges"] = sliced;
+            }
+            else
+            {
+                root[faces ? "face_count" : "edge_count"] = totalFound;
+                root[faces ? "faces" : "edges"] = arr;
+            }
             return root;
         }
 
@@ -847,7 +884,9 @@ namespace SolidworksExecution.Services
                             "MISSING_PARAMETER",
                             $"analysis_type='{analysisType}' requires 'component' (Name2 from analyze_assembly(components), e.g. 'Shaft-1').");
                     string errCode, errMsg;
-                    var res = ReadComponentEntities(asm, componentName, analysisType == "faces", out errCode, out errMsg);
+                    int faceOffset = Math.Max(0, p?.Value<int?>("offset") ?? 0);
+                    int faceLimit = Math.Max(0, p?.Value<int?>("limit") ?? 0);
+                    var res = ReadComponentEntities(asm, componentName, analysisType == "faces", out errCode, out errMsg, faceOffset, faceLimit);
                     if (res == null)
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(), errCode, errMsg);
                     results.Add(res.ToString(Newtonsoft.Json.Formatting.None));

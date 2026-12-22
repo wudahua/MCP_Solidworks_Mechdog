@@ -542,8 +542,31 @@ namespace SolidworksExecution.Services
                             }
                         }
                         if (!axSel)
+                        {
+                            var candLines = new List<string>();
+                            try
+                            {
+                                var rawSegs = modelDoc.SketchManager.ActiveSketch?.GetSketchSegments() as object[];
+                                if (rawSegs != null)
+                                {
+                                    foreach (var o in rawSegs)
+                                    {
+                                        var ln = o as ISketchLine;
+                                        if (ln == null) continue;
+                                        var lp1 = ln.IGetStartPoint2();
+                                        var lp2 = ln.IGetEndPoint2();
+                                        if (lp1 == null || lp2 == null) continue;
+                                        bool isCon = (o as ISketchSegment)?.ConstructionGeometry ?? false;
+                                        candLines.Add($"({lp1.X:G6},{lp1.Y:G6})-({lp2.X:G6},{lp2.Y:G6}){(isCon ? "[con]" : "")}");
+                                        if (candLines.Count >= 8) break;
+                                    }
+                                }
+                            }
+                            catch { }
+                            string avail = candLines.Count > 0 ? $" Available sketch lines: [{string.Join(", ", candLines)}]." : "";
                             return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                                "AXIS_NOT_FOUND", $"No sketch segment found at provided axis coords ({ax1},{ay1})-({ax2},{ay2}).");
+                                "AXIS_NOT_FOUND", $"No sketch segment found at provided axis coords ({ax1},{ay1})-({ax2},{ay2}).{avail}");
+                        }
 
                         // Remember the profile sketch, then exit it (post-exit, re-select it by name — names
                         // resolve after exit even though coordinates do not).
