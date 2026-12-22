@@ -881,8 +881,132 @@ namespace SolidworksExecution.Services
             TryReadClosedCorner(feat, fj);
             TryReadConvertToSheetMetal(feat, fj);
             TryReadSplitBody(feat, fj);
+            TryReadStageS5Features(feat, type, fj);
 
             return fj;
+        }
+
+        // Wave S5-C (v0.15.2): Early-bound structured readback for Stage S5 & S5-B freeform surface/topology features.
+        private void TryReadStageS5Features(IFeature feat, string type, JObject fj)
+        {
+            object defObj = null;
+            try { defObj = feat.GetDefinition(); } catch { return; }
+            if (defObj == null) return;
+
+            try
+            {
+                if (defObj is ISurfaceOffsetFeatureData offDef)
+                {
+                    var oj = new JObject
+                    {
+                        ["distance"] = R6(offDef.Distance),
+                        ["flip"] = offDef.Flip
+                    };
+                    try
+                    {
+                        var ents = offDef.Entities as object[];
+                        if (ents != null) oj["entity_count"] = ents.Length;
+                    }
+                    catch { }
+                    fj["surface_offset"] = oj;
+                    return;
+                }
+                if (defObj is ISurfaceExtendFeatureData extDef)
+                {
+                    var ej = new JObject
+                    {
+                        ["distance"] = R6(extDef.Distance),
+                        ["end_condition"] = extDef.EndCondition,
+                        ["extend_linear"] = extDef.Type == 1
+                    };
+                    fj["surface_extend"] = ej;
+                    return;
+                }
+                if (defObj is IBoundaryBossFeatureData bdDef)
+                {
+                    var bj = new JObject
+                    {
+                        ["merge_result"] = bdDef.MergeResult,
+                        ["merge_tangent_faces"] = bdDef.MergeTangentFaces
+                    };
+                    try { bj["d1_curves_count"] = bdDef.GetCurvesCount(1); } catch { }
+                    try { bj["d2_curves_count"] = bdDef.GetCurvesCount(2); } catch { }
+                    fj["surface_boundary"] = bj;
+                    return;
+                }
+                if (defObj is IDeleteFaceFeatureData dfDef)
+                {
+                    int opt = dfDef.Options;
+                    string optName = opt == 1 ? "delete_and_patch" : (opt == 2 ? "delete_and_fill" : "delete");
+                    fj["delete_face"] = new JObject { ["option"] = optName, ["option_code"] = opt };
+                    return;
+                }
+                if (defObj is ISurfaceCutFeatureData scDef)
+                {
+                    var scj = new JObject { ["flip"] = scDef.Flip };
+                    try
+                    {
+                        var sb = scDef.SurfaceForCut as IBody2;
+                        if (sb != null && !string.IsNullOrEmpty(sb.Name))
+                            scj["surface_body"] = sb.Name;
+                    }
+                    catch { }
+                    fj["surface_cut"] = scj;
+                    return;
+                }
+                if (defObj is ISplitLineFeatureData slDef)
+                {
+                    int st = slDef.SplitType;
+                    string stName = st == 1 ? "projection" : (st == 2 ? "intersection" : "silhouette");
+                    fj["split_line"] = new JObject
+                    {
+                        ["split_type"] = stName,
+                        ["single_direction"] = slDef.SingleDirection,
+                        ["reverse"] = slDef.ReverseDirection
+                    };
+                    return;
+                }
+                if (defObj is IMoveFaceFeatureData mfDef)
+                {
+                    int mt = mfDef.MoveType;
+                    string mtName = mt == 1 ? "translate" : (mt == 2 ? "rotate" : "offset");
+                    var mfj = new JObject
+                    {
+                        ["move_type"] = mtName,
+                        ["distance"] = R6(mfDef.Distance),
+                        ["angle"] = R6(mfDef.Angle),
+                        ["reverse"] = mfDef.ReverseDirection
+                    };
+                    try
+                    {
+                        var tp = mfDef.TriadTranslationParameters as double[];
+                        if (tp != null && tp.Length >= 3)
+                            mfj["translation_params"] = new JArray(R6(tp[0]), R6(tp[1]), R6(tp[2]));
+                    }
+                    catch { }
+                    try
+                    {
+                        var rp = mfDef.TriadRotationParameters as double[];
+                        if (rp != null && rp.Length >= 6)
+                            mfj["rotation_params"] = new JArray(R6(rp[0]), R6(rp[1]), R6(rp[2]), R6(rp[3]), R6(rp[4]), R6(rp[5]));
+                    }
+                    catch { }
+                    fj["move_face"] = mfj;
+                    return;
+                }
+                if (defObj is IVariableFilletFeatureData2 vfDef)
+                {
+                    fj["var_fillet"] = new JObject
+                    {
+                        ["default_radius"] = R6(vfDef.DefaultRadius),
+                        ["edge_count"] = vfDef.FilletEdgeCount,
+                        ["propagate_tangent"] = vfDef.PropagateToTangentFaces,
+                        ["curvature_continuous"] = vfDef.CurvatureContinuous
+                    };
+                    return;
+                }
+            }
+            catch { }
         }
 
         private void TryReadHelix(IFeature feat, JObject fj)
@@ -3093,6 +3217,7 @@ namespace SolidworksExecution.Services
                                 {
                                     ej["order"] = spd.Order;
                                     ej["dimension"] = spd.Dimension;
+                                    ej["periodic"] = spd.Periodic == 1;
                                     ej["control_points_count"] = spd.ControlPointsCount;
                                     ej["knot_count"] = spd.KnotPointsCount;
                                     object cpObj;
@@ -3101,6 +3226,18 @@ namespace SolidworksExecution.Services
                                         var cpj = new JArray();
                                         foreach (double v in cpArr) cpj.Add(R6(v));
                                         ej["control_points"] = cpj;
+                                        // Wave S5-C (v0.15.2): Also emit flat 2D [x1,y1,...] ready for IR spline.control_points.
+                                        int cpDim = Math.Max(2, spd.Dimension);
+                                        if (cpArr.Length >= cpDim)
+                                        {
+                                            var cp2d = new JArray();
+                                            for (int ci = 0; ci + 1 < cpArr.Length; ci += cpDim)
+                                            {
+                                                cp2d.Add(R6(cpArr[ci]));
+                                                cp2d.Add(R6(cpArr[ci + 1]));
+                                            }
+                                            ej["control_points_2d"] = cp2d;
+                                        }
                                     }
                                     object kpObj;
                                     if (spd.GetKnotPoints(out kpObj) && kpObj is double[] kpArr && kpArr.Length > 0)
@@ -4302,14 +4439,27 @@ namespace SolidworksExecution.Services
             "Fillet", "RoundFillet", "VarFillet", "Chamfer", "EdgeFlange", "Hem",
         };
 
+        private static List<IBody2> GetSolidAndSheetBodies(IPartDoc partDoc)
+        {
+            var list = new List<IBody2>();
+            if (partDoc == null) return list;
+            foreach (int bt in new[] { (int)swBodyType_e.swSolidBody, (int)swBodyType_e.swSheetBody })
+            {
+                object[] bodies = partDoc.GetBodies2(bt, true) as object[];
+                if (bodies == null) continue;
+                foreach (var b in bodies)
+                {
+                    if (b is IBody2 body) list.Add(body);
+                }
+            }
+            return list;
+        }
+
         private static void ReadBodyCounts(IPartDoc partDoc, int[] counts)
         {
-            object[] bodies = partDoc?.GetBodies2((int)swBodyType_e.swSolidBody, true) as object[];
-            if (bodies == null) return;
-            foreach (var b in bodies)
+            // Wave S5-C (v0.15.2): Count both solid AND sheet bodies so feature_map tracks pure-surface chains.
+            foreach (var body in GetSolidAndSheetBodies(partDoc))
             {
-                var body = b as IBody2;
-                if (body == null) continue;
                 counts[0] += body.GetFaceCount();
                 counts[1] += body.GetEdgeCount();
                 counts[2] += body.GetVertexCount();
@@ -4320,13 +4470,11 @@ namespace SolidworksExecution.Services
             bool includeEdges = true, bool includeFaces = false,
             System.Diagnostics.Stopwatch swBudget = null, long budgetMs = 0)
         {
-            object[] bodies = partDoc?.GetBodies2((int)swBodyType_e.swSolidBody, true) as object[];
-            if (bodies == null) return true;
-            foreach (var b in bodies)
+            var bodies = GetSolidAndSheetBodies(partDoc);
+            if (bodies.Count == 0) return true;
+            foreach (var body in bodies)
             {
                 if (swBudget != null && budgetMs > 0 && swBudget.ElapsedMilliseconds >= budgetMs) return false;
-                var body = b as IBody2;
-                if (body == null) continue;
                 counts[0] += body.GetFaceCount();
                 counts[1] += body.GetEdgeCount();
                 counts[2] += body.GetVertexCount();
