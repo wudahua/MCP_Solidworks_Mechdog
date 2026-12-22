@@ -1802,7 +1802,7 @@ def save_document(file_path: str = "", document: str = "") -> str:
 # ---------------------------------------------------------------------------
 @mcp.tool(structured_output=False)
 def analyze_model(
-    analysis_type: Literal["mass_properties", "geometry", "bodies", "edges", "faces", "features", "sketch", "feature_map", "loops", "decompose_25d"],
+    analysis_type: Literal["mass_properties", "geometry", "bodies", "edges", "faces", "features", "sketch", "feature_map", "loops", "decompose_25d", "quiddity", "step_fuse"],
     name: str = "",
     from_feature: str = "",
     to_feature: str = "",
@@ -1878,6 +1878,12 @@ def analyze_model(
         SplitBody parts. Fetches 'loops' (auto-paging if needed), detects principal extrusion axis (z->front, y->top,
         x->right) and axis_coverage_ratio, slices cap elevations into mid_plane boss slabs + axial/transverse circular
         hole cuts, and returns a schema-validated Feature Graph IR draft (ir_draft) ready for submit_feature_graph.
+    analysis_type='quiddity' (v0.14.0, requires name=<path to .STEP/.STP>): runs the Rust-native quiddity B-Rep
+        recognizer directly on a STEP file (zero SolidWorks COM calls), returning turned_bodies -> revolve IR,
+        fillet/chamfer modifier nodes with metric anchors, holes, and face_accounting.
+    analysis_type='step_fuse' (v0.14.0, requires name=<path to .STEP/.STP>): Phase 2 fusion pipeline combining
+        quiddity (turned_bodies revolve + fillet/chamfer anchors) with brep_25d (prismatic slabs/pockets/holes on
+        the active imported part) into one unified Feature Graph IR draft.
 
     near / k / axis (edges and faces modes ONLY — a TARGETED read instead of the full dump): when you already
         know approximately where the geometry is (the common build-time case — you almost always do), pass
@@ -1892,6 +1898,36 @@ def analyze_model(
         constant d for n·x=d, computed from RAW normal + RAW on-plane point before final rounding.
     document: optional title or full path of an open document to analyze (defaults to active).
     Does NOT increment state_version."""
+    if analysis_type in ("quiddity", "step_fuse"):
+        if _CAD_PLANNER_PKG_DIR not in sys.path:
+            sys.path.insert(0, _CAD_PLANNER_PKG_DIR)
+        from step_reverse.quiddity_adapter import (
+            analyze_step_with_quiddity as _analyze_quiddity,
+            fuse_brep_and_quiddity as _fuse_step,
+        )
+        step_path = (name or "").strip()
+        if not step_path:
+            _fail("FAILED | MISSING_PARAMETER | analysis_type='quiddity'/'step_fuse' requires name=<path to .STEP/.STP>")
+        q_res = _analyze_quiddity(step_path)
+        if analysis_type == "quiddity":
+            return json.dumps(q_res, ensure_ascii=False, separators=(",", ":"))
+        brep_res = None
+        if not (q_res.get("available") and q_res.get("revolve_nodes")):
+            try:
+                brep_json = analyze_model(
+                    analysis_type="decompose_25d",
+                    name=os.path.splitext(os.path.basename(step_path))[0],
+                    precision=precision,
+                    document=document,
+                    offset=offset,
+                    limit=limit,
+                )
+                brep_res = json.loads(brep_json)
+            except Exception as ex:  # noqa: BLE001
+                brep_res = {"status": "ERROR", "warnings": [f"decompose_25d failed: {ex}"]}
+        fused = _fuse_step(step_path, brep_25d_result=brep_res, quiddity_result=q_res)
+        return json.dumps(fused, ensure_ascii=False, separators=(",", ":"))
+
     if analysis_type == "decompose_25d":
         from brep_25d import decompose_25d as _decompose_25d
         all_faces: list = []

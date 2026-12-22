@@ -1,8 +1,8 @@
-# MCP_Solidworks_Mechdog 0.13.2
+# MCP_Solidworks_Mechdog 0.14.0
 
-![version](https://img.shields.io/badge/version-0.13.2-blue) ![license](https://img.shields.io/badge/license-AGPL--3.0-green) ![platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey) ![python](https://img.shields.io/badge/python-3.9%2B-blue) ![SolidWorks](https://img.shields.io/badge/SolidWorks-2024%20%2F%202025%20%2F%202026-orange) ![MCP](https://img.shields.io/badge/MCP-stdio-purple)
+![version](https://img.shields.io/badge/version-0.14.0-blue) ![license](https://img.shields.io/badge/license-AGPL--3.0-green) ![platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey) ![python](https://img.shields.io/badge/python-3.9%2B-blue) ![SolidWorks](https://img.shields.io/badge/SolidWorks-2024%20%2F%202025%20%2F%202026-orange) ![MCP](https://img.shields.io/badge/MCP-stdio-purple)
 
-当前正式版 **`v0.13.2`**（2026-12-23，公开工具 **80** / `search` 发现模式置顶 **5** 工具，14 个资源 + 2 个模板，预编译执行层 0 残留 Interop DLL）。本版聚焦 SW2026 实测质量闭环：**① `fully_define` 真正锚定原点实现 `is_fully_defined=true`**（`AddSketchConstraint("fully_define")` 坐标拾取原点 + 欠定义兜底原点 X/Y 定位尺寸/重合约束 + `submit_feature_graph` 透传 `sketch_status`/`WARNING=SKETCH_NOT_FULLY_DEFINED`）、**② `add_dimension` 过定义告警**（回执附带 `is_fully_defined` 与 `WARNING=OVER_DEFINED_SKETCH`）、**③ `compare_parts` 诊断增强**（输出 `inertia` 分项 `dIxy/dIxz/dIyz` 及阈值倍比 + `detail="faces"` 输出 `surface_orientation_flip_count(plane,cylinder)` 区分 Parasolid 历史面写向翻转与尺寸误差）、**④ 前向/契约文档校准**（更新 `recipe://usage/forward` `sketch_mode` 指引、校准 `surface_revolve.axis` 与 `extrude.reversed`、消除前向 offset 草图无害 `frame` 告警）。[实机冒烟基线](docs/LIVE_SMOKE_BASELINE.md) · [GitHub Release](https://github.com/wudahua/MCP_Solidworks_Mechdog/releases/tag/v0.13.2)
+当前正式版 **`v0.14.0`**（2026-12-23，公开工具 **80** / `search` 发现模式置顶 **5** 工具，14 个资源 + 2 个模板，预编译执行层 0 残留 Interop DLL）。本版落地 **STEP 逆向研究方案 Phase 2 — 接入 `quiddity 0.7.3` 与融合反特征管线**：新增 [`cad-planner/step_reverse/quiddity_adapter.py`](cad-planner/step_reverse/quiddity_adapter.py) 与 `analyze_model("quiddity" | "step_fuse")`，补齐 `brep_25d` 不擅长的**回转体（`turned_bodies` → `revolve` IR）与圆角/倒角修饰特征（`fillet`/`chamfer` 锚点融合）**，并在 SW2024 SP4 跑出 6 件基准集的 **FeatureWorks vs `brep_25d` vs 融合路线** 完整实机量化对照基线。[实机冒烟基线](docs/LIVE_SMOKE_BASELINE.md) · [GitHub Release](https://github.com/wudahua/MCP_Solidworks_Mechdog/releases/tag/v0.14.0)
 
 > 让 AI 客户端通过 MCP，直接在 SolidWorks 里创建与逆向重建**原生可编辑的参数化特征树**——不是死网格，也不是脚本录屏模拟。
 
@@ -27,7 +27,7 @@
 | 场景类别 | 支持能力与代表工具 |
 | --- | --- |
 | **Feature Graph IR 与逆向回环** | 声明式零件/装配整图编译、断点续跑、分析工件生成与重建比较：`submit_feature_graph`、`save_analysis`、`validate_ir`、`attach_ir`、`rebuild_from_ir`、`compare_parts`、`compare_assemblies` |
-| **STEP / 哑实体反特征识别** | 单趟 STA 面/环/边提取、2.5D 半自动反特征（多台阶/圆孔/横孔/非圆通槽与盲腔/多实体/闭合性门禁）、FeatureWorks 原生薄适配：`analyze_model(loops)`、`analyze_model(decompose_25d)`、`recognize_features` |
+| **STEP / 哑实体反特征识别** | 单趟 STA 面/环/边提取、2.5D 半自动反特征（多台阶/圆孔/横孔/非圆通槽与盲腔/多实体/闭合性门禁）、**`quiddity 0.7.3` Rust 识别器融合（回转体 `revolve` + 圆角/倒角锚点）**、FeatureWorks 原生薄适配：`analyze_model(loops/decompose_25d/quiddity/step_fuse)`、`recognize_features` |
 | **草图与实体建模** | 2D/3D 参数化草图（直线/圆/三点弧/槽口/闭合样条/B-Spline 导出/跨基准面标注与 `FullyDefineSketch`）、拉伸/切除（含 `from_offset` / `region_anchors` / 薄壁 / 拔模）、旋转（多构造线自动轴回读）、扫描、放样、筋、异型孔向导（2D/3D）：`create_sketch`、`add_sketch_entities`、`add_dimension`、`extrude_feature`、`create_hole_wizard` |
 | **修饰、阵列与多实体** | 常半径/圆锥/完整圆角（`FullRound`）、倒角、抽壳、线性/圆周/曲线阵列（特征与多实体）、镜像、分割、组合、移动/复制实体：`add_edge_feature`、`shell_feature`、`create_pattern`、`mirror_feature`、`split_body`、`move_copy_body` |
 | **钣金与基础曲面** | 基体法兰、草图折弯、边线法兰、褶边（`hem`）、斜接法兰、闭合角、实体转钣金；曲面拉伸/旋转（含 `surface_revolve` IR）/放样/平面、缝合、加厚、修剪与镜像曲面：`sheet_metal_feature`、`surface_feature`、`surface_finish_feature` |

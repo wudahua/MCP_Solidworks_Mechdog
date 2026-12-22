@@ -1,4 +1,4 @@
-"""STEP-to-native FeatureManager reverse engineering framework (Phase 0 + Phase 1 + 2.5D)."""
+"""STEP-to-native FeatureManager reverse engineering framework (Phase 0 + Phase 1 + Phase 2 quiddity fusion)."""
 from .report import (
     Observation,
     Hypothesis,
@@ -7,6 +7,12 @@ from .report import (
     classify_reverse_status,
 )
 from .corpus import BENCHMARK_PARTS, sha256_file
+from .quiddity_adapter import (
+    is_quiddity_available,
+    quiddity_version,
+    analyze_step_with_quiddity,
+    fuse_brep_and_quiddity,
+)
 
 __all__ = [
     "Observation",
@@ -16,4 +22,8 @@ __all__ = [
     "classify_reverse_status",
     "BENCHMARK_PARTS",
     "sha256_file",
+    "is_quiddity_available",
+    "quiddity_version",
+    "analyze_step_with_quiddity",
+    "fuse_brep_and_quiddity",
 ]

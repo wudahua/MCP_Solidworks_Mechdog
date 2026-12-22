@@ -536,7 +536,7 @@
       "operation_id": "string (required, unique idempotency key)",
       "state_version": "integer (required, must match current execution state)",
       "params": {
-        "analysis_type": "string (required: 'mass_properties', 'geometry', 'bodies', 'edges', 'faces', 'features', 'sketch', 'feature_map', 'loops', or 'decompose_25d')",
+        "analysis_type": "string (required: 'mass_properties', 'geometry', 'bodies', 'edges', 'faces', 'features', 'sketch', 'feature_map', 'loops', 'decompose_25d', 'quiddity', or 'step_fuse')",
         "name": "string (required only for analysis_type='sketch' — the sketch feature name, e.g. 'Sketch2')",
         "from_feature": "string (optional, feature_map only — start the walk at this tree feature name; default = tree base)",
         "to_feature": "string (optional, feature_map only — end the walk at this tree feature name; default = tree end)",

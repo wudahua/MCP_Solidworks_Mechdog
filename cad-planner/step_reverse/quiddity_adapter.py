@@ -1,0 +1,577 @@
+"""Phase 2 STEP reverse adapter for quiddity (0.7.x) + brep_25d fusion pipeline.
+
+Bridges quiddity's Rust B-Rep feature recognition (turned_bodies, turned_steps,
+bores, fillets, fillet_groups, chamfers, holes, face_accounting) into:
+  1. Unified Observation / Hypothesis records (`step_reverse.report`).
+  2. Native SolidWorks Feature Graph IR (`revolve` for turned bodies, `fillet`
+     and `chamfer` modifier nodes with metric edge anchors).
+  3. Fusion pipeline combining `brep_25d` prismatic skeletons with `quiddity`
+     turned-body revolves and fillet/chamfer modifiers.
+"""
+
+from __future__ import annotations
+
+import copy
+import math
+import os
+from typing import Any, Dict, List, Optional, Tuple
+
+from .report import Hypothesis, Observation
+
+try:
+    import quiddity as _quiddity
+except ImportError:  # pragma: no cover - optional dependency
+    _quiddity = None
+
+
+def is_quiddity_available() -> bool:
+    return _quiddity is not None
+
+
+def quiddity_version() -> Optional[str]:
+    if _quiddity is None:
+        return None
+    return getattr(_quiddity, "__version__", "unknown")
+
+
+def _mm_to_m(v: float) -> float:
+    return round(float(v) / 1000.0, 9)
+
+
+def _pt_mm_to_m(pt: List[float]) -> List[float]:
+    return [_mm_to_m(pt[0]), _mm_to_m(pt[1]), _mm_to_m(pt[2])]
+
+
+def _normalize_axis_label(ax: Any) -> Optional[str]:
+    if isinstance(ax, str):
+        low = ax.strip().lower()
+        if low in ("x", "y", "z"):
+            return low
+    if isinstance(ax, (list, tuple)) and len(ax) >= 3:
+        ax_abs = [abs(float(ax[0])), abs(float(ax[1])), abs(float(ax[2]))]
+        m = max(ax_abs)
+        if m > 0.99:
+            return ("x", "y", "z")[ax_abs.index(m)]
+    return None
+
+
+def _build_turned_revolve_nodes(
+    turned_body: Dict[str, Any],
+    turned_steps: List[Dict[str, Any]],
+    node_prefix: str = "q",
+) -> Tuple[List[Dict[str, Any]], List[str]]:
+    """Synthesize a closed 2D sketch + revolve IR pair from a quiddity turned_body + turned_steps.
+
+    Returns (nodes, warnings). Coordinates are converted from quiddity mm -> IR meters.
+    """
+    warnings: List[str] = []
+    axis_label = _normalize_axis_label(turned_body.get("axis"))
+    if axis_label not in ("x", "y", "z"):
+        return [], [f"unsupported turned_body axis: {turned_body.get('axis')!r}"]
+
+    axis_pt = turned_body.get("axis_point") or [0.0, 0.0, 0.0]
+    body_key = turned_body.get("body_key")
+    # Match turned_steps belonging to this body (or all matching axis if single body)
+    steps = [
+        s for s in turned_steps
+        if _normalize_axis_label(s.get("axis")) == axis_label
+        and (body_key is None or (s.get("profile") or {}).get("body_key") == body_key)
+    ]
+    if not steps:
+        steps = [s for s in turned_steps if _normalize_axis_label(s.get("axis")) == axis_label]
+    if not steps:
+        # Fallback: single cylinder from od + length centered at axis_point
+        od = float(turned_body.get("od") or 0.0)
+        length = float(turned_body.get("length") or 0.0)
+        if od <= 0 or length <= 0:
+            return [], ["turned_body has neither turned_steps nor positive od/length"]
+        ax_i = ("x", "y", "z").index(axis_label)
+        c = float(axis_pt[ax_i])
+        steps = [{"lo": c - length / 2.0, "hi": c + length / 2.0, "diameter": od}]
+
+    # Sort outer steps by axial coordinate ascending
+    steps_sorted = sorted(steps, key=lambda s: (float(s["lo"]), float(s["hi"])))
+    lo_all = min(float(s["lo"]) for s in steps_sorted)
+    hi_all = max(float(s["hi"]) for s in steps_sorted)
+
+    # Determine inner bore radius along full span (if uniform through-bore exists)
+    bores = turned_body.get("bores") or []
+    bore_r = 0.0
+    if len(bores) == 1:
+        b0 = bores[0]
+        b_diam = float(b0.get("diameter") or 0.0)
+        b_span = b0.get("span") or []
+        if b_diam > 0 and len(b_span) == 2:
+            span_len = abs(float(b_span[1]) - float(b_span[0]))
+            if abs(span_len - (hi_all - lo_all)) <= 0.25:  # within 0.25 mm of full length
+                bore_r = b_diam / 2.0
+            else:
+                warnings.append("blind/partial bore detected; left for secondary hole cut")
+    elif len(bores) > 1:
+        warnings.append(f"{len(bores)} stepped bores detected; only uniform through-bore embedded in revolve")
+
+    # Build closed 2D (axial_mm, radius_mm) polyline:
+    # Start at (lo_all, bore_r) -> climb outer staircase -> end at (hi_all, bore_r) -> close to (lo_all, bore_r)
+    pts_ar: List[Tuple[float, float]] = [(lo_all, bore_r)]
+    for st in steps_sorted:
+        lo_s = float(st["lo"])
+        hi_s = float(st["hi"])
+        r_s = float(st["diameter"]) / 2.0
+        if r_s <= bore_r + 1e-6:
+            continue
+        if abs(pts_ar[-1][0] - lo_s) > 1e-6 or abs(pts_ar[-1][1] - r_s) > 1e-6:
+            pts_ar.append((lo_s, r_s))
+        pts_ar.append((hi_s, r_s))
+    pts_ar.append((hi_all, bore_r))
+
+    # Deduplicate consecutive identical points
+    clean_ar: List[Tuple[float, float]] = []
+    for p in pts_ar:
+        if not clean_ar or abs(p[0] - clean_ar[-1][0]) > 1e-6 or abs(p[1] - clean_ar[-1][1]) > 1e-6:
+            clean_ar.append(p)
+    if len(clean_ar) < 3:
+        return [], ["degenerate turned_body profile (< 3 vertices)"]
+
+    # Map (axial_mm, radius_mm) -> canonical sketch plane (datum, offset, (u_m, v_m), axis_line)
+    # Front plane: xdir=[1,0,0], ydir=[0,1,0], normal=[0,0,1]
+    # Top plane:   xdir=[1,0,0], ydir=[0,0,-1], normal=[0,1,0]
+    ax_x, ax_y, ax_z = float(axis_pt[0]), float(axis_pt[1]), float(axis_pt[2])
+    if axis_label == "y":
+        datum = "front"
+        offset_m = _mm_to_m(ax_z)
+        u_off = ax_x
+
+        def to_uv(a_mm: float, r_mm: float) -> Tuple[float, float]:
+            return (_mm_to_m(u_off + r_mm), _mm_to_m(a_mm))
+
+        axis_seg = {
+            "kind": "line",
+            "x1": _mm_to_m(u_off),
+            "y1": _mm_to_m(lo_all),
+            "x2": _mm_to_m(u_off),
+            "y2": _mm_to_m(hi_all),
+            "construction": True,
+        }
+    elif axis_label == "x":
+        datum = "front"
+        offset_m = _mm_to_m(ax_z)
+        v_off = ax_y
+
+        def to_uv(a_mm: float, r_mm: float) -> Tuple[float, float]:
+            return (_mm_to_m(a_mm), _mm_to_m(v_off + r_mm))
+
+        axis_seg = {
+            "kind": "line",
+            "x1": _mm_to_m(lo_all),
+            "y1": _mm_to_m(v_off),
+            "x2": _mm_to_m(hi_all),
+            "y2": _mm_to_m(v_off),
+            "construction": True,
+        }
+    else:  # axis == "z" -> Top plane (u=x, v=-z)
+        datum = "top"
+        offset_m = _mm_to_m(ax_y)
+        u_off = ax_x
+
+        def to_uv(a_mm: float, r_mm: float) -> Tuple[float, float]:
+            return (_mm_to_m(u_off + r_mm), _mm_to_m(-a_mm))
+
+        axis_seg = {
+            "kind": "line",
+            "x1": _mm_to_m(u_off),
+            "y1": _mm_to_m(-lo_all),
+            "x2": _mm_to_m(u_off),
+            "y2": _mm_to_m(-hi_all),
+            "construction": True,
+        }
+
+    uv_pts = [to_uv(a, r) for a, r in clean_ar]
+    profile: List[Dict[str, Any]] = [axis_seg]
+    n_pts = len(uv_pts)
+    for i in range(n_pts):
+        p1 = uv_pts[i]
+        p2 = uv_pts[(i + 1) % n_pts]
+        if abs(p1[0] - p2[0]) < 1e-9 and abs(p1[1] - p2[1]) < 1e-9:
+            continue
+        profile.append({"kind": "line", "x1": p1[0], "y1": p1[1], "x2": p2[0], "y2": p2[1]})
+
+    sk_ref: Dict[str, Any] = {"datum": datum}
+    if abs(offset_m) > 1e-7:
+        sk_ref["offset"] = offset_m
+        sk_ref["prefer_plane"] = True
+
+    sk_id = f"{node_prefix}_sk_rev"
+    rev_id = f"{node_prefix}_rev"
+    nodes = [
+        {
+            "id": sk_id,
+            "type": "sketch",
+            "ref": sk_ref,
+            "profile": profile,
+        },
+        {
+            "id": rev_id,
+            "type": "revolve",
+            "sketch": sk_id,
+            "operation": "boss",
+            "angle": round(2.0 * math.pi, 12),
+            "axis": {
+                "x1": axis_seg["x1"],
+                "y1": axis_seg["y1"],
+                "x2": axis_seg["x2"],
+                "y2": axis_seg["y2"],
+            },
+        },
+    ]
+    return nodes, warnings
+
+
+def _extract_fillet_chamfer_nodes(
+    rec: Dict[str, Any],
+    start_idx: int = 1,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Extract IR `fillet` and `chamfer` modifier nodes from a quiddity recognition dict."""
+    fillet_nodes: List[Dict[str, Any]] = []
+    chamfer_nodes: List[Dict[str, Any]] = []
+
+    fillets = rec.get("fillets") or []
+    fillet_groups = rec.get("fillet_groups") or []
+
+    # Group fillets by fillet_groups when available, else group by rounded radius
+    used_fillet_indices = set()
+    f_counter = start_idx
+    for grp in fillet_groups:
+        rad_mm = float(grp.get("radius") or 0.0)
+        if rad_mm <= 0:
+            continue
+        rad_m = _mm_to_m(rad_mm)
+        # Collect all fillets whose chains intersect grp.chains (or faces intersect grp.faces)
+        grp_faces = set(grp.get("faces") or [])
+        anchors: List[Dict[str, Any]] = []
+        for idx, fl in enumerate(fillets):
+            if idx in used_fillet_indices:
+                continue
+            fl_faces = set(fl.get("faces") or [])
+            if grp_faces and not (fl_faces & grp_faces):
+                continue
+            at = fl.get("at")
+            if isinstance(at, list) and len(at) == 3:
+                anchors.append({
+                    "near": _pt_mm_to_m(at),
+                    "snap_tol": round(max(rad_m * 0.75, 0.002), 6),
+                    "hint": f"quiddity fillet R={rad_mm:.3g}mm ({fl.get('side', 'convex')})",
+                })
+                used_fillet_indices.add(idx)
+        if anchors:
+            fillet_nodes.append({
+                "id": f"qf{f_counter}",
+                "type": "fillet",
+                "radius": rad_m,
+                "edges": anchors,
+            })
+            f_counter += 1
+
+    # Any ungrouped fillets
+    for idx, fl in enumerate(fillets):
+        if idx in used_fillet_indices:
+            continue
+        rad_mm = float(fl.get("radius") or 0.0)
+        at = fl.get("at")
+        if rad_mm <= 0 or not (isinstance(at, list) and len(at) == 3):
+            continue
+        rad_m = _mm_to_m(rad_mm)
+        fillet_nodes.append({
+            "id": f"qf{f_counter}",
+            "type": "fillet",
+            "radius": rad_m,
+            "edges": [{
+                "near": _pt_mm_to_m(at),
+                "snap_tol": round(max(rad_m * 0.75, 0.002), 6),
+                "hint": f"quiddity fillet R={rad_mm:.3g}mm ({fl.get('side', 'convex')})",
+            }],
+        })
+        f_counter += 1
+
+    chamfers = rec.get("chamfers") or []
+    c_counter = start_idx
+    for ch in chamfers:
+        leg1 = float(ch.get("leg1") or 0.0)
+        leg2 = float(ch.get("leg2") or leg1)
+        angle_deg = float(ch.get("angle") or 45.0)
+        # Prefer exact pre-chamfer sharp edge midpoint `corner`, fallback to chamfer face point `at`
+        pt = ch.get("corner") or ch.get("at")
+        if leg1 <= 0 or not (isinstance(pt, list) and len(pt) == 3):
+            continue
+        d1_m = _mm_to_m(leg1)
+        d2_m = _mm_to_m(leg2)
+        used_corner = ch.get("corner") is not None
+        anchor: Dict[str, Any] = {
+            "near": _pt_mm_to_m(pt),
+            "hint": f"quiddity chamfer {leg1:.3g}x{angle_deg:.3g}deg",
+        }
+        if not used_corner:
+            anchor["snap_tol"] = round(max(d1_m * 1.2, 0.002), 6)
+        if abs(d1_m - d2_m) <= 1e-7:
+            chamfer_nodes.append({
+                "id": f"qch{c_counter}",
+                "type": "chamfer",
+                "chamfer_type": "distance_angle",
+                "distance": d1_m,
+                "angle": round(math.radians(angle_deg), 9),
+                "edges": [anchor],
+            })
+        else:
+            chamfer_nodes.append({
+                "id": f"qch{c_counter}",
+                "type": "chamfer",
+                "chamfer_type": "distance_distance",
+                "distance": d1_m,
+                "distance2": d2_m,
+                "edges": [anchor],
+            })
+        c_counter += 1
+
+    return fillet_nodes, chamfer_nodes
+
+
+def analyze_step_with_quiddity(step_path: str) -> Dict[str, Any]:
+    """Run quiddity.recognise(step_path) and convert results to observations, hypotheses, and IR candidates."""
+    if _quiddity is None:
+        return {
+            "available": False,
+            "error": "quiddity package not installed (run: pip install quiddity)",
+        }
+    if not os.path.isfile(step_path):
+        return {
+            "available": True,
+            "error": f"STEP file not found: {step_path}",
+        }
+
+    rec = _quiddity.recognise(step_path)
+    doc = rec.get("document") or {}
+    fa = doc.get("face_accounting") or {}
+
+    observations: List[Dict[str, Any]] = []
+    hypotheses: List[Dict[str, Any]] = []
+    warnings: List[str] = []
+
+    turned_bodies = rec.get("turned_bodies") or []
+    turned_steps = rec.get("turned_steps") or []
+    fillets = rec.get("fillets") or []
+    chamfers = rec.get("chamfers") or []
+    holes = rec.get("holes") or []
+    pockets = rec.get("pockets") or []
+    slots = rec.get("slots") or []
+    bosses = rec.get("bosses") or []
+
+    obs_i = 1
+    for tb in turned_bodies:
+        observations.append(Observation(
+            id=f"q_obs_{obs_i}",
+            kind="turned_body",
+            measurements={
+                "axis": tb.get("axis"),
+                "axis_point_mm": tb.get("axis_point"),
+                "od_mm": tb.get("od"),
+                "length_mm": tb.get("length"),
+                "step_count": len(turned_steps),
+                "bore_count": len(tb.get("bores") or []),
+            },
+            source_engine="quiddity",
+        ).to_dict())
+        obs_i += 1
+    for fl in fillets:
+        observations.append(Observation(
+            id=f"q_obs_{obs_i}",
+            kind="fillet",
+            measurements={
+                "radius_mm": fl.get("radius"),
+                "at_mm": fl.get("at"),
+                "side": fl.get("side"),
+                "axis": fl.get("axis"),
+            },
+            source_engine="quiddity",
+            face_indices=list(fl.get("faces") or []),
+        ).to_dict())
+        obs_i += 1
+    for ch in chamfers:
+        observations.append(Observation(
+            id=f"q_obs_{obs_i}",
+            kind="chamfer",
+            measurements={
+                "leg1_mm": ch.get("leg1"),
+                "leg2_mm": ch.get("leg2"),
+                "angle_deg": ch.get("angle"),
+                "corner_mm": ch.get("corner"),
+                "at_mm": ch.get("at"),
+            },
+            source_engine="quiddity",
+        ).to_dict())
+        obs_i += 1
+    for h in holes:
+        observations.append(Observation(
+            id=f"q_obs_{obs_i}",
+            kind="hole",
+            measurements={
+                "diameter_mm": h.get("diameter"),
+                "depth_mm": h.get("depth"),
+                "bottom": h.get("bottom"),
+                "axis": h.get("axis"),
+                "location_mm": h.get("location"),
+            },
+            source_engine="quiddity",
+            face_indices=list(h.get("bore_faces") or []),
+        ).to_dict())
+        obs_i += 1
+
+    revolve_nodes: List[Dict[str, Any]] = []
+    if len(turned_bodies) == 1:
+        revolve_nodes, rev_warns = _build_turned_revolve_nodes(turned_bodies[0], turned_steps)
+        warnings.extend(rev_warns)
+        if revolve_nodes:
+            hypotheses.append(Hypothesis(
+                id="q_hyp_revolve",
+                kind="revolve",
+                parameters={"axis": turned_bodies[0].get("axis"), "steps": len(turned_steps)},
+                evidence=["q_obs_1"],
+                status="candidate",
+            ).to_dict())
+    elif len(turned_bodies) > 1:
+        warnings.append(f"multiple turned_bodies ({len(turned_bodies)}) detected; only single-body revolve auto-synthesized")
+
+    fillet_nodes, chamfer_nodes = _extract_fillet_chamfer_nodes(rec)
+    for fn in fillet_nodes:
+        hypotheses.append(Hypothesis(
+            id=f"q_hyp_{fn['id']}",
+            kind="fillet",
+            parameters={"radius_m": fn["radius"], "edge_count": len(fn["edges"])},
+            evidence=[],
+            status="candidate",
+        ).to_dict())
+    for cn in chamfer_nodes:
+        hypotheses.append(Hypothesis(
+            id=f"q_hyp_{cn['id']}",
+            kind="chamfer",
+            parameters={"chamfer_type": cn["chamfer_type"], "distance_m": cn["distance"]},
+            evidence=[],
+            status="candidate",
+        ).to_dict())
+
+    ir_draft: Optional[Dict[str, Any]] = None
+    if revolve_nodes:
+        ir_draft = {
+            "schema_version": "0.8.0-mechdog-draft",
+            "units": "meters",
+            "nodes": revolve_nodes + fillet_nodes + chamfer_nodes,
+        }
+
+    return {
+        "available": True,
+        "engine": "quiddity",
+        "quiddity_version": quiddity_version(),
+        "step_path": step_path,
+        "feature_counts": {
+            "turned_bodies": len(turned_bodies),
+            "turned_steps": len(turned_steps),
+            "fillets": len(fillets),
+            "fillet_groups": len(rec.get("fillet_groups") or []),
+            "chamfers": len(chamfers),
+            "holes": len(holes),
+            "pockets": len(pockets),
+            "slots": len(slots),
+            "bosses": len(bosses),
+        },
+        "face_count": doc.get("face_count"),
+        "face_accounting": fa,
+        "observations": observations,
+        "hypotheses": hypotheses,
+        "revolve_nodes": revolve_nodes,
+        "fillet_nodes": fillet_nodes,
+        "chamfer_nodes": chamfer_nodes,
+        "ir_draft": ir_draft,
+        "warnings": warnings,
+    }
+
+
+def fuse_brep_and_quiddity(
+    step_path: str,
+    brep_25d_result: Optional[Dict[str, Any]] = None,
+    quiddity_result: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Fuse brep_25d prismatic decomposition with quiddity turned-body + fillet/chamfer recognition.
+
+    Decision policy (deterministic, fail-closed):
+      1. If quiddity recognizes a turned_body and emits a revolve IR -> route='quiddity_revolve'
+         (brep_25d cannot natively represent revolves).
+      2. Else if brep_25d emits a valid prismatic ir_draft:
+         - If quiddity also recognized fillets/chamfers -> append them to brep_25d's ir_draft
+           (route='brep_25d_plus_quiddity').
+         - Otherwise keep brep_25d's ir_draft verbatim (route='brep_25d_only').
+      3. Else if quiddity has an ir_draft -> route='quiddity_only'.
+      4. Else -> route='none', status='UNSUPPORTED'.
+    """
+    q_res = quiddity_result if quiddity_result is not None else analyze_step_with_quiddity(step_path)
+    q_ok = bool(q_res.get("available")) and not q_res.get("error")
+
+    b_ir = (brep_25d_result or {}).get("ir_draft") if isinstance(brep_25d_result, dict) else None
+    b_nodes = list(b_ir.get("nodes") or []) if isinstance(b_ir, dict) else []
+
+    q_rev = list(q_res.get("revolve_nodes") or []) if q_ok else []
+    q_fillets = list(q_res.get("fillet_nodes") or []) if q_ok else []
+    q_chamfers = list(q_res.get("chamfer_nodes") or []) if q_ok else []
+
+    warnings: List[str] = list((brep_25d_result or {}).get("warnings") or [])
+    if q_ok:
+        warnings.extend(q_res.get("warnings") or [])
+    elif q_res.get("error"):
+        warnings.append(f"quiddity unavailable: {q_res['error']}")
+
+    if q_rev:
+        fused_nodes = copy.deepcopy(q_rev) + copy.deepcopy(q_fillets) + copy.deepcopy(q_chamfers)
+        return {
+            "route": "quiddity_revolve",
+            "status": "READY",
+            "ir_draft": {
+                "schema_version": "0.8.0-mechdog-draft",
+                "units": "meters",
+                "nodes": fused_nodes,
+            },
+            "node_count": len(fused_nodes),
+            "quiddity_summary": q_res.get("feature_counts"),
+            "brep_25d_status": (brep_25d_result or {}).get("status"),
+            "warnings": warnings,
+        }
+
+    if b_nodes:
+        fused_nodes = copy.deepcopy(b_nodes)
+        existing_types = {n.get("type") for n in fused_nodes}
+        added_modifiers = 0
+        if q_fillets and "fillet" not in existing_types:
+            fused_nodes.extend(copy.deepcopy(q_fillets))
+            added_modifiers += len(q_fillets)
+        if q_chamfers and "chamfer" not in existing_types:
+            fused_nodes.extend(copy.deepcopy(q_chamfers))
+            added_modifiers += len(q_chamfers)
+        route = "brep_25d_plus_quiddity" if added_modifiers > 0 else "brep_25d_only"
+        ir_out = copy.deepcopy(b_ir)
+        ir_out["nodes"] = fused_nodes
+        return {
+            "route": route,
+            "status": "READY",
+            "ir_draft": ir_out,
+            "node_count": len(fused_nodes),
+            "modifiers_fused": added_modifiers,
+            "quiddity_summary": q_res.get("feature_counts") if q_ok else None,
+            "brep_25d_status": (brep_25d_result or {}).get("status"),
+            "warnings": warnings,
+        }
+
+    return {
+        "route": "none",
+        "status": "UNSUPPORTED",
+        "ir_draft": None,
+        "node_count": 0,
+        "quiddity_summary": q_res.get("feature_counts") if q_ok else None,
+        "brep_25d_status": (brep_25d_result or {}).get("status"),
+        "warnings": warnings,
+    }
