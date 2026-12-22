@@ -1141,12 +1141,25 @@ namespace SolidworksExecution.Services
         {
             try
             {
+                // Imported/dummy reference surfaces (type == "RefSurface") have no loft definition;
+                // tag them explicitly as imported_surface instead of misclassifying them as loft.
+                if (string.Equals(type, "RefSurface", StringComparison.OrdinalIgnoreCase))
+                {
+                    fj["imported_surface"] = true;
+                    return;
+                }
                 bool isSurf = type.IndexOf("RefSurf", StringComparison.OrdinalIgnoreCase) >= 0
                               || type.IndexOf("NetBlend", StringComparison.OrdinalIgnoreCase) >= 0;
-                var def = feat.GetDefinition() as ILoftFeatureData;
+                object rawDef = null;
+                try { rawDef = feat.GetDefinition(); } catch { }
+                if (rawDef is IBoundaryBossFeatureData)
+                    return; // handled as surface_boundary in TryReadStageS5Features
+                var def = rawDef as ILoftFeatureData;
                 if (def == null)
                 {
-                    if (!isSurf) return;
+                    bool isSurfLoft = type.IndexOf("Loft", StringComparison.OrdinalIgnoreCase) >= 0
+                                      || type.IndexOf("NetBlend", StringComparison.OrdinalIgnoreCase) >= 0;
+                    if (!isSurfLoft) return;
                     // Surface lofts (NetBlend) created via InsertLoftRefSurface2 may return null from GetDefinition();
                     // extract consumed profile/guide sketch count from sub-features.
                     int subSketches = 0;
@@ -1158,6 +1171,7 @@ namespace SolidworksExecution.Services
                         if (st == "ProfileFeature" || st == "3DProfileFeature") subSketches++;
                         sub = sub.GetNextSubFeature() as IFeature;
                     }
+                    if (subSketches == 0) return;
                     fj["loft"] = new JObject
                     {
                         ["is_surface"] = true,

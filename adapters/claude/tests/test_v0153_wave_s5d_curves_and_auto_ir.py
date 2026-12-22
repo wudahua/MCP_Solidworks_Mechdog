@@ -107,6 +107,15 @@ class TestWaveS5DCurvesAndAutoIR(unittest.TestCase):
         self.assertEqual(nodes[2]["surface"], "n2")
         self.assertEqual(nodes[3]["surface"], "n3")
 
+    def test_refsurface_classified_as_imported_surface_not_loft(self):
+        analyze_cs = os.path.join(
+            REPO, "execution", "solidworks", "SolidworksExecution", "Services", "SolidWorksService.Analyze.cs"
+        )
+        with open(analyze_cs, encoding="utf-8") as fh:
+            src = fh.read()
+        self.assertIn('string.Equals(type, "RefSurface", StringComparison.OrdinalIgnoreCase)', src)
+        self.assertIn('fj["imported_surface"] = true;', src)
+
 
 if __name__ == "__main__":
     unittest.main()
