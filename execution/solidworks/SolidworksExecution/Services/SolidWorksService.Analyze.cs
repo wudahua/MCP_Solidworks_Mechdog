@@ -3056,7 +3056,7 @@ namespace SolidworksExecution.Services
                                         if (spCurve.GetEndParams(out t0, out t1, out isClosed, out isPeriodic) && Math.Abs(t1 - t0) > 1e-12)
                                         {
                                             var sampledPts = new JArray();
-                                            const int nSamples = 9;
+                                            const int nSamples = 33;
                                             for (int si = 0; si < nSamples; si++)
                                             {
                                                 double t = t0 + (t1 - t0) * si / (nSamples - 1);

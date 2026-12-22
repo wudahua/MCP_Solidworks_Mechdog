@@ -21,9 +21,9 @@
 - `save_analysis → Feature Graph IR → rebuild_from_ir → compare_parts` 逆向回环。
 - DXF/DWG 图纸分析（当前 `analyze_drawing` 仅对带 `UP/DOWN` 折弯标注的钣金展开图提供直接构建路径；其他图纸返回 `NOT_DIRECT` 并附完整分析供 `submit_feature_graph` 使用）及 `submit_feature_graph` 正向建模。
 
-## 能力边界矩阵（`v0.12.0` 稳定基线）
+## 能力边界矩阵（`v0.12.1` 稳定基线）
 
-| 能力域 | `v0.12.0` 已验证覆盖（SW2024 SP4 / SW2026 SP0） | 明确边界 / `v0.13+` 路线图 |
+| 能力域 | `v0.12.1` 已验证覆盖（SW2024 SP4 / SW2026 SP0） | 明确边界 / `v0.13+` 路线图 |
 |---|---|---|
 | **实体特征** | 拉伸/切除（`blind`/`through_all`/`through_all_both`/`up_to_next`/`up_to_surface`/`offset_from_surface`/`up_to_body`/`mid_plane` + 原生 `from_offset` + `region_anchors` + 薄壁）、旋转（`boss`/`cut`/`one_direction`/`mid_plane`/`two_direction` + 外部基准轴 + 多构造线自动轴回读）、扫描/放样（引导线/相切控制）、筋、异型孔（2D/3D `point+axis`）、常半径/圆锥/完整圆角（`FullRound`）、倒角、抽壳、线性/圆周/曲线阵列（特征与多实体 `bodies`）、镜像（特征与多实体 + `knit_surfaces`）、实体分割（`split_body`）、组合（`combine`）、移动/复制实体（含零位移 `MOVE_NO_EFFECT` 守卫）、**STEP/哑实体双引擎逆向框架（Phase 0 + Phase 1 + 2.5D 深化）**：`recognize_features`（FeatureWorks 原生薄适配）+ `analyze_model(loops/decompose_25d)`（非圆通槽/盲腔、切片合并、过渡面 `face_accounting`、多实体逐体拆解）+ `cad-planner/step_reverse/`（配对语料与 Gate E/F 验证器） | 变半径圆角（`VarFillet`）、自由曲面体全自动反特征、`quiddity` 融合与有界历史搜索（Phase 2–4） |
 | **参数化草图** | 2D/3D 草图（直线/圆/圆弧/3点弧/矩形/椭圆/样条/直槽/弧槽/点 + B-Spline 阶数/控制点/节点向量导出）；Front/Top/Right/偏置面/翻转 frame 跨基准面 `add_dimension`（坐标 + 0 基 `entity_index`/`entity_index2`）；原生 `FullyDefineSketch` / `auto_dimension`；`analyze_model(sketch)` 求解状态（`under_defined`/`fully_defined`/`over_defined`）；`submit_feature_graph(sketch_mode="frozen"|"auto_dimension"|"fully_defined")` | — |
@@ -404,8 +404,13 @@
   - **新增 `recognize_features`（`SolidWorksService.FeatureWorks.cs`）**：FeatureWorks 晚绑定 COM 薄适配（零 `SolidWorks.Interop.fworks.dll` 打包依赖，自动尝试 `LoadAddIn(fworks.dll)`，默认 `add_constraints=true` 且禁用 `allow_fail_creation` 失败关闭，强制回读实际原生特征/残留导入体/错误特征）。
   - **深化 `brep_25d.py` & `ReadFaceLoops`**：支持非圆内腔（矩形/多边形/腰形槽）通槽与盲腔识别及同轮廓相邻凸台切片自动合并、圆角/倒角过渡面检测与 `face_accounting`（`explained`/`transition`/`unexplained` 逐面解释统计）、多实体 `body_index` 逐体独立拆解。
   - **新增 `cad-planner/step_reverse/`（Phase 0 验证框架）**：统一 `Observation / Hypothesis / Operation` 与 `mechdog.step-reverse-report/1` 报告模型、自生成 STEP 基准语料（`corpus.py`）以及 Gate D/E/F 验证器（原生树审计 + 关键尺寸扰动恢复可编辑性测试 + 保存关闭重载验证）。
+- `v0.12.1` SW2026 双份实战反馈质量加固版（79 个 MCP 工具）：
+  - **`brep_25d.py` 轮廓闭合性门禁与显式降级**：对非圆 2D 轮廓执行端点连通度闭合校验，禁止含相贯 `spline` 边或断点未闭合的开口轮廓进入 `ir_draft`；存在 `unsupported_edge_count > 0` 或 `open_loops` 时强制将 `status` 降级为 `PARTIAL` / `UNSUPPORTED_GEOMETRY` 并输出 `open_loops` 与诊断告警；偏置草图自动携带规范 `frame`。
+  - **修正 `swMateType_e = 10` 为 `"gear"` 并补全全枚举（`SolidWorksService.Assembly.cs`）**：修复 `case 10` 曾被误标为 `"belt"` 的缺陷，一次性补全 `cam_follower`/`rack_pinion`/`screw`/`linear_coupler`/`universal_joint`/`slider`/`magnetic` 翻译，消灭 `unknown_10`。
+  - **IR + `lowering` + `compiler` 补齐 `surface_revolve`**：纳入 `SURFACE_PRODUCERS` 与 `FEATURE_PRODUCERS`，打通薄壁回转曲面（`surface_revolve` → `thicken`）IR 链路。
+  - **合规与透明度加固**：`save_body_as_part` 回执附带 `DUMB_SOLID_COMPLIANCE_RISK` 提示；`compare_assemblies` 输出 `fixed_state` 对比（`A: Xfixed/Yfloat vs B: Xfixed/Yfloat`）；`save_analysis` 装配组件显式标注 `rotation_order: "column_major"`；`SolidWorksService.Analyze.cs` 隐式 2 点样条回退采样由 `9` 提升至 `33` 点。
 
-上述修改已通过全量离线测试（含 `test_schema_contract.py`）。历史跨版本核心能力已在三版本验证；12 项实机冒烟基线已在 **SolidWorks 2024 SP4** 与 **SolidWorks 2026 SP0** 全量 **12/12 PASS**，**SolidWorks 2025 SP5** 详见 `docs/LIVE_SMOKE_BASELINE.md` 待复测项。`v0.12.0`（79 个 MCP 工具）离线契约 **79 工具 + 14 资源 + 2 模板 + VERSION=0.12.0 同步**，Release 校验清单同时包含执行层 ZIP 与 `execution/MCP_Solidworks_Mechdog.exe` 单文件 SHA-256。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
+上述修改已通过全量离线测试（含 `test_schema_contract.py`）。历史跨版本核心能力已在三版本验证；12 项实机冒烟基线已在 **SolidWorks 2024 SP4** 与 **SolidWorks 2026 SP0** 全量 **12/12 PASS**，**SolidWorks 2025 SP5** 详见 `docs/LIVE_SMOKE_BASELINE.md` 待复测项。`v0.12.1`（79 个 MCP 工具）离线契约 **79 工具 + 14 资源 + 2 模板 + VERSION=0.12.1 同步**，Release 校验清单同时包含执行层 ZIP 与 `execution/MCP_Solidworks_Mechdog.exe` 单文件 SHA-256。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
 
 2026-12-06，`v0.1.0` 已在 SolidWorks 2024 SP4 上通过新零件、文档比较、索引边圆角、装配批量写入、up_to_body、圆形几何阵列、抽壳和 15 实例输送机只读实机回归。
 

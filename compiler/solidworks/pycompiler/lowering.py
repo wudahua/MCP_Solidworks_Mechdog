@@ -1066,6 +1066,26 @@ def lower_surface_extrude(node):
     return [Op("surface_feature", params, "surface_extrude d=%g" % float(node["depth"]))]
 
 
+def lower_surface_revolve(node, sketch_name=None):
+    """surface_revolve -> surface_feature(feature_type='revolve')."""
+    angle_rad = float(node.get("angle") if node.get("angle") is not None else 2.0 * math.pi)
+    angle_deg = round(math.degrees(angle_rad), 6)
+    ax = node.get("axis") or {"x1": 0.0, "y1": 0.0, "x2": 0.0, "y2": 0.001}
+    params = {
+        "feature_type": "revolve",
+        "angle": angle_deg,
+        "axis_x1": float(ax.get("x1", 0.0)),
+        "axis_y1": float(ax.get("y1", 0.0)),
+        "axis_x2": float(ax.get("x2", 0.0)),
+        "axis_y2": float(ax.get("y2", 0.001)),
+    }
+    if sketch_name:
+        params["sketch_name"] = sketch_name
+    if node.get("reversed") is True:
+        params["reverse"] = True
+    return [Op("surface_feature", params, "surface_revolve angle=%gdeg" % angle_deg)]
+
+
 def lower_surface_loft(node, profile_names, guide_names=None):
     """surface_loft -> surface_feature(feature_type='loft')."""
     params = {

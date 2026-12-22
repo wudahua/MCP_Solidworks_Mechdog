@@ -69,6 +69,7 @@
       "sketch_3d",
       "sketched_bend",
       "surface_extrude",
+      "surface_revolve",
       "surface_loft",
       "surface_planar",
       "sweep",
@@ -210,6 +211,7 @@
       "mirror_body",
       "move_copy_body",
       "surface_extrude",
+      "surface_revolve",
       "surface_loft",
       "surface_planar",
       "trim_surface"
@@ -237,6 +239,7 @@
       "shell",
       "sketched_bend",
       "surface_extrude",
+      "surface_revolve",
       "surface_loft",
       "surface_planar",
       "sweep",
@@ -573,6 +576,13 @@
       "reversed": "boolean (optional, default false)",
       "mid_plane": "boolean (optional, default false)",
       "cap_ends": "boolean (optional, default false)"
+    },
+    "surface_revolve": {
+      "description": "Surface revolution (v0.12.1: surface_feature(feature_type='revolve')). Records the runtime sheet body name in node_features for downstream thicken/knit_surface/mirror_body.",
+      "sketch": "string — id of the immediately preceding sketch node",
+      "angle": "number (optional, default 2*pi) — radians in (0, 2*pi]",
+      "axis": "{x1, y1, x2, y2} (optional, default vertical axis at x=0) — sketch 2D axis segment in meters",
+      "reversed": "boolean (optional, default false)"
     },
     "surface_loft": {
       "description": "Multi-profile surface loft (Stage S3: InsertLoftRefSurface2). Supports open/closed profiles, guide_curves (Mark=2), and tangency controls; records the runtime sheet body name in node_features.",

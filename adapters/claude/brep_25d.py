@@ -273,6 +273,58 @@ def _loop_to_profile(
     return prims, unsupported
 
 
+def _check_profile_closed(
+    prims: List[Dict[str, Any]],
+    tol: float = _GEOM_TOL,
+) -> Tuple[bool, List[List[float]]]:
+    """Verify that a 2D IR sketch profile forms closed loop(s) with no dangling endpoints.
+
+    A full circle is closed. For line/arc_3point chains, every endpoint cluster must have
+    even degree (>= 2); any vertex with odd degree indicates an open/broken contour.
+    """
+    if not prims:
+        return (False, [])
+    if all(p.get("kind") == "circle" for p in prims):
+        return (True, [])
+    endpoints: List[Tuple[float, float]] = []
+    for p in prims:
+        k = p.get("kind")
+        if k == "circle":
+            continue
+        elif k in ("line", "arc_3point"):
+            endpoints.append((float(p["x1"]), float(p["y1"])))
+            endpoints.append((float(p["x2"]), float(p["y2"])))
+    if not endpoints:
+        return (False, [])
+    # Cluster endpoints within tol
+    clusters: List[List[Tuple[float, float]]] = []
+    for pt in endpoints:
+        placed = False
+        for cl in clusters:
+            if _dist2(pt, cl[0]) <= tol:
+                cl.append(pt)
+                placed = True
+                break
+        if not placed:
+            clusters.append([pt])
+    dangling: List[List[float]] = []
+    for cl in clusters:
+        if len(cl) % 2 != 0:
+            ax = sum(p[0] for p in cl) / len(cl)
+            ay = sum(p[1] for p in cl) / len(cl)
+            dangling.append([round(ax, 6), round(ay, 6)])
+    return (len(dangling) == 0, dangling)
+
+
+def _datum_frame(spec: Dict[str, Any], offset: float, precision: int) -> Dict[str, Any]:
+    av = spec["axis"]
+    return {
+        "origin": [round(av[0] * offset, precision), round(av[1] * offset, precision), round(av[2] * offset, precision)],
+        "xdir": [round(x, precision) for x in spec["u"]],
+        "ydir": [round(x, precision) for x in spec["v"]],
+    }
+
+
 def _profile_signature(prims: List[Dict[str, Any]]) -> Tuple[Any, ...]:
     """Order-independent geometric signature to deduplicate identical 2D contours."""
     items: List[Tuple[Any, ...]] = []
@@ -444,18 +496,35 @@ def _decompose_single_body(
     # For non-circular pocket detection: map sig -> list of {lvl_idx, sign, face_i, profile}
     outer_sigs_by_sign: Dict[Tuple[Any, int], List[Tuple[int, Any]]] = {}
     inner_noncircle_entries: List[Dict[str, Any]] = []
+    open_loops: List[Dict[str, Any]] = []
 
     for cf in cap_faces:
         lvl_idx = min(range(len(levels)), key=lambda i: abs(levels[i] - cf["h"]))
         fi = cf["face"].get("i")
         outer_profiles: List[List[Dict[str, Any]]] = []
-        for lp in cf["face"].get("loops") or []:
+        for lp_idx, lp in enumerate(cf["face"].get("loops") or []):
             prims, unsup = _loop_to_profile(lp, spec, precision)
             unsupported_edges += unsup
+            is_outer = bool(lp.get("is_outer"))
+            is_closed, dangling = _check_profile_closed(prims)
+            if unsup > 0 or not is_closed:
+                open_loops.append({
+                    "face_index": fi,
+                    "loop_index": lp_idx,
+                    "is_outer": is_outer,
+                    "unsupported_edges": unsup,
+                    "open_endpoints": dangling,
+                })
+                warnings.append(
+                    f"Face #{fi} loop #{lp_idx} ({'outer' if is_outer else 'inner'}) skipped: "
+                    f"{unsup} unsupported edge(s) (e.g. intersection spline), contour is open "
+                    f"({len(dangling)} dangling endpoint(s)) and excluded from ir_draft."
+                )
+                continue
             if not prims:
                 continue
             sig = _profile_signature(prims)
-            if lp.get("is_outer"):
+            if is_outer:
                 outer_profiles.append(prims)
                 if sig:
                     outer_sigs_by_sign.setdefault((sig, cf["sign"]), []).append((lvl_idx, fi))
@@ -682,14 +751,16 @@ def _decompose_single_body(
         sk_id = _next_id("sk_slab_")
         ex_id = _next_id("boss_slab_")
         plane_obj: Dict[str, Any] = {"datum": datum, "prefer_plane": True}
-        if abs(h_mid) > 1e-7:
-            plane_obj["offset"] = round(h_mid, precision)
-        nodes.append({
+        sk_node: Dict[str, Any] = {
             "id": sk_id,
             "type": "sketch",
             "ref": plane_obj,
             "profile": sl["profile"],
-        })
+        }
+        if abs(h_mid) > 1e-7:
+            plane_obj["offset"] = round(h_mid, precision)
+            sk_node["frame"] = _datum_frame(spec, h_mid, precision)
+        nodes.append(sk_node)
         nodes.append({
             "id": ex_id,
             "type": "extrude",
@@ -711,14 +782,16 @@ def _decompose_single_body(
         sk_id = _next_id("sk_pocket_")
         cut_id = _next_id("cut_pocket_")
         plane_obj = {"datum": datum, "prefer_plane": True}
-        if abs(h_mid) > 1e-7:
-            plane_obj["offset"] = round(h_mid, precision)
-        nodes.append({
+        sk_pk: Dict[str, Any] = {
             "id": sk_id,
             "type": "sketch",
             "ref": plane_obj,
             "profile": pk["profile"],
-        })
+        }
+        if abs(h_mid) > 1e-7:
+            plane_obj["offset"] = round(h_mid, precision)
+            sk_pk["frame"] = _datum_frame(spec, h_mid, precision)
+        nodes.append(sk_pk)
         cut_node: Dict[str, Any] = {
             "id": cut_id,
             "type": "extrude",
@@ -751,9 +824,7 @@ def _decompose_single_body(
         sk_id = _next_id("sk_hole_")
         cut_id = _next_id("cut_hole_")
         plane_obj = {"datum": datum, "prefer_plane": True}
-        if abs(h_mid) > 1e-7:
-            plane_obj["offset"] = round(h_mid, precision)
-        nodes.append({
+        sk_h: Dict[str, Any] = {
             "id": sk_id,
             "type": "sketch",
             "ref": plane_obj,
@@ -763,7 +834,11 @@ def _decompose_single_body(
                 "cy": hole["cy"],
                 "diameter": hole["diameter"],
             }],
-        })
+        }
+        if abs(h_mid) > 1e-7:
+            plane_obj["offset"] = round(h_mid, precision)
+            sk_h["frame"] = _datum_frame(spec, h_mid, precision)
+        nodes.append(sk_h)
         cut_node = {
             "id": cut_id,
             "type": "extrude",
@@ -869,9 +944,7 @@ def _decompose_single_body(
             sk_id = _next_id("sk_xhole_")
             cut_id = _next_id("cut_xhole_")
             plane_obj = {"datum": o_datum, "prefer_plane": True}
-            if abs(h_mid) > 1e-7:
-                plane_obj["offset"] = round(h_mid, precision)
-            nodes.append({
+            sk_xh: Dict[str, Any] = {
                 "id": sk_id,
                 "type": "sketch",
                 "ref": plane_obj,
@@ -881,7 +954,11 @@ def _decompose_single_body(
                     "cy": th["cy"],
                     "diameter": th["diameter"],
                 }],
-            })
+            }
+            if abs(h_mid) > 1e-7:
+                plane_obj["offset"] = round(h_mid, precision)
+                sk_xh["frame"] = _datum_frame(ospec, h_mid, precision)
+            nodes.append(sk_xh)
             cut_node = {
                 "id": cut_id,
                 "type": "extrude",
@@ -956,18 +1033,38 @@ def _decompose_single_body(
         "unexplained_faces": unexplained_faces,
     }
 
-    ir_draft: Dict[str, Any] = {
-        "schema_version": "0.8.0-mechdog-draft",
-        "kind": "part",
-        "name": name,
-        "units": "meters",
-        "prefer_plane": True,
-        "nodes": nodes,
-    }
-    validation_errors = _validate_ir_draft(ir_draft)
+    ir_draft: Optional[Dict[str, Any]] = None
+    validation_errors: List[str] = []
+    if nodes and slab_count > 0:
+        ir_draft = {
+            "schema_version": "0.8.0-mechdog-draft",
+            "kind": "part",
+            "name": name,
+            "units": "meters",
+            "prefer_plane": True,
+            "nodes": nodes,
+        }
+        validation_errors = _validate_ir_draft(ir_draft)
+    else:
+        validation_errors = ["no_closed_25d_slabs"]
+
+    # Fail-closed status: never return bare "OK" when unsupported edges or open loops occurred!
+    if open_loops or unsupported_edges > 0:
+        if ir_draft is None:
+            status = "UNSUPPORTED_GEOMETRY"
+        else:
+            status = "PARTIAL"
+        if not validation_errors:
+            validation_errors.append(
+                f"open_or_unsupported_loops: {len(open_loops)} open loop(s), {unsupported_edges} unsupported edge(s)"
+            )
+    elif validation_errors:
+        status = "DRAFT_WITH_WARNINGS"
+    else:
+        status = "OK"
 
     return {
-        "status": "OK" if not validation_errors else "DRAFT_WITH_WARNINGS",
+        "status": status,
         "body_index": body_index,
         "principal_axis": principal,
         "datum": datum,
@@ -983,6 +1080,7 @@ def _decompose_single_body(
             "chamfers": chamfer_transitions,
         },
         "face_accounting": face_accounting,
+        "open_loops": open_loops,
         "unsupported_edge_count": unsupported_edges,
         "warnings": warnings,
         "ir_draft": ir_draft,

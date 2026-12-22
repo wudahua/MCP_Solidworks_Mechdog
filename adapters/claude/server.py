@@ -586,7 +586,10 @@ def save_body_as_part(body_index: int, file_path: str) -> str:
     file_path and closed, and the source document is re-activated. Use for flattened assembly
     imports whose per-part files don't exist: one file per DISTINCT body (fingerprint-deduped),
     then instances reference it with recovered transforms."""
-    return _call("save_body_as_part", {"body_index": body_index, "file_path": file_path})
+    res = _call("save_body_as_part", {"body_index": body_index, "file_path": file_path})
+    if res.startswith("COMPLETED"):
+        res += " | warning=DUMB_SOLID_COMPLIANCE_RISK(BaseBody_only_not_feature_level)"
+    return res
 
 
 # ---------------------------------------------------------------------------
@@ -3768,6 +3771,14 @@ def _save_assembly_analysis(src: str, sha: str, *, recursive: bool = False, _vis
     if subassembly_artifacts:
         relationships["subassembly_artifacts"] = subassembly_artifacts
 
+    # v0.12.1 (P0-5): Explicitly tag assembly component transforms with rotation_order="column_major"
+    # so downstream insert_components / IR callers never silently misinterpret column-major as row-major.
+    if isinstance(components, dict):
+        components.setdefault("transform_rotation_order", "column_major")
+        for _comp in components.get("components") or []:
+            if isinstance(_comp, dict) and "transform" in _comp:
+                _comp.setdefault("rotation_order", "column_major")
+
     artifact = {
         "identity": {
             "source_path": src,
@@ -4682,12 +4693,16 @@ def compare_assemblies(
         mismatch_pairs.sort(key=lambda x: (x[0], x[1]), reverse=True)
         top_str = "; ".join(f"{na}<->{nb}(dpos={pos:.6g}m,drot={rot:.3g})" for pos, rot, na, nb in mismatch_pairs[:5])
         mismatch_line = f"\nmismatch_top: {top_str}"
+    fixed_a = sum(1 for c in comps_a if c.get("fixed"))
+    fixed_b = sum(1 for c in comps_b if c.get("fixed"))
+    fixed_flag = "" if (fixed_a == fixed_b and len(comps_a) == len(comps_b)) else " [fixed_state_differs]"
+    fixed_line = f"\nfixed_state: A={fixed_a}fixed/{len(comps_a) - fixed_a}float B={fixed_b}fixed/{len(comps_b) - fixed_b}float{fixed_flag}"
     return (f"COMPLETED | verified_criteria={verdict_label} | "
             f"components A={len(comps_a)} B={len(comps_b)} set={'EXACT' if set_exact else 'DIFFER'} | "
             f"{tf_summary} | "
             f"mates A={len(mates_a)} B={len(mates_b)} types={'MATCH' if types_a == types_b else 'DIFFER'} | "
             f"volume dV={fmt(dv, '.4f')}% area dA={fmt(da, '.4f')}% | reference=A ({doc_a})\n"
-            f"documents: {_compare_document_evidence(identity_a, identity_b)}{mismatch_line}{mate_detail_line}")
+            f"documents: {_compare_document_evidence(identity_a, identity_b)}{fixed_line}{mismatch_line}{mate_detail_line}")
 
 
 def _load_validation_engine():

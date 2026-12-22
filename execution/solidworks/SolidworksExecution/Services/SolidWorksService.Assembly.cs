@@ -22,8 +22,7 @@ namespace SolidworksExecution.Services
         // from swconst 2026-07-09).
         // ==================================================================
 
-        // swMateType_e — only the vocabulary slice + safe neighbors get canonical names;
-        // anything else reports unknown_<n> and becomes a VOCABULARY_GAP at the IR step (C5).
+        // swMateType_e — authoritative full enum mapping from SolidWorks.Interop.swconst.swMateType_e.
         private static string MateTypeName(int t)
         {
             switch (t)
@@ -36,15 +35,22 @@ namespace SolidworksExecution.Services
                 case 5: return "distance";
                 case 6: return "angle";
                 case 8: return "symmetric";
-                case 10: return "belt";
+                case 9: return "cam_follower";
+                case 10: return "gear";
                 case 11: return "width";
                 case 12: return "lock_to_sketch";
+                case 13: return "rack_pinion";
                 case 15: return "path";
                 case 16: return "lock";
+                case 17: return "screw";
+                case 18: return "linear_coupler";
+                case 19: return "universal_joint";
                 case 20: return "coordinate";
                 case 21: return "slot";
                 case 22: return "hinge";
+                case 23: return "slider";
                 case 24: return "profile_center";
+                case 25: return "magnetic";
                 default: return "unknown_" + t;
             }
         }

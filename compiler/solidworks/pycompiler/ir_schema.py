@@ -41,7 +41,7 @@ ANCHOR_KINDS = ANCHOR_KINDS_FACE | ANCHOR_KINDS_EDGE
 NODE_TYPES = frozenset(("box", "sketch", "sketch_3d", "helix", "extrude", "revolve", "sweep", "rib", "hole", "fillet",
                         "chamfer", "shell", "loft", "linear_pattern", "circular_pattern", "curve_pattern", "sheet_metal",
                         "sketched_bend", "mirror", "edge_flange", "hem",
-                        "surface_extrude", "surface_loft", "surface_planar",
+                        "surface_extrude", "surface_revolve", "surface_loft", "surface_planar",
                         "knit_surface", "thicken", "mirror_body", "combine", "trim_surface", "move_copy_body")) \
     | ASSEMBLY_NODE_TYPES
 PROFILE_KINDS = frozenset(("rectangle", "circle", "line", "arc", "arc_3point", "ellipse", "spline", "slot", "slot_arc", "point"))
@@ -64,14 +64,14 @@ THIN_TYPES = frozenset(("one_direction", "opposite_direction", "mid_plane", "two
 # normal is that axis; 'flip' patterns toward the negative axis).
 PATTERN_DIRECTIONS = frozenset(("x", "y", "z"))
 BODY_PRODUCERS = frozenset(("box", "extrude", "revolve", "sweep", "move_copy_body"))  # node types whose body a 'hole' may reference
-SURFACE_PRODUCERS = frozenset(("surface_extrude", "surface_loft", "surface_planar", "knit_surface", "mirror_body", "trim_surface", "move_copy_body"))
+SURFACE_PRODUCERS = frozenset(("surface_extrude", "surface_revolve", "surface_loft", "surface_planar", "knit_surface", "mirror_body", "trim_surface", "move_copy_body"))
 # Node types that CREATE a named feature — valid seeds for a linear/circular/curve pattern / mirror
 # (the compiler substitutes the seed's runtime-created feature name). Patterns themselves are
 # producers too: a grid composes as a pattern OF a pattern (the D2-less linear tool).
 FEATURE_PRODUCERS = frozenset(("box", "extrude", "revolve", "sweep", "rib", "hole", "fillet", "chamfer",
                                "shell", "loft", "linear_pattern", "circular_pattern", "curve_pattern", "sheet_metal",
                                "sketched_bend", "mirror", "edge_flange", "hem",
-                               "surface_extrude", "surface_loft", "surface_planar",
+                               "surface_extrude", "surface_revolve", "surface_loft", "surface_planar",
                                "knit_surface", "thicken", "mirror_body", "combine", "trim_surface", "move_copy_body"))
 CHAMFER_TYPES = frozenset(("distance_angle", "distance_distance"))
 BEND_POSITIONS = frozenset(("centerline", "material_inside", "material_outside", "bend_outside"))
@@ -1144,6 +1144,25 @@ def validate(graph, *, require_sketch_frame=False):
             for bk in ("reversed", "mid_plane", "cap_ends"):
                 if node.get(bk) is not None and not isinstance(node.get(bk), bool):
                     errors.append("%s: '%s' must be a boolean." % (label, bk))
+
+        elif ntype == "surface_revolve":
+            sk = node.get("sketch")
+            prev = nodes[pos - 1] if pos > 0 else None
+            if not isinstance(sk, str) or not sk:
+                errors.append("%s: 'sketch' (id of the immediately preceding sketch node) is required." % label)
+            elif seen.get(sk) != "sketch":
+                errors.append("%s: 'sketch' must reference an earlier sketch node (got '%s')." % (label, sk))
+            elif not (isinstance(prev, dict) and prev.get("id") == sk):
+                errors.append("%s: a surface_revolve must immediately follow its sketch node '%s'." % (label, sk))
+            ang = node.get("angle")
+            if ang is not None and (not _is_pos_number(ang) or float(ang) > 2.0 * math.pi + 1e-6):
+                errors.append("%s: 'angle' must be in (0, 2*pi] radians (got %r)." % (label, ang))
+            ax = node.get("axis")
+            if ax is not None:
+                if not isinstance(ax, dict) or not all(_is_number(ax.get(k)) for k in ("x1", "y1", "x2", "y2")):
+                    errors.append("%s: 'axis' must be {x1, y1, x2, y2} numbers (sketch 2D meters)." % label)
+            if node.get("reversed") is not None and not isinstance(node.get("reversed"), bool):
+                errors.append("%s: 'reversed' must be a boolean." % label)
 
         elif ntype == "surface_loft":
             profiles = node.get("profiles")
