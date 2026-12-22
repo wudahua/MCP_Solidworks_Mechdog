@@ -1,8 +1,8 @@
-# MCP_Solidworks_Mechdog 0.15.4
+# MCP_Solidworks_Mechdog 0.15.5
 
-![version](https://img.shields.io/badge/version-0.15.4-blue) ![license](https://img.shields.io/badge/license-AGPL--3.0-green) ![platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey) ![python](https://img.shields.io/badge/python-3.9%2B-blue) ![SolidWorks](https://img.shields.io/badge/SolidWorks-2024%20%2F%202025%20%2F%202026-orange) ![MCP](https://img.shields.io/badge/MCP-stdio-purple)
+![version](https://img.shields.io/badge/version-0.15.5-blue) ![license](https://img.shields.io/badge/license-AGPL--3.0-green) ![platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey) ![python](https://img.shields.io/badge/python-3.9%2B-blue) ![SolidWorks](https://img.shields.io/badge/SolidWorks-2024%20%2F%202025%20%2F%202026-orange) ![MCP](https://img.shields.io/badge/MCP-stdio-purple)
 
-当前正式版 **`v0.15.4`**（2026-12-23，公开工具 **80** / `search` 发现模式置顶 **5** 工具，14 个资源 + 2 个模板，预编译执行层 0 残留 Interop DLL）。本版为 **大型 A 级曲面件读取防崩加固版**（响应百体级汽车车壳 `Car Body.SLDPRT` 与 `CONCEPT_CAR .SLDPRT` 实战测试）：**① `analyze_model("features")` 零回滚保护 + 55s 软时间预算**（新增 `lightweight` 参数，并对多体/大曲面件 `>=25` 体或耗时 `>=25s` 自动跳过 `AccessSelections` 整树回滚，彻底消除 120s 超时与 SW `RPC_E_DISCONNECTED` 崩溃）、**② 补齐 `FillRefSurface`（`surface_fill`）与 `BlendRefSurface` 结构化回读**、**③ 修正导入哑片体 `RefSurface` 误标 `loft`，统一标为 `imported_surface: true`**。[实机冒烟基线](docs/LIVE_SMOKE_BASELINE.md) · [GitHub Release](https://github.com/wudahua/MCP_Solidworks_Mechdog/releases/tag/v0.15.4)
+当前正式版 **`v0.15.5`**（2026-12-23，公开工具 **80** / `search` 发现模式置顶 **5** 工具，14 个资源 + 2 个模板，预编译执行层 0 残留 Interop DLL）。本版落地 **A 级整车车壳 100% 特征覆盖（Wave S5-E）**：补齐实车壳 `Car Body.SLDPRT`（371 特征 / 145 体）最后 3 类几何特征的全栈读写与 IR 支持——**① 直纹曲面 `ruled_surface`**（`InsertRuledSurfaceFromEdge2` + `IRuledSurfaceFeatureData`）、**② 圆顶 `dome`**（`InsertDome` + `IDomeFeatureData2`）、**③ 删除/保留实体 `delete_body`**（`InsertDeleteBody2` + `IDeleteBodyFeatureData`），并在零回滚模式下为 `surface_boundary` / `BlendRefSurface` / `projected_curve` / `surface_fill` 导出完整 `parent_curves` / `parent_features` 依赖图，达成 **371 特征 100.0% 结构化回读覆盖**。[实机冒烟基线](docs/LIVE_SMOKE_BASELINE.md) · [GitHub Release](https://github.com/wudahua/MCP_Solidworks_Mechdog/releases/tag/v0.15.5)
 
 > 让 AI 客户端通过 MCP，直接在 SolidWorks 里创建与逆向重建**原生可编辑的参数化特征树**——不是死网格，也不是脚本录屏模拟。
 

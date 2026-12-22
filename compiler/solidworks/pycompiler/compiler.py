@@ -1031,6 +1031,26 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
         return lowering.lower_move_face(node)
     if ntype == "var_fillet":
         return lowering.lower_var_fillet(node)
+    if ntype == "ruled_surface":
+        s_nm = None
+        if node.get("surface"):
+            sid = node["surface"]
+            s_nm = node_features.get(sid)
+            if not s_nm:
+                raise FeatureError("ruled_surface target '%s' has no recorded runtime surface name" % sid,
+                                   code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
+        return lowering.lower_ruled_surface(node, surface_body_name=s_nm)
+    if ntype == "dome":
+        return lowering.lower_dome(node)
+    if ntype == "delete_body":
+        b_names = []
+        for bid in node["bodies"]:
+            nm = node_features.get(bid)
+            if not nm:
+                raise FeatureError("delete_body target '%s' has no recorded runtime body name" % bid,
+                                   code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
+            b_names.append(nm)
+        return lowering.lower_delete_body(node, b_names)
     if ntype == "trim_surface":
         if node.get("mutual") is True:
             snames = []

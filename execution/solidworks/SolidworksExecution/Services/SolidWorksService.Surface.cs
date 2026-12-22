@@ -1202,10 +1202,95 @@ namespace SolidworksExecution.Services
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                             "INTERSECTION_CURVE_FAILED", "Sketch3DIntersections did not create an intersection 3D sketch. Ensure the selected surfaces/planes intersect.");
                 }
+                else if (featureType == "ruled_surface")
+                {
+                    // Wave S5-E (v0.15.5): Ruled Surface (IFeatureManager.InsertRuledSurfaceFromEdge2)
+                    double dist = p?.Value<double?>("distance") ?? 0.0;
+                    if (dist <= 0.0)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "INVALID_PARAMETER", "surface_feature(ruled_surface) requires 'distance' > 0 meters.");
+                    string rTypeStr = (p?.Value<string>("ruled_type") ?? "normal").Trim().ToLowerInvariant();
+                    // Official InsertRuledSurfaceFromEdge2 API uses 0-based Type:
+                    // 0=Tangent, 1=Normal, 2=Tapered, 3=Perpendicular, 4=Sweep; edges selected at Mark=4.
+                    int rType = rTypeStr == "tangent" ? 0
+                        : rTypeStr == "normal" ? 1
+                        : rTypeStr == "tapered" ? 2
+                        : rTypeStr == "perpendicular" ? 3
+                        : rTypeStr == "sweep" ? 4 : 1;
+                    bool flipPull = p?.Value<bool?>("flip_pull") ?? false;
+                    bool flipDir = p?.Value<bool?>("reverse") ?? false;
+                    bool trimAndKnit = p?.Value<bool?>("trim_and_knit") ?? false;
+                    bool connectSurf = p?.Value<bool?>("connect_surface") ?? true;
+                    double angleRad = (p?.Value<double?>("angle_deg") ?? 0.0) * Math.PI / 180.0;
+                    string surfBody = (p?.Value<string>("surface_body") ?? "").Trim();
+                    string eIdxRaw = (p?.Value<string>("edge_indices") ?? "").Trim();
+
+                    modelDoc.ClearSelection2(true);
+                    var selMgr = modelDoc.SelectionManager as ISelectionMgr;
+                    var sd1 = selMgr?.CreateSelectData();
+                    if (sd1 != null) sd1.Mark = 4;
+                    int selCount = 0;
+
+                    if (!string.IsNullOrEmpty(eIdxRaw))
+                    {
+                        var idxArr = JArray.Parse(eIdxRaw);
+                        var allEdges = new List<IEdge>();
+                        foreach (int bt in new[] { (int)swBodyType_e.swSheetBody, (int)swBodyType_e.swSolidBody })
+                        {
+                            var bodies = partDoc.GetBodies2(bt, true) as object[];
+                            if (bodies == null) continue;
+                            foreach (var bObj in bodies)
+                            {
+                                var bEdges = (bObj as IBody2)?.GetEdges() as object[];
+                                if (bEdges == null) continue;
+                                foreach (var eObj in bEdges)
+                                    if (eObj is IEdge ee) allEdges.Add(ee);
+                            }
+                        }
+                        foreach (var tok in idxArr)
+                        {
+                            int ei = tok.Value<int>();
+                            if (ei >= 0 && ei < allEdges.Count && ((IEntity)allEdges[ei]).Select4(selCount > 0, sd1))
+                                selCount++;
+                        }
+                    }
+                    else if (!string.IsNullOrEmpty(surfBody))
+                    {
+                        var bodies = partDoc.GetBodies2((int)swBodyType_e.swSheetBody, true) as object[];
+                        if (bodies != null)
+                        {
+                            foreach (var bObj in bodies)
+                            {
+                                var b = bObj as IBody2;
+                                if (b != null && string.Equals(b.Name, surfBody, StringComparison.OrdinalIgnoreCase))
+                                {
+                                    var bEdges = b.GetEdges() as object[];
+                                    if (bEdges != null)
+                                    {
+                                        foreach (var eObj in bEdges)
+                                            if (eObj is IEntity ent && ent.Select4(selCount > 0, sd1)) selCount++;
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if (selCount == 0)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "SELECTION_FAILED", "surface_feature(ruled_surface) selected 0 edges. Pass 'edge_indices' or 'surface_body'.");
+
+                    createdFeat = featureMgr.InsertRuledSurfaceFromEdge2(
+                        rType, dist, flipPull, flipDir, trimAndKnit, angleRad,
+                        false, 0.0, 0.0, 0.0, connectSurf) as IFeature;
+                    modelDoc.ClearSelection2(true);
+                    if (createdFeat == null)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "RULED_SURFACE_FAILED", $"InsertRuledSurfaceFromEdge2(type={rTypeStr}, dist={dist}) returned null.");
+                }
                 else
                 {
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                        "INVALID_PARAMETER", $"Unsupported surface feature_type '{featureType}'. Expected: extrude, revolve, loft, sweep, planar, offset, extend, fill, boundary, projected_curve, intersection_curve.");
+                        "INVALID_PARAMETER", $"Unsupported surface feature_type '{featureType}'. Expected: extrude, revolve, loft, sweep, planar, offset, extend, fill, boundary, projected_curve, intersection_curve, ruled_surface.");
                 }
 
                 modelDoc.EditRebuild3();
@@ -2220,10 +2305,89 @@ namespace SolidworksExecution.Services
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                             "VAR_FILLET_FAILED", $"FeatureFillet3(variable_radius, radii={radiiRaw}) returned null.");
                 }
+                else if (operation == "dome")
+                {
+                    // Wave S5-E (v0.15.5): Dome (IModelDoc2.InsertDome)
+                    string fIdxRaw = (p?.Value<string>("face_indices") ?? "").Trim();
+                    double height = p?.Value<double?>("distance") ?? p?.Value<double?>("height") ?? 0.0;
+                    bool rev = p?.Value<bool?>("reverse") ?? false;
+                    bool elliptical = p?.Value<bool?>("elliptical") ?? false;
+                    if (string.IsNullOrEmpty(fIdxRaw) || height <= 0.0)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "MISSING_PARAMETER", "surface_finish_feature(dome) requires 'face_indices' and positive 'distance' (dome height in meters).");
+
+                    var idxArr = JArray.Parse(fIdxRaw);
+                    var allFaces = new List<IFace2>();
+                    foreach (int bt in new[] { (int)swBodyType_e.swSolidBody, (int)swBodyType_e.swSheetBody })
+                    {
+                        var bodies = partDoc.GetBodies2(bt, true) as object[];
+                        if (bodies == null) continue;
+                        foreach (var bObj in bodies)
+                        {
+                            var bFaces = (bObj as IBody2)?.GetFaces() as object[];
+                            if (bFaces == null) continue;
+                            foreach (var fObj in bFaces)
+                                if (fObj is IFace2 ff) allFaces.Add(ff);
+                        }
+                    }
+
+                    modelDoc.ClearSelection2(true);
+                    var selMgr = modelDoc.SelectionManager as ISelectionMgr;
+                    var sd1 = selMgr?.CreateSelectData();
+                    if (sd1 != null) sd1.Mark = 1;
+                    int selFaces = 0;
+                    foreach (var tok in idxArr)
+                    {
+                        int fi = tok.Value<int>();
+                        if (fi >= 0 && fi < allFaces.Count && ((IEntity)allFaces[fi]).Select4(selFaces > 0, sd1))
+                            selFaces++;
+                    }
+                    if (selFaces == 0)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "SELECTION_FAILED", $"dome selected 0 faces from face_indices={fIdxRaw} (total={allFaces.Count}).");
+
+                    IFeature beforeDome = GetLastTopLevelFeature(modelDoc);
+                    string beforeDomeName = beforeDome?.Name ?? "";
+                    modelDoc.InsertDome(height, rev, elliptical);
+                    modelDoc.ClearSelection2(true);
+                    createdFeat = GetLastTopLevelFeature(modelDoc);
+                    if (createdFeat == null || string.Equals(createdFeat.Name, beforeDomeName, StringComparison.Ordinal))
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "DOME_FAILED", $"InsertDome(height={height}, reverse={rev}, elliptical={elliptical}) did not create a dome feature.");
+                }
+                else if (operation == "delete_body")
+                {
+                    // Wave S5-E (v0.15.5): Delete/Keep Body (IFeatureManager.InsertDeleteBody2)
+                    string bodiesJson = (p?.Value<string>("bodies") ?? p?.Value<string>("surface_bodies") ?? "").Trim();
+                    bool keepBodies = p?.Value<bool?>("keep_bodies") ?? false;
+                    if (string.IsNullOrEmpty(bodiesJson))
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "MISSING_PARAMETER", "surface_finish_feature(delete_body) requires 'bodies' (JSON array of >= 1 solid/surface body names).");
+
+                    var bArr = JArray.Parse(bodiesJson);
+                    modelDoc.ClearSelection2(true);
+                    int selBodies = 0;
+                    for (int i = 0; i < bArr.Count; i++)
+                    {
+                        string bn = (bArr[i].Value<string>() ?? "").Trim();
+                        bool sel = SelectBodyByName(modelDoc, bn, selBodies > 0, 1, (int)swBodyType_e.swSolidBody);
+                        if (!sel)
+                            sel = SelectBodyByName(modelDoc, bn, selBodies > 0, 1, (int)swBodyType_e.swSheetBody);
+                        if (!sel)
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "BODY_NOT_FOUND", $"Body '{bn}' not found for delete_body.");
+                        selBodies++;
+                    }
+                    createdFeat = featureMgr.InsertDeleteBody2(keepBodies) as IFeature;
+                    modelDoc.ClearSelection2(true);
+                    if (createdFeat == null)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "DELETE_BODY_FAILED", $"InsertDeleteBody2(keep_bodies={keepBodies}) returned null.");
+                }
                 else
                 {
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                        "INVALID_PARAMETER", $"Unsupported surface finish operation '{operation}'. Expected: knit, thicken, mirror_body, combine, trim, move_copy_body, split_body, delete_face, surface_cut, split_line, move_face, var_fillet.");
+                        "INVALID_PARAMETER", $"Unsupported surface finish operation '{operation}'. Expected: knit, thicken, mirror_body, combine, trim, move_copy_body, split_body, delete_face, surface_cut, split_line, move_face, var_fillet, dome, delete_body.");
                 }
 
                 if (createdFeat == null)

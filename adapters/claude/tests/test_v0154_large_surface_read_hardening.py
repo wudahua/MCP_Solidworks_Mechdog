@@ -19,7 +19,7 @@ class TestV0154LargeSurfaceReadHardening(unittest.TestCase):
         self.assertIn('root["budget_exceeded"] = true;', src)
         self.assertIn('root["rollback_skipped"] = true;', src)
         self.assertIn("if (defObj is IFillSurfaceFeatureData fillDef)", src)
-        self.assertIn('fj["surface_fill"] = new JObject', src)
+        self.assertIn('fj["surface_fill"] =', src)
         self.assertIn('type.IndexOf("Blend", StringComparison.OrdinalIgnoreCase) >= 0', src)
         self.assertGreaterEqual(src.count("!_skipAccessSelections && "), 15)
 

@@ -43,9 +43,9 @@ NODE_TYPES = frozenset(("box", "sketch", "sketch_3d", "helix", "projected_curve"
                         "chamfer", "shell", "loft", "linear_pattern", "circular_pattern", "curve_pattern", "sheet_metal",
                         "sketched_bend", "mirror", "edge_flange", "hem",
                         "surface_extrude", "surface_revolve", "surface_loft", "surface_planar",
-                        "surface_offset", "surface_extend", "surface_fill", "surface_boundary",
+                        "surface_offset", "surface_extend", "surface_fill", "surface_boundary", "ruled_surface",
                         "knit_surface", "thicken", "mirror_body", "combine", "trim_surface", "move_copy_body",
-                        "delete_face", "surface_cut", "split_line", "move_face", "var_fillet")) \
+                        "delete_face", "surface_cut", "split_line", "move_face", "var_fillet", "dome", "delete_body")) \
     | ASSEMBLY_NODE_TYPES
 PROFILE_KINDS = frozenset(("rectangle", "circle", "line", "arc", "arc_3point", "ellipse", "spline", "slot", "slot_arc", "point"))
 SKETCH_3D_PROFILE_KINDS = frozenset(("line", "spline", "arc_3point", "point"))
@@ -68,7 +68,7 @@ THIN_TYPES = frozenset(("one_direction", "opposite_direction", "mid_plane", "two
 PATTERN_DIRECTIONS = frozenset(("x", "y", "z"))
 BODY_PRODUCERS = frozenset(("box", "extrude", "revolve", "sweep", "move_copy_body"))  # node types whose body a 'hole' may reference
 SURFACE_PRODUCERS = frozenset(("surface_extrude", "surface_revolve", "surface_loft", "surface_planar",
-                               "surface_offset", "surface_extend", "surface_fill", "surface_boundary",
+                               "surface_offset", "surface_extend", "surface_fill", "surface_boundary", "ruled_surface",
                                "knit_surface", "mirror_body", "trim_surface", "move_copy_body"))
 # Node types that CREATE a named feature — valid seeds for a linear/circular/curve pattern / mirror
 # (the compiler substitutes the seed's runtime-created feature name). Patterns themselves are
@@ -78,9 +78,9 @@ FEATURE_PRODUCERS = frozenset(("box", "extrude", "revolve", "sweep", "rib", "hol
                                "sketched_bend", "mirror", "edge_flange", "hem", "belt_chain",
                                "projected_curve", "intersection_curve",
                                "surface_extrude", "surface_revolve", "surface_loft", "surface_planar",
-                               "surface_offset", "surface_extend", "surface_fill", "surface_boundary",
+                               "surface_offset", "surface_extend", "surface_fill", "surface_boundary", "ruled_surface",
                                "knit_surface", "thicken", "mirror_body", "combine", "trim_surface", "move_copy_body",
-                               "delete_face", "surface_cut", "split_line", "move_face", "var_fillet"))
+                               "delete_face", "surface_cut", "split_line", "move_face", "var_fillet", "dome", "delete_body"))
 CHAMFER_TYPES = frozenset(("distance_angle", "distance_distance"))
 BEND_POSITIONS = frozenset(("centerline", "material_inside", "material_outside", "bend_outside"))
 # Edge flange adds 'bend_sharp' (swFlangePositionTypes_e 5) to the shared position set.
@@ -1416,6 +1416,46 @@ def validate(graph, *, require_sketch_frame=False):
                 errors.append("%s: 'radii' must be an array of >= 2 positive numbers (meters)." % label)
             if node.get("propagate_tangent") is not None and not isinstance(node.get("propagate_tangent"), bool):
                 errors.append("%s: 'propagate_tangent' must be a boolean." % label)
+
+        elif ntype == "ruled_surface":
+            # Wave S5-E (v0.15.5): Ruled Surface (InsertRuledSurfaceFromEdge2)
+            if not _is_pos_number(node.get("distance")):
+                errors.append("%s: 'distance' must be a positive number (meters)." % label)
+            rt = node.get("ruled_type", "normal")
+            if rt not in ("tangent", "normal", "tapered", "perpendicular", "sweep"):
+                errors.append("%s: 'ruled_type' must be tangent|normal|tapered|perpendicular|sweep (got %r)." % (label, rt))
+            surf = node.get("surface")
+            eidx = node.get("edge_indices")
+            if surf is None and eidx is None:
+                errors.append("%s: requires 'surface' (earlier surface node id) or 'edge_indices'." % label)
+            if surf is not None and (not isinstance(surf, str) or seen.get(surf) not in SURFACE_PRODUCERS):
+                errors.append("%s: 'surface' (%r) must reference an earlier surface-producing node." % (label, surf))
+            if eidx is not None and (not isinstance(eidx, list) or not eidx or not all(isinstance(i, int) and not isinstance(i, bool) and i >= 0 for i in eidx)):
+                errors.append("%s: 'edge_indices' must be a non-empty array of non-negative integers." % label)
+
+        elif ntype == "dome":
+            # Wave S5-E (v0.15.5): Dome (InsertDome)
+            fidx = node.get("face_indices")
+            if not isinstance(fidx, list) or not fidx or not all(isinstance(i, int) and not isinstance(i, bool) and i >= 0 for i in fidx):
+                errors.append("%s: 'face_indices' must be a non-empty array of non-negative integers." % label)
+            if not _is_pos_number(node.get("height")):
+                errors.append("%s: 'height' must be a positive number (meters)." % label)
+            for bk in ("reversed", "elliptical"):
+                if node.get(bk) is not None and not isinstance(node.get(bk), bool):
+                    errors.append("%s: '%s' must be a boolean." % (label, bk))
+
+        elif ntype == "delete_body":
+            # Wave S5-E (v0.15.5): Delete/Keep Body (InsertDeleteBody2)
+            bodies = node.get("bodies")
+            valid_bodies = BODY_PRODUCERS | SURFACE_PRODUCERS | frozenset(("loft", "thicken", "combine"))
+            if not isinstance(bodies, list) or not bodies:
+                errors.append("%s: 'bodies' must be a non-empty array of earlier body-producing node ids." % label)
+            else:
+                for bid in bodies:
+                    if not isinstance(bid, str) or seen.get(bid) not in valid_bodies:
+                        errors.append("%s: body '%s' must reference an earlier solid/surface body-producing node." % (label, bid))
+            if node.get("keep_bodies") is not None and not isinstance(node.get("keep_bodies"), bool):
+                errors.append("%s: 'keep_bodies' must be a boolean." % label)
 
         elif ntype == "surface_loft":
             profiles = node.get("profiles")

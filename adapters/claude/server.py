@@ -1174,7 +1174,7 @@ def create_hole_wizard(
 # ---------------------------------------------------------------------------
 @mcp.tool(structured_output=False)
 def surface_feature(
-    feature_type: Literal["extrude", "revolve", "loft", "sweep", "planar", "offset", "extend", "fill", "boundary", "projected_curve", "intersection_curve"],
+    feature_type: Literal["extrude", "revolve", "loft", "sweep", "planar", "offset", "extend", "fill", "boundary", "projected_curve", "intersection_curve", "ruled_surface"],
     depth: Annotated[float, Field(ge=0, description="Surface extrude depth in METERS")] = 0.0,
     reverse: bool = False,
     mid_plane: bool = False,
@@ -1212,6 +1212,11 @@ def surface_feature(
     direction2_curves: str = "",
     wants_solid: bool = False,
     merge_body: bool = True,
+    ruled_type: Literal["tangent", "normal", "tapered", "perpendicular", "sweep"] = "normal",
+    flip_pull: bool = False,
+    trim_and_knit: bool = False,
+    connect_surface: bool = True,
+    angle_deg: float = 0.0,
 ) -> str:
     """Create a native SolidWorks surface body or 3D curve (Stage S3 + Stage S5 + Wave S5-D).
     feature_type:
@@ -1316,6 +1321,20 @@ def surface_feature(
             params["planes"] = planes.strip()
         if face_indices and face_indices.strip():
             params["face_indices"] = face_indices.strip()
+    elif feature_type == "ruled_surface":
+        params.update({
+            "ruled_type": ruled_type,
+            "distance": distance,
+            "reverse": reverse,
+            "flip_pull": flip_pull,
+            "trim_and_knit": trim_and_knit,
+            "connect_surface": connect_surface,
+            "angle_deg": angle_deg,
+        })
+        if surface_body and surface_body.strip():
+            params["surface_body"] = surface_body.strip()
+        if edge_indices and edge_indices.strip():
+            params["edge_indices"] = edge_indices.strip()
     return _call("surface_feature", params)
 
 
@@ -1324,7 +1343,7 @@ def surface_feature(
 # ---------------------------------------------------------------------------
 @mcp.tool(structured_output=False)
 def surface_finish_feature(
-    operation: Literal["knit", "thicken", "mirror_body", "combine", "trim", "move_copy_body", "split_body", "delete_face", "surface_cut", "split_line", "move_face", "var_fillet"],
+    operation: Literal["knit", "thicken", "mirror_body", "combine", "trim", "move_copy_body", "split_body", "delete_face", "surface_cut", "split_line", "move_face", "var_fillet", "dome", "delete_body"],
     surface_bodies: str = "",
     try_to_form_solid: bool = False,
     merge_entities: bool = True,
@@ -1374,6 +1393,8 @@ def surface_finish_feature(
     edge_indices: str = "[]",
     radii: str = "[]",
     propagate_tangent: bool = True,
+    elliptical: bool = False,
+    keep_bodies: bool = False,
 ) -> str:
     """Finish surfaces into solids or perform body-level mirror/combine/trim/move_copy_body (Stage S3+).
     operation:
@@ -1483,6 +1504,18 @@ def surface_finish_feature(
             "edge_indices": edge_indices,
             "radii": radii,
             "propagate_tangent": propagate_tangent,
+        })
+    elif operation == "dome":
+        params.update({
+            "face_indices": face_indices,
+            "distance": distance,
+            "reverse": reverse,
+            "elliptical": elliptical,
+        })
+    elif operation == "delete_body":
+        params.update({
+            "bodies": bodies,
+            "keep_bodies": keep_bodies,
         })
     return _call("surface_finish_feature", params)
 

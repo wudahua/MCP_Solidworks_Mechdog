@@ -1268,7 +1268,12 @@
         "merge_result": "boolean (optional, default false; fill)",
         "direction2_curves": "string (optional JSON array of Direction-2 sketch/3D sketch names; boundary)",
         "wants_solid": "boolean (optional, default false; boundary)",
-        "merge_body": "boolean (optional, default true; boundary)"
+        "merge_body": "boolean (optional, default true; boundary)",
+        "ruled_type": "string (optional, default 'normal' — 'tangent' | 'normal' | 'tapered' | 'perpendicular' | 'sweep'; ruled_surface)",
+        "flip_pull": "boolean (optional, default false; ruled_surface)",
+        "trim_and_knit": "boolean (optional, default false; ruled_surface)",
+        "connect_surface": "boolean (optional, default true; ruled_surface)",
+        "angle_deg": "number degrees (optional, default 0.0; ruled_surface)"
       }
     },
     "output": "-> see execution-response.json - cadState.features[0] = new sheet body runtime name"
@@ -1328,7 +1333,9 @@
         "reverse": "boolean (move_face only, default false)",
         "edge_indices": "string (var_fillet only -- JSON array of edge indices)",
         "radii": "string (var_fillet only -- JSON array of >= 2 positive radii in meters)",
-        "propagate_tangent": "boolean (var_fillet only, default true)"
+        "propagate_tangent": "boolean (var_fillet only, default true)",
+        "elliptical": "boolean (dome only, default false -- true for elliptical dome)",
+        "keep_bodies": "boolean (delete_body only, default false -- true to keep selected bodies instead of deleting)"
       }
     },
     "output": "-> see execution-response.json - cadState.features[0] = new solid/sheet body runtime name"

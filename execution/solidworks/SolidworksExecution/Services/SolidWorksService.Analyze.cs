@@ -972,6 +972,29 @@ namespace SolidworksExecution.Services
             return null;
         }
 
+        private static JArray ParentFeatureNames(IFeature feat, bool curvesOnly = false)
+        {
+            var arr = new JArray();
+            try
+            {
+                var parents = feat.GetParents() as object[];
+                if (parents == null) return arr;
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var po in parents)
+                {
+                    var pf = po as IFeature;
+                    if (pf == null || string.IsNullOrEmpty(pf.Name)) continue;
+                    string pt = pf.GetTypeName2() ?? "";
+                    if (curvesOnly && pt != "ProfileFeature" && pt != "3DProfileFeature" && pt != "RefCurve" && pt != "Helix" && pt != "CompositeCurve")
+                        continue;
+                    if (seen.Add(pf.Name))
+                        arr.Add(pf.Name);
+                }
+            }
+            catch { }
+            return arr;
+        }
+
         private void TryReadStageS5Features(IFeature feat, string type, JObject fj)
         {
             object defObj = null;
@@ -1039,15 +1062,18 @@ namespace SolidworksExecution.Services
                 }
                 if (defObj is IProjectionCurveFeatureData pcDef)
                 {
-                    fj["projected_curve"] = new JObject
+                    var pcj = new JObject
                     {
                         ["reverse"] = pcDef.Reverse
                     };
+                    var psk = ParentFeatureNames(feat, curvesOnly: false);
+                    if (psk.Count > 0) pcj["parent_features"] = psk;
+                    fj["projected_curve"] = pcj;
                     return;
                 }
                 if (defObj is IFillSurfaceFeatureData fillDef)
                 {
-                    fj["surface_fill"] = new JObject
+                    var flj = new JObject
                     {
                         ["resolution"] = fillDef.ResolutionControl,
                         ["optimize_surface"] = fillDef.OptimizeSurface,
@@ -1056,6 +1082,53 @@ namespace SolidworksExecution.Services
                         ["reverse_surface"] = fillDef.ReverseSurface,
                         ["reverse_direction"] = fillDef.ReverseDirection
                     };
+                    var pfs = ParentFeatureNames(feat, curvesOnly: false);
+                    if (pfs.Count > 0) flj["parent_features"] = pfs;
+                    fj["surface_fill"] = flj;
+                    return;
+                }
+                if (defObj is IRuledSurfaceFeatureData rsDef)
+                {
+                    // Note: InsertRuledSurfaceFromEdge2 takes 0-based Type (0..4), while IRuledSurfaceFeatureData.Type
+                    // returns 1-based swRuledSurfaceType_e (1=tangent, 2=normal, 3=tapered, 4=perpendicular, 5=sweep).
+                    int rt = rsDef.Type;
+                    string rtName = rt == (int)swRuledSurfaceType_e.swRuledSurfaceType_TangentToSurface ? "tangent"
+                        : rt == (int)swRuledSurfaceType_e.swRuledSurfaceType_NormalToSurface ? "normal"
+                        : rt == (int)swRuledSurfaceType_e.swRuledSurfaceType_TaperedToVector ? "tapered"
+                        : rt == (int)swRuledSurfaceType_e.swRuledSurfaceType_PerpendicularToVector ? "perpendicular"
+                        : "sweep";
+                    var rsj = new JObject
+                    {
+                        ["ruled_type"] = rtName,
+                        ["distance"] = R6(rsDef.Distance),
+                        ["angle_deg"] = R6(rsDef.Angle * 180.0 / Math.PI),
+                        ["trim_and_knit"] = rsDef.TrimAndKnit,
+                        ["connect_surface"] = rsDef.Connect
+                    };
+                    var pfs = ParentFeatureNames(feat, curvesOnly: false);
+                    if (pfs.Count > 0) rsj["parent_features"] = pfs;
+                    fj["ruled_surface"] = rsj;
+                    return;
+                }
+                if (defObj is IDomeFeatureData2 dmDef)
+                {
+                    fj["dome"] = new JObject
+                    {
+                        ["height"] = R6(dmDef.Height),
+                        ["reverse"] = dmDef.ReverseDir,
+                        ["elliptical"] = dmDef.Elliptical
+                    };
+                    return;
+                }
+                if (defObj is IDeleteBodyFeatureData dbDef)
+                {
+                    var dbj = new JObject
+                    {
+                        ["keep_bodies"] = dbDef.KeepBodies
+                    };
+                    var pfs = ParentFeatureNames(feat, curvesOnly: false);
+                    if (pfs.Count > 0) dbj["parent_features"] = pfs;
+                    fj["delete_body"] = dbj;
                     return;
                 }
                 if (defObj is IBoundaryBossFeatureData bdDef)
@@ -1067,6 +1140,8 @@ namespace SolidworksExecution.Services
                     };
                     try { bj["d1_curves_count"] = bdDef.GetCurvesCount(1); } catch { }
                     try { bj["d2_curves_count"] = bdDef.GetCurvesCount(2); } catch { }
+                    var pcurves = ParentFeatureNames(feat, curvesOnly: true);
+                    if (pcurves.Count > 0) bj["parent_curves"] = pcurves;
                     fj["surface_boundary"] = bj;
                     return;
                 }
@@ -1249,13 +1324,18 @@ namespace SolidworksExecution.Services
                         if (st == "ProfileFeature" || st == "3DProfileFeature") subSketches++;
                         sub = sub.GetNextSubFeature() as IFeature;
                     }
-                    if (subSketches == 0) return;
-                    fj["loft"] = new JObject
+                    var pcurves = ParentFeatureNames(feat, curvesOnly: true);
+                    var pall = ParentFeatureNames(feat, curvesOnly: false);
+                    if (subSketches == 0 && pall.Count == 0) return;
+                    var lj0 = new JObject
                     {
                         ["is_surface"] = true,
-                        ["profile_count"] = subSketches,
+                        ["profile_count"] = subSketches > 0 ? subSketches : (pcurves.Count > 0 ? pcurves.Count : pall.Count),
                         ["definition_available"] = false,
                     };
+                    if (pcurves.Count > 0) lj0["parent_curves"] = pcurves;
+                    if (pall.Count > 0) lj0["parent_features"] = pall;
+                    fj["loft"] = lj0;
                     return;
                 }
                 var lj = new JObject { ["is_surface"] = isSurf };

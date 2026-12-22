@@ -1395,3 +1395,44 @@ def lower_var_fillet(node):
         "propagate_tangent": bool(node.get("propagate_tangent", True)),
     }
     return [Op("surface_finish_feature", params, "var_fillet radii=%s" % node["radii"])]
+
+
+def lower_ruled_surface(node, surface_body_name=None):
+    """ruled_surface -> surface_feature(feature_type='ruled_surface')."""
+    params = {
+        "feature_type": "ruled_surface",
+        "ruled_type": str(node.get("ruled_type", "normal")),
+        "distance": float(node["distance"]),
+        "reverse": bool(node.get("reversed", False)),
+        "flip_pull": bool(node.get("flip_pull", False)),
+        "trim_and_knit": bool(node.get("trim_and_knit", False)),
+        "connect_surface": bool(node.get("connect_surface", True)),
+        "angle_deg": float(node.get("angle_deg", 0.0)),
+    }
+    if surface_body_name:
+        params["surface_body"] = surface_body_name
+    if node.get("edge_indices") is not None:
+        params["edge_indices"] = json.dumps([int(i) for i in node["edge_indices"]])
+    return [Op("surface_feature", params, "ruled_surface(%s) d=%g" % (params["ruled_type"], params["distance"]))]
+
+
+def lower_dome(node):
+    """dome -> surface_finish_feature(operation='dome')."""
+    params = {
+        "operation": "dome",
+        "face_indices": json.dumps([int(i) for i in node["face_indices"]]),
+        "distance": float(node["height"]),
+        "reverse": bool(node.get("reversed", False)),
+        "elliptical": bool(node.get("elliptical", False)),
+    }
+    return [Op("surface_finish_feature", params, "dome h=%g" % params["distance"])]
+
+
+def lower_delete_body(node, body_names):
+    """delete_body -> surface_finish_feature(operation='delete_body')."""
+    params = {
+        "operation": "delete_body",
+        "bodies": json.dumps(list(body_names)),
+        "keep_bodies": bool(node.get("keep_bodies", False)),
+    }
+    return [Op("surface_finish_feature", params, "delete_body(%d)" % len(body_names))]
