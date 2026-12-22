@@ -1220,3 +1220,70 @@ def lower_belt_chain(node, resolved_pulleys):
         params["belt_length"] = float(node["belt_length"])
     return [Op("create_belt_chain", params,
                "belt_chain pulleys=%d engage=%s" % (len(pulleys_payload), params["engage_belt"]))]
+
+
+def lower_surface_offset(node, surface_body_name=None):
+    """surface_offset -> surface_feature(feature_type='offset')."""
+    params = {
+        "feature_type": "offset",
+        "distance": float(node["distance"]),
+        "reverse": bool(node.get("reversed", False)),
+    }
+    if surface_body_name:
+        params["surface_body"] = surface_body_name
+    if node.get("face_indices") is not None:
+        params["face_indices"] = json.dumps([int(i) for i in node["face_indices"]])
+    return [Op("surface_feature", params, "surface_offset d=%g" % params["distance"])]
+
+
+def lower_surface_extend(node, surface_body_name=None):
+    """surface_extend -> surface_feature(feature_type='extend')."""
+    params = {
+        "feature_type": "extend",
+        "distance": float(node["distance"]),
+        "extend_linear": bool(node.get("extend_linear", False)),
+    }
+    if surface_body_name:
+        params["surface_body"] = surface_body_name
+    if node.get("edge_indices") is not None:
+        params["edge_indices"] = json.dumps([int(i) for i in node["edge_indices"]])
+    return [Op("surface_feature", params, "surface_extend d=%g" % params["distance"])]
+
+
+def lower_surface_fill(node, boundary_names=None):
+    """surface_fill -> surface_feature(feature_type='fill')."""
+    params = {
+        "feature_type": "fill",
+        "resolution": int(node.get("resolution", 3)),
+        "optimize_surface": bool(node.get("optimize_surface", True)),
+        "try_to_form_solid": bool(node.get("try_to_form_solid", False)),
+        "merge_result": bool(node.get("merge_result", False)),
+    }
+    if boundary_names:
+        params["boundaries"] = json.dumps(list(boundary_names))
+    if node.get("edge_indices") is not None:
+        params["edge_indices"] = json.dumps([int(i) for i in node["edge_indices"]])
+    return [Op("surface_feature", params, "surface_fill")]
+
+
+def lower_surface_boundary(node, profile_names, dir2_names=None):
+    """surface_boundary -> surface_feature(feature_type='boundary')."""
+    params = {
+        "feature_type": "boundary",
+        "profiles": json.dumps(list(profile_names)),
+        "wants_solid": bool(node.get("wants_solid", False)),
+        "merge_body": bool(node.get("merge_body", True)),
+    }
+    if dir2_names:
+        params["direction2_curves"] = json.dumps(list(dir2_names))
+    return [Op("surface_feature", params, "surface_boundary profiles=%d" % len(profile_names))]
+
+
+def lower_delete_face(node):
+    """delete_face -> surface_finish_feature(operation='delete_face')."""
+    params = {
+        "operation": "delete_face",
+        "face_indices": json.dumps([int(i) for i in node["face_indices"]]),
+        "option": node.get("option", "delete"),
+    }
+    return [Op("surface_finish_feature", params, "delete_face(%s)" % params["option"])]

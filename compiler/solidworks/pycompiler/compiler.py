@@ -924,6 +924,55 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
             raise FeatureError("surface_planar sketch '%s' has no recorded runtime sketch name" % sk,
                                code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
         return lowering.lower_surface_planar(node, nm)
+    if ntype == "surface_offset":
+        s_nm = None
+        if node.get("surface"):
+            sid = node["surface"]
+            s_nm = node_features.get(sid)
+            if not s_nm:
+                raise FeatureError("surface_offset target '%s' has no recorded runtime surface name" % sid,
+                                   code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
+        return lowering.lower_surface_offset(node, surface_body_name=s_nm)
+    if ntype == "surface_extend":
+        s_nm = None
+        if node.get("surface"):
+            sid = node["surface"]
+            s_nm = node_features.get(sid)
+            if not s_nm:
+                raise FeatureError("surface_extend target '%s' has no recorded runtime surface name" % sid,
+                                   code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
+        return lowering.lower_surface_extend(node, surface_body_name=s_nm)
+    if ntype == "surface_fill":
+        b_names = None
+        if node.get("boundaries"):
+            b_names = []
+            for bid in node["boundaries"]:
+                nm = node_features.get(bid)
+                if not nm:
+                    raise FeatureError("surface_fill boundary '%s' has no recorded runtime sketch name" % bid,
+                                       code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
+                b_names.append(nm)
+        return lowering.lower_surface_fill(node, boundary_names=b_names)
+    if ntype == "surface_boundary":
+        p_names = []
+        for pid in node["profiles"]:
+            nm = node_features.get(pid)
+            if not nm:
+                raise FeatureError("surface_boundary profile '%s' has no recorded runtime sketch name" % pid,
+                                   code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
+            p_names.append(nm)
+        d2_names = None
+        if node.get("direction2_curves"):
+            d2_names = []
+            for gid in node["direction2_curves"]:
+                nm = node_features.get(gid)
+                if not nm:
+                    raise FeatureError("surface_boundary direction2_curve '%s' has no recorded runtime sketch name" % gid,
+                                       code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
+                d2_names.append(nm)
+        return lowering.lower_surface_boundary(node, p_names, dir2_names=d2_names)
+    if ntype == "delete_face":
+        return lowering.lower_delete_face(node)
     if ntype == "trim_surface":
         if node.get("mutual") is True:
             snames = []

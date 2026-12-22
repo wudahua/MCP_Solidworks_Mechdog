@@ -1,8 +1,8 @@
-# MCP_Solidworks_Mechdog 0.14.1
+# MCP_Solidworks_Mechdog 0.15.0
 
-![version](https://img.shields.io/badge/version-0.14.1-blue) ![license](https://img.shields.io/badge/license-AGPL--3.0-green) ![platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey) ![python](https://img.shields.io/badge/python-3.9%2B-blue) ![SolidWorks](https://img.shields.io/badge/SolidWorks-2024%20%2F%202025%20%2F%202026-orange) ![MCP](https://img.shields.io/badge/MCP-stdio-purple)
+![version](https://img.shields.io/badge/version-0.15.0-blue) ![license](https://img.shields.io/badge/license-AGPL--3.0-green) ![platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey) ![python](https://img.shields.io/badge/python-3.9%2B-blue) ![SolidWorks](https://img.shields.io/badge/SolidWorks-2024%20%2F%202025%20%2F%202026-orange) ![MCP](https://img.shields.io/badge/MCP-stdio-purple)
 
-当前正式版 **`v0.14.1`**（2026-12-23，公开工具 **80** / `search` 发现模式置顶 **5** 工具，14 个资源 + 2 个模板，预编译执行层 0 残留 Interop DLL）。本版完成 **STEP 逆向研究方案 Phase 3 — 脱离 `LoadFile4` 的纯 `quiddity` 棱柱体/回转体直出与 L4 全闭环**：新增纯 `quiddity` 棱柱体 IR 合成（台阶凸台/通槽/腰形槽/盲腔/轴向与横向圆孔/圆角/倒角，完全免去 `LoadFile4` COM 崩溃风险）、修复 360° 回转特征 Gate E 扰动方向（`-10%` 替代无效 `396°`）、新增 [`cad-planner/step_reverse/pipeline.py`](cad-planner/step_reverse/pipeline.py)（`run_step_to_sldprt` 一键 L4 端到端重建与 Gate D/E/F 审计）。[实机冒烟基线](docs/LIVE_SMOKE_BASELINE.md) · [GitHub Release](https://github.com/wudahua/MCP_Solidworks_Mechdog/releases/tag/v0.14.1)
+当前正式版 **`v0.15.0`**（2026-12-23，公开工具 **80** / `search` 发现模式置顶 **5** 工具，14 个资源 + 2 个模板，预编译执行层 0 残留 Interop DLL）。本版落地总规划 v4.0 **主线 A：高阶自由曲面 Stage S5**，补齐纯自由曲面件逆向与正向建模的核心 5 大原生能力：**① `surface_offset`**（等距/复制曲面 `InsertOffsetSurface`）、**② `surface_extend`**（同曲面/线性延伸 `InsertExtendSurface`）、**③ `surface_fill`**（填充曲面 `InsertFillSurface2`）、**④ `surface_boundary`**（边界混合曲面 `InsertNetBlend2` / NetBlend，支持方向 1+方向 2 曲线）、**⑤ `delete_face`**（删面 / 删面并修补 / 删面并填充 `InsertDeleteFace2`），全量接入 Feature Graph IR 与 SW2024 SP4 实机验证。[实机冒烟基线](docs/LIVE_SMOKE_BASELINE.md) · [GitHub Release](https://github.com/wudahua/MCP_Solidworks_Mechdog/releases/tag/v0.15.0)
 
 > 让 AI 客户端通过 MCP，直接在 SolidWorks 里创建与逆向重建**原生可编辑的参数化特征树**——不是死网格，也不是脚本录屏模拟。
 
@@ -43,7 +43,7 @@
 | **参数化草图** | 2D/3D 草图（直线/圆/圆弧/3点弧/矩形/椭圆/样条/直槽/弧槽/点 + **B-Spline 控制点/阶数/节点向量精确写入** + **任意固定倾斜基准面 `sketch.ref.plane`**）；跨基准面 `add_dimension`（附 `is_fully_defined` 与 `WARNING=OVER_DEFINED_SKETCH`）；**原点锚定 `FullyDefineSketch`**（`is_fully_defined=true` + 未达标告警透传）；`submit_feature_graph(sketch_mode="frozen"|"auto_dimension"|"fully_defined")` | — |
 | **钣金特征** | 基体法兰（含开轮廓宽度/中面）、草图折弯、边线法兰（自定义轮廓与长度模式）、褶边（`hem`）、斜接法兰（`miter_flange`）、闭合角（`closed_corner`）、实体转钣金（`convert_to_sheet_metal`） | 钣金薄壁切除、成形工具 |
 | **装配体与配合** | 多层嵌套子装配递归分析与自底向上重建（内容哈希去重）、批插组件（Gram-Schmidt 正交化 + 10 语种默认配置别名）、零部件阵列、标准配合 + `width` + `gear` + `set`（组件级 `lock`）+ `origin` + **`@assembly` 几何 `plane`/`circle`/`cylinder`/`line` 锚点**、**原生 `Belt/Chain` 皮带链特征**（`create_belt_chain` + IR `belt_chain`）、`add_mates` 单次批建、`compare_assemblies` `fixed_state` 与 `pose_relaxed` | `PathMate` 创建 |
-| **基础曲面与纯曲面验证** | `surface_extrude`、`surface_revolve`（含无轴 fail-closed）、`surface_loft`、`surface_planar`、`knit_surface`（支持缝合成实体）、`thicken`、`trim_surface`、`mirror_body`、`r9` 曲面持久引用、`save_analysis` 0 实体落盘、`compare_parts` 纯曲面 `PASS_SURFACE_ONLY` | **Stage S5 高阶自由曲面（`v0.15.0`）**：`Boundary-Surface`、`Surface-Fill`、`Surface-Offset`、`Surface-Extend`、`DeleteFace` |
+| **基础与高阶自由曲面（Stage S1–S5）** | `surface_extrude`、`surface_revolve`、`surface_loft`、`surface_planar`、**`surface_offset`、`surface_extend`、`surface_fill`、`surface_boundary`（NetBlend）、`delete_face`**、`knit_surface`（支持缝合成实体）、`thicken`、`trim_surface`、`mirror_body`、`r9` 曲面持久引用、`save_analysis` 0 实体落盘、`compare_parts` 纯曲面 `PASS_SURFACE_ONLY` | `SurfaceCut`、`SplitLine`、`MoveFace`、`Indent`、`VarFillet` |
 | **验证与工程治理** | `compare_parts`（`strict` / `geometry_equivalent` / `strict_extended` 六项判据 / `PASS_SURFACE_ONLY` + `dIxy/dIxz/dIyz` 分项与 `surface_orientation_flip_count` 面写向诊断）、`compare_assemblies`、惯性积双口径、节点级断点续跑、`server_info` 版本矩阵、**80 工具 / 337 离线单测 / 28 IR 词表全契约门禁** | 单客户端串行 STA 执行（不支持多客户端并发操作同一 SolidWorks） |
 
 </details>

@@ -1174,7 +1174,7 @@ def create_hole_wizard(
 # ---------------------------------------------------------------------------
 @mcp.tool(structured_output=False)
 def surface_feature(
-    feature_type: Literal["extrude", "revolve", "loft", "sweep", "planar"],
+    feature_type: Literal["extrude", "revolve", "loft", "sweep", "planar", "offset", "extend", "fill", "boundary"],
     depth: Annotated[float, Field(ge=0, description="Surface extrude depth in METERS")] = 0.0,
     reverse: bool = False,
     mid_plane: bool = False,
@@ -1192,14 +1192,31 @@ def surface_feature(
     maintain_tangency: bool = False,
     start_tangency: Literal["none", "normal_to_profile", "default"] = "none",
     end_tangency: Literal["none", "normal_to_profile", "default"] = "none",
+    distance: Annotated[float, Field(ge=0, description="Offset/Extend distance in METERS")] = 0.0,
+    surface_body: str = "",
+    face_indices: str = "",
+    edge_indices: str = "",
+    extend_linear: bool = False,
+    boundaries: str = "",
+    resolution: Annotated[int, Field(ge=1, le=5, description="Filled surface resolution (default 3)")] = 3,
+    optimize_surface: bool = True,
+    try_to_form_solid: bool = False,
+    merge_result: bool = False,
+    direction2_curves: str = "",
+    wants_solid: bool = False,
+    merge_body: bool = True,
 ) -> str:
-    """Create a native SolidWorks surface body (Stage S3).
+    """Create a native SolidWorks surface body (Stage S3 + Stage S5).
     feature_type:
       - 'extrude': FeatureExtruRefSurface3 from active sketch or sketch_name (depth > 0 m; optional reverse/mid_plane/cap_ends).
       - 'revolve': surface revolve around axis (axis_x1,axis_y1)-(axis_x2,axis_y2) by angle degrees.
       - 'loft': InsertLoftRefSurface2 across >=2 profiles JSON array (optional guide_curves JSON array at Mark=2, closed_loft, tangency).
       - 'sweep': InsertSweepSurface2 of profile (active or sketch_name) along path_sketch (optional guide_curves).
       - 'planar': InsertPlanarRefSurface from a closed planar sketch (active or sketch_name).
+      - 'offset' (Stage S5): InsertOffsetSurface on surface_body or face_indices by distance >= 0 m (0 = copy surface).
+      - 'extend' (Stage S5): InsertExtendSurface on surface_body or edge_indices by distance > 0 m (extend_linear=False SameSurface / True Linear).
+      - 'fill' (Stage S5): InsertFillSurface2 across closed boundaries (sketch/3D sketch names) or edge_indices.
+      - 'boundary' (Stage S5): InsertNetBlend2 (Boundary-Surface) across >= 2 Direction-1 profiles and optional Direction-2 curves.
     Returns the new sheet body's runtime name in cadState.features[0] for downstream knit/thicken/mirror_body."""
     params: dict = {"feature_type": feature_type}
     if sketch_name and sketch_name.strip():
@@ -1235,6 +1252,36 @@ def surface_feature(
         params["path_sketch"] = path_sketch
         if guide_curves and guide_curves.strip():
             params["guide_curves"] = guide_curves.strip()
+    elif feature_type == "offset":
+        params["distance"] = distance
+        params["reverse"] = reverse
+        if surface_body and surface_body.strip():
+            params["surface_body"] = surface_body.strip()
+        if face_indices and face_indices.strip():
+            params["face_indices"] = face_indices.strip()
+    elif feature_type == "extend":
+        params["distance"] = distance
+        params["extend_linear"] = extend_linear
+        if surface_body and surface_body.strip():
+            params["surface_body"] = surface_body.strip()
+        if edge_indices and edge_indices.strip():
+            params["edge_indices"] = edge_indices.strip()
+    elif feature_type == "fill":
+        params["resolution"] = resolution
+        params["optimize_surface"] = optimize_surface
+        params["try_to_form_solid"] = try_to_form_solid
+        params["merge_result"] = merge_result
+        if boundaries and boundaries.strip():
+            params["boundaries"] = boundaries.strip()
+        if edge_indices and edge_indices.strip():
+            params["edge_indices"] = edge_indices.strip()
+    elif feature_type == "boundary":
+        params["profiles"] = profiles
+        params["wants_solid"] = wants_solid
+        params["merge_body"] = merge_body
+        d2 = (direction2_curves or guide_curves or "").strip()
+        if d2:
+            params["direction2_curves"] = d2
     return _call("surface_feature", params)
 
 
@@ -1243,7 +1290,7 @@ def surface_feature(
 # ---------------------------------------------------------------------------
 @mcp.tool(structured_output=False)
 def surface_finish_feature(
-    operation: Literal["knit", "thicken", "mirror_body", "combine", "trim", "move_copy_body", "split_body"],
+    operation: Literal["knit", "thicken", "mirror_body", "combine", "trim", "move_copy_body", "split_body", "delete_face"],
     surface_bodies: str = "",
     try_to_form_solid: bool = False,
     merge_entities: bool = True,
@@ -1280,6 +1327,7 @@ def surface_finish_feature(
     num_copies: Annotated[int, Field(ge=1, description="Number of copies when copy=True (default 1)")] = 1,
     tool_names: str = "[]",
     consume_cut_bodies: bool = False,
+    option: Literal["delete", "delete_and_patch", "delete_and_fill"] = "delete",
 ) -> str:
     """Finish surfaces into solids or perform body-level mirror/combine/trim/move_copy_body (Stage S3+).
     operation:
@@ -1348,6 +1396,11 @@ def surface_finish_feature(
         params.update({
             "tool_names": tool_names,
             "consume_cut_bodies": consume_cut_bodies,
+        })
+    elif operation == "delete_face":
+        params.update({
+            "face_indices": face_indices,
+            "option": option,
         })
     return _call("surface_finish_feature", params)
 

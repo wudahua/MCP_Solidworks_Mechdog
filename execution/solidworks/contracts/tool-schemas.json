@@ -1247,7 +1247,20 @@
         "closed_loft": "boolean (optional, default false; loft)",
         "maintain_tangency": "boolean (optional, default false; loft)",
         "start_tangency": "string (optional — 'none' | 'normal_to_profile' | 'default'; loft)",
-        "end_tangency": "string (optional — 'none' | 'normal_to_profile' | 'default'; loft)"
+        "end_tangency": "string (optional — 'none' | 'normal_to_profile' | 'default'; loft)",
+        "distance": "number >= 0 meters (optional; offset/extend)",
+        "surface_body": "string (optional sheet body name; offset/extend)",
+        "face_indices": "string (optional JSON array of face indices; offset)",
+        "edge_indices": "string (optional JSON array of edge indices; extend/fill)",
+        "extend_linear": "boolean (optional, default false = SameSurface, true = Linear; extend)",
+        "boundaries": "string (optional JSON array of sketch/3D sketch names; fill)",
+        "resolution": "integer 1..5 (optional, default 3; fill)",
+        "optimize_surface": "boolean (optional, default true; fill)",
+        "try_to_form_solid": "boolean (optional, default false; fill)",
+        "merge_result": "boolean (optional, default false; fill)",
+        "direction2_curves": "string (optional JSON array of Direction-2 sketch/3D sketch names; boundary)",
+        "wants_solid": "boolean (optional, default false; boundary)",
+        "merge_body": "boolean (optional, default true; boundary)"
       }
     },
     "output": "-> see execution-response.json - cadState.features[0] = new sheet body runtime name"
@@ -1258,7 +1271,7 @@
       "operation_id": "string (required)",
       "state_version": "integer (required)",
       "params": {
-        "operation": "string (required: 'knit', 'thicken', 'mirror_body', 'combine', 'trim', 'move_copy_body', or 'split_body')",
+        "operation": "string (required: 'knit', 'thicken', 'mirror_body', 'combine', 'trim', 'move_copy_body', 'split_body', or 'delete_face')",
         "surface_bodies": "string (JSON array of surface body names; knit)",
         "try_to_form_solid": "boolean (optional, default false; knit)",
         "merge_entities": "boolean (optional, default true; knit)",
@@ -1294,7 +1307,8 @@
         "copy": "boolean (move_copy_body only, default false -- true to copy instead of move)",
         "num_copies": "integer (move_copy_body only, default 1 -- number of copies when copy=true)",
         "tool_names": "string (split_body only -- JSON array of trim tool names: planes, sketches, or surface bodies)",
-        "consume_cut_bodies": "boolean (split_body only, default false)"
+        "consume_cut_bodies": "boolean (split_body only, default false)",
+        "option": "string (delete_face only, default 'delete' -- 'delete' | 'delete_and_patch' | 'delete_and_fill')"
       }
     },
     "output": "-> see execution-response.json - cadState.features[0] = new solid/sheet body runtime name"

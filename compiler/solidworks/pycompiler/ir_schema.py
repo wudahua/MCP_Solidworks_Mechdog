@@ -42,7 +42,8 @@ NODE_TYPES = frozenset(("box", "sketch", "sketch_3d", "helix", "extrude", "revol
                         "chamfer", "shell", "loft", "linear_pattern", "circular_pattern", "curve_pattern", "sheet_metal",
                         "sketched_bend", "mirror", "edge_flange", "hem",
                         "surface_extrude", "surface_revolve", "surface_loft", "surface_planar",
-                        "knit_surface", "thicken", "mirror_body", "combine", "trim_surface", "move_copy_body")) \
+                        "surface_offset", "surface_extend", "surface_fill", "surface_boundary",
+                        "knit_surface", "thicken", "mirror_body", "combine", "trim_surface", "move_copy_body", "delete_face")) \
     | ASSEMBLY_NODE_TYPES
 PROFILE_KINDS = frozenset(("rectangle", "circle", "line", "arc", "arc_3point", "ellipse", "spline", "slot", "slot_arc", "point"))
 SKETCH_3D_PROFILE_KINDS = frozenset(("line", "spline", "arc_3point", "point"))
@@ -64,7 +65,9 @@ THIN_TYPES = frozenset(("one_direction", "opposite_direction", "mid_plane", "two
 # normal is that axis; 'flip' patterns toward the negative axis).
 PATTERN_DIRECTIONS = frozenset(("x", "y", "z"))
 BODY_PRODUCERS = frozenset(("box", "extrude", "revolve", "sweep", "move_copy_body"))  # node types whose body a 'hole' may reference
-SURFACE_PRODUCERS = frozenset(("surface_extrude", "surface_revolve", "surface_loft", "surface_planar", "knit_surface", "mirror_body", "trim_surface", "move_copy_body"))
+SURFACE_PRODUCERS = frozenset(("surface_extrude", "surface_revolve", "surface_loft", "surface_planar",
+                               "surface_offset", "surface_extend", "surface_fill", "surface_boundary",
+                               "knit_surface", "mirror_body", "trim_surface", "move_copy_body"))
 # Node types that CREATE a named feature — valid seeds for a linear/circular/curve pattern / mirror
 # (the compiler substitutes the seed's runtime-created feature name). Patterns themselves are
 # producers too: a grid composes as a pattern OF a pattern (the D2-less linear tool).
@@ -72,7 +75,8 @@ FEATURE_PRODUCERS = frozenset(("box", "extrude", "revolve", "sweep", "rib", "hol
                                "shell", "loft", "linear_pattern", "circular_pattern", "curve_pattern", "sheet_metal",
                                "sketched_bend", "mirror", "edge_flange", "hem", "belt_chain",
                                "surface_extrude", "surface_revolve", "surface_loft", "surface_planar",
-                               "knit_surface", "thicken", "mirror_body", "combine", "trim_surface", "move_copy_body"))
+                               "surface_offset", "surface_extend", "surface_fill", "surface_boundary",
+                               "knit_surface", "thicken", "mirror_body", "combine", "trim_surface", "move_copy_body", "delete_face"))
 CHAMFER_TYPES = frozenset(("distance_angle", "distance_distance"))
 BEND_POSITIONS = frozenset(("centerline", "material_inside", "material_outside", "bend_outside"))
 # Edge flange adds 'bend_sharp' (swFlangePositionTypes_e 5) to the shared position set.
@@ -1218,6 +1222,91 @@ def validate(graph, *, require_sketch_frame=False):
                     errors.append("%s: 'axis' must be {x1, y1, x2, y2} numbers (sketch 2D meters)." % label)
             if node.get("reversed") is not None and not isinstance(node.get("reversed"), bool):
                 errors.append("%s: 'reversed' must be a boolean." % label)
+
+        elif ntype == "surface_offset":
+            # Stage S5 (v0.15.0): Offset Surface (InsertOffsetSurface)
+            dist = node.get("distance")
+            if not _is_number(dist) or float(dist) < 0.0:
+                errors.append("%s: 'distance' must be a number >= 0 meters (0 = copy surface)." % label)
+            surf = node.get("surface")
+            fidx = node.get("face_indices")
+            if surf is None and fidx is None:
+                errors.append("%s: requires either 'surface' (earlier surface node id) or 'face_indices' (non-empty int array)." % label)
+            if surf is not None:
+                if not isinstance(surf, str) or seen.get(surf) not in SURFACE_PRODUCERS:
+                    errors.append("%s: 'surface' (%r) must reference an earlier surface-producing node." % (label, surf))
+            if fidx is not None:
+                if not isinstance(fidx, list) or not fidx or not all(isinstance(i, int) and not isinstance(i, bool) and i >= 0 for i in fidx):
+                    errors.append("%s: 'face_indices' must be a non-empty array of non-negative integers." % label)
+            if node.get("reversed") is not None and not isinstance(node.get("reversed"), bool):
+                errors.append("%s: 'reversed' must be a boolean." % label)
+
+        elif ntype == "surface_extend":
+            # Stage S5 (v0.15.0): Extend Surface (InsertExtendSurface)
+            if not _is_pos_number(node.get("distance")):
+                errors.append("%s: 'distance' must be a positive number (meters)." % label)
+            surf = node.get("surface")
+            eidx = node.get("edge_indices")
+            if surf is None and eidx is None:
+                errors.append("%s: requires either 'surface' (earlier surface node id) or 'edge_indices' (non-empty int array)." % label)
+            if surf is not None:
+                if not isinstance(surf, str) or seen.get(surf) not in SURFACE_PRODUCERS:
+                    errors.append("%s: 'surface' (%r) must reference an earlier surface-producing node." % (label, surf))
+            if eidx is not None:
+                if not isinstance(eidx, list) or not eidx or not all(isinstance(i, int) and not isinstance(i, bool) and i >= 0 for i in eidx):
+                    errors.append("%s: 'edge_indices' must be a non-empty array of non-negative integers." % label)
+            if node.get("extend_linear") is not None and not isinstance(node.get("extend_linear"), bool):
+                errors.append("%s: 'extend_linear' must be a boolean." % label)
+
+        elif ntype == "surface_fill":
+            # Stage S5 (v0.15.0): Filled Surface (InsertFillSurface2)
+            bounds = node.get("boundaries")
+            eidx = node.get("edge_indices")
+            if bounds is None and eidx is None:
+                errors.append("%s: requires either 'boundaries' (sketch/sketch_3d node ids) or 'edge_indices'." % label)
+            if bounds is not None:
+                if not isinstance(bounds, list) or not bounds:
+                    errors.append("%s: 'boundaries' must be a non-empty array of earlier sketch/sketch_3d node ids." % label)
+                else:
+                    for bid in bounds:
+                        if not isinstance(bid, str) or seen.get(bid) not in ("sketch", "sketch_3d"):
+                            errors.append("%s: boundary '%s' must reference an earlier sketch or sketch_3d node." % (label, bid))
+            if eidx is not None:
+                if not isinstance(eidx, list) or not eidx or not all(isinstance(i, int) and not isinstance(i, bool) and i >= 0 for i in eidx):
+                    errors.append("%s: 'edge_indices' must be a non-empty array of non-negative integers." % label)
+            for bk in ("optimize_surface", "try_to_form_solid", "merge_result"):
+                if node.get(bk) is not None and not isinstance(node.get(bk), bool):
+                    errors.append("%s: '%s' must be a boolean." % (label, bk))
+
+        elif ntype == "surface_boundary":
+            # Stage S5 (v0.15.0): Boundary Surface / NetBlend (InsertNetBlend2)
+            profiles = node.get("profiles")
+            if not isinstance(profiles, list) or len(profiles) < 2:
+                errors.append("%s: 'profiles' must be an array of >= 2 earlier sketch/sketch_3d node ids." % label)
+            else:
+                for pid in profiles:
+                    if not isinstance(pid, str) or seen.get(pid) not in ("sketch", "sketch_3d"):
+                        errors.append("%s: profile '%s' must reference an earlier sketch or sketch_3d node." % (label, pid))
+            d2 = node.get("direction2_curves")
+            if d2 is not None:
+                if not isinstance(d2, list) or not d2:
+                    errors.append("%s: 'direction2_curves' must be a non-empty array of earlier sketch/sketch_3d node ids." % label)
+                else:
+                    for gid in d2:
+                        if not isinstance(gid, str) or seen.get(gid) not in ("sketch", "sketch_3d"):
+                            errors.append("%s: direction2_curve '%s' must reference an earlier sketch or sketch_3d node." % (label, gid))
+            for bk in ("wants_solid", "merge_body"):
+                if node.get(bk) is not None and not isinstance(node.get(bk), bool):
+                    errors.append("%s: '%s' must be a boolean." % (label, bk))
+
+        elif ntype == "delete_face":
+            # Stage S5 (v0.15.0): Delete Face (InsertDeleteFace2)
+            fidx = node.get("face_indices")
+            if not isinstance(fidx, list) or not fidx or not all(isinstance(i, int) and not isinstance(i, bool) and i >= 0 for i in fidx):
+                errors.append("%s: 'face_indices' must be a non-empty array of non-negative integers." % label)
+            opt = node.get("option")
+            if opt is not None and opt not in ("delete", "delete_and_patch", "delete_and_fill"):
+                errors.append("%s: 'option' must be 'delete', 'delete_and_patch', or 'delete_and_fill' (got %r)." % (label, opt))
 
         elif ntype == "surface_loft":
             profiles = node.get("profiles")
