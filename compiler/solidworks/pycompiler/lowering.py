@@ -666,7 +666,9 @@ def lower_curve_pattern(node, curve_name, feature_names=None):
     }
     if node.get("spacing") is not None:
         params["spacing"] = float(node["spacing"])
-    if node.get("features") is not None:
+    if node.get("bodies") is not None:
+        params["bodies_json"] = json.dumps(node["bodies"])
+    elif node.get("features") is not None:
         params["features_json"] = json.dumps(feature_names or [])
     else:
         params["feature_name"] = node_feature(node["feature"])

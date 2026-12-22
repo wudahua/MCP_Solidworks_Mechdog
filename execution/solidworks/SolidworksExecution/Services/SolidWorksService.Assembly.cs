@@ -36,7 +36,9 @@ namespace SolidworksExecution.Services
                 case 5: return "distance";
                 case 6: return "angle";
                 case 8: return "symmetric";
+                case 10: return "belt";
                 case 11: return "width";
+                case 12: return "lock_to_sketch";
                 case 15: return "path";
                 case 16: return "lock";
                 case 20: return "coordinate";

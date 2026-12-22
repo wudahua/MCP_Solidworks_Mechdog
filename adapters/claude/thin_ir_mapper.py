@@ -117,7 +117,7 @@ def map_thin_graph(features: dict, read_sketch) -> dict:
     all_sketches: dict[str, dict] = {}
     all_sketches_base: dict[str, dict] = {}
     for sf in source_features:
-        if isinstance(sf, dict) and sf.get("type") == "ProfileFeature" and isinstance(sf.get("sketch"), dict):
+        if isinstance(sf, dict) and sf.get("type") in ("ProfileFeature", "BeltProfileFeature") and isinstance(sf.get("sketch"), dict):
             sn = sf.get("name") or ""
             if sn:
                 all_sketches[sn] = sf
@@ -151,10 +151,10 @@ def map_thin_graph(features: dict, read_sketch) -> dict:
                     "VOCABULARY_GAP",
                     f"{feature_name} ({feature_type}): suppressed features are outside automatic mapping")
 
-            if feature_type == "ProfileFeature":
+            if feature_type in ("ProfileFeature", "BeltProfileFeature"):
                 if not isinstance(feature.get("sketch"), dict):
                     raise ThinIrMappingError(
-                        "RESOLVER_GAP", f"{feature_name}: ProfileFeature has no sketch payload")
+                        "RESOLVER_GAP", f"{feature_name}: {feature_type} has no sketch payload")
                 seen_sketches[feature_name] = feature
                 if feature_name not in preconsumed_sketches:
                     unconsumed_sketches[feature_name] = feature
@@ -897,5 +897,14 @@ def _ir_block(graph, status: str, method: str, detail=None) -> dict:
 
 
 def _failed_ir(reason: str, message: str, partial_nodes=None) -> dict:
-    detail = {"reason": reason, "missing": [message], "partial_nodes": list(partial_nodes) if partial_nodes else []}
+    pnodes = list(partial_nodes) if partial_nodes else []
+    detail = {"reason": reason, "missing": [message], "partial_nodes": pnodes}
+    if pnodes:
+        detail["partial_graph"] = {
+            "schema_version": IR_SCHEMA_VERSION,
+            "document_type": "part",
+            "units": "meters",
+            "auto_generated": True,
+            "nodes": copy.deepcopy(pnodes),
+        }
     return _ir_block(None, "failed", "deterministic multi-feature mapping", detail)

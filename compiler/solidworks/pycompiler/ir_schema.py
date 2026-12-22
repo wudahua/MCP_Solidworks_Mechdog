@@ -887,13 +887,14 @@ def validate(graph, *, require_sketch_frame=False):
                 errors.append("%s: 'curve' must reference an earlier sketch, sketch_3d, or helix node." % label)
             has_f = node.get("feature") is not None
             has_fs = node.get("features") is not None
-            if has_f == has_fs:
-                errors.append("%s: specify exactly one of 'feature' or 'features'." % label)
+            has_b = node.get("bodies") is not None
+            if sum(1 for x in (has_f, has_fs, has_b) if x) != 1:
+                errors.append("%s: specify exactly one of 'feature', 'features', or 'bodies'." % label)
             elif has_f:
                 fid = node.get("feature")
                 if not isinstance(fid, str) or seen.get(fid) not in FEATURE_PRODUCERS:
                     errors.append("%s: 'feature' must reference an earlier feature-producing node." % label)
-            else:
+            elif has_fs:
                 flist = node.get("features")
                 if not isinstance(flist, list) or len(flist) == 0:
                     errors.append("%s: 'features' must be a non-empty array of earlier feature-producing node ids." % label)
@@ -901,6 +902,13 @@ def validate(graph, *, require_sketch_frame=False):
                     for fid in flist:
                         if not isinstance(fid, str) or seen.get(fid) not in FEATURE_PRODUCERS:
                             errors.append("%s: seed '%s' must reference an earlier feature-producing node." % (label, fid))
+            else:
+                blist = node.get("bodies")
+                if not isinstance(blist, list) or len(blist) == 0 or not all(
+                    (isinstance(b, int) and not isinstance(b, bool) and b >= 0) or (isinstance(b, str) and b.strip())
+                    for b in blist
+                ):
+                    errors.append("%s: 'bodies' must be a non-empty array of 0-based solid body indices or body names." % label)
             cnt = node.get("count")
             if not isinstance(cnt, int) or isinstance(cnt, bool) or cnt < 2:
                 errors.append("%s: 'count' must be an integer >= 2." % label)

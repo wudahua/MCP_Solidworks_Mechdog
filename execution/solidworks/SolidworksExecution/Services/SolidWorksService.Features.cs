@@ -1747,7 +1747,7 @@ namespace SolidworksExecution.Services
 
                 modelDoc.ClearSelection2(true);
 
-                // v0.9.7: Full-round fillet (swFeatureFilletType_FullRound=3, 3 face sets: marks 1, 2, 4).
+                // v0.9.7 / v0.9.11: Full-round fillet (swFeatureFilletType_FullRound=3, 3 face sets: marks 2, 512, 4).
                 if (isFullRound)
                 {
                     JArray setsArr;
@@ -2861,7 +2861,7 @@ namespace SolidworksExecution.Services
         }
 
         // v0.5.0 (B1): Select one or more solid bodies by 0-based index or body name at the given mark (256 for body patterns).
-        private static bool SelectSolidBodiesForPattern(IModelDoc2 modelDoc, string bodiesJson, int mark, out int selectedCount, out string error)
+        private static bool SelectSolidBodiesForPattern(IModelDoc2 modelDoc, string bodiesJson, int mark, out int selectedCount, out string error, bool appendFirst = false)
         {
             selectedCount = 0;
             error = null;
@@ -2917,7 +2917,7 @@ namespace SolidworksExecution.Services
                         return false;
                     }
                 }
-                if (!target.Select2(i > 0, sd))
+                if (!target.Select2(appendFirst || i > 0, sd))
                 {
                     error = $"Failed to select solid body '{target.Name}' at mark={mark}.";
                     return false;
@@ -3210,23 +3210,26 @@ namespace SolidworksExecution.Services
                     bool geometryPattern = p?.Value<bool?>("geometry_pattern") ?? false;
 
                     var seedNames = new List<string>();
-                    if (hasFeatureArray)
+                    if (!hasBodyArray)
                     {
-                        try
+                        if (hasFeatureArray)
                         {
-                            foreach (var token in JArray.Parse(patternFeaturesJson)) seedNames.Add(token.ToString());
+                            try
+                            {
+                                foreach (var token in JArray.Parse(patternFeaturesJson)) seedNames.Add(token.ToString());
+                            }
+                            catch (Exception ex)
+                            {
+                                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                    "INVALID_PARAMETER", "features_json must be a JSON array of feature names: " + ex.Message,
+                                    stage: "select_seeds");
+                            }
                         }
-                        catch (Exception ex)
-                        {
+                        else seedNames.Add(featureName);
+                        if (seedNames.Count == 0 || seedNames.Any(string.IsNullOrWhiteSpace))
                             return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                                "INVALID_PARAMETER", "features_json must be a JSON array of feature names: " + ex.Message,
-                                stage: "select_seeds");
-                        }
+                                "MISSING_PARAMETER", "curve pattern requires non-empty feature_name/features_json or bodies_json.", stage: "select_seeds");
                     }
-                    else seedNames.Add(featureName);
-                    if (seedNames.Count == 0 || seedNames.Any(string.IsNullOrWhiteSpace))
-                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                            "MISSING_PARAMETER", "curve pattern seed names must be non-empty.", stage: "select_seeds");
 
                     modelDoc.ClearSelection2(true);
                     // Select driving curve / sketch with mark=1
@@ -3243,20 +3246,32 @@ namespace SolidworksExecution.Services
                             "CURVE_NOT_FOUND", $"Driving curve/sketch '{curveName}' not found at mark=1.",
                             stage: "select_curve");
 
-                    // Select seed features with mark=4
-                    for (int i = 0; i < seedNames.Count; i++)
+                    if (hasBodyArray)
                     {
-                        string seed = seedNames[i];
-                        bool featSel = modelDoc.Extension.SelectByID2(seed, "BODYFEATURE", 0, 0, 0, true, 4, null, 0);
-                        if (!featSel)
-                        {
-                            var fallback = FindFeatureByName(modelDoc, seed, null);
-                            featSel = fallback != null && fallback.Select2(true, 4);
-                        }
-                        if (!featSel)
+                        // v0.9.11: Body curve-driven pattern (e.g. Belt3-27 / Belt4-28 CrvPattern1):
+                        // keep driving curve selected at mark=1 and append solid bodies at mark=256.
+                        int bCnt; string bErr;
+                        if (!SelectSolidBodiesForPattern(modelDoc, patternBodiesJson, 256, out bCnt, out bErr, appendFirst: true))
                             return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                                "FEATURE_NOT_FOUND", $"Seed feature '{seed}' not found at mark=4.",
-                                stage: "select_seeds", selectedCount: i, requiredCount: seedNames.Count);
+                                "BODY_SELECTION_FAILED", bErr, stage: "select_bodies");
+                    }
+                    else
+                    {
+                        // Select seed features with mark=4
+                        for (int i = 0; i < seedNames.Count; i++)
+                        {
+                            string seed = seedNames[i];
+                            bool featSel = modelDoc.Extension.SelectByID2(seed, "BODYFEATURE", 0, 0, 0, true, 4, null, 0);
+                            if (!featSel)
+                            {
+                                var fallback = FindFeatureByName(modelDoc, seed, null);
+                                featSel = fallback != null && fallback.Select2(true, 4);
+                            }
+                            if (!featSel)
+                                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                    "FEATURE_NOT_FOUND", $"Seed feature '{seed}' not found at mark=4.",
+                                    stage: "select_seeds", selectedCount: i, requiredCount: seedNames.Count);
+                        }
                     }
 
                     var cdData = featureMgr.CreateDefinition((int)swFeatureNameID_e.swFmCurvePattern) as ICurveDrivenPatternFeatureData;
@@ -3276,9 +3291,11 @@ namespace SolidworksExecution.Services
                         ? swCurveDrivenPatternAlignment_e.swCurvePatternTangentToCurve
                         : swCurveDrivenPatternAlignment_e.swCurvePatternAlignToSeed);
                     cdData.GeometryPattern = geometryPattern;
+                    if (hasBodyArray)
+                        cdData.BodyPattern = true;
 
                     feature = featureMgr.CreateFeature(cdData) as IFeature;
-                    ExecLog.Write($"curve: seeds=[{string.Join(",", seedNames)}] curve={curveName} count={count} eq={equalSpacing} sp={spacing} tan={tangentToCurve} -> {(feature == null ? "NULL" : feature.Name)}");
+                    ExecLog.Write($"curve: bodies={hasBodyArray} seeds=[{(hasBodyArray ? patternBodiesJson : string.Join(",", seedNames))}] curve={curveName} count={count} eq={equalSpacing} sp={spacing} tan={tangentToCurve} -> {(feature == null ? "NULL" : feature.Name)}");
                 }
                 else // circular
                 {

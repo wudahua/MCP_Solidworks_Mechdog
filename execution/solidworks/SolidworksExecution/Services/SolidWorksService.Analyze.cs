@@ -80,6 +80,32 @@ namespace SolidworksExecution.Services
                     double[] props = rawProps as double[];
                     if (props == null && rawProps is object[] objArr)
                         props = System.Array.ConvertAll(objArr, o => (double)o);
+                    // v0.9.11: Reopened saved assemblies with lightweight components can return null from
+                    // GetMassProperties2 until lightweight components are resolved (or via GetMassProperties).
+                    if ((props == null || props.Length < 6) && modelDoc.GetType() == (int)swDocumentTypes_e.swDocASSEMBLY)
+                    {
+                        try
+                        {
+                            var asmDoc = modelDoc as IAssemblyDoc;
+                            if (asmDoc != null)
+                            {
+                                asmDoc.ResolveAllLightWeightComponents(false);
+                                modelDoc.ForceRebuild3(false);
+                                rawProps = modelDoc.GetMassProperties2(ref massStatus);
+                                props = rawProps as double[];
+                                if (props == null && rawProps is object[] objArr2)
+                                    props = System.Array.ConvertAll(objArr2, o => (double)o);
+                            }
+                            if (props == null || props.Length < 6)
+                            {
+                                object rawLegacy = modelDoc.GetMassProperties();
+                                props = rawLegacy as double[];
+                                if (props == null && rawLegacy is object[] objArr3)
+                                    props = System.Array.ConvertAll(objArr3, o => (double)o);
+                            }
+                        }
+                        catch { }
+                    }
 
                     if (props == null || props.Length < 5)
                     {
@@ -1173,6 +1199,26 @@ namespace SolidworksExecution.Services
                                 if (o is IFeature f) arr.Add(f.Name);
                             if (arr.Count > 0) cj["features"] = arr;
                         }
+                        try
+                        {
+                            if (def.BodyPattern)
+                            {
+                                cj["body_pattern"] = true;
+                                var pbArr = def.PatternBodyArray as object[];
+                                if (pbArr != null && pbArr.Length > 0)
+                                {
+                                    cj["body_count"] = pbArr.Length;
+                                    var bnames = new JArray();
+                                    foreach (var bo in pbArr)
+                                    {
+                                        var bn = (bo as IBody2)?.Name;
+                                        if (!string.IsNullOrEmpty(bn)) bnames.Add(bn);
+                                    }
+                                    if (bnames.Count > 0) cj["body_names"] = bnames;
+                                }
+                            }
+                        }
+                        catch { }
                     }
                     finally
                     {
@@ -2397,7 +2443,7 @@ namespace SolidworksExecution.Services
                 {
                     isCut = true;
                 }
-                else if (featureType == "Extrusion" || featureType == "Boss" || featureType == "BossThin")
+                else if (featureType == "Extrusion" || featureType == "Boss" || featureType == "BossThin" || featureType == "ExtruThin")
                 {
                     isCut = false;
                 }

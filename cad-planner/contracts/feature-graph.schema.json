@@ -337,7 +337,12 @@
       "description": "Solid or thin-wall extrusion of a referenced sketch node. MechDog 0.8.0 adds boss-only up_to_body against a WHOLE target solid body; up_to_surface remains for one face's extended surface. Thin-wall creation/lowering passed the post-v0.1.0 R08 live regression; R09 verifies normalized thin-parameter readback and IR validation/lowering. R10 verifies save_analysis's fail-closed deterministic mapping and fresh rebuild for the covered thin-feature slice; general complete-tree automatic mapping remains outside it.",
       "sketch": "string — id of a sketch node (must be the immediately preceding node — the extrude consumes the ACTIVE sketch)",
       "operation": "string — 'boss' (add material) | 'cut' (remove material)",
-      "end": "string (optional) — 'blind' (default; requires depth) | 'through_all' | 'up_to_surface' (requires up_to) | 'up_to_body' (BOSS only; requires body_index >= 0) | 'mid_plane' (requires depth = the TOTAL width). Back-compat: depth:'through_all'/'through' or through:true still mean through_all.",
+      "end": "string (optional) — 'blind' (default; requires depth) | 'through_all' | 'through_all_both' | 'up_to_next' | 'up_to_surface' (requires up_to) | 'offset_from_surface' (requires up_to + offset_distance; optional offset_reverse, translate_surface) | 'up_to_body' (BOSS only; requires body_index >= 0) | 'mid_plane' (requires depth = the TOTAL width). Back-compat: depth:'through_all'/'through' or through:true still mean through_all.",
+      "offset_distance": "number > 0 meters (offset_from_surface only)",
+      "offset_reverse": "boolean (optional, offset_from_surface only — FeatureExtrusion3/FeatureCut4 OffsetReverse1)",
+      "translate_surface": "boolean (optional, offset_from_surface only — TranslateSurface1)",
+      "from_offset": "number > 0 meters (optional, v0.9.9 — swStartOffset start-plane offset distance)",
+      "from_offset_reverse": "boolean (optional, v0.9.9 — FlipStartOffset when from_offset > 0)",
       "body_index": "integer >= 0 — up_to_body only; index from analyze_model(bodies). Lowers to up_to_body_index; selects SOLIDBODY at mark=1 with UseFeatScope=false. Not an edit-durable topological reference.",
       "depth": "number — meters (blind: the one-sided depth; mid_plane: the TOTAL symmetric width)",
       "reversed": "boolean (optional, default false) — extrude toward the datum's NEGATIVE normal instead of the positive one (maps to the extrude tool's `reverse` param). Default direction is +normal: Front→+Z, Top→+Y, Right→+X. IGNORED by mid_plane (symmetric by construction). THE HIGH-RISK FLAG ON THE REVERSE PATH: a boss on 'front' grows toward the direction the front view is looked at FROM, so WITHOUT `reversed` the sketch plane is the part's BACK face and every subsequent depth is measured from the wrong end — which produces a MIRRORED part that volume, area and topology all report as correct (recipe R6/R14; observed for real on f-2, IR-ADR-019).",
@@ -351,7 +356,8 @@
       "draft_outward": "boolean (optional, default false — draft outward; requires draft_angle > 0)",
       "depth2": "number > 0 meters (optional — second-direction blind depth; conflicts with end='mid_plane')",
       "merge_result": "boolean (optional, default true — boss only; pass false for multi-body solid output)",
-      "region_indices": "string | array<integer> (optional, boss/cut — 'all' or 0-based region indices [0,1,...] for ISketchRegion::Select2 on multi-contour / self-tangent sketches)"
+      "region_indices": "string | array<integer> (optional, boss/cut — 'all' or 0-based region indices [0,1,...] for ISketchRegion::Select2 on multi-contour / self-tangent sketches)",
+      "region_anchors": "array<{ center: [x,y,z], edge_count?: int, perimeter?: number }> (optional, v0.9.8 — 3D geometric region anchors invariant to sketch frame flips and region reordering; preferred over region_indices)"
     },
     "revolve": {
       "description": "Boss or cut, solid or thin-wall revolution of the referenced sketch node. MechDog 0.8.0+ supports operation=boss|cut (FeatureRevolve2.IsCut), revolve_type (one_direction|mid_plane|two_direction) with angle2, merge_result (multi-body), and external reference axes via axis_ref (v0.5.0: Mark=4 axis name, 'X'|'Y'|'Z', or {datums:[d1,d2]}) in addition to in-sketch axis segments.",
@@ -371,7 +377,8 @@
       "draft_outward": "boolean (optional, default false — draft outward; requires draft_angle > 0)",
       "depth2": "number > 0 meters (optional — second-direction blind depth; conflicts with end='mid_plane')",
       "merge_result": "boolean (optional, default true — boss only; pass false for multi-body solid output)",
-      "region_indices": "string | array<integer> (optional, boss/cut — 'all' or 0-based region indices [0,1,...] for ISketchRegion::Select2 on multi-contour / self-tangent sketches)"
+      "region_indices": "string | array<integer> (optional, boss/cut — 'all' or 0-based region indices [0,1,...] for ISketchRegion::Select2 on multi-contour / self-tangent sketches)",
+      "region_anchors": "array<{ center: [x,y,z], edge_count?: int, perimeter?: number }> (optional, v0.9.8 — 3D geometric region anchors invariant to sketch frame flips and region reordering; preferred over region_indices)"
     },
     "sweep": {
       "description": "Swept solid or thin-wall feature (boss or cut) along a path (2D sketch, 3D sketch, or helix). Stage S2 adds optional guide_curves (Mark=2), circular_diameter (native CircularProfile pipe sweep without a separate profile sketch), and merge_result. v0.2.7 adds operation='cut' via InsertCutSwept5; v0.4.0 adds thin-wall sweep (thin/thin_type/thin_thickness/thin_thickness2).",
@@ -432,6 +439,20 @@
       "angle_deg": "number — DEGREES; with equal_spacing=true the TOTAL spread (360 = full ring), else the spacing BETWEEN instances (reproduce the recipe's CirPattern verbatim: count=instances, angle_deg=spacing_deg, equal_spacing as reported — see create_pattern's round-trip guidance)",
       "equal_spacing": "boolean (default true)"
     },
+    "curve_pattern": {
+      "description": "Curve-driven feature or solid-body pattern (v0.3.0 / v0.9.11 bodies) along an earlier sketch, sketch_3d, or helix node. Lowers to create_pattern(curve).",
+      "curve": "string — id of an earlier sketch, sketch_3d, or helix node",
+      "feature": "string (mutually exclusive with features/bodies) — single seed feature node id",
+      "features": "array<string> (mutually exclusive with feature/bodies) — seed feature node ids",
+      "bodies": "array<integer|string> (v0.9.11, mutually exclusive with feature/features) — 0-based solid body indices or body names (BodyPattern=true, Mark=256)",
+      "count": "integer >= 2 — total instances incl. seed",
+      "spacing": "number > 0 meters (optional when equal_spacing=true)",
+      "equal_spacing": "boolean (optional, default false)",
+      "flip": "boolean (optional, default false)",
+      "tangent_to_curve": "boolean (optional, default true)",
+      "offset_curve": "boolean (optional, default false)",
+      "geometry_pattern": "boolean (optional, default false)"
+    },
     "shell": {
       "description": "Shell an existing solid body through shell_feature/InsertFeatureShell. Supports inward/outward thickness and removing faces by 0-based face_index or geometric face anchors (v0.5.0, resolved at compile time via resolve_face_by_anchor).",
       "thickness": "number > 0 — wall thickness in meters",
@@ -439,29 +460,43 @@
       "remove_faces": "array of integers >= 0 OR face_anchor objects ({ near: [x,y,z], kind?: 'plane'|'cylinder'|'cone'|'sphere'|'torus'|'bspline', radius?: number, hint?: string } or { face_index: N }) (optional, default []) — selected at mark=1"
     },
     "hole": {
-      "description": "Parametric hole. Encapsulates sketch+cut; the compiler expands it (resolve top face -> create_sketch(on_face, face_index) -> circle at centre -> through cut).",
-      "ref": "node_face + position (e.g. top face of n1, center)",
-      "diameter": "number — meters",
-      "depth": "number — meters, or 'through_all' (v0.5 supports 'through_all' only; 'through' accepted as an alias)"
+      "description": "Parametric hole supporting 3 modes: (A) legacy v0.5 ref.node_face + depth='through_all'; (B) 2D planar hole via on ({datum, offset?} | {face}) + center [cx,cy] + diameter + through|depth; (C) 3D point+axis hole (v0.9.10, e.g. 3DSketch HoleWzd auto-IR) via point [px,py,pz] + axis [ax,ay,az] + diameter + through|depth.",
+      "ref": "Mode A: node_face + position (e.g. top face of n1, center)",
+      "on": "Mode B: { datum: 'front'|'top'|'right', offset?: number } or { face: face_anchor }",
+      "center": "Mode B: [cx, cy] in meters on the sketch plane",
+      "point": "Mode C (v0.9.10): [px, py, pz] 3D placement point in meters",
+      "axis": "Mode C (v0.9.10): [ax, ay, az] non-zero 3D hole axis vector",
+      "diameter": "number — meters (> 0)",
+      "through": "boolean (optional, Mode B/C — true for through-all-both)",
+      "depth": "number — meters (> 0), or 'through_all' in Mode A"
     },
     "fillet": {
-      "description": "3D edge fillet (post-solid, NOT a sketch fillet). Supports exactly one of: 'edges' (anchor array), 'edge_conditions' (v0.6.0 bulk geometric/face-loop filter, including face anchor -> face_index + loop:'outer'|'inner'|'all'), or 'select_all_edges: true'. Lowers to add_edge_feature(fillet).",
-      "radius": "number — meters (> 0)",
-      "edges": "array of edge_anchor objects (>= 1, mutually exclusive with edge_conditions/select_all_edges): [{ near: [x,y,z], length?: number, kind?: string, radius?: number, snap_tol?: number, hint?: string }] — optional snap_tol + discriminator enables controlled post-pattern geometric snap",
-      "edge_conditions": "object (optional, v0.6.0, mutually exclusive with edges/select_all_edges) — { kind?: 'line'|'circle'|'arc'|'other', axis?: [x,y,z], min_length?: number, max_length?: number, near?: [x,y,z], max_distance?: number, center?: [x,y,z], center_tol?: number, radius?: number, radius_tol?: number, face_index?: int, face?: face_anchor, loop?: 'outer'|'inner'|'all' }",
-      "select_all_edges": "boolean (optional, v0.6.0, mutually exclusive with edges/edge_conditions)",
-      "propagate_tangent": "boolean (optional, default true) — false disables swFeatureFilletPropagate so the fillet only acts on the explicitly selected edges instead of propagating along tangent chains"
+      "description": "3D edge or full-round fillet (post-solid, NOT a sketch fillet). Constant-radius/conic mode supports exactly one of: 'edges' (anchor array; set direct_edge_coords=true on graph/node to skip analyze_model(edges)), 'edge_indices' (v0.9.9 direct 0-based index array), 'edge_conditions' (v0.6.0 bulk geometric/face-loop filter), or 'select_all_edges: true'. Full-round mode (v0.9.7): mode='full_round' + face_sets (3 non-empty face-anchor arrays [side1, center, side2]; radius omitted or 0; SolidWorks marks 2/512/4). Lowers to add_edge_feature(fillet).",
+      "mode": "string (optional) — 'constant' (default) | 'full_round' (v0.9.7)",
+      "face_sets": "array of 3 non-empty face_anchor arrays [side1, center, side2] (required when mode='full_round')",
+      "radius": "number — meters (> 0; omitted or 0 when mode='full_round')",
+      "edges": "array of edge_anchor objects (>= 1, mutually exclusive with edge_indices/edge_conditions/select_all_edges): [{ near: [x,y,z], length?: number, kind?: string, radius?: number, snap_tol?: number, hint?: string }]",
+      "edge_indices": "array<integer >= 0> (optional, v0.9.9, mutually exclusive with edges/edge_conditions/select_all_edges — direct edge indices skipping analyze_model(edges))",
+      "direct_edge_coords": "boolean (optional, v0.9.10 — also supported at graph top-level; sends pure [x,y,z] edges directly via edges_json to skip analyze_model(edges))",
+      "edge_conditions": "object (optional, v0.6.0, mutually exclusive with edges/edge_indices/select_all_edges) — { kind?: 'line'|'circle'|'arc'|'other', axis?: [x,y,z], min_length?: number, max_length?: number, near?: [x,y,z], max_distance?: number, center?: [x,y,z], center_tol?: number, radius?: number, radius_tol?: number, face_index?: int, face?: face_anchor, loop?: 'outer'|'inner'|'all' }",
+      "select_all_edges": "boolean (optional, v0.6.0, mutually exclusive with edges/edge_indices/edge_conditions)",
+      "propagate_tangent": "boolean (optional, default true) — false disables swFeatureFilletPropagate",
+      "keep_features": "boolean (optional, default true)",
+      "conic_type": "integer (optional, 0=Circular, 1=ConicRho, 2=ConicRadius, 3=CurvatureContinuous)",
+      "conic_rho": "number (optional, (0,1) for conic_type=1)"
     },
     "chamfer": {
-      "description": "3D edge chamfer (post-solid; COVERED since v0.5.3). Supports exactly one of: 'edges' (anchor array), 'edge_conditions' (v0.6.0 bulk geometric/face-loop filter), or 'select_all_edges: true'. Lowers to add_edge_feature(chamfer).",
+      "description": "3D edge chamfer (post-solid; COVERED since v0.5.3). Supports exactly one of: 'edges' (anchor array; supports direct_edge_coords=true), 'edge_indices' (v0.9.9 direct 0-based index array), 'edge_conditions' (v0.6.0 bulk geometric/face-loop filter), or 'select_all_edges: true'. Lowers to add_edge_feature(chamfer).",
       "chamfer_type": "string — 'distance_angle' (default) | 'distance_distance'",
       "distance": "number — meters (> 0): the first-face setback (D1), always required",
       "angle": "number — RADIANS (distance_angle only; default 0.785398 = 45°; the compiler converts to the tool boundary's degrees, C4)",
       "distance2": "number — meters (> 0; distance_distance only, required there): the second-face setback (D2)",
       "flip": "boolean (optional, default false; distance_distance is directional — flip swaps which face gets D1 vs D2, auto-recoverable like rib's reverse)",
-      "edges": "array of edge_anchor objects (>= 1, mutually exclusive with edge_conditions/select_all_edges): [{ near: [x,y,z], length?: number, kind?: string, radius?: number, snap_tol?: number, hint?: string }]",
-      "edge_conditions": "object (optional, v0.6.0, mutually exclusive with edges/select_all_edges) — same geometric/face-loop filter as fillet.edge_conditions",
-      "select_all_edges": "boolean (optional, v0.6.0, mutually exclusive with edges/edge_conditions)"
+      "edges": "array of edge_anchor objects (>= 1, mutually exclusive with edge_indices/edge_conditions/select_all_edges): [{ near: [x,y,z], length?: number, kind?: string, radius?: number, snap_tol?: number, hint?: string }]",
+      "edge_indices": "array<integer >= 0> (optional, v0.9.9, mutually exclusive with edges/edge_conditions/select_all_edges — direct edge indices skipping analyze_model(edges))",
+      "direct_edge_coords": "boolean (optional, v0.9.10 — sends pure [x,y,z] edges directly via edges_json)",
+      "edge_conditions": "object (optional, v0.6.0, mutually exclusive with edges/edge_indices/select_all_edges) — same geometric/face-loop filter as fillet.edge_conditions",
+      "select_all_edges": "boolean (optional, v0.6.0, mutually exclusive with edges/edge_indices/edge_conditions)"
     },
     "loft": {
       "description": "Multi-profile boss loft / blend. Stage S2 extends loft with optional guide_curves (Mark=2), closed, maintain_tangency, start/end tangency type/length/reverse (e.g., Drone Blade P03), and merge_result.",
@@ -498,9 +533,12 @@
       "fixed": "{ near: [x,y,z], hint?: string } — a 3D point (meters) ON the sheet face, on the SIDE that must stay put, in the PRE-bend geometry (the state the rebuild is in when the bend executes). Passed straight through as the tool's fixed_x/y/z coordinate pick (no index resolution — the point IS the side selector)."
     },
     "mirror": {
-      "description": "Feature mirror about a canonical datum plane OR a planar solid face (v0.5.9: plane.face anchor -> plane_face_index). Lowers to create_pattern(mirror) with the referenced nodes' RUNTIME feature names (node_feature mechanism, localization-proof). NOTE (live-verified): SolidWorks refuses to mirror a bare SM3dBend sketched bend — mirror flanges/cuts/bosses.",
-      "plane": "{ datum: 'front' | 'top' | 'right' } OR { face: <face_anchor> } (v0.5.9 — planar face anchor {near:[x,y,z]} or {face_index:N} resolved to plane_face_index)",
-      "features": "array of >= 1 earlier feature-producing node ids — the features to mirror, in tree order"
+      "description": "Feature or solid-body mirror about a canonical datum plane (with optional offset, v0.9.5) OR a planar solid face (v0.5.9: plane.face anchor -> plane_face_index). Lowers to create_pattern(mirror) with runtime feature names or solid body indices/names (v0.9.6 bodies, v0.9.7 geometry_pattern, v0.9.9 knit_surfaces).",
+      "plane": "{ datum: 'front' | 'top' | 'right', offset?: number } OR { face: <face_anchor> }",
+      "features": "array of >= 1 earlier feature-producing node ids (mutually exclusive with bodies)",
+      "bodies": "array of >= 1 0-based solid body indices or body names (v0.9.6, mutually exclusive with features; single-body parts prefer [0])",
+      "geometry_pattern": "boolean (optional, default false — v0.9.7 InsertMirrorFeature2 GeometryPattern)",
+      "knit_surfaces": "boolean (optional, default false — v0.9.9 InsertMirrorFeature2 KnitSurface)"
     },
     "edge_flange": {
       "description": "Edge flange (EdgeFlange; COVERED since v0.5.6 — 4-1's last vocabulary gap). TWO MODES since v0.7.0: (A) CUSTOM PROFILE (the reverse-replay mode) — frame + profile given. SELF-CONTAINED node: no preceding sketch node — the flange API only accepts a profile sketch IT generated (InsertSketchForEdgeFlange), so the compiler generates it, CLEARS the default rectangle, redraws `profile`, then creates the flange (sheet_metal_feature edge_flange_sketch → add_sketch_entity* → edge_flange_finish). The generated sketch's frame is UNPREDICTABLE, hence `frame` is REQUIRED there (IR-ADR-010 transform). (B) SIMPLE LENGTH (the forward mode, v0.7.0/IR-ADR-017) — `length` given INSTEAD of frame+profile: a full-edge-width flange of that length, lowered to ONE sheet_metal_feature(edge_flange) call with the anchor-resolved edge_index. Length mode accepts only edge + angle + length (position stays the tool default material_inside, radius = the sheet default, flip unsupported — use mode A when you need those).",

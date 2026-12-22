@@ -167,7 +167,19 @@ namespace SolidworksExecution.Services
         {
             if (string.IsNullOrWhiteSpace(cfg)) return true;
             string norm = cfg.Trim().ToLowerInvariant();
-            return norm == "default" || norm == "默认" || norm == "по умолчанию";
+            return norm == "default"
+                || norm == "默认"
+                || norm == "по умолчанию"
+                || norm == "varsayılan"
+                || norm == "varsayilan"
+                || norm == "standard"
+                || norm == "par défaut"
+                || norm == "par defaut"
+                || norm == "既定"
+                || norm == "predeterminado"
+                || norm == "predeterminada"
+                || norm == "기본값"
+                || norm == "predefinito";
         }
 
         private static bool ConfigMatchesOrDefaultAlias(string actual, string expected)

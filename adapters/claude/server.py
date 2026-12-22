@@ -472,6 +472,7 @@ def add_mate(
     (component, kind, index):
       - kind: 'face' | 'edge' | 'datum_plane'
       - for 'face' | 'edge': index from analyze_assembly(faces|edges, component=...)
+      - optional a_expected_kind..d_expected_kind: fail-fast geometry kind check ('plane'|'cylinder'|'cone'|'sphere'|'line'|'circle') before AddMate5 (prevents solver hangs on mismatched indices)
       - for 'datum_plane': index 0=front, 1=top, 2=right (zero extra analyze_assembly query needed; locale-proof)
       - component: Name2 | nested path 'subasm-1/child-1' | '@assembly' (datum_plane only — top-level assembly datum).
     value: METERS for distance mates, DEGREES for angle mates (ignored otherwise).
@@ -950,9 +951,12 @@ def extrude_feature(
     END CONDITION (boss/cut) — pick ONE; depth is required only for BLIND or mid_plane:
       through=True          through-all; depth ignored. Use it instead of guessing a depth.
       up_to_face_index >= 0 terminates exactly ON that model face (index from
-                            analyze_model('faces'), same indexing as create_sketch face_index);
+                            analyze_model('faces'), same indexin g as create_sketch face_index);
                             depth ignored unless offset_from_surface=True (swEndCondOffsetFromSurface,
-                            depth = offset distance in meters). -1 (default) = off.
+                            depth = offset distance in meters; optional offset_reverse=True flips
+                            offset side, translate_surface=True translates instead of true offset). -1 (default) = off.
+      from_offset > 0: swStartOffset start-plane offset in meters (optional from_offset_reverse=True).
+      region_indices: 'all', JSON int array '[0,1,...]', or JSON region_anchors '[{\"center\":[x,y,z],\"edge_count\":N,\"perimeter\":L}]'.
       up_to_body_index >= 0 BOSS ONLY: terminate against the WHOLE target body from
                             analyze_model('bodies'), not one face's extension. The body is selected
                             as SOLIDBODY at mark=1 and UseFeatScope=false. Conflicts with all other
@@ -1331,7 +1335,8 @@ def add_edge_feature(
     """Apply a 3D edge modifier to solid body edges (post-extrusion). Distinct from sketch fillet/chamfer.
     feature_type='fillet': rounds selected edge(s) with given radius_or_distance. Optional conic_type
       (0=Circular, 1=ConicRho, 2=ConicRadius, 3=CurvatureContinuous) + conic_rho ((0,1) for conic_type=1,
-      >0 meters for conic_type=2).
+      >0 meters for conic_type=2). For full-round fillets (fillet_type=3), pass radius_or_distance=0 and
+      full_round_faces_json='[[side1...],[center...],[side2...]]' (3 face-index arrays; SolidWorks marks 2/512/4).
     feature_type='chamfer': cuts a chamfer on selected edge(s). Two modes via chamfer_type:
       - 'distance_angle' (default): radius_or_distance = setback (D1), angle = the chamfer angle in DEGREES
         (default 45 → the classic equal 45° chamfer). angle is ignored in the other mode.
@@ -2378,14 +2383,10 @@ def create_pattern(
         the EFFECTIVE distinct_instances and a `wraps` flag. Either replay the stored form verbatim,
         or — when it wraps — use the equivalent full ring (count=distinct_instances, angle=360,
         equal_spacing=True). Both give the same geometry.
-    pattern_type='mirror': mirrors one or more FEATURES about a plane. features_json = a JSON array of
-        feature tree names, e.g. '["Edge-Flange1","Sketched Bend2"]' (feature_name works for a single
-        feature). plane = the mirror plane name ('Right Plane' default; canonical English default-plane
-        names work on any localization, or a created reference plane's name). geometry_pattern=True
-        mirrors the geometry without solving each feature (faster; default False = SW default).
-        Round-trip: analyze_model(features) reports a MirrorPattern's mirror:{plane, features} — replay
-        those values verbatim. feature_name/spacing/count/direction/axis params are ignored for mirror.
-    pattern_type='curve': repeats feature_name (or features_json) along curve_name (sketch or curve
+    pattern_type='mirror': mirrors one or more FEATURES (features_json) or SOLID BODIES (bodies_json, e.g. '[0]')
+        about a plane (plane or plane_face_index). Optional knit_surfaces=True sets InsertMirrorFeature2 KnitSurface;
+        geometry_pattern=True mirrors geometry without solving each feature.
+    pattern_type='curve': repeats feature_name / features_json OR bodies_json (BodyPattern=True, mark=256) along curve_name (sketch or curve
         feature name, e.g. 'Sketch2') using count instances, either equal_spacing=True or explicit
         spacing (meters), with tangent_to_curve (default True) and optional offset_curve / flip / skip_instances.
     On COMPLETED the result includes result_geometry {volume, faces, edges} after the pattern — verify from
@@ -4202,7 +4203,12 @@ def _face_desc(f: dict) -> str:
 # ---------------------------------------------------------------------------
 # Tool: compare_assemblies  (adapter-only — the assembly round-trip verifier, ADR-047 B4)
 # ---------------------------------------------------------------------------
-_ASM_DEFAULT_CONFIG_ALIASES = frozenset({"default", "默认", "по умолчанию"})
+_ASM_DEFAULT_CONFIG_ALIASES = frozenset({
+    "default", "默认", "по умолчанию",
+    "varsayılan", "varsayilan", "standard",
+    "par défaut", "par defaut", "既定",
+    "predeterminado", "predeterminada", "기본값", "predefinito",
+})
 
 
 def _normalize_asm_config(cfg: str) -> str:

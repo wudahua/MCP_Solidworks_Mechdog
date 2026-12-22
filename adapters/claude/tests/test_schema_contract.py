@@ -230,6 +230,24 @@ def find_doc_drift():
     for pk in ("a_index", "b_index"):
         if "0=front" not in str(am_params.get(pk) or ""):
             errors.append(f"tool-schemas.json add_mate.{pk} missing datum_plane index mapping ('0=front')")
+    # v0.9.11: Prevent model-visible docstring and feature-graph.schema.json drift for v0.9.7-v0.9.11 features.
+    doc_expectations = {
+        "add_mate": ("expected_kind",),
+        "extrude_feature": ("from_offset", "offset_reverse", "translate_surface", "region_anchors"),
+        "create_pattern": ("knit_surfaces", "bodies_json"),
+        "add_edge_feature": ("full_round_faces_json", "2/512/4"),
+    }
+    for tname, tokens in doc_expectations.items():
+        tdoc = (tools.get(tname).description or "") if tools.get(tname) else ""
+        for tok in tokens:
+            if tok not in tdoc:
+                errors.append(f"server.py {tname} docstring missing '{tok}'")
+    fg_schema_path = os.path.join(_REPO_ROOT, "cad-planner", "contracts", "feature-graph.schema.json")
+    with open(fg_schema_path, encoding="utf-8") as fh:
+        fg_text = fh.read()
+    for tok in ("full_round", "face_sets", "edge_indices", "region_anchors", "from_offset", "knit_surfaces", "direct_edge_coords", "curve_pattern"):
+        if tok not in fg_text:
+            errors.append(f"cad-planner/contracts/feature-graph.schema.json missing '{tok}'")
     return errors
 
 

@@ -49,5 +49,5 @@ Reference validated IR template: `cad-planner/subskills/fillet-chamfer-cnc/examp
 
 ## 4. Capability Boundaries
 
-- Constant-radius `fillet` and `distance_angle` / `distance_distance` `chamfer` are fully covered in IR.
-- Variable-radius fillets, setback fillets, and full-round fillets are NOT in the current IR vocabulary — verify against `get_capability_registry`.
+- Constant-radius, conic, and full-round (`mode: "full_round"` + `face_sets`) `fillet` as well as `distance_angle` / `distance_distance` `chamfer` (including `edge_indices`, `edge_conditions`, and `direct_edge_coords`) are fully covered in IR.
+- Variable-radius fillets and setback fillets are NOT in the current IR vocabulary — verify against `get_capability_registry`.
