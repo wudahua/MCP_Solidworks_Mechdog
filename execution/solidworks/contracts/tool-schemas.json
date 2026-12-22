@@ -836,7 +836,8 @@
         "checkpoint_path": "string (optional — file path to atomically persist node-level compile checkpoints for crash/disconnect recovery)",
         "resume": "boolean (optional, default false — resume from checkpoint_path in the active document, skipping already-completed nodes after verifying graph hash)",
         "discard_on_failure": "boolean (optional, default false — when fresh_document=true and compilation fails, automatically close and discard the newly opened unsaved document to avoid partial geometry / naming pollution)",
-        "defer_mate_rebuild": "boolean (optional, default false — for assembly graphs, set rebuild=false on every mate node except the last so EditRebuild3 runs once instead of per mate)"
+        "defer_mate_rebuild": "boolean (optional, default false — for assembly graphs, set rebuild=false on every mate node except the last so EditRebuild3 runs once instead of per mate)",
+        "sketch_mode": "string (optional, v0.9.15, default 'frozen' — 'frozen' (exact coords, recommended for reverse/TXT rebuild) | 'fully_defined' (SolidWorks FullyDefineSketch relations + driving dims, recommended for forward/drawing modeling) | 'auto_dimension' (driving dims only))"
       }
     },
     "output": "Per-node report string: COMPLETED (nodes built) or FAILED (feature-level error + how far it got). Partial geometry may remain on failure (CAD ops are not transactional). Not itself in the state_version/idempotency envelope; its sub-ops are."

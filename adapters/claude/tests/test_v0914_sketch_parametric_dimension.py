@@ -76,6 +76,24 @@ class TestV0914SketchParametricDimension(unittest.TestCase):
             self.assertEqual(tool2, "add_sketch_constraint")
             self.assertEqual(params2["constraint_type"], "fully_define")
 
+    def test_submit_feature_graph_sketch_mode_forwarding(self):
+        base_graph = '{"schema_version":"0.8.0-mechdog-draft","units":"meters","nodes":[]}'
+        with mock.patch.object(server, "_run_graph", return_value=("COMPLETED | IR built 0/0 nodes", True, 1)) as mrun:
+            server.submit_feature_graph(base_graph, sketch_mode="fully_defined")
+            g1 = mrun.call_args[0][0]
+            self.assertTrue(g1.get("fully_define_sketches"))
+            self.assertNotIn("auto_dimension_sketches", g1)
+
+            server.submit_feature_graph(base_graph, sketch_mode="auto_dimension")
+            g2 = mrun.call_args[0][0]
+            self.assertTrue(g2.get("auto_dimension_sketches"))
+            self.assertNotIn("fully_define_sketches", g2)
+
+            server.submit_feature_graph(base_graph, sketch_mode="frozen")
+            g3 = mrun.call_args[0][0]
+            self.assertNotIn("fully_define_sketches", g3)
+            self.assertNotIn("auto_dimension_sketches", g3)
+
 
 if __name__ == "__main__":
     unittest.main()

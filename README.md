@@ -370,8 +370,10 @@
   - **`add_sketch_constraint` 新增 `fully_define` / `auto_dimension` / `concentric` / `collinear` / `fix`（`SolidWorksService.Sketch.cs`）**：封装 SolidWorks 原生 `ISketchManager.FullyDefineSketch`（几何约束 + 驱动尺寸），跨基准面一键将欠定义草图转为完全定义并回传 `sketch_status` 与 `constraint_count`。
   - **`analyze_model(sketch)` 输出草图求解状态、尺寸与约束统计（`SolidWorksService.Analyze.cs`）**：补齐 `status`（`fully_defined`/`under_defined`/`over_defined`）、`is_fully_defined`、`constraint_count`、`dimension_count`、`dimensions[]` 及每条线段的 0 基 `index`。
   - **Feature Graph IR `sketch` 节点支持参数化作者模式（`lowering.py` / `compiler.py` / `feature-graph.schema.json`）**：默认保持向后兼容的冻结坐标模式；新增可选 `constraints`、`dimensions`、`auto_dimension`、`fully_define` 及图顶层 `auto_dimension_sketches` / `fully_define_sketches` 开关。
+- `v0.9.15` `submit_feature_graph` 顶层显式 `sketch_mode` 参数（纯 Python 增量，零 C# 改动，沿用 `v0.9.14` 实机验证执行层 EXE，78 工具）：
+  - **`submit_feature_graph` 新增 `sketch_mode: "frozen" | "auto_dimension" | "fully_defined"`（默认 `"frozen"`）**：直接在 `tools/list` 契约中向模型暴露参数化草图模式选择——逆向复刻/TXT-only 重建默认保持 `"frozen"` 零回归，前向设计/工程图建模一键传 `sketch_mode="fully_defined"`（或 `"auto_dimension"`）即可为所有草图自动生成几何约束与驱动尺寸（单草图仍可显式豁免）。
 
-上述修改已通过全量离线测试（含 `test_schema_contract.py`）。历史跨版本核心能力已在三版本验证；12 项实机冒烟基线已在 **SolidWorks 2024 SP4** 与 **SolidWorks 2026 SP0** 全量 **12/12 PASS**，**SolidWorks 2025 SP5** 详见 `docs/LIVE_SMOKE_BASELINE.md` 待复测项。`v0.9.14`（78 个 MCP 工具）离线契约 **78 工具 + 14 资源 + 2 模板 + VERSION=0.9.14 同步**，Release 校验清单同时包含执行层 ZIP 与 `execution/MCP_Solidworks_Mechdog.exe` 单文件 SHA-256。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
+上述修改已通过全量离线测试（含 `test_schema_contract.py`）。历史跨版本核心能力已在三版本验证；12 项实机冒烟基线已在 **SolidWorks 2024 SP4** 与 **SolidWorks 2026 SP0** 全量 **12/12 PASS**，**SolidWorks 2025 SP5** 详见 `docs/LIVE_SMOKE_BASELINE.md` 待复测项。`v0.9.15`（78 个 MCP 工具）离线契约 **78 工具 + 14 资源 + 2 模板 + VERSION=0.9.15 同步**，Release 校验清单同时包含执行层 ZIP 与 `execution/MCP_Solidworks_Mechdog.exe` 单文件 SHA-256。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
 
 2026-12-06，`v0.1.0` 已在 SolidWorks 2024 SP4 上通过新零件、文档比较、索引边圆角、装配批量写入、up_to_body、圆形几何阵列、抽壳和 15 实例输送机只读实机回归。
 

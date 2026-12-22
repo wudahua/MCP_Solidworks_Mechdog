@@ -5417,6 +5417,7 @@ def submit_feature_graph(
     resume: bool = False,
     discard_on_failure: bool = False,
     defer_mate_rebuild: bool = False,
+    sketch_mode: Literal["frozen", "auto_dimension", "fully_defined"] = "frozen",
 ) -> str:
     """Build a part (or assembly) from a Feature Graph IR in ONE call — the deterministic
     compiler lowers each IR node to the right low-level tool sequence and resolves references
@@ -5446,6 +5447,15 @@ def submit_feature_graph(
     fresh_document (default True): open a new blank document first — part graphs a part,
         assembly graphs (component/mate nodes) an assembly. Pass False to build into the
         CURRENT active document instead.
+    sketch_mode (optional, v0.9.15, default 'frozen'): controls parametric sketch authoring across
+        all sketch nodes in the graph (individual sketch nodes can still override with
+        `fully_define: false` / `auto_dimension: false`):
+        - 'frozen' (default): exact frozen coordinates, no extra solver passes — RECOMMENDED for
+          reverse engineering / TXT-only reconstruction of complex/spline/multi-contour sketches.
+        - 'fully_defined': runs SolidWorks native FullyDefineSketch (geometric relations + driving
+          dimensions) on every sketch — RECOMMENDED for forward design / drawing-driven modeling so
+          deliverables have editable, constrained sketches across Front/Top/Right/offset planes.
+        - 'auto_dimension': adds driving dimensions only without extra geometric relations.
 
     Returns the compiler's per-node report: COMPLETED n/n, or FAILED with a feature-level error
     and how far it got. CAD ops are NOT transactional — on failure partial geometry remains
@@ -5459,6 +5469,12 @@ def submit_feature_graph(
     if defer_mate_rebuild and isinstance(graph_obj, dict) and not graph_obj.get("defer_mate_rebuild"):
         graph_obj = dict(graph_obj)
         graph_obj["defer_mate_rebuild"] = True
+    if isinstance(graph_obj, dict) and sketch_mode != "frozen":
+        graph_obj = dict(graph_obj)
+        if sketch_mode == "fully_defined" and "fully_define_sketches" not in graph_obj:
+            graph_obj["fully_define_sketches"] = True
+        elif sketch_mode == "auto_dimension" and "auto_dimension_sketches" not in graph_obj:
+            graph_obj["auto_dimension_sketches"] = True
 
     text, ok, sv = _run_graph(
         graph_obj, fresh_document,
