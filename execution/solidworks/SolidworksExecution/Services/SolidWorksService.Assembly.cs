@@ -544,8 +544,43 @@ namespace SolidworksExecution.Services
 
         internal static void ClearComponentEntityCache() => _compEntityCache.Clear();
 
+        // v0.9.17: Transform component-local face/edge JSON points & vectors into assembly world space
+        // using the component's row-major 13-number transform (R[0..8], t[9..11]).
+        private static void TransformEntityArrayToWorld(JArray items, JArray tf)
+        {
+            if (items == null || tf == null || tf.Count < 12) return;
+            double[] r = new double[9];
+            for (int i = 0; i < 9; i++) r[i] = tf[i].Value<double>();
+            double tx = tf[9].Value<double>(), ty = tf[10].Value<double>(), tz = tf[11].Value<double>();
+
+            Action<JObject, string, bool> xformVec = (obj, key, translate) =>
+            {
+                var arr = obj[key] as JArray;
+                if (arr == null || arr.Count < 3) return;
+                double x = arr[0].Value<double>(), y = arr[1].Value<double>(), z = arr[2].Value<double>();
+                double nx = r[0] * x + r[1] * y + r[2] * z + (translate ? tx : 0.0);
+                double ny = r[3] * x + r[4] * y + r[5] * z + (translate ? ty : 0.0);
+                double nz = r[6] * x + r[7] * y + r[8] * z + (translate ? tz : 0.0);
+                obj[key] = new JArray { R6(nx), R6(ny), R6(nz) };
+            };
+
+            foreach (var tok in items)
+            {
+                var o = tok as JObject;
+                if (o == null) continue;
+                xformVec(o, "point", true);
+                xformVec(o, "origin", true);
+                xformVec(o, "center", true);
+                xformVec(o, "start", true);
+                xformVec(o, "end", true);
+                xformVec(o, "mid", true);
+                xformVec(o, "normal", false);
+                xformVec(o, "axis", false);
+            }
+        }
+
         private JObject ReadComponentEntities(IAssemblyDoc asm, string componentName, bool faces,
-            out string errCode, out string errMsg, int offset = 0, int limit = 0)
+            out string errCode, out string errMsg, int offset = 0, int limit = 0, string space = "component")
         {
             errCode = null; errMsg = null;
             var comp = FindComponentByName(asm, componentName);
@@ -603,30 +638,34 @@ namespace SolidworksExecution.Services
             }
             catch { }
 
+            bool worldSpace = string.Equals(space, "world", StringComparison.OrdinalIgnoreCase);
+            root["space"] = worldSpace ? "world" : "component";
             if (cacheKey != null && _compEntityCache.TryGetValue(cacheKey, out var cachedArr))
             {
                 var fullCopy = (JArray)cachedArr.DeepClone();
                 int totalCached = fullCopy.Count;
                 root[faces ? "total_face_count" : "total_edge_count"] = totalCached;
                 root["cached"] = true;
+                JArray outArr;
                 if (offset > 0 || limit > 0)
                 {
-                    var sliced = new JArray();
+                    outArr = new JArray();
                     int end = limit > 0 ? Math.Min(totalCached, offset + limit) : totalCached;
                     for (int si = Math.Min(offset, totalCached); si < end; si++)
-                        sliced.Add(fullCopy[si]);
-                    root[faces ? "face_count" : "edge_count"] = sliced.Count;
-                    root["returned_count"] = sliced.Count;
+                        outArr.Add(fullCopy[si]);
+                    root[faces ? "face_count" : "edge_count"] = outArr.Count;
+                    root["returned_count"] = outArr.Count;
                     root["offset"] = offset;
                     if (limit > 0) root["limit"] = limit;
                     root["has_more"] = end < totalCached;
-                    root[faces ? "faces" : "edges"] = sliced;
                 }
                 else
                 {
+                    outArr = fullCopy;
                     root[faces ? "face_count" : "edge_count"] = totalCached;
-                    root[faces ? "faces" : "edges"] = fullCopy;
                 }
+                if (worldSpace) TransformEntityArrayToWorld(outArr, t);
+                root[faces ? "faces" : "edges"] = outArr;
                 return root;
             }
 
@@ -683,24 +722,26 @@ namespace SolidworksExecution.Services
             }
             int totalFound = arr.Count;
             root[faces ? "total_face_count" : "total_edge_count"] = totalFound;
+            JArray finalArr;
             if (offset > 0 || limit > 0)
             {
-                var sliced = new JArray();
+                finalArr = new JArray();
                 int end = limit > 0 ? Math.Min(totalFound, offset + limit) : totalFound;
                 for (int si = Math.Min(offset, totalFound); si < end; si++)
-                    sliced.Add(arr[si]);
-                root[faces ? "face_count" : "edge_count"] = sliced.Count;
-                root["returned_count"] = sliced.Count;
+                    finalArr.Add(arr[si]);
+                root[faces ? "face_count" : "edge_count"] = finalArr.Count;
+                root["returned_count"] = finalArr.Count;
                 root["offset"] = offset;
                 if (limit > 0) root["limit"] = limit;
                 root["has_more"] = end < totalFound || budgetExceeded;
-                root[faces ? "faces" : "edges"] = sliced;
             }
             else
             {
+                finalArr = arr;
                 root[faces ? "face_count" : "edge_count"] = totalFound;
-                root[faces ? "faces" : "edges"] = arr;
             }
+            if (worldSpace) TransformEntityArrayToWorld(finalArr, t);
+            root[faces ? "faces" : "edges"] = finalArr;
             return root;
         }
 
@@ -867,8 +908,9 @@ namespace SolidworksExecution.Services
                         var sliced = new JArray();
                         int end = limit > 0 ? Math.Min(total, offset + limit) : total;
                         for (int m = offset; m < end; m++) sliced.Add(allMates[m]);
-                        matesObj["mate_count"] = sliced.Count;
+                        matesObj["mate_count"] = total;
                         matesObj["total_mate_count"] = total;
+                        matesObj["returned_count"] = sliced.Count;
                         matesObj["offset"] = offset;
                         if (limit > 0) matesObj["limit"] = limit;
                         matesObj["has_more"] = (offset + sliced.Count) < total;
@@ -886,7 +928,8 @@ namespace SolidworksExecution.Services
                     string errCode, errMsg;
                     int faceOffset = Math.Max(0, p?.Value<int?>("offset") ?? 0);
                     int faceLimit = Math.Max(0, p?.Value<int?>("limit") ?? 0);
-                    var res = ReadComponentEntities(asm, componentName, analysisType == "faces", out errCode, out errMsg, faceOffset, faceLimit);
+                    string space = (p?.Value<string>("space") ?? "component").Trim().ToLowerInvariant();
+                    var res = ReadComponentEntities(asm, componentName, analysisType == "faces", out errCode, out errMsg, faceOffset, faceLimit, space);
                     if (res == null)
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(), errCode, errMsg);
                     results.Add(res.ToString(Newtonsoft.Json.Formatting.None));

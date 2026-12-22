@@ -974,8 +974,9 @@
         "component": "string (required for faces/edges - the component's Name2, e.g. 'Shaft-1')",
         "document": "string (optional - title or full path of an open assembly document)",
         "include_children": "boolean (optional, default false — for analysis_type='components', recursively populate children_tree[] for nested subassemblies)",
-        "offset": "integer (optional, default 0 — 0-based pagination offset for components/mates on large assemblies)",
-        "limit": "integer (optional, default 0 — max items to return for components/mates; 0 = all)"
+        "offset": "integer (optional, default 0 — 0-based pagination offset for components/mates/faces/edges on large assemblies)",
+        "limit": "integer (optional, default 0 — max items to return for components/mates/faces/edges; 0 = all)",
+        "space": "string (optional, v0.9.17, default 'component' — 'component' (component-local coords) or 'world' (assembly-space coords transformed via component row-major transform) for faces/edges)"
       }
     },
     "output": "-> see execution-response.json - CadState.Features[0] = one consolidated JSON string"
@@ -1119,7 +1120,8 @@
         "name_map_json": "string (optional - JSON mapping rebuilt basenames to source basenames, or {\"strip_prefix\":\"R1_\"})",
         "pos_tol_m": "number (optional, default 1e-6 meters - v0.9.13 configurable position tolerance for component transform verification)",
         "rot_tol_rad": "number (optional, default 1e-6 radians - v0.9.13 configurable rotation tolerance for component transform verification)",
-        "mate_detail": "string (optional, default 'summary' - 'summary' or 'full'; 'full' pairs mates between A and B and reports alignment matches, value max diff, and entity-kind mismatches)"
+        "mate_detail": "string (optional, default 'summary' - 'summary' or 'full'; 'full' pairs mates between A and B and reports alignment matches, value max diff, and entity-kind mismatches)",
+        "verification_policy": "string (optional, v0.9.17, default 'strict' - 'strict' requires mates match, or 'pose_relaxed' upgrades pose-locked skeletons with exact components/transforms/mass to POSE_VERIFIED_RELAXED)"
       }
     },
     "output": "one line: verified_criteria=PASS/FAIL | components/set | transforms max deltas | mates | dV/dA"

@@ -160,6 +160,12 @@ def server_info() -> str:
     info = {
         "name": "MCP_Solidworks_Mechdog",
         "version": MECHDOG_VERSION,
+        "version_matrix": {
+            "server": MECHDOG_VERSION,
+            "ir_schema": "0.8.0-mechdog-draft",
+            "recipe_usage": "0.28.0-mechdog",
+            "analysis_artifact": ANALYSIS_SCHEMA_VERSION,
+        },
         "tool_count": tool_count,
         "execution_server_up": False,
         "com_attached": False,
@@ -256,8 +262,9 @@ def analyze_assembly(
     component: str = "",
     document: str = "",
     include_children: bool = False,
-    offset: Annotated[int, Field(ge=0, description="0-based pagination offset for components/mates on large assemblies")] = 0,
-    limit: Annotated[int, Field(ge=0, description="Max items to return for components/mates (0 = all)")] = 0,
+    offset: Annotated[int, Field(ge=0, description="0-based pagination offset for components/mates/faces/edges on large assemblies")] = 0,
+    limit: Annotated[int, Field(ge=0, description="Max items to return for components/mates/faces/edges (0 = all)")] = 0,
+    space: Literal["component", "world"] = "component",
 ) -> str:
     """Analyze an ASSEMBLY document (read-only, does NOT change state).
     document: optional title or full path of an open assembly document (defaults to active).
@@ -276,7 +283,8 @@ def analyze_assembly(
         space (location + direction + radii).
     analysis_type='faces' / 'edges': ONE component's face/edge list with stable indices — feeds
         add_mate's index-based entity selection. Requires `component` (the Name2 from
-        'components'). Coordinates are COMPONENT-LOCAL (the payload carries the transform).
+        'components'). Coordinates are COMPONENT-LOCAL by default (space='component', payload
+        carries the row-major transform), or ASSEMBLY-WORLD when space='world' (v0.9.17).
     analysis_type='geometry': assembly-level bounding box (bbox_min/max/dx/dy/dz in meters)
         plus top-level component_count."""
     params = {"analysis_type": analysis_type}
@@ -290,6 +298,8 @@ def analyze_assembly(
         params["offset"] = offset
     if limit > 0:
         params["limit"] = limit
+    if space == "world":
+        params["space"] = "world"
     return _call("analyze_assembly", params)
 
 
@@ -3438,12 +3448,30 @@ def save_analysis(file_path: str, auto_exit_sketch: bool = True, recursive: bool
              or os.path.splitext(f)[0].lower().startswith(stem + " "))
     )
 
+    # v0.9.17: Extract material name from MaterialFolder feature + density from mass_properties.
+    mat_name = None
+    if isinstance(features, dict) and isinstance(features.get("features"), list):
+        for fitem in features["features"]:
+            if isinstance(fitem, dict) and fitem.get("type") == "MaterialFolder":
+                raw_m = str(fitem.get("name") or "").strip()
+                low_m = raw_m.lower()
+                if raw_m and not any(tok in low_m for tok in ("<not specified>", "<未指定>", "not specified", "未指定")):
+                    mat_name = raw_m
+                break
+    recipe_material = None
+    if mat_name is not None or mass.get("density_kg_m3") is not None:
+        recipe_material = {
+            "name": mat_name,
+            "density_kg_m3": mass.get("density_kg_m3"),
+            "source": "MaterialFolder+mass_properties" if mat_name else "mass_properties_density",
+        }
+
     recipe_obj = {
         "features": features,
         "mass_properties": mass,
         "geometry": geometry,
         "bbox": bbox_dict,
-        "material": None,
+        "material": recipe_material,
         "equations": [],
     }
     vs_state = (verify_resp.get("cadState") or {}) if isinstance(verify_resp, dict) else {}
@@ -3494,7 +3522,7 @@ def save_analysis(file_path: str, auto_exit_sketch: bool = True, recursive: bool
             "mass_properties": "EXTRACTED" if mass.get("volume_m3") is not None and mass.get("surface_area_m2") is not None else "UNKNOWN",
             "geometry": "EXTRACTED" if geometry.get("bodies") is not None else "UNKNOWN",
             "bounding_box": "EXTRACTED" if bbox_dict is not None else "NOT_EXTRACTED",
-            "material": "NOT_EXTRACTED",
+            "material": "EXTRACTED" if recipe_material is not None else "NOT_EXTRACTED",
             "equations": "NOT_EXTRACTED",
         },
         "snapshot_sha256": snap_digest,
@@ -4371,6 +4399,7 @@ def compare_assemblies(
     pos_tol_m: float = 1e-6,
     rot_tol_rad: float = 1e-6,
     mate_detail: Literal["summary", "full"] = "summary",
+    verification_policy: Literal["strict", "pose_relaxed"] = "strict",
 ) -> str:
     """Objectively diff two ASSEMBLY documents against the RATIFIED verified criteria
     (ADR-047): component set EXACT (source file + config + instance counts) AND every
@@ -4562,6 +4591,12 @@ def compare_assemblies(
     mass_ok = dv is not None and da is not None and abs(dv) <= 1.0 and abs(da) <= 1.0
 
     verified = set_exact and transforms_ok and mates_ok and mass_ok
+    if verified:
+        verdict_label = "PASS"
+    elif verification_policy == "pose_relaxed" and set_exact and transforms_ok and mass_ok:
+        verdict_label = "POSE_VERIFIED_RELAXED"
+    else:
+        verdict_label = "FAIL"
     fmt = lambda v, spec=".6g": ("?" if v is None else format(v, spec))  # noqa: E731
     tf_summary = (
         f"transforms max_rot={fmt(max_rot, '.3g')} max_pos={fmt(max_pos, '.3g')} m {'OK' if transforms_ok else 'FAIL'}"
@@ -4573,7 +4608,7 @@ def compare_assemblies(
         mismatch_pairs.sort(key=lambda x: (x[0], x[1]), reverse=True)
         top_str = "; ".join(f"{na}<->{nb}(dpos={pos:.6g}m,drot={rot:.3g})" for pos, rot, na, nb in mismatch_pairs[:5])
         mismatch_line = f"\nmismatch_top: {top_str}"
-    return (f"COMPLETED | verified_criteria={'PASS' if verified else 'FAIL'} | "
+    return (f"COMPLETED | verified_criteria={verdict_label} | "
             f"components A={len(comps_a)} B={len(comps_b)} set={'EXACT' if set_exact else 'DIFFER'} | "
             f"{tf_summary} | "
             f"mates A={len(mates_a)} B={len(mates_b)} types={'MATCH' if types_a == types_b else 'DIFFER'} | "

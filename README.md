@@ -378,8 +378,13 @@
   - **`analyze_assembly(faces/edges)` 真正生效 `offset`/`limit` 分页（`SolidWorksService.Assembly.cs`）**：修复 `ReadComponentEntities` 忽略 `limit` 的缺陷，严格分页切片并输出 `total_face_count`/`total_edge_count`、`returned_count`、`has_more`。
   - **`move_copy_body` 零位移 fail-closed 报 `MOVE_NO_EFFECT`（`SolidWorksService.Surface.cs`）**：执行前后核对实体联合包围盒，非拷贝且传入非零变换却未产生位移时直接报错，杜绝静默 no-op。
   - **`analyze_model(sketch)` 导出 B-Spline 阶数、控制点与节点向量（`SolidWorksService.Analyze.cs`）**：通过早绑定 `ICurve.GetBCurveParams5` → `ISplineParamData.GetControlPoints`/`GetKnotPoints` 输出 `order`/`dimension`/`control_points_count`/`knot_count`/`control_points`/`knots`。
+- `v0.9.17` 冲刺 `v1.0.0` 前的 4 项轻量收尾（78 工具）：
+  - **`save_analysis` 自动提取 `recipe.material`（`server.py`）**：从 `MaterialFolder` 特征名与 `mass_properties` 密度自动生成 `recipe.material={name, density_kg_m3, source}`，同步更新 `evidence.field_status.material="EXTRACTED"`。
+  - **`analyze_assembly(faces/edges)` 支持 `space="world"`（`SolidWorksService.Assembly.cs` / `server.py` / `tool-schemas.json`）**：默认保持 `space="component"`（组件局部系），传 `space="world"` 直接返回经组件行主序变换映射后的装配空间面/边几何锚点。
+  - **`compare_assemblies` 新增 `verification_policy="pose_relaxed"`（`server.py` / `tool-schemas.json`）**：对组件集、位姿与质量均严格一致的位姿锁定装配骨架输出 `verified_criteria=POSE_VERIFIED_RELAXED`（默认 `"strict"` 不变）。
+  - **`server_info` 版本矩阵 + `mates` 分页 `mate_count` 口径统一（`server.py` / `SolidWorksService.Assembly.cs`）**：`server_info` 输出 `version_matrix`（`server`/`ir_schema`/`recipe_usage`/`analysis_artifact`）；`analyze_assembly(mates)` 分页时 `mate_count` 恒返回总数、当前页数另设 `returned_count`。
 
-上述修改已通过全量离线测试（含 `test_schema_contract.py`）。历史跨版本核心能力已在三版本验证；12 项实机冒烟基线已在 **SolidWorks 2024 SP4** 与 **SolidWorks 2026 SP0** 全量 **12/12 PASS**，**SolidWorks 2025 SP5** 详见 `docs/LIVE_SMOKE_BASELINE.md` 待复测项。`v0.9.16`（78 个 MCP 工具）离线契约 **78 工具 + 14 资源 + 2 模板 + VERSION=0.9.16 同步**，Release 校验清单同时包含执行层 ZIP 与 `execution/MCP_Solidworks_Mechdog.exe` 单文件 SHA-256。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
+上述修改已通过全量离线测试（含 `test_schema_contract.py`）。历史跨版本核心能力已在三版本验证；12 项实机冒烟基线已在 **SolidWorks 2024 SP4** 与 **SolidWorks 2026 SP0** 全量 **12/12 PASS**，**SolidWorks 2025 SP5** 详见 `docs/LIVE_SMOKE_BASELINE.md` 待复测项。`v0.9.17`（78 个 MCP 工具）离线契约 **78 工具 + 14 资源 + 2 模板 + VERSION=0.9.17 同步**，Release 校验清单同时包含执行层 ZIP 与 `execution/MCP_Solidworks_Mechdog.exe` 单文件 SHA-256。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
 
 2026-12-06，`v0.1.0` 已在 SolidWorks 2024 SP4 上通过新零件、文档比较、索引边圆角、装配批量写入、up_to_body、圆形几何阵列、抽壳和 15 实例输送机只读实机回归。
 
