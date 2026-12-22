@@ -174,36 +174,40 @@
     "output": "→ see execution-response.json (add_sketch_entities returns result_geometry: {segment_count, counts})"
   },
   "add_sketch_constraint": {
-    "description": "Applies a geometric constraint to sketch entities in the active sketch. Single-entity constraints (horizontal, vertical) need only px1/py1. Two-entity constraints (coincident, parallel, perpendicular, tangent, equal, midpoint) also require px2/py2. entity_type1/2 defaults to 'SKETCHSEGMENT'; use 'SKETCHPOINT' for point-based constraints.",
+    "description": "Applies a geometric constraint or native FullyDefineSketch/auto-dimension pass to the active sketch across Front/Top/Right/offset/face planes (v0.9.14). Supports direct 0-based segment indices (entity_index1/entity_index2) or 2D sketch coordinates transformed via ModelToSketchTransform.Inverse.",
     "input": {
       "operation_id": "string (required, unique idempotency key)",
       "state_version": "integer (required, must match current execution state)",
       "params": {
-        "constraint_type": "string (required: 'horizontal', 'vertical', 'coincident', 'parallel', 'perpendicular', 'tangent', 'equal', 'midpoint')",
-        "px1": "number (required — X coordinate of point on first entity)",
-        "py1": "number (required — Y coordinate of point on first entity)",
-        "px2": "number (optional — X coordinate of point on second entity; required for two-entity constraints)",
-        "py2": "number (optional — Y coordinate of point on second entity; required for two-entity constraints)",
+        "constraint_type": "string (required: 'horizontal', 'vertical', 'fix', 'coincident', 'parallel', 'perpendicular', 'tangent', 'equal', 'midpoint', 'concentric', 'collinear', 'fully_define', 'auto_dimension')",
+        "px1": "number (optional when entity_index1>=0 or fully_define/auto_dimension — X coordinate in 2D sketch meters)",
+        "py1": "number (optional when entity_index1>=0 or fully_define/auto_dimension — Y coordinate in 2D sketch meters)",
+        "px2": "number (optional — X coordinate on second entity in 2D sketch meters)",
+        "py2": "number (optional — Y coordinate on second entity in 2D sketch meters)",
         "entity_type1": "string (optional, default 'SKETCHSEGMENT' — 'SKETCHSEGMENT' or 'SKETCHPOINT')",
-        "entity_type2": "string (optional, default 'SKETCHSEGMENT' — 'SKETCHSEGMENT' or 'SKETCHPOINT')"
+        "entity_type2": "string (optional, default 'SKETCHSEGMENT' — 'SKETCHSEGMENT' or 'SKETCHPOINT')",
+        "entity_index1": "integer (optional, default -1 — 0-based segment index from analyze_model(sketch), view/plane-invariant)",
+        "entity_index2": "integer (optional, default -1 — 0-based second segment index for two-entity constraints)"
       }
     },
-    "output": "→ see execution-response.json"
+    "output": "→ see execution-response.json (reports sketch_status, and for fully_define/auto_dimension also fully_define_status and constraint_count)"
   },
   "add_dimension": {
-    "description": "Applies a smart dimension to a sketch segment by selecting it via a point on the segment. px/py must lie on or very near the target segment (e.g. the midpoint of a line). This approach works reliably for any sketch geometry, not just simple rectangles.",
+    "description": "Applies a smart dimension to a sketch segment (or pair of segments) in the active sketch across Front/Top/Right/offset/face planes (v0.9.14). Supports direct 0-based entity_index/entity_index2 selection or 2D sketch coords (px, py) with automatic Sketch->Model 3D label transform.",
     "input": {
       "operation_id": "string (required, unique idempotency key)",
       "state_version": "integer (required, must match current execution state)",
       "params": {
-        "px": "number (X coordinate of a point on the target segment, in document units)",
-        "py": "number (Y coordinate of a point on the target segment, in document units)",
-        "value": "number (dimension value in document units)",
-        "label_offset_x": "number (optional, default 0.0 — X offset from px for the dimension label position)",
-        "label_offset_y": "number (optional, default -0.015 — Y offset from py for the dimension label position)"
+        "px": "number (optional when entity_index>=0 — X coordinate on target segment in 2D sketch meters)",
+        "py": "number (optional when entity_index>=0 — Y coordinate on target segment in 2D sketch meters)",
+        "value": "number (optional, default 0.0 — dimension value in meters; 0 keeps current geometric value)",
+        "label_offset_x": "number (optional, default 0.0 — X offset in 2D sketch meters for the dimension label)",
+        "label_offset_y": "number (optional, default -0.015 — Y offset in 2D sketch meters for the dimension label)",
+        "entity_index": "integer (optional, default -1 — 0-based segment index from analyze_model(sketch), plane-invariant)",
+        "entity_index2": "integer (optional, default -1 — optional second segment index for two-entity distance/angle dimensions)"
       }
     },
-    "output": "→ see execution-response.json"
+    "output": "→ see execution-response.json (reports entity_index, name, value, sketch_status)"
   },
   "extrude_feature": {
     "description": "Creates a 3D feature from the active sketch profile. Exits sketch mode automatically. feature_type discriminator: 'boss' (solid extrusion, default), 'cut' (material removal, requires existing solid body), 'revolve' (solid of revolution — requires angle and axis coords), 'sweep' (swept solid — requires path_sketch name), 'loft' (lofted solid — requires profiles JSON array of ≥2 sketch names). thin=true enables thin walls for boss/cut extrude and boss/cut revolve; sheet-metal thin cut is unsupported.",

@@ -403,6 +403,39 @@ namespace SolidworksExecution.Services
                     sObj["sketch"] = ReadSketch(theSketch, true); // FULL geometry, rounded
                     var pl = ReadSketchPlane(theSketch);
                     if (pl != null) sObj["plane"] = pl;
+                    // v0.9.14: Explicit sketch solve status, constraint count, and dimensions list.
+                    try
+                    {
+                        string skStatus = SketchConstrainedStatusName(theSketch);
+                        sObj["status"] = skStatus;
+                        sObj["is_fully_defined"] = skStatus == "fully_defined";
+                        int relCount = 0;
+                        try { relCount = theSketch.RelationManager?.GetRelationsCount(0) ?? 0; } catch { }
+                        sObj["constraint_count"] = relCount;
+                        var dimsArr = new JArray();
+                        var dd = sketchFeat.GetFirstDisplayDimension() as IDisplayDimension;
+                        int dguard = 0;
+                        while (dd != null && dguard++ < 500)
+                        {
+                            try
+                            {
+                                var swd = dd.GetDimension2(0) as SolidWorks.Interop.sldworks.IDimension;
+                                if (swd != null)
+                                {
+                                    dimsArr.Add(new JObject
+                                    {
+                                        ["name"] = swd.FullName ?? "",
+                                        ["value_si"] = R6(swd.SystemValue)
+                                    });
+                                }
+                            }
+                            catch { }
+                            dd = sketchFeat.GetNextDisplayDimension(dd) as IDisplayDimension;
+                        }
+                        sObj["dimension_count"] = dimsArr.Count;
+                        sObj["dimensions"] = dimsArr;
+                    }
+                    catch { }
                     results.Add(sObj.ToString(Newtonsoft.Json.Formatting.None));
                 }
                 else if (analysisType == "feature_map")
@@ -2811,7 +2844,11 @@ namespace SolidworksExecution.Services
                         case "ellipse": ellipses++; break;
                         default: other++; break;
                     }
-                    if (full) segArr.Add(ej);
+                    if (full)
+                    {
+                        ej["index"] = segArr.Count;
+                        segArr.Add(ej);
+                    }
                 }
             }
             else

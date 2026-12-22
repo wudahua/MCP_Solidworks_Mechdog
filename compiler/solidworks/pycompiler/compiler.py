@@ -297,7 +297,9 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                              node_defs=node_defs,
                              resolved_subasm_path=resolved_subasm_path,
                              prefer_plane=bool(graph.get("prefer_plane")),
-                             direct_edge_coords=bool(graph.get("direct_edge_coords")))  # may do a live (read-only) resolve
+                             direct_edge_coords=bool(graph.get("direct_edge_coords")),
+                             auto_dimension_sketches=bool(graph.get("auto_dimension_sketches")),
+                             fully_define_sketches=bool(graph.get("fully_define_sketches")))  # may do a live (read-only) resolve
             if defer_mate_rebuild and ntype == "mate" and idx_node != last_mate_idx and "rebuild" not in node:
                 for _op in ops:
                     if _op.tool == "add_mate":
@@ -534,7 +536,7 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
     return result
 
 
-def _plan_node(port, node, state_version, node_features, rec=None, component_entity_cache=None, node_defs=None, resolved_subasm_path=None, prefer_plane=False, direct_edge_coords=False):
+def _plan_node(port, node, state_version, node_features, rec=None, component_entity_cache=None, node_defs=None, resolved_subasm_path=None, prefer_plane=False, direct_edge_coords=False, auto_dimension_sketches=False, fully_define_sketches=False):
     ntype = node["type"]
     if ntype == "box":
         return lowering.lower_box(node)
@@ -549,7 +551,11 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
                                                        node_id=node.get("id"))
             if rec is not None:
                 rec["resolution"] = info
-            return lowering.lower_sketch(node, face_index=face_index)
+            return lowering.lower_sketch(
+                node, face_index=face_index,
+                auto_dimension_default=auto_dimension_sketches,
+                fully_define_default=fully_define_sketches,
+            )
         offset = float(ref.get("offset") or 0.0)
         face_index = None
         skip_face_pref = bool(prefer_plane or ref.get("prefer_plane") is True or ref.get("use_face") is False)
@@ -561,7 +567,11 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
             face_index = resolve_face_on_plane(port, state_version,
                                                ref.get("datum", "top"), offset,
                                                node_id=node.get("id"))
-        return lowering.lower_sketch(node, face_index=face_index)
+        return lowering.lower_sketch(
+            node, face_index=face_index,
+            auto_dimension_default=auto_dimension_sketches,
+            fully_define_default=fully_define_sketches,
+        )
     if ntype == "sketch_3d":
         return lowering.lower_sketch_3d(node)
     if ntype == "helix":

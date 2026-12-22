@@ -837,48 +837,71 @@ def add_sketch_entities(segments: str) -> str:
 @mcp.tool(structured_output=False)
 def add_sketch_constraint(
     constraint_type: Literal[
-        "horizontal", "vertical", "coincident", "parallel",
+        "horizontal", "vertical", "fix", "coincident", "parallel",
         "perpendicular", "tangent", "equal", "midpoint",
+        "concentric", "collinear", "fully_define", "auto_dimension",
     ],
-    px1: float,
-    py1: float,
+    px1: float = 0.0,
+    py1: float = 0.0,
     px2: float = 0.0,
     py2: float = 0.0,
     entity_type1: Literal["SKETCHSEGMENT", "SKETCHPOINT"] = "SKETCHSEGMENT",
     entity_type2: Literal["SKETCHSEGMENT", "SKETCHPOINT"] = "SKETCHSEGMENT",
+    entity_index1: int = -1,
+    entity_index2: int = -1,
 ) -> str:
-    """Apply a geometric constraint to sketch entities in the active sketch.
-    constraint_type: 'horizontal', 'vertical' — single entity (px1, py1 only).
-    constraint_type: 'coincident', 'parallel', 'perpendicular', 'tangent', 'equal', 'midpoint' — requires two entities (px2, py2).
-    px1/py1: point on the first entity. px2/py2: point on the second entity (two-entity constraints).
-    entity_type1/2: 'SKETCHSEGMENT' (default) or 'SKETCHPOINT' for point-based constraints like coincident/midpoint.
-    All coordinates in document units (meters)."""
-    return _call(
-        "add_sketch_constraint",
-        {
-            "constraint_type": constraint_type,
-            "px1": px1, "py1": py1,
-            "px2": px2, "py2": py2,
-            "entity_type1": entity_type1,
-            "entity_type2": entity_type2,
-        },
-    )
+    """Apply a geometric constraint or native solver pass to the active sketch (works across Front/Top/Right/offset/face planes).
+    constraint_type:
+      - 'fully_define': runs SolidWorks native FullyDefineSketch (adds geometric relations + driving dimensions).
+      - 'auto_dimension': runs SolidWorks native auto-dimensioning (dimensions only, no extra relations).
+      - 'horizontal', 'vertical', 'fix': single entity (pass entity_index1 >= 0 OR sketch coords px1, py1).
+      - 'coincident', 'parallel', 'perpendicular', 'tangent', 'equal', 'midpoint', 'concentric', 'collinear':
+        two entities (pass entity_index1/entity_index2 >= 0 OR sketch coords px1/py1 & px2/py2).
+    entity_index1/2 (optional, v0.9.14): 0-based segment index from analyze_model(sketch) — view/plane-invariant.
+    All coordinates in 2D sketch meters (automatically transformed to 3D model space via ModelToSketchTransform.Inverse)."""
+    params = {
+        "constraint_type": constraint_type,
+        "px1": px1, "py1": py1,
+        "px2": px2, "py2": py2,
+        "entity_type1": entity_type1,
+        "entity_type2": entity_type2,
+    }
+    if entity_index1 >= 0:
+        params["entity_index1"] = entity_index1
+    if entity_index2 >= 0:
+        params["entity_index2"] = entity_index2
+    return _call("add_sketch_constraint", params)
 
 
 # ---------------------------------------------------------------------------
 # Tool: add_dimension
 # ---------------------------------------------------------------------------
 @mcp.tool(structured_output=False)
-def add_dimension(px: float, py: float, value: Annotated[float, Field(gt=0, description="Dimension value in METERS (e.g. 0.05 = 50mm)")], label_offset_x: float = 0.0, label_offset_y: float = -0.015) -> str:
-    """Apply a smart dimension to the sketch segment nearest to point (px, py).
-    px/py should be on or very near the target segment — e.g. the midpoint of a line.
-    label_offset_x/y control where the dimension label is placed relative to the segment point.
-    Works for any sketch geometry (rectangles, polygons, complex profiles)."""
-    return _call(
-        "add_dimension",
-        {"px": px, "py": py, "value": value, "label_offset_x": label_offset_x,
-            "label_offset_y": label_offset_y},
-    )
+def add_dimension(
+    px: float = 0.0,
+    py: float = 0.0,
+    value: Annotated[float, Field(ge=0, description="Dimension value in METERS (e.g. 0.05 = 50mm; 0 keeps current geometric value)")] = 0.0,
+    label_offset_x: float = 0.0,
+    label_offset_y: float = -0.015,
+    entity_index: int = -1,
+    entity_index2: int = -1,
+) -> str:
+    """Apply a smart dimension to a sketch segment (or pair of segments) in the active sketch.
+    Works across Front, Top, Right, offset planes, inclined faces, and flipped frames (v0.9.14):
+      - Pass entity_index >= 0 (0-based index from analyze_model(sketch)) for view/coordinate-independent selection
+        (plus optional entity_index2 >= 0 for two-entity distance/angle dimensions); OR
+      - Pass 2D sketch coords (px, py) on or near the target segment (matched in 2D sketch space and
+        label position automatically transformed to 3D model space via ModelToSketchTransform.Inverse).
+      - Pass value > 0 (meters) to drive the dimension, or 0 to keep the current geometric value."""
+    params = {
+        "px": px, "py": py, "value": value,
+        "label_offset_x": label_offset_x, "label_offset_y": label_offset_y,
+    }
+    if entity_index >= 0:
+        params["entity_index"] = entity_index
+    if entity_index2 >= 0:
+        params["entity_index2"] = entity_index2
+    return _call("add_dimension", params)
 
 
 # ---------------------------------------------------------------------------

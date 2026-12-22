@@ -79,7 +79,7 @@ def lower_box(node):
     ]
 
 
-def lower_sketch(node, face_index=None):
+def lower_sketch(node, face_index=None, auto_dimension_default=False, fully_define_default=False):
     """sketch -> support op(s) + create_sketch + one entity per profile primitive (leaves the
     sketch active). Support preference for offset != 0 (decided with the user, 2026-07-05):
       1. face_index given (the resolver found an EXISTING face on that plane) -> sketch ON the
@@ -88,7 +88,8 @@ def lower_sketch(node, face_index=None):
          (localization-independent — 'Düzlem1'/'Plane1').
     Either way, coordinate correctness does NOT depend on the support: when the node carries the
     ORIGINAL sketch's `frame`, the compiler transforms every 2D coordinate into the frame
-    create_sketch MEASURES on the rebuild."""
+    create_sketch MEASURES on the rebuild.
+    v0.9.14: Optional parametric authoring ops (constraints, dimensions, auto_dimension, fully_define)."""
     offset = _offset(node)
     ops = []
     if face_index is not None:
@@ -107,6 +108,57 @@ def lower_sketch(node, face_index=None):
         ops.append(Op("create_sketch", {"plane": plane, "on_face": False}, "sketch on " + plane))
     for prim in node.get("profile", []):
         ops.append(_profile_op(prim))
+    # v0.9.14: Explicit sketch constraints & dimensions + auto_dimension / fully_define authoring modes.
+    for con in node.get("constraints") or []:
+        if not isinstance(con, dict) or not con.get("type"):
+            continue
+        cparams = {"constraint_type": str(con["type"])}
+        if con.get("entity_index") is not None:
+            cparams["entity_index1"] = int(con["entity_index"])
+        elif con.get("entity_index1") is not None:
+            cparams["entity_index1"] = int(con["entity_index1"])
+        if con.get("entity_index2") is not None:
+            cparams["entity_index2"] = int(con["entity_index2"])
+        if con.get("px1") is not None:
+            cparams["px1"] = float(con["px1"])
+        if con.get("py1") is not None:
+            cparams["py1"] = float(con["py1"])
+        if con.get("px2") is not None:
+            cparams["px2"] = float(con["px2"])
+        if con.get("py2") is not None:
+            cparams["py2"] = float(con["py2"])
+        ops.append(Op("add_sketch_constraint", cparams, "constraint %s" % cparams["constraint_type"]))
+    for dim in node.get("dimensions") or []:
+        if not isinstance(dim, dict):
+            continue
+        dparams = {}
+        if dim.get("entity_index") is not None:
+            dparams["entity_index"] = int(dim["entity_index"])
+        if dim.get("entity_index2") is not None:
+            dparams["entity_index2"] = int(dim["entity_index2"])
+        if dim.get("px") is not None:
+            dparams["px"] = float(dim["px"])
+        if dim.get("py") is not None:
+            dparams["py"] = float(dim["py"])
+        if dim.get("value") is not None:
+            dparams["value"] = float(dim["value"])
+        if dim.get("label_offset_x") is not None:
+            dparams["label_offset_x"] = float(dim["label_offset_x"])
+        if dim.get("label_offset_y") is not None:
+            dparams["label_offset_y"] = float(dim["label_offset_y"])
+        ops.append(Op("add_dimension", dparams, "dimension"))
+    do_fully_define = (
+        node.get("fully_define") is True
+        or (fully_define_default and node.get("fully_define") is not False)
+    )
+    do_auto_dim = (
+        node.get("auto_dimension") is True
+        or (auto_dimension_default and node.get("auto_dimension") is not False)
+    )
+    if do_fully_define:
+        ops.append(Op("add_sketch_constraint", {"constraint_type": "fully_define"}, "fully define sketch"))
+    elif do_auto_dim:
+        ops.append(Op("add_sketch_constraint", {"constraint_type": "auto_dimension"}, "auto-dimension sketch"))
     return ops
 
 

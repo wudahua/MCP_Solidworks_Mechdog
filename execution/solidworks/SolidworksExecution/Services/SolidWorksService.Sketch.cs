@@ -927,6 +927,193 @@ namespace SolidworksExecution.Services
             }
         }
 
+        // v0.9.14: Transform 2D sketch coordinates (sx, sy) into 3D model-space coordinates via
+        // ISketch.ModelToSketchTransform.Inverse() so AddDimension2 / SelectByID2 work identically
+        // on Front, Top, Right, offset planes, inclined faces, and flipped sketch frames.
+        private double[] SketchToModelPoint(ISketch sketch, double sx, double sy)
+        {
+            try
+            {
+                var m2s = sketch?.ModelToSketchTransform;
+                var s2m = m2s?.Inverse() as IMathTransform;
+                var mu = _solidWorks?.IGetMathUtility();
+                if (s2m != null && mu != null)
+                {
+                    var pt = mu.CreatePoint(new double[] { sx, sy, 0.0 }) as IMathPoint;
+                    if (pt != null)
+                    {
+                        var mp = pt.MultiplyTransform(s2m) as IMathPoint;
+                        var arr = mp?.ArrayData as double[];
+                        if (arr != null && arr.Length >= 3)
+                            return new double[] { arr[0], arr[1], arr[2] };
+                    }
+                }
+            }
+            catch { }
+            return new double[] { sx, sy, 0.0 };
+        }
+
+        private static string SketchConstrainedStatusName(ISketch sketch)
+        {
+            if (sketch == null) return "unknown";
+            try
+            {
+                // Exact SolidWorks swConstrainedStatus_e values (verified from SolidWorks.Interop.swconst.dll):
+                // 1=swUnknownConstraint, 2=swUnderConstrained, 3=swFullyConstrained,
+                // 4=swOverConstrained, 5=swNoSolution, 6=swInvalidSolution, 7=swAutosolveOff.
+                int st = sketch.GetConstrainedStatus();
+                switch (st)
+                {
+                    case 1: return "unknown";
+                    case 2: return "under_defined";
+                    case 3: return "fully_defined";
+                    case 4: return "over_defined";
+                    case 5: return "no_solution";
+                    case 6: return "invalid_solution";
+                    case 7: return "autosolve_off";
+                    default: return $"status_{st}";
+                }
+            }
+            catch { return "unknown"; }
+        }
+
+        private static bool GetSegmentMidAndDist2D(ISketchSegment seg, double px, double py,
+            out double dist, out double midX, out double midY)
+        {
+            dist = double.MaxValue;
+            midX = px; midY = py;
+            if (seg == null) return false;
+            try
+            {
+                int segType = seg.GetType();
+                if (segType == 0) // line
+                {
+                    var ln = seg as ISketchLine;
+                    var a = ln?.IGetStartPoint2();
+                    var b = ln?.IGetEndPoint2();
+                    if (a == null || b == null) return false;
+                    midX = 0.5 * (a.X + b.X);
+                    midY = 0.5 * (a.Y + b.Y);
+                    double vx = b.X - a.X, vy = b.Y - a.Y;
+                    double l2 = vx * vx + vy * vy;
+                    double t = l2 > 1e-18 ? Math.Max(0.0, Math.Min(1.0, ((px - a.X) * vx + (py - a.Y) * vy) / l2)) : 0.0;
+                    double cx = a.X + t * vx, cy = a.Y + t * vy;
+                    dist = Math.Sqrt((px - cx) * (px - cx) + (py - cy) * (py - cy));
+                    return true;
+                }
+                if (segType == 1) // arc / circle
+                {
+                    var ar = seg as ISketchArc;
+                    var c = ar?.IGetCenterPoint2();
+                    if (c == null) return false;
+                    double r = ar.GetRadius();
+                    double dr = Math.Sqrt((px - c.X) * (px - c.X) + (py - c.Y) * (py - c.Y));
+                    dist = Math.Abs(dr - r);
+                    var sp = ar.IGetStartPoint2();
+                    var ep = ar.IGetEndPoint2();
+                    if (sp != null && ep != null && (Math.Abs(sp.X - ep.X) > 1e-9 || Math.Abs(sp.Y - ep.Y) > 1e-9))
+                    {
+                        // Partial arc: place midpoint on the arc mid-angle
+                        double a1 = Math.Atan2(sp.Y - c.Y, sp.X - c.X);
+                        double a2 = Math.Atan2(ep.Y - c.Y, ep.X - c.X);
+                        int dir = 1;
+                        try { dir = ar.GetRotationDir(); } catch { }
+                        double sweep = dir >= 0 ? (a2 - a1) : (a1 - a2);
+                        while (sweep <= 0) sweep += 2.0 * Math.PI;
+                        double am = dir >= 0 ? (a1 + 0.5 * sweep) : (a1 - 0.5 * sweep);
+                        midX = c.X + r * Math.Cos(am);
+                        midY = c.Y + r * Math.Sin(am);
+                    }
+                    else
+                    {
+                        // Full circle
+                        midX = c.X + r;
+                        midY = c.Y;
+                    }
+                    return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        private static ISketchSegment ResolveSketchSegment(ISketch sketch, int entityIndex, double? px, double? py,
+            out int resolvedIdx, out double nearestDist, out double midX, out double midY, out string errCode, out string errMsg)
+        {
+            resolvedIdx = -1;
+            nearestDist = double.MaxValue;
+            midX = px ?? 0.0;
+            midY = py ?? 0.0;
+            errCode = null;
+            errMsg = null;
+
+            var rawSegs = sketch?.GetSketchSegments() as object[];
+            if (rawSegs == null || rawSegs.Length == 0)
+            {
+                errCode = "SEGMENT_NOT_FOUND";
+                errMsg = "Active sketch contains 0 segments.";
+                return null;
+            }
+            if (entityIndex >= 0)
+            {
+                if (entityIndex >= rawSegs.Length)
+                {
+                    errCode = "SEGMENT_NOT_FOUND";
+                    errMsg = $"entity_index={entityIndex} out of range (active sketch has {rawSegs.Length} segments: 0..{rawSegs.Length - 1}).";
+                    return null;
+                }
+                var seg = rawSegs[entityIndex] as ISketchSegment;
+                if (seg == null)
+                {
+                    errCode = "SEGMENT_NOT_FOUND";
+                    errMsg = $"Segment at entity_index={entityIndex} is null.";
+                    return null;
+                }
+                double d;
+                GetSegmentMidAndDist2D(seg, px ?? 0.0, py ?? 0.0, out d, out midX, out midY);
+                resolvedIdx = entityIndex;
+                nearestDist = 0.0;
+                return seg;
+            }
+            if (px == null || py == null)
+            {
+                errCode = "MISSING_PARAMETER";
+                errMsg = "Either entity_index (>=0) or (px, py) sketch coordinates are required.";
+                return null;
+            }
+
+            ISketchSegment bestSeg = null;
+            int bestIdx = -1;
+            double bestDist = double.MaxValue;
+            double bestMx = px.Value, bestMy = py.Value;
+            for (int i = 0; i < rawSegs.Length; i++)
+            {
+                var seg = rawSegs[i] as ISketchSegment;
+                if (seg == null) continue;
+                double d, mx, my;
+                if (GetSegmentMidAndDist2D(seg, px.Value, py.Value, out d, out mx, out my) && d < bestDist)
+                {
+                    bestDist = d;
+                    bestIdx = i;
+                    bestSeg = seg;
+                    bestMx = mx;
+                    bestMy = my;
+                }
+            }
+            nearestDist = bestDist;
+            if (bestSeg == null || bestDist > 0.02) // 20mm generous 2D sketch-space pick radius
+            {
+                errCode = "SEGMENT_NOT_FOUND";
+                errMsg = $"No sketch segment within 20mm of sketch coords ({px.Value:G6}, {py.Value:G6}) " +
+                         $"(nearest_index={bestIdx}, nearest_dist={bestDist:G4}m, total_segments={rawSegs.Length}).";
+                return null;
+            }
+            resolvedIdx = bestIdx;
+            midX = bestMx;
+            midY = bestMy;
+            return bestSeg;
+        }
+
         public ExecutionResponse AddDimension(ToolRequest request)
         {
             if (_guard.IsDuplicate(request.OperationId))
@@ -946,18 +1133,14 @@ namespace SolidworksExecution.Services
                 double? px = p?.Value<double?>("px");
                 double? py = p?.Value<double?>("py");
                 double? value = p?.Value<double?>("value");
+                int entityIndex = p?.Value<int?>("entity_index") ?? -1;
+                int entityIndex2 = p?.Value<int?>("entity_index2") ?? -1;
                 double labelOffsetX = p?.Value<double?>("label_offset_x") ?? 0.0;
                 double labelOffsetY = p?.Value<double?>("label_offset_y") ?? -0.015;
 
-                if (px == null)
+                if (entityIndex < 0 && (px == null || py == null))
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                        "MISSING_PARAMETER", "px is required (X coordinate of a point on the target segment).");
-                if (py == null)
-                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                        "MISSING_PARAMETER", "py is required (Y coordinate of a point on the target segment).");
-                if (value == null)
-                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                        "MISSING_PARAMETER", "value is required.");
+                        "MISSING_PARAMETER", "Either entity_index (>=0) or (px, py) sketch coordinates are required.");
 
                 var modelDoc = _solidWorks.IActiveDoc2 as IModelDoc2;
                 if (modelDoc == null)
@@ -967,14 +1150,30 @@ namespace SolidworksExecution.Services
                 var activeSketch = modelDoc.SketchManager.ActiveSketch;
                 if (activeSketch == null)
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                        "SKETCH_NOT_ACTIVE", "No active sketch. Call create_sketch first.");
+                        "SKETCH_NOT_ACTIVE", "No active sketch. Call create_sketch or edit_sketch first.");
 
                 string activeSketchName = (activeSketch as IFeature)?.Name ?? "Sketch";
 
-                // Force SolidWorks to commit and refresh sketch geometry before attempting selection.
-                // Without this, segments created by add_rectangle may not yet be queryable via SelectByID2.
                 modelDoc.ClearSelection2(true);
                 modelDoc.GraphicsRedraw2();
+
+                int idx1, idx2 = -1;
+                double dist1, midX1, midY1, midX2 = 0, midY2 = 0;
+                string errCode, errMsg;
+                var seg1 = ResolveSketchSegment(activeSketch, entityIndex, px, py,
+                    out idx1, out dist1, out midX1, out midY1, out errCode, out errMsg);
+                if (seg1 == null)
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(), errCode, errMsg);
+
+                ISketchSegment seg2 = null;
+                if (entityIndex2 >= 0)
+                {
+                    double dist2;
+                    seg2 = ResolveSketchSegment(activeSketch, entityIndex2, null, null,
+                        out idx2, out dist2, out midX2, out midY2, out errCode, out errMsg);
+                    if (seg2 == null)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(), errCode, "entity_index2: " + errMsg);
+                }
 
                 // Suppress the "input dimension value" dialog — otherwise SolidWorks blocks waiting for user input
                 bool prevInputDimVal = _solidWorks.GetUserPreferenceToggle(
@@ -982,35 +1181,64 @@ namespace SolidworksExecution.Services
                 _solidWorks.SetUserPreferenceToggle(
                     (int)swUserPreferenceToggle_e.swInputDimValOnCreate, false);
 
-                // SelectByID2 with coordinates selects the nearest segment — robust for any sketch geometry
-                bool selected = modelDoc.Extension.SelectByID2(
-                    "", "SKETCHSEGMENT", px.Value, py.Value, 0, false, 0, null, 0);
+                IDisplayDimension dim = null;
+                double[] labelModel = null;
+                try
+                {
+                    bool sel1 = seg1.Select4(false, null);
+                    bool sel2 = seg2 == null || seg2.Select4(true, null);
+                    if (!sel1 || !sel2)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "SEGMENT_NOT_FOUND",
+                            $"ISketchSegment.Select4 failed (entity_index={idx1}, sel1={sel1}, entity_index2={idx2}, sel2={sel2}).");
 
-                if (!selected)
+                    double anchorX = seg2 != null ? 0.5 * (midX1 + midX2) : (entityIndex >= 0 ? midX1 : px.Value);
+                    double anchorY = seg2 != null ? 0.5 * (midY1 + midY2) : (entityIndex >= 0 ? midY1 : py.Value);
+
+                    // v0.9.14: Transform 2D sketch label position to 3D model space via ModelToSketchTransform.Inverse()
+                    // so AddDimension2 works identically on Front, Top, Right, offset, and face sketches.
+                    labelModel = SketchToModelPoint(activeSketch, anchorX + labelOffsetX, anchorY + labelOffsetY);
+                    dim = modelDoc.AddDimension2(labelModel[0], labelModel[1], labelModel[2]) as IDisplayDimension;
+                    if (dim == null)
+                    {
+                        // Retry once with opposite label offset in case the first placement overlapped geometry
+                        labelModel = SketchToModelPoint(activeSketch, anchorX - labelOffsetX, anchorY - labelOffsetY);
+                        dim = modelDoc.AddDimension2(labelModel[0], labelModel[1], labelModel[2]) as IDisplayDimension;
+                    }
+                }
+                finally
                 {
                     _solidWorks.SetUserPreferenceToggle(
                         (int)swUserPreferenceToggle_e.swInputDimValOnCreate, prevInputDimVal);
-                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                        "SEGMENT_NOT_FOUND", $"No sketch segment found at or near ({px.Value}, {py.Value}).");
                 }
-
-                var dim = modelDoc.AddDimension2(px.Value + labelOffsetX, py.Value + labelOffsetY, 0) as IDisplayDimension;
-
-                // Restore preference regardless of outcome
-                _solidWorks.SetUserPreferenceToggle(
-                    (int)swUserPreferenceToggle_e.swInputDimValOnCreate, prevInputDimVal);
 
                 if (dim == null)
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                        "DIMENSION_CREATION_FAILED", "AddDimension2 returned null.");
+                        "DIMENSION_CREATION_FAILED",
+                        $"AddDimension2 returned null on sketch '{activeSketchName}' (entity_index={idx1}, entity_index2={idx2}, " +
+                        $"label_model=[{labelModel[0]:G5},{labelModel[1]:G5},{labelModel[2]:G5}]). " +
+                        "The segment may already be driven/over-constrained or non-dimensionable.");
 
-                // Drive the dimension to the requested value
+                // Drive the dimension to the requested value when explicitly positive
                 var swDim = dim.GetDimension2(0) as SolidWorks.Interop.sldworks.IDimension;
+                double finalVal = value ?? 0.0;
+                string dimName = "";
                 if (swDim != null)
-                    swDim.SystemValue = value.Value;
+                {
+                    if (value.HasValue && value.Value > 0.0)
+                        swDim.SystemValue = value.Value;
+                    finalVal = swDim.SystemValue;
+                    dimName = swDim.FullName ?? "";
+                }
 
-                var existingDims = new List<string>();
-                existingDims.Add($"px={px.Value},py={py.Value},value={value.Value}");
+                string skStatus = SketchConstrainedStatusName(activeSketch);
+                var existingDims = new List<string>
+                {
+                    $"entity_index={idx1}",
+                    $"name={dimName}",
+                    $"value={finalVal:G9}",
+                    $"sketch_status={skStatus}"
+                };
 
                 var response = new ExecutionResponse
                 {
@@ -1064,67 +1292,203 @@ namespace SolidworksExecution.Services
                 string constraintType = p?.Value<string>("constraint_type");
                 if (string.IsNullOrEmpty(constraintType))
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                        "MISSING_PARAMETER", "constraint_type is required (horizontal, vertical, coincident, parallel, perpendicular, tangent, equal, midpoint).");
-
-                double? px1 = p?.Value<double?>("px1");
-                double? py1 = p?.Value<double?>("py1");
-                if (px1 == null || py1 == null)
-                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                        "MISSING_PARAMETER", "px1 and py1 are required (point on the first entity).");
-
-                double? px2 = p?.Value<double?>("px2");
-                double? py2 = p?.Value<double?>("py2");
-                string entityType1 = p?.Value<string>("entity_type1") ?? "SKETCHSEGMENT";
-                string entityType2 = p?.Value<string>("entity_type2") ?? "SKETCHSEGMENT";
+                        "MISSING_PARAMETER",
+                        "constraint_type is required (horizontal, vertical, coincident, parallel, perpendicular, tangent, equal, midpoint, concentric, collinear, fix, fully_define, auto_dimension).");
 
                 var modelDoc = _solidWorks.IActiveDoc2 as IModelDoc2;
                 if (modelDoc == null)
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "NO_ACTIVE_DOCUMENT", "No active document found in SolidWorks.");
 
-                if (modelDoc.SketchManager.ActiveSketch == null)
+                var activeSketch = modelDoc.SketchManager.ActiveSketch;
+                if (activeSketch == null)
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                        "SKETCH_NOT_ACTIVE", "No active sketch. Call create_sketch first.");
+                        "SKETCH_NOT_ACTIVE", "No active sketch. Call create_sketch or edit_sketch first.");
+
+                string activeSketchName = (activeSketch as IFeature)?.Name ?? "Sketch";
+                string ctNorm = constraintType.Trim().ToLowerInvariant();
+
+                // v0.9.14: Native SolidWorks FullyDefineSketch / AutoDimension across Front/Top/Right/offset planes.
+                if (ctNorm == "fully_define" || ctNorm == "auto_dimension")
+                {
+                    bool useRelations = ctNorm == "fully_define";
+                    modelDoc.ClearSelection2(true);
+                    // Obtain the sketch origin EXTSKETCHPOINT dispatch object (works in EN/ZH/TR/etc. via
+                    // OriginProfileFeature.Name) and pass it as HorizontalDatumDisp & VerticalDatumDisp
+                    // (wrapped in DispatchWrapper for .NET COM VT_DISPATCH) so FullyDefineSketch anchors
+                    // horizontal & vertical location dimensions to the origin (swFullyConstrained = 3).
+                    object originDatum = null;
+                    try
+                    {
+                        var f = modelDoc.FirstFeature() as IFeature;
+                        int g = 0;
+                        string originName = null;
+                        while (f != null && g++ < 200)
+                        {
+                            if (string.Equals(f.GetTypeName2(), "OriginProfileFeature", StringComparison.OrdinalIgnoreCase))
+                            {
+                                originName = f.Name;
+                                break;
+                            }
+                            f = f.GetNextFeature() as IFeature;
+                        }
+                        if (!string.IsNullOrEmpty(originName))
+                        {
+                            bool gotOrig = modelDoc.Extension.SelectByID2($"Point1@{originName}", "EXTSKETCHPOINT", 0, 0, 0, false, 0, null, 0)
+                                        || modelDoc.Extension.SelectByID2($"点1@{originName}", "EXTSKETCHPOINT", 0, 0, 0, false, 0, null, 0);
+                            if (gotOrig)
+                            {
+                                var sm = modelDoc.SelectionManager as ISelectionMgr;
+                                var rawObj = sm?.GetSelectedObject6(1, -1);
+                                if (rawObj != null)
+                                    originDatum = new System.Runtime.InteropServices.DispatchWrapper(rawObj);
+                                modelDoc.ClearSelection2(true);
+                            }
+                        }
+                    }
+                    catch { }
+                    // ISketchManager.FullyDefineSketch(EntitiesToFullyDefine, UseRelations, RelationsToApply,
+                    // UseDimensions, HorizontalDimScheme, HorizontalDatumDisp, VerticalDimScheme, VerticalDatumDisp,
+                    // HorizontalDimPlacement, VerticalDimPlacement)
+                    int fdsStatus = modelDoc.SketchManager.FullyDefineSketch(
+                        true,
+                        useRelations,
+                        1023,
+                        true,
+                        1, originDatum,
+                        1, originDatum,
+                        1, 1);
+                    string skStatus = SketchConstrainedStatusName(activeSketch);
+                    // Fallback: if FullyDefineSketch still left translational DOFs (e.g. originDatum null),
+                    // try AutoDimension2 with Mark=8 (swAutodimMarkOriginDatum) on the origin sketch point.
+                    if (skStatus == "under_defined" && originDatum != null)
+                    {
+                        try
+                        {
+                            var rawUnwrapped = ((System.Runtime.InteropServices.DispatchWrapper)originDatum).WrappedObject;
+                            if (rawUnwrapped is ISketchPoint origPt)
+                            {
+                                modelDoc.ClearSelection2(true);
+                                var sm2 = modelDoc.SelectionManager as ISelectionMgr;
+                                var sd8 = sm2?.CreateSelectData();
+                                if (sd8 != null) sd8.Mark = 8; // swAutodimMarkOriginDatum
+                                if (origPt.Select4(false, sd8))
+                                {
+                                    activeSketch.AutoDimension2(1, 1, 1, 1, 1);
+                                    skStatus = SketchConstrainedStatusName(activeSketch);
+                                }
+                            }
+                        }
+                        catch { }
+                    }
+                    int relCount = 0;
+                    try { relCount = activeSketch.RelationManager?.GetRelationsCount(0) ?? 0; } catch { }
+                    var responseFd = new ExecutionResponse
+                    {
+                        OperationId = request.OperationId,
+                        Status = "COMPLETED",
+                        Verified = true,
+                        StateVersion = _guard.GetCurrentStateVersion() + 1,
+                        CadState = new CadState
+                        {
+                            StateVersion = _guard.GetCurrentStateVersion() + 1,
+                            ActiveDocument = modelDoc.GetTitle(),
+                            DocumentType = "PART",
+                            ActiveSketch = activeSketchName,
+                            Features = new List<string>
+                            {
+                                $"mode={ctNorm}",
+                                $"fully_define_status={fdsStatus}",
+                                $"sketch_status={skStatus}",
+                                $"constraint_count={relCount}"
+                            },
+                            Dimensions = new List<string>()
+                        },
+                        Error = null
+                    };
+                    _guard.RegisterCompleted(request.OperationId, responseFd);
+                    return responseFd;
+                }
+
+                int entityIndex1 = p?.Value<int?>("entity_index1") ?? p?.Value<int?>("entity_index") ?? -1;
+                int entityIndex2 = p?.Value<int?>("entity_index2") ?? -1;
+                double? px1 = p?.Value<double?>("px1");
+                double? py1 = p?.Value<double?>("py1");
+                double? px2 = p?.Value<double?>("px2");
+                double? py2 = p?.Value<double?>("py2");
+                string entityType1 = p?.Value<string>("entity_type1") ?? "SKETCHSEGMENT";
+                string entityType2 = p?.Value<string>("entity_type2") ?? "SKETCHSEGMENT";
 
                 string swConstraintId;
                 bool needsTwoEntities = false;
-                switch (constraintType.ToLowerInvariant())
+                switch (ctNorm)
                 {
                     case "horizontal":    swConstraintId = "sgHORIZONTAL";    break;
                     case "vertical":      swConstraintId = "sgVERTICAL";      break;
+                    case "fix":           swConstraintId = "sgFIXED";         break;
                     case "coincident":    swConstraintId = "sgCOINCIDENT";    needsTwoEntities = true; break;
                     case "parallel":      swConstraintId = "sgPARALLEL";      needsTwoEntities = true; break;
                     case "perpendicular": swConstraintId = "sgPERPENDICULAR"; needsTwoEntities = true; break;
                     case "tangent":       swConstraintId = "sgTANGENT";       needsTwoEntities = true; break;
                     case "equal":         swConstraintId = "sgSAMELENGTH";    needsTwoEntities = true; break;
                     case "midpoint":      swConstraintId = "sgATMIDDLE";      needsTwoEntities = true; break;
+                    case "concentric":    swConstraintId = "sgCONCENTRIC";    needsTwoEntities = true; break;
+                    case "collinear":     swConstraintId = "sgCOLINEAR";      needsTwoEntities = true; break;
                     default:
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                             "UNSUPPORTED_CONSTRAINT_TYPE",
-                            $"constraint_type '{constraintType}' is not supported. Supported: horizontal, vertical, coincident, parallel, perpendicular, tangent, equal, midpoint.");
+                            $"constraint_type '{constraintType}' is not supported. Supported: horizontal, vertical, fix, coincident, parallel, perpendicular, tangent, equal, midpoint, concentric, collinear, fully_define, auto_dimension.");
                 }
 
-                if (needsTwoEntities && (px2 == null || py2 == null))
+                if (entityIndex1 < 0 && (px1 == null || py1 == null))
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                        "MISSING_PARAMETER", $"constraint_type '{constraintType}' requires px2 and py2 (point on the second entity).");
+                        "MISSING_PARAMETER", "Either entity_index1 (>=0) or (px1, py1) is required.");
+                if (needsTwoEntities && entityIndex2 < 0 && (px2 == null || py2 == null))
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "MISSING_PARAMETER", $"constraint_type '{constraintType}' requires entity_index2 (>=0) or (px2, py2).");
 
                 modelDoc.ClearSelection2(true);
-                bool sel1 = modelDoc.Extension.SelectByID2("", entityType1, px1.Value, py1.Value, 0, false, 0, null, 0);
+                bool sel1;
+                if (entityIndex1 >= 0 || string.Equals(entityType1, "SKETCHSEGMENT", StringComparison.OrdinalIgnoreCase))
+                {
+                    int ri; double rd, rmx, rmy; string ec, em;
+                    var s1 = ResolveSketchSegment(activeSketch, entityIndex1, px1, py1, out ri, out rd, out rmx, out rmy, out ec, out em);
+                    if (s1 == null)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(), ec, em);
+                    sel1 = s1.Select4(false, null);
+                }
+                else
+                {
+                    var m1 = SketchToModelPoint(activeSketch, px1.Value, py1.Value);
+                    sel1 = modelDoc.Extension.SelectByID2("", entityType1, m1[0], m1[1], m1[2], false, 0, null, 0);
+                }
                 if (!sel1)
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                        "ENTITY_NOT_FOUND", $"No {entityType1} found at or near ({px1.Value}, {py1.Value}).");
+                        "ENTITY_NOT_FOUND", $"Could not select first {entityType1} (entity_index1={entityIndex1}, px1={px1}, py1={py1}).");
 
                 if (needsTwoEntities)
                 {
-                    bool sel2 = modelDoc.Extension.SelectByID2("", entityType2, px2.Value, py2.Value, 0, true, 0, null, 0);
+                    bool sel2;
+                    if (entityIndex2 >= 0 || string.Equals(entityType2, "SKETCHSEGMENT", StringComparison.OrdinalIgnoreCase))
+                    {
+                        int ri2; double rd2, rmx2, rmy2; string ec2, em2;
+                        var s2 = ResolveSketchSegment(activeSketch, entityIndex2, px2, py2, out ri2, out rd2, out rmx2, out rmy2, out ec2, out em2);
+                        if (s2 == null)
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(), ec2, em2);
+                        sel2 = s2.Select4(true, null);
+                    }
+                    else
+                    {
+                        var m2 = SketchToModelPoint(activeSketch, px2.Value, py2.Value);
+                        sel2 = modelDoc.Extension.SelectByID2("", entityType2, m2[0], m2[1], m2[2], true, 0, null, 0);
+                    }
                     if (!sel2)
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                            "ENTITY_NOT_FOUND", $"No {entityType2} found at or near ({px2.Value}, {py2.Value}).");
+                            "ENTITY_NOT_FOUND", $"Could not select second {entityType2} (entity_index2={entityIndex2}, px2={px2}, py2={py2}).");
                 }
 
                 modelDoc.SketchAddConstraints(swConstraintId);
-
-                string activeSketchName = (modelDoc.SketchManager.ActiveSketch as IFeature)?.Name ?? "Sketch";
+                string finalStatus = SketchConstrainedStatusName(activeSketch);
 
                 var response = new ExecutionResponse
                 {
@@ -1138,7 +1502,7 @@ namespace SolidworksExecution.Services
                         ActiveDocument = modelDoc.GetTitle(),
                         DocumentType = "PART",
                         ActiveSketch = activeSketchName,
-                        Features = new List<string>(),
+                        Features = new List<string> { $"sketch_status={finalStatus}" },
                         Dimensions = new List<string>()
                     },
                     Error = null
