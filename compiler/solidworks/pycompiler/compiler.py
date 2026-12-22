@@ -971,6 +971,46 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
                                        code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
                 d2_names.append(nm)
         return lowering.lower_surface_boundary(node, p_names, dir2_names=d2_names)
+    if ntype == "projected_curve":
+        sk_names = None
+        if node.get("sketches"):
+            sk_names = []
+            for sid in node["sketches"]:
+                nm = node_features.get(sid)
+                if not nm:
+                    raise FeatureError("projected_curve sketch '%s' has no recorded runtime sketch name" % sid,
+                                       code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
+                sk_names.append(nm)
+        sk_nm = None
+        if node.get("sketch"):
+            sid = node["sketch"]
+            sk_nm = node_features.get(sid)
+            if not sk_nm:
+                raise FeatureError("projected_curve sketch '%s' has no recorded runtime sketch name" % sid,
+                                   code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
+        s_nm = None
+        if node.get("surface"):
+            sid = node["surface"]
+            s_nm = node_features.get(sid)
+            if not s_nm:
+                raise FeatureError("projected_curve surface '%s' has no recorded runtime surface name" % sid,
+                                   code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
+        return lowering.lower_projected_curve(node, sketch_names=sk_names, sketch_name=sk_nm, surface_body_name=s_nm)
+    if ntype == "intersection_curve":
+        sb_names = None
+        if node.get("surfaces"):
+            sb_names = []
+            for sid in node["surfaces"]:
+                nm = node_features.get(sid)
+                if not nm:
+                    raise FeatureError("intersection_curve surface '%s' has no recorded runtime body name" % sid,
+                                       code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
+                sb_names.append(nm)
+        pl_names = None
+        if node.get("planes"):
+            datum_map = {"front": "Front Plane", "top": "Top Plane", "right": "Right Plane"}
+            pl_names = [datum_map.get(str(pl).lower(), str(pl)) for pl in node["planes"]]
+        return lowering.lower_intersection_curve(node, surface_body_names=sb_names, plane_names=pl_names)
     if ntype == "delete_face":
         return lowering.lower_delete_face(node)
     if ntype == "surface_cut":
@@ -1159,13 +1199,21 @@ def _transform_entity_params(params, frame_fn, mirrored):
     for kx, ky in _ENTITY_COORD_PAIRS:
         if kx in out and ky in out:
             out[kx], out[ky] = frame_fn(out[kx], out[ky])
-    if out.get("entity_type") == "spline" and "points" in out:
-        flat = out["points"]  # a REAL flat number list (see lowering's spline note)
-        moved = []
-        for i in range(0, len(flat) - 1, 2):
-            u, v = frame_fn(flat[i], flat[i + 1])
-            moved.extend((u, v))
-        out["points"] = moved
+    if out.get("entity_type") == "spline":
+        if "points" in out:
+            flat = out["points"]  # a REAL flat number list (see lowering's spline note)
+            moved = []
+            for i in range(0, len(flat) - 1, 2):
+                u, v = frame_fn(flat[i], flat[i + 1])
+                moved.extend((u, v))
+            out["points"] = moved
+        if "control_points" in out and out.get("dimension", 2) == 2:
+            flat = out["control_points"]
+            moved = []
+            for i in range(0, len(flat) - 1, 2):
+                u, v = frame_fn(flat[i], flat[i + 1])
+                moved.extend((u, v))
+            out["control_points"] = moved
     if mirrored and out.get("entity_type") == "arc_center" and "direction" in out:
         out["direction"] = -out["direction"]
     return out

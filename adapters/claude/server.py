@@ -1174,7 +1174,7 @@ def create_hole_wizard(
 # ---------------------------------------------------------------------------
 @mcp.tool(structured_output=False)
 def surface_feature(
-    feature_type: Literal["extrude", "revolve", "loft", "sweep", "planar", "offset", "extend", "fill", "boundary"],
+    feature_type: Literal["extrude", "revolve", "loft", "sweep", "planar", "offset", "extend", "fill", "boundary", "projected_curve", "intersection_curve"],
     depth: Annotated[float, Field(ge=0, description="Surface extrude depth in METERS")] = 0.0,
     reverse: bool = False,
     mid_plane: bool = False,
@@ -1190,10 +1190,17 @@ def surface_feature(
     guide_curves: str = "",
     closed_loft: bool = False,
     maintain_tangency: bool = False,
-    start_tangency: Literal["none", "normal_to_profile", "default"] = "none",
-    end_tangency: Literal["none", "normal_to_profile", "default"] = "none",
+    start_tangency: Literal["none", "normal_to_profile", "default", "direction_vector", "tangent", "g1", "curvature", "g2"] = "none",
+    end_tangency: Literal["none", "normal_to_profile", "default", "direction_vector", "tangent", "g1", "curvature", "g2"] = "none",
+    start_tangent_length: Annotated[float, Field(gt=0, description="Boundary start tangent weight (default 1.0)")] = 1.0,
+    end_tangent_length: Annotated[float, Field(gt=0, description="Boundary end tangent weight (default 1.0)")] = 1.0,
+    start_draft_angle_deg: float = 0.0,
+    end_draft_angle_deg: float = 0.0,
     distance: Annotated[float, Field(ge=0, description="Offset/Extend distance in METERS")] = 0.0,
     surface_body: str = "",
+    surface_bodies: str = "",
+    sketches: str = "",
+    planes: str = "",
     face_indices: str = "",
     edge_indices: str = "",
     extend_linear: bool = False,
@@ -1206,7 +1213,7 @@ def surface_feature(
     wants_solid: bool = False,
     merge_body: bool = True,
 ) -> str:
-    """Create a native SolidWorks surface body (Stage S3 + Stage S5).
+    """Create a native SolidWorks surface body or 3D curve (Stage S3 + Stage S5 + Wave S5-D).
     feature_type:
       - 'extrude': FeatureExtruRefSurface3 from active sketch or sketch_name (depth > 0 m; optional reverse/mid_plane/cap_ends).
       - 'revolve': surface revolve around axis (axis_x1,axis_y1)-(axis_x2,axis_y2) by angle degrees.
@@ -1216,8 +1223,10 @@ def surface_feature(
       - 'offset' (Stage S5): InsertOffsetSurface on surface_body or face_indices by distance >= 0 m (0 = copy surface).
       - 'extend' (Stage S5): InsertExtendSurface on surface_body or edge_indices by distance > 0 m (extend_linear=False SameSurface / True Linear).
       - 'fill' (Stage S5): InsertFillSurface2 across closed boundaries (sketch/3D sketch names) or edge_indices.
-      - 'boundary' (Stage S5): InsertNetBlend2 (Boundary-Surface) across >= 2 Direction-1 profiles and optional Direction-2 curves.
-    Returns the new sheet body's runtime name in cadState.features[0] for downstream knit/thicken/mirror_body."""
+      - 'boundary' (Stage S5 + S5-D): InsertNetBlend2 (Boundary-Surface) across >= 2 Direction-1 profiles and optional Direction-2 curves, with G1/G2 start_tangency/end_tangency.
+      - 'projected_curve' (Wave S5-D): InsertProjectedSketch2 (Sketch-on-Sketch via sketches=[sk1,sk2], or Sketch-on-Face via sketch_name + surface_body/face_indices).
+      - 'intersection_curve' (Wave S5-D): Sketch3DIntersections across intersecting surface_bodies, planes, and/or face_indices.
+    Returns the new sheet body or curve feature runtime name in cadState.features[0]."""
     params: dict = {"feature_type": feature_type}
     if sketch_name and sketch_name.strip():
         params["sketch_name"] = sketch_name.strip()
@@ -1282,6 +1291,31 @@ def surface_feature(
         d2 = (direction2_curves or guide_curves or "").strip()
         if d2:
             params["direction2_curves"] = d2
+        if start_tangency != "none":
+            params["start_tangency"] = start_tangency
+            params["start_tangent_length"] = start_tangent_length
+            if abs(start_draft_angle_deg) > 1e-9:
+                params["start_draft_angle_deg"] = start_draft_angle_deg
+        if end_tangency != "none":
+            params["end_tangency"] = end_tangency
+            params["end_tangent_length"] = end_tangent_length
+            if abs(end_draft_angle_deg) > 1e-9:
+                params["end_draft_angle_deg"] = end_draft_angle_deg
+    elif feature_type == "projected_curve":
+        params["reverse"] = reverse
+        if sketches and sketches.strip():
+            params["sketches"] = sketches.strip()
+        if surface_body and surface_body.strip():
+            params["surface_body"] = surface_body.strip()
+        if face_indices and face_indices.strip():
+            params["face_indices"] = face_indices.strip()
+    elif feature_type == "intersection_curve":
+        if surface_bodies and surface_bodies.strip():
+            params["surface_bodies"] = surface_bodies.strip()
+        if planes and planes.strip():
+            params["planes"] = planes.strip()
+        if face_indices and face_indices.strip():
+            params["face_indices"] = face_indices.strip()
     return _call("surface_feature", params)
 
 

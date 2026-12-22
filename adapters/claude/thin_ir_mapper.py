@@ -49,7 +49,10 @@ _DATUMS = {
     "right": "right",
 }
 _THIN_FIELDS = ("thin", "thin_type", "thin_thickness", "thin_thickness2")
-_MAPPABLE_BLOCKS = ("extrude", "revolve", "base_flange", "mirror", "fillet", "chamfer", "shell", "hole_wizard")
+_MAPPABLE_BLOCKS = (
+    "extrude", "revolve", "base_flange", "mirror", "fillet", "chamfer", "shell", "hole_wizard",
+    "surface_extrude", "surface_offset", "surface_extend",
+)
 
 
 class ThinIrMappingError(ValueError):
@@ -170,12 +173,17 @@ def map_thin_graph(features: dict, read_sketch) -> dict:
             chamfer = feature.get("chamfer")
             shell = feature.get("shell")
             hole_wizard = feature.get("hole_wizard")
+            surface_extrude = feature.get("surface_extrude")
+            surface_offset = feature.get("surface_offset")
+            surface_extend = feature.get("surface_extend")
 
-            if isinstance(extrude, dict) or isinstance(revolve, dict) or isinstance(base_flange, dict):
+            if isinstance(extrude, dict) or isinstance(revolve, dict) or isinstance(base_flange, dict) or isinstance(surface_extrude, dict):
                 if isinstance(extrude, dict):
                     consumer = _extrude_node(feature, extrude)
                 elif isinstance(revolve, dict):
                     consumer = _revolve_node(feature, revolve)
+                elif isinstance(surface_extrude, dict):
+                    consumer = _surface_extrude_node(feature, surface_extrude)
                 else:
                     consumer = _sheet_metal_node(feature, base_flange)
 
@@ -234,6 +242,10 @@ def map_thin_graph(features: dict, read_sketch) -> dict:
                 node = _shell_node(feature, shell)
             elif isinstance(hole_wizard, dict) or feature_type == "HoleWzd":
                 node = _hole_wizard_node(feature, hole_wizard if isinstance(hole_wizard, dict) else {})
+            elif isinstance(surface_offset, dict):
+                node = _surface_offset_node(feature, surface_offset, feature_name_to_id)
+            elif isinstance(surface_extend, dict):
+                node = _surface_extend_node(feature, surface_extend, feature_name_to_id)
             else:
                 raise ThinIrMappingError(
                     "VOCABULARY_GAP",
@@ -754,6 +766,62 @@ def _shell_node(feature: dict, block: dict) -> dict:
     return node
 
 
+def _surface_extrude_node(feature: dict, block: dict) -> dict:
+    """Wave S5-D (v0.15.3): Map ISurfExtrudeFeatureData -> IR surface_extrude node."""
+    name = feature.get("name")
+    depth = block.get("depth")
+    if not isinstance(depth, (int, float)) or depth <= 0:
+        raise ThinIrMappingError("RESOLVER_GAP", f"{name}: surface_extrude requires positive depth")
+    node = {"type": "surface_extrude", "depth": float(depth)}
+    if block.get("reversed") is True:
+        node["reversed"] = True
+    if block.get("mid_plane") is True or block.get("end") == "mid_plane":
+        node["mid_plane"] = True
+    if block.get("cap_end") is True:
+        node["cap_end"] = True
+    if isinstance(block.get("draft_angle_deg"), (int, float)) and abs(float(block["draft_angle_deg"])) > 1e-9:
+        node["draft_angle_deg"] = float(block["draft_angle_deg"])
+        if block.get("draft_outward") is True:
+            node["draft_outward"] = True
+    return node
+
+
+def _surface_offset_node(feature: dict, block: dict, feature_name_to_id: dict[str, str]) -> dict:
+    """Wave S5-D (v0.15.3): Map ISurfaceOffsetFeatureData -> IR surface_offset node."""
+    name = feature.get("name")
+    dist = block.get("distance")
+    if not isinstance(dist, (int, float)) or dist < 0:
+        raise ThinIrMappingError("RESOLVER_GAP", f"{name}: surface_offset requires distance >= 0")
+    ps = block.get("parent_surface")
+    sid = feature_name_to_id.get(ps) if isinstance(ps, str) else None
+    if not sid:
+        raise ThinIrMappingError(
+            "RESOLVER_GAP",
+            f"{name}: surface_offset parent_surface {ps!r} was not mapped to an earlier surface node")
+    node = {"type": "surface_offset", "surface": sid, "distance": float(dist)}
+    if block.get("flip") is True:
+        node["reversed"] = True
+    return node
+
+
+def _surface_extend_node(feature: dict, block: dict, feature_name_to_id: dict[str, str]) -> dict:
+    """Wave S5-D (v0.15.3): Map ISurfaceExtendFeatureData -> IR surface_extend node."""
+    name = feature.get("name")
+    dist = block.get("distance")
+    if not isinstance(dist, (int, float)) or dist <= 0:
+        raise ThinIrMappingError("RESOLVER_GAP", f"{name}: surface_extend requires positive distance")
+    ps = block.get("parent_surface")
+    sid = feature_name_to_id.get(ps) if isinstance(ps, str) else None
+    if not sid:
+        raise ThinIrMappingError(
+            "RESOLVER_GAP",
+            f"{name}: surface_extend parent_surface {ps!r} was not mapped to an earlier surface node")
+    node = {"type": "surface_extend", "surface": sid, "distance": float(dist)}
+    if block.get("extend_linear") is True:
+        node["extend_linear"] = True
+    return node
+
+
 def _thin_fields(feature: dict, block: dict) -> dict:
     if block.get("thin") is not True:
         if any(field in block for field in _THIN_FIELDS):
@@ -885,6 +953,24 @@ def _profile_primitive(segment, sketch_name: str) -> dict:
     elif kind == "ellipse":
         fields = ("cx", "cy", "x1", "y1", "x2", "y2")
     else:
+        # Wave S5-D (v0.15.3): Prefer exact B-Spline control_points_2d + order + knots when exported by v0.15.2+ reader.
+        cp2d = segment.get("control_points_2d")
+        order = segment.get("order")
+        knots = segment.get("knots")
+        if (isinstance(cp2d, list) and len(cp2d) >= 4 and len(cp2d) % 2 == 0
+                and isinstance(order, int) and order >= 2
+                and isinstance(knots, list) and len(knots) >= order):
+            primitive = {
+                "kind": "spline",
+                "control_points": copy.deepcopy(cp2d),
+                "order": int(order),
+                "knots": copy.deepcopy(knots),
+            }
+            if segment.get("periodic") is True:
+                primitive["periodic"] = True
+            if segment.get("construction") is True:
+                primitive["construction"] = True
+            return primitive
         fields = ("points",)
     primitive = {"kind": kind}
     for field in fields:

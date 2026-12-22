@@ -886,7 +886,28 @@ namespace SolidworksExecution.Services
             return fj;
         }
 
-        // Wave S5-C (v0.15.2): Early-bound structured readback for Stage S5 & S5-B freeform surface/topology features.
+        // Wave S5-C / S5-D (v0.15.2-v0.15.3): Early-bound structured readback for Stage S5 & S5-B freeform surface/topology features.
+        private static string FirstParentNonSketchName(IFeature feat)
+        {
+            try
+            {
+                var parents = feat.GetParents() as object[];
+                if (parents == null) return null;
+                foreach (var po in parents)
+                {
+                    var pf = po as IFeature;
+                    if (pf == null) continue;
+                    string pt = pf.GetTypeName2() ?? "";
+                    if (pt == "ProfileFeature" || pt == "3DProfileFeature" || pt == "RefPlane" || pt == "RefAxis")
+                        continue;
+                    if (!string.IsNullOrEmpty(pf.Name))
+                        return pf.Name;
+                }
+            }
+            catch { }
+            return null;
+        }
+
         private void TryReadStageS5Features(IFeature feat, string type, JObject fj)
         {
             object defObj = null;
@@ -895,6 +916,32 @@ namespace SolidworksExecution.Services
 
             try
             {
+                if (defObj is ISurfExtrudeFeatureData seDef)
+                {
+                    int ec = 0;
+                    double depth = 0.0;
+                    try { ec = seDef.GetEndCondition(true); } catch { }
+                    try { depth = seDef.GetDepth(true); } catch { }
+                    var sej = new JObject
+                    {
+                        ["depth"] = R6(depth),
+                        ["end"] = EndConditionName(ec),
+                        ["reversed"] = seDef.ReverseDirection,
+                        ["mid_plane"] = ec == (int)swEndConditions_e.swEndCondMidPlane,
+                        ["cap_end"] = seDef.D1CapEnd
+                    };
+                    try
+                    {
+                        if (seDef.D1DraftOn)
+                        {
+                            sej["draft_angle_deg"] = R6(seDef.D1DraftAngle * 180.0 / Math.PI);
+                            sej["draft_outward"] = seDef.D1DraftOutward;
+                        }
+                    }
+                    catch { }
+                    fj["surface_extrude"] = sej;
+                    return;
+                }
                 if (defObj is ISurfaceOffsetFeatureData offDef)
                 {
                     var oj = new JObject
@@ -902,6 +949,8 @@ namespace SolidworksExecution.Services
                         ["distance"] = R6(offDef.Distance),
                         ["flip"] = offDef.Flip
                     };
+                    string ps = FirstParentNonSketchName(feat);
+                    if (!string.IsNullOrEmpty(ps)) oj["parent_surface"] = ps;
                     try
                     {
                         var ents = offDef.Entities as object[];
@@ -919,7 +968,17 @@ namespace SolidworksExecution.Services
                         ["end_condition"] = extDef.EndCondition,
                         ["extend_linear"] = extDef.Type == 1
                     };
+                    string ps = FirstParentNonSketchName(feat);
+                    if (!string.IsNullOrEmpty(ps)) ej["parent_surface"] = ps;
                     fj["surface_extend"] = ej;
+                    return;
+                }
+                if (defObj is IProjectionCurveFeatureData pcDef)
+                {
+                    fj["projected_curve"] = new JObject
+                    {
+                        ["reverse"] = pcDef.Reverse
+                    };
                     return;
                 }
                 if (defObj is IBoundaryBossFeatureData bdDef)

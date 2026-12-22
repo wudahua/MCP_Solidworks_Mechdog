@@ -1,8 +1,8 @@
-# MCP_Solidworks_Mechdog 0.15.2
+# MCP_Solidworks_Mechdog 0.15.3
 
-![version](https://img.shields.io/badge/version-0.15.2-blue) ![license](https://img.shields.io/badge/license-AGPL--3.0-green) ![platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey) ![python](https://img.shields.io/badge/python-3.9%2B-blue) ![SolidWorks](https://img.shields.io/badge/SolidWorks-2024%20%2F%202025%20%2F%202026-orange) ![MCP](https://img.shields.io/badge/MCP-stdio-purple)
+![version](https://img.shields.io/badge/version-0.15.3-blue) ![license](https://img.shields.io/badge/license-AGPL--3.0-green) ![platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey) ![python](https://img.shields.io/badge/python-3.9%2B-blue) ![SolidWorks](https://img.shields.io/badge/SolidWorks-2024%20%2F%202025%20%2F%202026-orange) ![MCP](https://img.shields.io/badge/MCP-stdio-purple)
 
-当前正式版 **`v0.15.2`**（2026-12-23，公开工具 **80** / `search` 发现模式置顶 **5** 工具，14 个资源 + 2 个模板，预编译执行层 0 残留 Interop DLL）。本版落地 A 级工业外观件 **波次 2（Wave S5-C 读取侧打穿）**：**① 曲面与外观拓扑特征早绑定结构化读取**（`analyze_model("features")` 导出 `surface_offset` / `surface_extend` / `surface_boundary` / `delete_face` / `surface_cut` / `split_line` / `move_face` / `var_fillet` 真实定义）、**② B-Spline 读出增强**（新增 `periodic` 与直通 IR 的 `control_points_2d` 扁平控制点数组）、**③ `feature_map` 支持片体（`swSheetBody`）拓扑差分**（彻底消除纯曲面链 `0/0/0` 盲区）。[实机冒烟基线](docs/LIVE_SMOKE_BASELINE.md) · [GitHub Release](https://github.com/wudahua/MCP_Solidworks_Mechdog/releases/tag/v0.15.2)
+当前正式版 **`v0.15.3`**（2026-12-23，公开工具 **80** / `search` 发现模式置顶 **5** 工具，14 个资源 + 2 个模板，预编译执行层 0 残留 Interop DLL）。本版落地 A 级工业外观件 **波次 3（Wave S5-D：3D 投影/交叉曲线 + G1/G2 边界连续性 + 纯曲面自动 IR 映射）**：**① 3D 投影曲线与交叉曲线**（`projected_curve` 草图投影/面投影、`intersection_curve` 3D 交线草图，直通下游 `surface_boundary`/`surface_loft`/`sweep`）、**② `surface_boundary`/`surface_loft` G1/G2 切线与曲率连续性**（`SetNetBlendCurveData` 支持 `tangent`/`g1`/`curvature`/`g2` + 切线权重）、**③ 纯曲面与 B-Spline 自动 IR 映射**（`thin_ir_mapper` 支持精确 `control_points_2d` 样条直写与 `surface_extrude` → `surface_offset` → `surface_extend` 全自动逆向回环）。[实机冒烟基线](docs/LIVE_SMOKE_BASELINE.md) · [GitHub Release](https://github.com/wudahua/MCP_Solidworks_Mechdog/releases/tag/v0.15.3)
 
 > 让 AI 客户端通过 MCP，直接在 SolidWorks 里创建与逆向重建**原生可编辑的参数化特征树**——不是死网格，也不是脚本录屏模拟。
 

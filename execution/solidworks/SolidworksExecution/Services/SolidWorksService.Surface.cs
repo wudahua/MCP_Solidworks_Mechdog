@@ -580,8 +580,16 @@ namespace SolidworksExecution.Services
                     bool maintainTangency = p?.Value<bool?>("maintain_tangency") ?? false;
                     string startTanStr = (p?.Value<string>("start_tangency") ?? "none").Trim().ToLowerInvariant();
                     string endTanStr = (p?.Value<string>("end_tangency") ?? "none").Trim().ToLowerInvariant();
-                    short startTanCode = startTanStr == "normal_to_profile" ? (short)1 : (short)0;
-                    short endTanCode = endTanStr == "normal_to_profile" ? (short)1 : (short)0;
+                    Func<string, short> mapLoftTan = s =>
+                    {
+                        if (s == "normal_to_profile") return (short)swTangencyType_e.swTangencyNormalToProfile;
+                        if (s == "direction_vector") return (short)swTangencyType_e.swTangencyDirectionVector;
+                        if (s == "tangent" || s == "g1" || s == "all_faces" || s == "curvature" || s == "g2")
+                            return (short)swTangencyType_e.swTangencyAllFaces;
+                        return (short)swTangencyType_e.swTangencyNone;
+                    };
+                    short startTanCode = mapLoftTan(startTanStr);
+                    short endTanCode = mapLoftTan(endTanStr);
 
                     bool hasGuides = guideArray != null && guideArray.Count > 0;
                     int profileMark = hasGuides ? 1 : 0;
@@ -931,6 +939,28 @@ namespace SolidworksExecution.Services
                                 "SKETCH_NOT_FOUND", $"Direction-2 curve '{dir2[i]}' not found for surface_boundary.");
                     }
 
+                    // Wave S5-D (v0.15.3): Optional G1/G2 boundary tangency constraints via SetNetBlendCurveData.
+                    string startTanStr = (p?.Value<string>("start_tangency") ?? "none").Trim().ToLowerInvariant();
+                    string endTanStr = (p?.Value<string>("end_tangency") ?? "none").Trim().ToLowerInvariant();
+                    double startTanLen = p?.Value<double?>("start_tangent_length") ?? 1.0;
+                    double endTanLen = p?.Value<double?>("end_tangent_length") ?? 1.0;
+                    double startDraftRad = (p?.Value<double?>("start_draft_angle_deg") ?? 0.0) * Math.PI / 180.0;
+                    double endDraftRad = (p?.Value<double?>("end_draft_angle_deg") ?? 0.0) * Math.PI / 180.0;
+                    Func<string, short> mapBoundTan = s =>
+                    {
+                        if (s == "normal_to_profile") return (short)swBoundaryBossTangencyType_e.swBoundaryBossTangency_NormalToProfile;
+                        if (s == "direction_vector") return (short)swBoundaryBossTangencyType_e.swBoundaryBossTangency_DirectionVector;
+                        if (s == "tangent" || s == "g1") return (short)swBoundaryBossTangencyType_e.swBoundaryBossTangency_TangencyToFace;
+                        if (s == "curvature" || s == "g2") return (short)swBoundaryBossTangencyType_e.swBoundaryBossTangency_CurvatureToFace;
+                        return (short)swBoundaryBossTangencyType_e.swBoundaryBossTangency_None;
+                    };
+                    short bStartTan = mapBoundTan(startTanStr);
+                    short bEndTan = mapBoundTan(endTanStr);
+                    if (bStartTan != 0)
+                        try { featureMgr.SetNetBlendCurveData(0, 0, bStartTan, startDraftRad, startTanLen, false); } catch { }
+                    if (bEndTan != 0)
+                        try { featureMgr.SetNetBlendCurveData(0, (short)(dir1.Count - 1), bEndTan, endDraftRad, endTanLen, false); } catch { }
+
                     // Safe non-crashing NetBlend surface call (all unused enum/thickness params = 0);
                     // falls back cleanly to InsertLoftRefSurface2 (same Mark=1/2 selection contract)
                     // when SolidWorks requires SelectionManager OpenGroup for NetBlend.
@@ -963,7 +993,9 @@ namespace SolidworksExecution.Services
                             SelectFeatureOrSketchByName(modelDoc, dir1[i], i > 0, 1);
                         for (int i = 0; i < dir2.Count; i++)
                             SelectFeatureOrSketchByName(modelDoc, dir2[i], true, 2);
-                        modelDoc.InsertLoftRefSurface2(false, false, false, 0.0, 0, 0);
+                        short fbStart = bStartTan == 1 ? (short)1 : (bStartTan >= 3 ? (short)3 : (short)0);
+                        short fbEnd = bEndTan == 1 ? (short)1 : (bEndTan >= 3 ? (short)3 : (short)0);
+                        modelDoc.InsertLoftRefSurface2(false, bStartTan >= 3 || bEndTan >= 3, false, 0.0, fbStart, fbEnd);
                         createdFeat = GetLastTopLevelFeature(modelDoc);
                     }
                     modelDoc.ClearSelection2(true);
@@ -971,10 +1003,209 @@ namespace SolidworksExecution.Services
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                             "BOUNDARY_SURFACE_FAILED", "InsertNetBlend2 returned null. Ensure Direction-1 profiles (and optional Direction-2 curves) are valid non-intersecting sketches/3D sketches.");
                 }
+                else if (featureType == "projected_curve")
+                {
+                    // Wave S5-D (v0.15.3): 3D Projected Curve (IModelDoc2.InsertProjectedSketch2)
+                    // Mode A: Sketch-on-Sketch ('sketches': [sk1, sk2]);
+                    // Mode B: Sketch-on-Face ('sketch_name' + 'face_indices' or 'surface_body').
+                    string sketchesRaw = (p?.Value<string>("sketches") ?? "").Trim();
+                    string sketchName = (p?.Value<string>("sketch_name") ?? "").Trim();
+                    string surfBody = (p?.Value<string>("surface_body") ?? "").Trim();
+                    string fIdxRaw = (p?.Value<string>("face_indices") ?? "").Trim();
+                    bool rev = p?.Value<bool?>("reverse") ?? false;
+
+                    modelDoc.ClearSelection2(true);
+                    int selCount = 0;
+                    if (!string.IsNullOrEmpty(sketchesRaw))
+                    {
+                        var skArr = JArray.Parse(sketchesRaw);
+                        if (skArr.Count != 2)
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "INVALID_PARAMETER", "projected_curve sketch-on-sketch mode requires exactly 2 sketch names in 'sketches'.");
+                        for (int i = 0; i < 2; i++)
+                        {
+                            string sn = (skArr[i].Value<string>() ?? "").Trim();
+                            if (!SelectFeatureOrSketchByName(modelDoc, sn, i > 0, 0))
+                                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                    "SKETCH_NOT_FOUND", $"Sketch '{sn}' not found for projected_curve.");
+                            selCount++;
+                        }
+                    }
+                    else if (!string.IsNullOrEmpty(sketchName))
+                    {
+                        if (!SelectFeatureOrSketchByName(modelDoc, sketchName, false, 0))
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "SKETCH_NOT_FOUND", $"Sketch '{sketchName}' not found for projected_curve.");
+                        selCount++;
+                        var selMgr = modelDoc.SelectionManager as ISelectionMgr;
+                        var sd0 = selMgr?.CreateSelectData();
+                        if (sd0 != null) sd0.Mark = 0;
+                        int fSel = 0;
+                        if (!string.IsNullOrEmpty(surfBody))
+                        {
+                            var bodies = partDoc.GetBodies2((int)swBodyType_e.swSheetBody, true) as object[];
+                            if (bodies != null)
+                            {
+                                foreach (var bObj in bodies)
+                                {
+                                    var b = bObj as IBody2;
+                                    if (b != null && string.Equals(b.Name, surfBody, StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        var bFaces = b.GetFaces() as object[];
+                                        if (bFaces != null)
+                                        {
+                                            foreach (var fObj in bFaces)
+                                                if (fObj is IEntity ent && ent.Select4(true, sd0)) fSel++;
+                                        }
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        else if (!string.IsNullOrEmpty(fIdxRaw))
+                        {
+                            var idxArr = JArray.Parse(fIdxRaw);
+                            var allFaces = new List<IFace2>();
+                            foreach (int bt in new[] { (int)swBodyType_e.swSolidBody, (int)swBodyType_e.swSheetBody })
+                            {
+                                var bodies = partDoc.GetBodies2(bt, true) as object[];
+                                if (bodies == null) continue;
+                                foreach (var bObj in bodies)
+                                {
+                                    var bFaces = (bObj as IBody2)?.GetFaces() as object[];
+                                    if (bFaces == null) continue;
+                                    foreach (var fObj in bFaces)
+                                        if (fObj is IFace2 ff) allFaces.Add(ff);
+                                }
+                            }
+                            foreach (var tok in idxArr)
+                            {
+                                int fi = tok.Value<int>();
+                                if (fi >= 0 && fi < allFaces.Count && ((IEntity)allFaces[fi]).Select4(true, sd0))
+                                    fSel++;
+                            }
+                        }
+                        if (fSel == 0)
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "FACE_NOT_FOUND", "projected_curve sketch-on-face mode selected 0 target faces.");
+                        selCount += fSel;
+                    }
+                    else
+                    {
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "MISSING_PARAMETER", "projected_curve requires 'sketches' (2 sketch names) or 'sketch_name' + 'face_indices'/'surface_body'.");
+                    }
+
+                    modelDoc.InsertProjectedSketch2(rev ? 1 : 0);
+                    modelDoc.ClearSelection2(true);
+                    createdFeat = GetLastTopLevelFeature(modelDoc);
+                    if (createdFeat == null || string.Equals(createdFeat.Name, prevLastName, StringComparison.Ordinal))
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "PROJECTED_CURVE_FAILED", "InsertProjectedSketch2 did not create a projected curve feature. Ensure the two sketches intersect in projection or sketch projects onto the target face.");
+                }
+                else if (featureType == "intersection_curve")
+                {
+                    // Wave S5-D (v0.15.3): 3D Intersection Curve (IModelDoc2.Sketch3DIntersections)
+                    // Selects intersecting surface bodies, planes, and/or faces at Mark=0, generating a 3D sketch.
+                    string surfBodiesRaw = (p?.Value<string>("surface_bodies") ?? "").Trim();
+                    string planesRaw = (p?.Value<string>("planes") ?? "").Trim();
+                    string fIdxRaw = (p?.Value<string>("face_indices") ?? "").Trim();
+
+                    modelDoc.ClearSelection2(true);
+                    var selMgr = modelDoc.SelectionManager as ISelectionMgr;
+                    var sd0 = selMgr?.CreateSelectData();
+                    if (sd0 != null) sd0.Mark = 0;
+                    int selCount = 0;
+
+                    if (!string.IsNullOrEmpty(surfBodiesRaw))
+                    {
+                        var sbArr = JArray.Parse(surfBodiesRaw);
+                        foreach (var tok in sbArr)
+                        {
+                            string bn = (tok.Value<string>() ?? "").Trim();
+                            bool found = false;
+                            foreach (int bt in new[] { (int)swBodyType_e.swSheetBody, (int)swBodyType_e.swSolidBody })
+                            {
+                                var bodies = partDoc.GetBodies2(bt, true) as object[];
+                                if (bodies == null) continue;
+                                foreach (var bObj in bodies)
+                                {
+                                    var b = bObj as IBody2;
+                                    if (b != null && string.Equals(b.Name, bn, StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        var bFaces = b.GetFaces() as object[];
+                                        if (bFaces != null)
+                                        {
+                                            foreach (var fObj in bFaces)
+                                                if (fObj is IEntity ent && ent.Select4(selCount > 0, sd0))
+                                                {
+                                                    selCount++;
+                                                    found = true;
+                                                }
+                                        }
+                                        break;
+                                    }
+                                }
+                                if (found) break;
+                            }
+                            if (!found)
+                                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                    "BODY_NOT_FOUND", $"Surface/solid body '{bn}' not found for intersection_curve.");
+                        }
+                    }
+                    if (!string.IsNullOrEmpty(planesRaw))
+                    {
+                        var plArr = JArray.Parse(planesRaw);
+                        foreach (var tok in plArr)
+                        {
+                            string pn = (tok.Value<string>() ?? "").Trim();
+                            if (!SelectPlaneFlexible(modelDoc, pn, selCount > 0, 0))
+                                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                    "PLANE_NOT_FOUND", $"Plane '{pn}' not found for intersection_curve.");
+                            selCount++;
+                        }
+                    }
+                    if (!string.IsNullOrEmpty(fIdxRaw))
+                    {
+                        var idxArr = JArray.Parse(fIdxRaw);
+                        var allFaces = new List<IFace2>();
+                        foreach (int bt in new[] { (int)swBodyType_e.swSolidBody, (int)swBodyType_e.swSheetBody })
+                        {
+                            var bodies = partDoc.GetBodies2(bt, true) as object[];
+                            if (bodies == null) continue;
+                            foreach (var bObj in bodies)
+                            {
+                                var bFaces = (bObj as IBody2)?.GetFaces() as object[];
+                                if (bFaces == null) continue;
+                                foreach (var fObj in bFaces)
+                                    if (fObj is IFace2 ff) allFaces.Add(ff);
+                            }
+                        }
+                        foreach (var tok in idxArr)
+                        {
+                            int fi = tok.Value<int>();
+                            if (fi >= 0 && fi < allFaces.Count && ((IEntity)allFaces[fi]).Select4(selCount > 0, sd0))
+                                selCount++;
+                        }
+                    }
+
+                    if (selCount < 2)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "MISSING_PARAMETER", "intersection_curve requires at least 2 intersecting faces/surfaces/planes.");
+
+                    modelDoc.Sketch3DIntersections();
+                    if (modelDoc.SketchManager.ActiveSketch != null)
+                        modelDoc.SketchManager.InsertSketch(true);
+                    modelDoc.ClearSelection2(true);
+                    createdFeat = GetLastTopLevelFeature(modelDoc);
+                    if (createdFeat == null || string.Equals(createdFeat.Name, prevLastName, StringComparison.Ordinal))
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "INTERSECTION_CURVE_FAILED", "Sketch3DIntersections did not create an intersection 3D sketch. Ensure the selected surfaces/planes intersect.");
+                }
                 else
                 {
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                        "INVALID_PARAMETER", $"Unsupported surface feature_type '{featureType}'. Expected: extrude, revolve, loft, sweep, planar, offset, extend, fill, boundary.");
+                        "INVALID_PARAMETER", $"Unsupported surface feature_type '{featureType}'. Expected: extrude, revolve, loft, sweep, planar, offset, extend, fill, boundary, projected_curve, intersection_curve.");
                 }
 
                 modelDoc.EditRebuild3();

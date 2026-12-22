@@ -1276,7 +1276,50 @@ def lower_surface_boundary(node, profile_names, dir2_names=None):
     }
     if dir2_names:
         params["direction2_curves"] = json.dumps(list(dir2_names))
+    if node.get("start_tangency") is not None:
+        params["start_tangency"] = str(node["start_tangency"])
+    if node.get("end_tangency") is not None:
+        params["end_tangency"] = str(node["end_tangency"])
+    if node.get("start_tangent_length") is not None:
+        params["start_tangent_length"] = float(node["start_tangent_length"])
+    if node.get("end_tangent_length") is not None:
+        params["end_tangent_length"] = float(node["end_tangent_length"])
+    if node.get("start_draft_angle_deg") is not None:
+        params["start_draft_angle_deg"] = float(node["start_draft_angle_deg"])
+    if node.get("end_draft_angle_deg") is not None:
+        params["end_draft_angle_deg"] = float(node["end_draft_angle_deg"])
     return [Op("surface_feature", params, "surface_boundary profiles=%d" % len(profile_names))]
+
+
+def lower_projected_curve(node, sketch_names=None, sketch_name=None, surface_body_name=None):
+    """projected_curve -> surface_feature(feature_type='projected_curve')."""
+    params = {
+        "feature_type": "projected_curve",
+        "reverse": bool(node.get("reversed", False)),
+    }
+    if sketch_names:
+        params["sketches"] = json.dumps(list(sketch_names))
+    if sketch_name:
+        params["sketch_name"] = sketch_name
+    if surface_body_name:
+        params["surface_body"] = surface_body_name
+    if node.get("face_indices") is not None:
+        params["face_indices"] = json.dumps([int(i) for i in node["face_indices"]])
+    return [Op("surface_feature", params, "projected_curve")]
+
+
+def lower_intersection_curve(node, surface_body_names=None, plane_names=None):
+    """intersection_curve -> surface_feature(feature_type='intersection_curve')."""
+    params = {
+        "feature_type": "intersection_curve",
+    }
+    if surface_body_names:
+        params["surface_bodies"] = json.dumps(list(surface_body_names))
+    if plane_names:
+        params["planes"] = json.dumps(list(plane_names))
+    if node.get("face_indices") is not None:
+        params["face_indices"] = json.dumps([int(i) for i in node["face_indices"]])
+    return [Op("surface_feature", params, "intersection_curve")]
 
 
 def lower_delete_face(node):

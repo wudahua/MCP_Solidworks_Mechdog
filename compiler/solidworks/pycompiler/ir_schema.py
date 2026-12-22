@@ -38,7 +38,8 @@ MATE_ALIGNMENTS = frozenset(("aligned", "anti_aligned", "closest"))
 ANCHOR_KINDS_FACE = frozenset(("plane", "cylinder", "cone", "sphere", "datum_plane", "swept_surface", "set", "origin"))
 ANCHOR_KINDS_EDGE = frozenset(("line", "circle"))
 ANCHOR_KINDS = ANCHOR_KINDS_FACE | ANCHOR_KINDS_EDGE
-NODE_TYPES = frozenset(("box", "sketch", "sketch_3d", "helix", "extrude", "revolve", "sweep", "rib", "hole", "fillet",
+NODE_TYPES = frozenset(("box", "sketch", "sketch_3d", "helix", "projected_curve", "intersection_curve",
+                        "extrude", "revolve", "sweep", "rib", "hole", "fillet",
                         "chamfer", "shell", "loft", "linear_pattern", "circular_pattern", "curve_pattern", "sheet_metal",
                         "sketched_bend", "mirror", "edge_flange", "hem",
                         "surface_extrude", "surface_revolve", "surface_loft", "surface_planar",
@@ -49,7 +50,7 @@ NODE_TYPES = frozenset(("box", "sketch", "sketch_3d", "helix", "extrude", "revol
 PROFILE_KINDS = frozenset(("rectangle", "circle", "line", "arc", "arc_3point", "ellipse", "spline", "slot", "slot_arc", "point"))
 SKETCH_3D_PROFILE_KINDS = frozenset(("line", "spline", "arc_3point", "point"))
 HELIX_DEFINED_BY = frozenset(("pitch_and_revolution", "height_and_revolution", "height_and_pitch"))
-LOFT_TANGENCY_TYPES = frozenset(("none", "normal_to_profile", "default"))
+LOFT_TANGENCY_TYPES = frozenset(("none", "normal_to_profile", "default", "direction_vector", "tangent", "g1", "curvature", "g2"))
 THICKEN_SIDES = frozenset(("side1", "side2", "both"))
 COMBINE_TYPES = frozenset(("add", "subtract", "common"))
 HEM_TYPES = frozenset(("closed", "open", "tear_drop", "rolled"))
@@ -75,6 +76,7 @@ SURFACE_PRODUCERS = frozenset(("surface_extrude", "surface_revolve", "surface_lo
 FEATURE_PRODUCERS = frozenset(("box", "extrude", "revolve", "sweep", "rib", "hole", "fillet", "chamfer",
                                "shell", "loft", "linear_pattern", "circular_pattern", "curve_pattern", "sheet_metal",
                                "sketched_bend", "mirror", "edge_flange", "hem", "belt_chain",
+                               "projected_curve", "intersection_curve",
                                "surface_extrude", "surface_revolve", "surface_loft", "surface_planar",
                                "surface_offset", "surface_extend", "surface_fill", "surface_boundary",
                                "knit_surface", "thicken", "mirror_body", "combine", "trim_surface", "move_copy_body",
@@ -553,9 +555,9 @@ def validate(graph, *, require_sketch_frame=False):
                     errors.append("%s: a sweep must immediately follow its PROFILE sketch node '%s'." % (label, sk))
             path = node.get("path")
             if not isinstance(path, str) or not path:
-                errors.append("%s: 'path' (id of an EARLIER sketch, sketch_3d, or helix node) is required." % label)
-            elif seen.get(path) not in ("sketch", "sketch_3d", "helix"):
-                errors.append("%s: 'path' must reference an earlier sketch, sketch_3d, or helix node (got '%s')." % (label, path))
+                errors.append("%s: 'path' (id of an EARLIER sketch, sketch_3d, helix, projected_curve, or intersection_curve node) is required." % label)
+            elif seen.get(path) not in ("sketch", "sketch_3d", "helix", "projected_curve", "intersection_curve"):
+                errors.append("%s: 'path' must reference an earlier sketch, sketch_3d, helix, projected_curve, or intersection_curve node (got '%s')." % (label, path))
             elif sk is not None and path == sk:
                 errors.append("%s: 'path' and 'sketch' (profile) must be two DIFFERENT nodes." % label)
             if node.get("operation") is not None and node.get("operation") not in ("boss", "cut"):
@@ -566,8 +568,8 @@ def validate(graph, *, require_sketch_frame=False):
                     errors.append("%s: 'guide_curves' must be a non-empty array of earlier sketch/sketch_3d node ids." % label)
                 else:
                     for gid in guides:
-                        if not isinstance(gid, str) or seen.get(gid) not in ("sketch", "sketch_3d"):
-                            errors.append("%s: guide curve '%s' must reference an earlier sketch or sketch_3d node." % (label, gid))
+                        if not isinstance(gid, str) or seen.get(gid) not in ("sketch", "sketch_3d", "projected_curve", "intersection_curve"):
+                            errors.append("%s: guide curve '%s' must reference an earlier sketch, sketch_3d, projected_curve, or intersection_curve node." % (label, gid))
             if node.get("merge_result") is not None and not isinstance(node.get("merge_result"), bool):
                 errors.append("%s: 'merge_result' must be a boolean." % label)
             if node.get("twist_ctrl") is not None and node.get("twist_ctrl") not in (
@@ -1179,8 +1181,8 @@ def validate(graph, *, require_sketch_frame=False):
                     errors.append("%s: 'guide_curves' must be a non-empty array of earlier sketch/sketch_3d node ids." % label)
                 else:
                     for gid in guides:
-                        if not isinstance(gid, str) or seen.get(gid) not in ("sketch", "sketch_3d"):
-                            errors.append("%s: guide curve '%s' must reference an earlier sketch or sketch_3d node." % (label, gid))
+                        if not isinstance(gid, str) or seen.get(gid) not in ("sketch", "sketch_3d", "projected_curve", "intersection_curve"):
+                            errors.append("%s: guide curve '%s' must reference an earlier sketch, sketch_3d, projected_curve, or intersection_curve node." % (label, gid))
             for tk in ("start_tangency", "end_tangency"):
                 if node.get(tk) is not None and node.get(tk) not in LOFT_TANGENCY_TYPES:
                     errors.append("%s: '%s' must be one of %s." % (label, tk, sorted(LOFT_TANGENCY_TYPES)))
@@ -1265,14 +1267,14 @@ def validate(graph, *, require_sketch_frame=False):
             bounds = node.get("boundaries")
             eidx = node.get("edge_indices")
             if bounds is None and eidx is None:
-                errors.append("%s: requires either 'boundaries' (sketch/sketch_3d node ids) or 'edge_indices'." % label)
+                errors.append("%s: requires either 'boundaries' (sketch/sketch_3d/curve node ids) or 'edge_indices'." % label)
             if bounds is not None:
                 if not isinstance(bounds, list) or not bounds:
-                    errors.append("%s: 'boundaries' must be a non-empty array of earlier sketch/sketch_3d node ids." % label)
+                    errors.append("%s: 'boundaries' must be a non-empty array of earlier sketch/sketch_3d/curve node ids." % label)
                 else:
                     for bid in bounds:
-                        if not isinstance(bid, str) or seen.get(bid) not in ("sketch", "sketch_3d"):
-                            errors.append("%s: boundary '%s' must reference an earlier sketch or sketch_3d node." % (label, bid))
+                        if not isinstance(bid, str) or seen.get(bid) not in ("sketch", "sketch_3d", "projected_curve", "intersection_curve"):
+                            errors.append("%s: boundary '%s' must reference an earlier sketch, sketch_3d, projected_curve, or intersection_curve node." % (label, bid))
             if eidx is not None:
                 if not isinstance(eidx, list) or not eidx or not all(isinstance(i, int) and not isinstance(i, bool) and i >= 0 for i in eidx):
                     errors.append("%s: 'edge_indices' must be a non-empty array of non-negative integers." % label)
@@ -1281,25 +1283,86 @@ def validate(graph, *, require_sketch_frame=False):
                     errors.append("%s: '%s' must be a boolean." % (label, bk))
 
         elif ntype == "surface_boundary":
-            # Stage S5 (v0.15.0): Boundary Surface / NetBlend (InsertNetBlend2)
+            # Stage S5 (v0.15.0) + Wave S5-D (v0.15.3 G1/G2 tangency): Boundary Surface / NetBlend
             profiles = node.get("profiles")
             if not isinstance(profiles, list) or len(profiles) < 2:
-                errors.append("%s: 'profiles' must be an array of >= 2 earlier sketch/sketch_3d node ids." % label)
+                errors.append("%s: 'profiles' must be an array of >= 2 earlier sketch/sketch_3d/curve node ids." % label)
             else:
                 for pid in profiles:
-                    if not isinstance(pid, str) or seen.get(pid) not in ("sketch", "sketch_3d"):
-                        errors.append("%s: profile '%s' must reference an earlier sketch or sketch_3d node." % (label, pid))
+                    if not isinstance(pid, str) or seen.get(pid) not in ("sketch", "sketch_3d", "projected_curve", "intersection_curve"):
+                        errors.append("%s: profile '%s' must reference an earlier sketch, sketch_3d, projected_curve, or intersection_curve node." % (label, pid))
             d2 = node.get("direction2_curves")
             if d2 is not None:
                 if not isinstance(d2, list) or not d2:
-                    errors.append("%s: 'direction2_curves' must be a non-empty array of earlier sketch/sketch_3d node ids." % label)
+                    errors.append("%s: 'direction2_curves' must be a non-empty array of earlier sketch/sketch_3d/curve node ids." % label)
                 else:
                     for gid in d2:
-                        if not isinstance(gid, str) or seen.get(gid) not in ("sketch", "sketch_3d"):
-                            errors.append("%s: direction2_curve '%s' must reference an earlier sketch or sketch_3d node." % (label, gid))
+                        if not isinstance(gid, str) or seen.get(gid) not in ("sketch", "sketch_3d", "projected_curve", "intersection_curve"):
+                            errors.append("%s: direction2_curve '%s' must reference an earlier sketch, sketch_3d, projected_curve, or intersection_curve node." % (label, gid))
+            for tk in ("start_tangency", "end_tangency"):
+                if node.get(tk) is not None and node.get(tk) not in LOFT_TANGENCY_TYPES:
+                    errors.append("%s: '%s' must be one of %s." % (label, tk, sorted(LOFT_TANGENCY_TYPES)))
+            for lk in ("start_tangent_length", "end_tangent_length"):
+                if node.get(lk) is not None and not _is_pos_number(node.get(lk)):
+                    errors.append("%s: '%s' must be a positive number." % (label, lk))
             for bk in ("wants_solid", "merge_body"):
                 if node.get(bk) is not None and not isinstance(node.get(bk), bool):
                     errors.append("%s: '%s' must be a boolean." % (label, bk))
+
+        elif ntype == "projected_curve":
+            # Wave S5-D (v0.15.3): 3D Projected Curve (Sketch-on-Sketch or Sketch-on-Face)
+            sks = node.get("sketches")
+            sk = node.get("sketch")
+            if sks is not None:
+                if not isinstance(sks, list) or len(sks) != 2:
+                    errors.append("%s: 'sketches' must be an array of exactly 2 earlier sketch node ids." % label)
+                else:
+                    for sid in sks:
+                        if not isinstance(sid, str) or seen.get(sid) != "sketch":
+                            errors.append("%s: sketch '%s' must reference an earlier sketch node." % (label, sid))
+            elif sk is not None:
+                if not isinstance(sk, str) or seen.get(sk) != "sketch":
+                    errors.append("%s: 'sketch' (%r) must reference an earlier sketch node." % (label, sk))
+                surf = node.get("surface")
+                fidx = node.get("face_indices")
+                if surf is None and fidx is None:
+                    errors.append("%s: sketch-on-face mode requires 'surface' or 'face_indices'." % label)
+                if surf is not None and (not isinstance(surf, str) or seen.get(surf) not in SURFACE_PRODUCERS):
+                    errors.append("%s: 'surface' (%r) must reference an earlier surface-producing node." % (label, surf))
+                if fidx is not None and (not isinstance(fidx, list) or not fidx or not all(isinstance(i, int) and not isinstance(i, bool) and i >= 0 for i in fidx)):
+                    errors.append("%s: 'face_indices' must be a non-empty array of non-negative integers." % label)
+            else:
+                errors.append("%s: requires 'sketches' ([sk1, sk2]) or 'sketch' + ('surface' | 'face_indices')." % label)
+            if node.get("reversed") is not None and not isinstance(node.get("reversed"), bool):
+                errors.append("%s: 'reversed' must be a boolean." % label)
+
+        elif ntype == "intersection_curve":
+            # Wave S5-D (v0.15.3): 3D Intersection Curve (Sketch3DIntersections)
+            surfs = node.get("surfaces")
+            planes = node.get("planes")
+            fidx = node.get("face_indices")
+            total_refs = 0
+            if surfs is not None:
+                if not isinstance(surfs, list) or not surfs:
+                    errors.append("%s: 'surfaces' must be a non-empty array of earlier surface/body node ids." % label)
+                else:
+                    valid_bodies = SURFACE_PRODUCERS | BODY_PRODUCERS | frozenset(("loft", "thicken", "combine"))
+                    for sid in surfs:
+                        if not isinstance(sid, str) or seen.get(sid) not in valid_bodies:
+                            errors.append("%s: surface '%s' must reference an earlier surface/body-producing node." % (label, sid))
+                    total_refs += len(surfs)
+            if planes is not None:
+                if not isinstance(planes, list) or not planes or not all(isinstance(pl, str) and pl.strip() for pl in planes):
+                    errors.append("%s: 'planes' must be a non-empty array of plane names (e.g. 'front', 'top', 'right')." % label)
+                else:
+                    total_refs += len(planes)
+            if fidx is not None:
+                if not isinstance(fidx, list) or not fidx or not all(isinstance(i, int) and not isinstance(i, bool) and i >= 0 for i in fidx):
+                    errors.append("%s: 'face_indices' must be a non-empty array of non-negative integers." % label)
+                else:
+                    total_refs += len(fidx)
+            if total_refs < 2:
+                errors.append("%s: requires at least 2 intersecting references across 'surfaces', 'planes', and/or 'face_indices'." % label)
 
         elif ntype == "delete_face":
             # Stage S5 (v0.15.0): Delete Face (InsertDeleteFace2)
@@ -1372,8 +1435,8 @@ def validate(graph, *, require_sketch_frame=False):
                     errors.append("%s: 'guide_curves' must be a non-empty array of earlier sketch/sketch_3d node ids." % label)
                 else:
                     for gid in guides:
-                        if not isinstance(gid, str) or seen.get(gid) not in ("sketch", "sketch_3d"):
-                            errors.append("%s: guide curve '%s' must reference an earlier sketch or sketch_3d node." % (label, gid))
+                        if not isinstance(gid, str) or seen.get(gid) not in ("sketch", "sketch_3d", "projected_curve", "intersection_curve"):
+                            errors.append("%s: guide curve '%s' must reference an earlier sketch, sketch_3d, projected_curve, or intersection_curve node." % (label, gid))
             for tk in ("start_tangency", "end_tangency"):
                 if node.get(tk) is not None and node.get(tk) not in LOFT_TANGENCY_TYPES:
                     errors.append("%s: '%s' must be one of %s." % (label, tk, sorted(LOFT_TANGENCY_TYPES)))
