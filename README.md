@@ -1,8 +1,8 @@
-# MCP_Solidworks_Mechdog 0.14.0
+# MCP_Solidworks_Mechdog 0.14.1
 
-![version](https://img.shields.io/badge/version-0.14.0-blue) ![license](https://img.shields.io/badge/license-AGPL--3.0-green) ![platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey) ![python](https://img.shields.io/badge/python-3.9%2B-blue) ![SolidWorks](https://img.shields.io/badge/SolidWorks-2024%20%2F%202025%20%2F%202026-orange) ![MCP](https://img.shields.io/badge/MCP-stdio-purple)
+![version](https://img.shields.io/badge/version-0.14.1-blue) ![license](https://img.shields.io/badge/license-AGPL--3.0-green) ![platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey) ![python](https://img.shields.io/badge/python-3.9%2B-blue) ![SolidWorks](https://img.shields.io/badge/SolidWorks-2024%20%2F%202025%20%2F%202026-orange) ![MCP](https://img.shields.io/badge/MCP-stdio-purple)
 
-当前正式版 **`v0.14.0`**（2026-12-23，公开工具 **80** / `search` 发现模式置顶 **5** 工具，14 个资源 + 2 个模板，预编译执行层 0 残留 Interop DLL）。本版落地 **STEP 逆向研究方案 Phase 2 — 接入 `quiddity 0.7.3` 与融合反特征管线**：新增 [`cad-planner/step_reverse/quiddity_adapter.py`](cad-planner/step_reverse/quiddity_adapter.py) 与 `analyze_model("quiddity" | "step_fuse")`，补齐 `brep_25d` 不擅长的**回转体（`turned_bodies` → `revolve` IR）与圆角/倒角修饰特征（`fillet`/`chamfer` 锚点融合）**，并在 SW2024 SP4 跑出 6 件基准集的 **FeatureWorks vs `brep_25d` vs 融合路线** 完整实机量化对照基线。[实机冒烟基线](docs/LIVE_SMOKE_BASELINE.md) · [GitHub Release](https://github.com/wudahua/MCP_Solidworks_Mechdog/releases/tag/v0.14.0)
+当前正式版 **`v0.14.1`**（2026-12-23，公开工具 **80** / `search` 发现模式置顶 **5** 工具，14 个资源 + 2 个模板，预编译执行层 0 残留 Interop DLL）。本版完成 **STEP 逆向研究方案 Phase 3 — 脱离 `LoadFile4` 的纯 `quiddity` 棱柱体/回转体直出与 L4 全闭环**：新增纯 `quiddity` 棱柱体 IR 合成（台阶凸台/通槽/腰形槽/盲腔/轴向与横向圆孔/圆角/倒角，完全免去 `LoadFile4` COM 崩溃风险）、修复 360° 回转特征 Gate E 扰动方向（`-10%` 替代无效 `396°`）、新增 [`cad-planner/step_reverse/pipeline.py`](cad-planner/step_reverse/pipeline.py)（`run_step_to_sldprt` 一键 L4 端到端重建与 Gate D/E/F 审计）。[实机冒烟基线](docs/LIVE_SMOKE_BASELINE.md) · [GitHub Release](https://github.com/wudahua/MCP_Solidworks_Mechdog/releases/tag/v0.14.1)
 
 > 让 AI 客户端通过 MCP，直接在 SolidWorks 里创建与逆向重建**原生可编辑的参数化特征树**——不是死网格，也不是脚本录屏模拟。
 

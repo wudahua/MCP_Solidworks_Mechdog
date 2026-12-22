@@ -48,12 +48,17 @@ def audit_native_tree(server_mod: Any, document: str = "") -> Dict[str, Any]:
 
 
 def verify_gate_e_editability(server_mod: Any, dim_info: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    """Gate E: perturb one driving dimension by +10%, rebuild, verify volume changes, then restore."""
+    """Gate E: perturb one driving dimension by ±10%, rebuild, verify volume changes, then restore.
+
+    For full-circle revolve angles (~2*pi rad), perturbs by -10% (324 deg) instead of +10% (396 deg),
+    which SolidWorks rejects as > 360 deg.
+    """
     if not dim_info:
         return {"status": "UNVERIFIED", "tested_dimensions": 0, "passed": 0, "reason": "no_driving_dimension_found"}
     dname = dim_info["dim_name"]
     orig_val = float(dim_info["value_si"])
-    new_val = round(orig_val * 1.10, 6)
+    is_full_revolve_angle = (abs(orig_val - 6.283185307179586) < 0.05)
+    new_val = round(orig_val * (0.90 if is_full_revolve_angle else 1.10), 6)
     try:
         v0 = _parse_mass_volume(server_mod.analyze_model(analysis_type="mass_properties"))
         server_mod.modify_dimension(name=dname, value=new_val)

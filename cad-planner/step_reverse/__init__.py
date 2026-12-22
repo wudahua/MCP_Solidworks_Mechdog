@@ -13,6 +13,7 @@ from .quiddity_adapter import (
     analyze_step_with_quiddity,
     fuse_brep_and_quiddity,
 )
+from .pipeline import run_step_to_sldprt
 
 __all__ = [
     "Observation",
@@ -26,4 +27,5 @@ __all__ = [
     "quiddity_version",
     "analyze_step_with_quiddity",
     "fuse_brep_and_quiddity",
+    "run_step_to_sldprt",
 ]

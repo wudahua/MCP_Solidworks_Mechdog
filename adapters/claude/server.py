@@ -1912,7 +1912,7 @@ def analyze_model(
         if analysis_type == "quiddity":
             return json.dumps(q_res, ensure_ascii=False, separators=(",", ":"))
         brep_res = None
-        if not (q_res.get("available") and q_res.get("revolve_nodes")):
+        if not (q_res.get("available") and (q_res.get("revolve_nodes") or q_res.get("prismatic_nodes"))):
             try:
                 brep_json = analyze_model(
                     analysis_type="decompose_25d",
@@ -1924,7 +1924,7 @@ def analyze_model(
                 )
                 brep_res = json.loads(brep_json)
             except Exception as ex:  # noqa: BLE001
-                brep_res = {"status": "ERROR", "warnings": [f"decompose_25d failed: {ex}"]}
+                brep_res = {"status": "ERROR", "warnings": [f"decompose_25d skipped: {ex}"]}
         fused = _fuse_step(step_path, brep_25d_result=brep_res, quiddity_result=q_res)
         return json.dumps(fused, ensure_ascii=False, separators=(",", ":"))
 

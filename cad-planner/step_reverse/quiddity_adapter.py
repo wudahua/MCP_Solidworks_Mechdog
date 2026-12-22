@@ -256,11 +256,14 @@ def _extract_fillet_chamfer_nodes(
                 continue
             at = fl.get("at")
             if isinstance(at, list) and len(at) == 3:
-                anchors.append({
+                anc: Dict[str, Any] = {
                     "near": _pt_mm_to_m(at),
                     "snap_tol": round(max(rad_m * 0.75, 0.002), 6),
                     "hint": f"quiddity fillet R={rad_mm:.3g}mm ({fl.get('side', 'convex')})",
-                })
+                }
+                if fl.get("turned") is False:
+                    anc["kind"] = "line"
+                anchors.append(anc)
                 used_fillet_indices.add(idx)
         if anchors:
             fillet_nodes.append({
@@ -280,15 +283,18 @@ def _extract_fillet_chamfer_nodes(
         if rad_mm <= 0 or not (isinstance(at, list) and len(at) == 3):
             continue
         rad_m = _mm_to_m(rad_mm)
+        anc_u: Dict[str, Any] = {
+            "near": _pt_mm_to_m(at),
+            "snap_tol": round(max(rad_m * 0.75, 0.002), 6),
+            "hint": f"quiddity fillet R={rad_mm:.3g}mm ({fl.get('side', 'convex')})",
+        }
+        if fl.get("turned") is False:
+            anc_u["kind"] = "line"
         fillet_nodes.append({
             "id": f"qf{f_counter}",
             "type": "fillet",
             "radius": rad_m,
-            "edges": [{
-                "near": _pt_mm_to_m(at),
-                "snap_tol": round(max(rad_m * 0.75, 0.002), 6),
-                "hint": f"quiddity fillet R={rad_mm:.3g}mm ({fl.get('side', 'convex')})",
-            }],
+            "edges": [anc_u],
         })
         f_counter += 1
 
@@ -332,6 +338,278 @@ def _extract_fillet_chamfer_nodes(
         c_counter += 1
 
     return fillet_nodes, chamfer_nodes
+
+
+def _extract_outer_bbox_mm(rec: Dict[str, Any]) -> Optional[List[float]]:
+    """Extract [xmin, ymin, zmin, xmax, ymax, zmax] in mm from body_key or axis-aligned planar faces."""
+    for key in ("plates", "slots", "pockets", "step_levels", "risers", "turned_bodies"):
+        items = rec.get(key) or []
+        for it in items:
+            bk = it.get("body_key")
+            if isinstance(bk, list) and len(bk) >= 6:
+                return [float(bk[i]) for i in range(6)]
+    faces = ((rec.get("fingerprints") or {}).get("faces")) or []
+    mins = [None, None, None]
+    maxs = [None, None, None]
+    for f in faces:
+        if f.get("surface") != "plane":
+            continue
+        n = f.get("normal")
+        sup = f.get("support")
+        if not (isinstance(n, list) and len(n) >= 3 and isinstance(sup, list) and len(sup) >= 3):
+            continue
+        for ax_i in range(3):
+            if abs(float(n[ax_i])) > 0.999:
+                val = float(sup[ax_i])
+                if float(n[ax_i]) < 0:
+                    mins[ax_i] = val if mins[ax_i] is None else min(mins[ax_i], val)
+                else:
+                    maxs[ax_i] = val if maxs[ax_i] is None else max(maxs[ax_i], val)
+    if all(v is not None for v in mins) and all(v is not None for v in maxs):
+        return [float(mins[0]), float(mins[1]), float(mins[2]), float(maxs[0]), float(maxs[1]), float(maxs[2])]
+    return None
+
+
+def _build_prismatic_ir_nodes(
+    rec: Dict[str, Any],
+    fillet_nodes: List[Dict[str, Any]],
+    chamfer_nodes: List[Dict[str, Any]],
+) -> Tuple[List[Dict[str, Any]], List[str]]:
+    """Synthesize a complete prismatic Feature Graph IR directly from quiddity JSON (zero LoadFile4 needed).
+
+    Covers:
+      - Rectangular stock / 2-step plate+boss (via plates + step_levels + outer bbox)
+      - Through rectangular slots & obround slots (via slots)
+      - Rectangular blind/through pockets (via pockets)
+      - Axial & transverse through/blind circular holes (via holes)
+      - Fillets & chamfers (via fillet_nodes + chamfer_nodes)
+    """
+    warnings: List[str] = []
+    bbox = _extract_outer_bbox_mm(rec)
+    if bbox is None:
+        return [], ["could not determine outer prismatic bounding box from quiddity output"]
+
+    x0, y0, z0, x1, y1, z1 = bbox
+    dx, dy, dz = x1 - x0, y1 - y0, z1 - z0
+    if dx <= 1e-4 or dy <= 1e-4 or dz <= 1e-4:
+        return [], [f"degenerate outer bounding box: {bbox}"]
+
+    nodes: List[Dict[str, Any]] = []
+    seq = 1
+
+    # 1. Base stock / stepped boss
+    plates = rec.get("plates") or []
+    step_levels = rec.get("step_levels") or []
+    handled_stepped = False
+    if len(plates) == 1 and _normalize_axis_label(plates[0].get("axis")) == "z":
+        p0 = plates[0]
+        p_lo, p_hi = float(p0.get("lo", z0)), float(p0.get("hi", z1))
+        if p_hi < z1 - 0.1 and step_levels:
+            # Base plate along Z: p_lo..p_hi
+            cx_m, cy_m = _mm_to_m((x0 + x1) / 2.0), _mm_to_m((y0 + y1) / 2.0)
+            mid_z = _mm_to_m((p_lo + p_hi) / 2.0)
+            nodes.append({
+                "id": f"qsk{seq}", "type": "sketch",
+                "ref": {"datum": "front", "offset": mid_z, "prefer_plane": True},
+                "profile": [{"kind": "rectangle", "cx": cx_m, "cy": cy_m, "width": _mm_to_m(dx), "height": _mm_to_m(dy)}],
+            })
+            nodes.append({
+                "id": f"qb{seq}", "type": "extrude", "sketch": f"qsk{seq}",
+                "operation": "boss", "end": "mid_plane", "depth": _mm_to_m(p_hi - p_lo),
+            })
+            seq += 1
+
+            # Infer upper boss XY bounds from step_levels above p_hi
+            ux_vals: List[float] = []
+            uy_vals: List[float] = []
+            for sl in step_levels:
+                orig = sl.get("origin") or [0.0, 0.0, 0.0]
+                ha = _normalize_axis_label(sl.get("height_axis"))
+                xa = _normalize_axis_label(sl.get("x_axis"))
+                ya = _normalize_axis_label(sl.get("y_axis"))
+                xs = sl.get("x_span") or []
+                ys = sl.get("y_span") or []
+                zv = sl.get("z")
+                if ha == "y" and zv is not None:
+                    uy_vals.append(float(orig[1]) + float(zv))
+                elif ha == "x" and zv is not None:
+                    ux_vals.append(float(orig[0]) + float(zv))
+                if xa == "x" and len(xs) == 2:
+                    ux_vals.extend([float(orig[0]) + float(xs[0]), float(orig[0]) + float(xs[1])])
+                elif xa == "y" and len(xs) == 2:
+                    uy_vals.extend([float(orig[1]) + float(xs[0]), float(orig[1]) + float(xs[1])])
+                if ya == "x" and len(ys) == 2:
+                    ux_vals.extend([float(orig[0]) + float(ys[0]), float(orig[0]) + float(ys[1])])
+                elif ya == "y" and len(ys) == 2:
+                    uy_vals.extend([float(orig[1]) + float(ys[0]), float(orig[1]) + float(ys[1])])
+
+            if ux_vals and uy_vals:
+                ux0, ux1 = min(ux_vals), max(ux_vals)
+                uy0, uy1 = min(uy_vals), max(uy_vals)
+                if (ux1 - ux0) > 0.1 and (uy1 - uy0) > 0.1:
+                    mid_z2 = _mm_to_m((p_hi + z1) / 2.0)
+                    nodes.append({
+                        "id": f"qsk{seq}", "type": "sketch",
+                        "ref": {"datum": "front", "offset": mid_z2, "prefer_plane": True},
+                        "profile": [{
+                            "kind": "rectangle",
+                            "cx": _mm_to_m((ux0 + ux1) / 2.0),
+                            "cy": _mm_to_m((uy0 + uy1) / 2.0),
+                            "width": _mm_to_m(ux1 - ux0),
+                            "height": _mm_to_m(uy1 - uy0),
+                        }],
+                    })
+                    nodes.append({
+                        "id": f"qb{seq}", "type": "extrude", "sketch": f"qsk{seq}",
+                        "operation": "boss", "end": "mid_plane", "depth": _mm_to_m(z1 - p_hi),
+                    })
+                    seq += 1
+                    handled_stepped = True
+
+    if not handled_stepped:
+        cx_m, cy_m = _mm_to_m((x0 + x1) / 2.0), _mm_to_m((y0 + y1) / 2.0)
+        mid_z = _mm_to_m((z0 + z1) / 2.0)
+        nodes.append({
+            "id": f"qsk{seq}", "type": "sketch",
+            "ref": {"datum": "front", "offset": mid_z, "prefer_plane": True},
+            "profile": [{"kind": "rectangle", "cx": cx_m, "cy": cy_m, "width": _mm_to_m(dx), "height": _mm_to_m(dy)}],
+        })
+        nodes.append({
+            "id": f"qb{seq}", "type": "extrude", "sketch": f"qsk{seq}",
+            "operation": "boss", "end": "mid_plane", "depth": _mm_to_m(dz),
+        })
+        seq += 1
+
+    # 2. Slots (through rectangular or obround slots)
+    for sl in rec.get("slots") or []:
+        la = _normalize_axis_label(sl.get("long_axis"))
+        wa = _normalize_axis_label(sl.get("width_axis"))
+        if {la, wa} != {"x", "y"}:
+            warnings.append(f"skipping slot with non-XY axes ({la}, {wa})")
+            continue
+        lo_v, hi_v = float(sl["lo"]), float(sl["hi"])
+        w_v = float(sl["width"])
+        wc = float(sl.get("w_center") or 0.0)
+        d_lo, d_hi = float(sl.get("d_lo", z0)), float(sl.get("d_hi", z1))
+        er = sl.get("end_radius")
+        is_through = (d_lo <= z0 + 0.1 and d_hi >= z1 - 0.1)
+        mid_z_cut = _mm_to_m((d_lo + d_hi) / 2.0)
+        if er is not None and float(er) > 1e-4:
+            r_mm = float(er)
+            c_lo, c_hi = lo_v + r_mm, hi_v - r_mm
+            if la == "x":
+                prof = [{"kind": "slot", "x1": _mm_to_m(c_lo), "y1": _mm_to_m(wc), "x2": _mm_to_m(c_hi), "y2": _mm_to_m(wc), "width": _mm_to_m(w_v)}]
+            else:
+                prof = [{"kind": "slot", "x1": _mm_to_m(wc), "y1": _mm_to_m(c_lo), "x2": _mm_to_m(wc), "y2": _mm_to_m(c_hi), "width": _mm_to_m(w_v)}]
+        else:
+            if la == "x":
+                prof = [{"kind": "rectangle", "cx": _mm_to_m((lo_v + hi_v) / 2.0), "cy": _mm_to_m(wc), "width": _mm_to_m(hi_v - lo_v), "height": _mm_to_m(w_v)}]
+            else:
+                prof = [{"kind": "rectangle", "cx": _mm_to_m(wc), "cy": _mm_to_m((lo_v + hi_v) / 2.0), "width": _mm_to_m(w_v), "height": _mm_to_m(hi_v - lo_v)}]
+        nodes.append({
+            "id": f"qsk{seq}", "type": "sketch",
+            "ref": {"datum": "front", "offset": mid_z_cut, "prefer_plane": True},
+            "profile": prof,
+        })
+        cut_node: Dict[str, Any] = {
+            "id": f"qc{seq}", "type": "extrude", "sketch": f"qsk{seq}",
+            "operation": "cut",
+            "end": "through_all_both" if is_through else "mid_plane",
+        }
+        if not is_through:
+            cut_node["depth"] = _mm_to_m(d_hi - d_lo)
+        nodes.append(cut_node)
+        seq += 1
+
+    # 3. Pockets (rectangular blind/through pockets)
+    for pk in rec.get("pockets") or []:
+        la = _normalize_axis_label(pk.get("long_axis"))
+        wa = _normalize_axis_label(pk.get("width_axis"))
+        if {la, wa} != {"x", "y"}:
+            warnings.append(f"skipping pocket with non-XY axes ({la}, {wa})")
+            continue
+        lo_v, hi_v = float(pk["lo"]), float(pk["hi"])
+        w_v = float(pk["width"])
+        wc = float(pk.get("w_center") or 0.0)
+        d_lo, d_hi = float(pk.get("d_lo", z0)), float(pk.get("d_hi", z1))
+        is_through = (d_lo <= z0 + 0.1 and d_hi >= z1 - 0.1)
+        mid_z_cut = _mm_to_m((d_lo + d_hi) / 2.0)
+        if la == "x":
+            prof = [{"kind": "rectangle", "cx": _mm_to_m((lo_v + hi_v) / 2.0), "cy": _mm_to_m(wc), "width": _mm_to_m(hi_v - lo_v), "height": _mm_to_m(w_v)}]
+        else:
+            prof = [{"kind": "rectangle", "cx": _mm_to_m(wc), "cy": _mm_to_m((lo_v + hi_v) / 2.0), "width": _mm_to_m(w_v), "height": _mm_to_m(hi_v - lo_v)}]
+        nodes.append({
+            "id": f"qsk{seq}", "type": "sketch",
+            "ref": {"datum": "front", "offset": mid_z_cut, "prefer_plane": True},
+            "profile": prof,
+        })
+        cut_node = {
+            "id": f"qc{seq}", "type": "extrude", "sketch": f"qsk{seq}",
+            "operation": "cut",
+            "end": "through_all_both" if is_through else "mid_plane",
+        }
+        if not is_through:
+            cut_node["depth"] = _mm_to_m(d_hi - d_lo)
+        nodes.append(cut_node)
+        seq += 1
+
+    # 4. Circular holes (axial Z or transverse X/Y)
+    for h in rec.get("holes") or []:
+        ax_vec = h.get("axis")
+        loc = h.get("location")
+        diam = float(h.get("diameter") or 0.0)
+        depth = float(h.get("depth") or 0.0)
+        if not (isinstance(ax_vec, list) and len(ax_vec) >= 3 and isinstance(loc, list) and len(loc) >= 3 and diam > 0):
+            continue
+        ax_label = _normalize_axis_label(ax_vec)
+        lx, ly, lz = float(loc[0]), float(loc[1]), float(loc[2])
+        is_through = str(h.get("bottom") or "").lower() == "through"
+        if ax_label == "z":
+            datum = "front"
+            u_m, v_m = _mm_to_m(lx), _mm_to_m(ly)
+            off_m = _mm_to_m(lz)
+            ax_sign = 1.0 if float(ax_vec[2]) >= 0 else -1.0
+        elif ax_label == "y":
+            datum = "top"
+            u_m, v_m = _mm_to_m(lx), _mm_to_m(-lz)
+            off_m = _mm_to_m(ly)
+            ax_sign = 1.0 if float(ax_vec[1]) >= 0 else -1.0
+        elif ax_label == "x":
+            datum = "right"
+            u_m, v_m = _mm_to_m(-lz), _mm_to_m(ly)
+            off_m = _mm_to_m(lx)
+            ax_sign = 1.0 if float(ax_vec[0]) >= 0 else -1.0
+        else:
+            warnings.append(f"skipping non-axis-aligned hole axis={ax_vec}")
+            continue
+
+        sk_ref: Dict[str, Any] = {"datum": datum, "prefer_plane": True}
+        if is_through:
+            # Place through-hole sketch cleanly on the canonical datum plane (offset 0)
+            pass
+        elif abs(off_m) > 1e-7:
+            sk_ref["offset"] = off_m
+        nodes.append({
+            "id": f"qsk{seq}", "type": "sketch",
+            "ref": sk_ref,
+            "profile": [{"kind": "circle", "cx": u_m, "cy": v_m, "diameter": _mm_to_m(diam)}],
+        })
+        h_cut: Dict[str, Any] = {
+            "id": f"qc{seq}", "type": "extrude", "sketch": f"qsk{seq}",
+            "operation": "cut",
+            "end": "through_all_both" if is_through else "blind",
+        }
+        if not is_through:
+            h_cut["depth"] = _mm_to_m(depth)
+            if ax_sign < 0:
+                h_cut["reversed"] = True
+        nodes.append(h_cut)
+        seq += 1
+
+    # 5. Fillets & chamfers
+    nodes.extend(copy.deepcopy(fillet_nodes))
+    nodes.extend(copy.deepcopy(chamfer_nodes))
+    return nodes, warnings
 
 
 def analyze_step_with_quiddity(step_path: str) -> Dict[str, Any]:
@@ -457,12 +735,23 @@ def analyze_step_with_quiddity(step_path: str) -> Dict[str, Any]:
             status="candidate",
         ).to_dict())
 
+    prismatic_nodes: List[Dict[str, Any]] = []
+    if not revolve_nodes:
+        prismatic_nodes, p_warns = _build_prismatic_ir_nodes(rec, fillet_nodes, chamfer_nodes)
+        warnings.extend(p_warns)
+
     ir_draft: Optional[Dict[str, Any]] = None
     if revolve_nodes:
         ir_draft = {
             "schema_version": "0.8.0-mechdog-draft",
             "units": "meters",
             "nodes": revolve_nodes + fillet_nodes + chamfer_nodes,
+        }
+    elif prismatic_nodes:
+        ir_draft = {
+            "schema_version": "0.8.0-mechdog-draft",
+            "units": "meters",
+            "nodes": prismatic_nodes,
         }
 
     return {
@@ -486,6 +775,7 @@ def analyze_step_with_quiddity(step_path: str) -> Dict[str, Any]:
         "observations": observations,
         "hypotheses": hypotheses,
         "revolve_nodes": revolve_nodes,
+        "prismatic_nodes": prismatic_nodes,
         "fillet_nodes": fillet_nodes,
         "chamfer_nodes": chamfer_nodes,
         "ir_draft": ir_draft,
@@ -517,6 +807,7 @@ def fuse_brep_and_quiddity(
     b_nodes = list(b_ir.get("nodes") or []) if isinstance(b_ir, dict) else []
 
     q_rev = list(q_res.get("revolve_nodes") or []) if q_ok else []
+    q_prism = list(q_res.get("prismatic_nodes") or []) if q_ok else []
     q_fillets = list(q_res.get("fillet_nodes") or []) if q_ok else []
     q_chamfers = list(q_res.get("chamfer_nodes") or []) if q_ok else []
 
@@ -562,6 +853,22 @@ def fuse_brep_and_quiddity(
             "node_count": len(fused_nodes),
             "modifiers_fused": added_modifiers,
             "quiddity_summary": q_res.get("feature_counts") if q_ok else None,
+            "brep_25d_status": (brep_25d_result or {}).get("status"),
+            "warnings": warnings,
+        }
+
+    if q_prism:
+        return {
+            "route": "quiddity_prismatic",
+            "status": "READY",
+            "ir_draft": {
+                "schema_version": "0.8.0-mechdog-draft",
+                "units": "meters",
+                "nodes": copy.deepcopy(q_prism),
+            },
+            "node_count": len(q_prism),
+            "modifiers_fused": len(q_fillets) + len(q_chamfers),
+            "quiddity_summary": q_res.get("feature_counts"),
             "brep_25d_status": (brep_25d_result or {}).get("status"),
             "warnings": warnings,
         }
