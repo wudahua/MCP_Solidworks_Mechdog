@@ -1948,6 +1948,7 @@ def analyze_model(
     document: str = "",
     offset: Annotated[int, Field(ge=0, description="0-based pagination offset for features/faces/edges/feature_map/loops on large parts (default 0)")] = 0,
     limit: Annotated[int, Field(ge=0, description="Max items to return for features/faces/edges/feature_map/loops (0 = all; e.g. 8-25 to prevent 120s timeout on 600+ face parts)")] = 0,
+    lightweight: bool = False,
 ) -> str:
     """Analyze the active SolidWorks PART or ASSEMBLY document (read-only, does NOT change state).
     analysis_type='mass_properties': returns volume, surface_area, center of gravity (cx, cy, cz), mass,
@@ -2104,6 +2105,8 @@ def analyze_model(
         params["offset"] = offset
     if limit > 0:
         params["limit"] = limit
+    if lightweight:
+        params["lightweight"] = True
     return _call("analyze_model", params)
 
 

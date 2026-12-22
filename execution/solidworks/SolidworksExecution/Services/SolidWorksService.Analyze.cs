@@ -369,7 +369,8 @@ namespace SolidworksExecution.Services
                 {
                     int offset = Math.Max(0, p?.Value<int?>("offset") ?? 0);
                     int limit = Math.Max(0, p?.Value<int?>("limit") ?? 0);
-                    JObject analysis = BuildFeatureTreeAnalysis(modelDoc, offset, limit);
+                    bool lightweight = p?.Value<bool?>("lightweight") ?? false;
+                    JObject analysis = BuildFeatureTreeAnalysis(modelDoc, offset, limit, lightweight);
                     results.Add(analysis.ToString(Newtonsoft.Json.Formatting.None));
                 }
                 else if (analysisType == "sketch")
@@ -703,7 +704,11 @@ namespace SolidworksExecution.Services
             "WeldmentTableFolder", "Folder"
         };
 
-        private JObject BuildFeatureTreeAnalysis(IModelDoc2 modelDoc, int offset = 0, int limit = 0)
+        // v0.15.4: Single-STA guard to skip expensive AccessSelections() feature-tree rollbacks
+        // on large multi-body surfacing parts (prevents 120s timeouts and SW RPC_E_DISCONNECTED crashes).
+        private bool _skipAccessSelections = false;
+
+        private JObject BuildFeatureTreeAnalysis(IModelDoc2 modelDoc, int offset = 0, int limit = 0, bool lightweight = false)
         {
             var root = new JObject();
             var featArr = new JArray();
@@ -711,48 +716,107 @@ namespace SolidworksExecution.Services
             bool paged = offset > 0 || limit > 0;
             int endIdx = limit > 0 ? offset + limit : int.MaxValue;
 
-            var seen = new HashSet<string>();
-            var seenDims = new HashSet<string>();
-            var feat = modelDoc.FirstFeature() as IFeature;
-            int guard = 0;
-            while (feat != null && guard++ < 5000)
+            // Count solid + sheet bodies cheaply (<5ms) to auto-engage rollback protection on large surfacing parts.
+            int totalBodies = 0;
+            try
             {
-                string type = feat.GetTypeName2() ?? "";
-                if (!NoiseFeatureTypes.Contains(type) && seen.Add(feat.Name))
+                var pd = modelDoc as IPartDoc;
+                if (pd != null)
                 {
-                    if (!paged || (meaningful >= offset && meaningful < endIdx))
-                        featArr.Add(BuildFeatureJson(feat, modelDoc, seenDims, false));
-                    meaningful++;
+                    var sb = pd.GetBodies2((int)swBodyType_e.swSolidBody, true) as object[];
+                    var sh = pd.GetBodies2((int)swBodyType_e.swSheetBody, true) as object[];
+                    totalBodies = (sb?.Length ?? 0) + (sh?.Length ?? 0);
                 }
+            }
+            catch { }
 
-                var sub = feat.GetFirstSubFeature() as IFeature;
-                int subGuard = 0;
-                while (sub != null && subGuard++ < 2000)
+            bool prevSkip = _skipAccessSelections;
+            bool rollbackSkipped = lightweight || totalBodies >= 25;
+            _skipAccessSelections = rollbackSkipped;
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            const long SoftBudgetMs = 55000;
+            const long RollbackCutoffMs = 25000;
+            bool budgetExceeded = false;
+
+            try
+            {
+                var seen = new HashSet<string>();
+                var seenDims = new HashSet<string>();
+                var feat = modelDoc.FirstFeature() as IFeature;
+                int guard = 0;
+                while (feat != null && guard++ < 5000)
                 {
-                    string stype = sub.GetTypeName2() ?? "";
-                    if (!NoiseFeatureTypes.Contains(stype) && seen.Add(sub.Name))
+                    if (!_skipAccessSelections && sw.ElapsedMilliseconds >= RollbackCutoffMs)
                     {
-                        if (!paged || (meaningful >= offset && meaningful < endIdx))
+                        _skipAccessSelections = true;
+                        rollbackSkipped = true;
+                    }
+                    string type = feat.GetTypeName2() ?? "";
+                    if (!NoiseFeatureTypes.Contains(type) && seen.Add(feat.Name))
+                    {
+                        if (!budgetExceeded && (!paged || (meaningful >= offset && meaningful < endIdx)))
                         {
-                            var sj = BuildFeatureJson(sub, modelDoc, seenDims, false);
-                            sj["in_folder"] = feat.Name;
-                            featArr.Add(sj);
+                            if (featArr.Count > 0 && sw.ElapsedMilliseconds >= SoftBudgetMs)
+                            {
+                                budgetExceeded = true;
+                            }
+                            else
+                            {
+                                featArr.Add(BuildFeatureJson(feat, modelDoc, seenDims, false));
+                            }
                         }
                         meaningful++;
                     }
-                    sub = sub.GetNextSubFeature() as IFeature;
-                }
 
-                feat = feat.GetNextFeature() as IFeature;
+                    var sub = feat.GetFirstSubFeature() as IFeature;
+                    int subGuard = 0;
+                    while (sub != null && subGuard++ < 2000)
+                    {
+                        string stype = sub.GetTypeName2() ?? "";
+                        if (!NoiseFeatureTypes.Contains(stype) && seen.Add(sub.Name))
+                        {
+                            if (!budgetExceeded && (!paged || (meaningful >= offset && meaningful < endIdx)))
+                            {
+                                if (featArr.Count > 0 && sw.ElapsedMilliseconds >= SoftBudgetMs)
+                                {
+                                    budgetExceeded = true;
+                                }
+                                else
+                                {
+                                    var sj = BuildFeatureJson(sub, modelDoc, seenDims, false);
+                                    sj["in_folder"] = feat.Name;
+                                    featArr.Add(sj);
+                                }
+                            }
+                            meaningful++;
+                        }
+                        sub = sub.GetNextSubFeature() as IFeature;
+                    }
+
+                    feat = feat.GetNextFeature() as IFeature;
+                }
+            }
+            finally
+            {
+                _skipAccessSelections = prevSkip;
             }
 
             root["feature_count"] = featArr.Count;
-            if (paged)
+            if (paged || budgetExceeded)
             {
                 root["total_features"] = meaningful;
                 root["offset"] = offset;
                 if (limit > 0) root["limit"] = limit;
                 root["has_more"] = (offset + featArr.Count) < meaningful;
+            }
+            if (budgetExceeded)
+            {
+                root["budget_exceeded"] = true;
+                root["next_offset"] = offset + featArr.Count;
+            }
+            if (rollbackSkipped)
+            {
+                root["rollback_skipped"] = true;
             }
             root["features"] = featArr;
             // v0.5.13: Equations are document-global; only read them on unpaged calls or page 0 to avoid
@@ -981,6 +1045,19 @@ namespace SolidworksExecution.Services
                     };
                     return;
                 }
+                if (defObj is IFillSurfaceFeatureData fillDef)
+                {
+                    fj["surface_fill"] = new JObject
+                    {
+                        ["resolution"] = fillDef.ResolutionControl,
+                        ["optimize_surface"] = fillDef.OptimizeSurface,
+                        ["try_to_form_solid"] = fillDef.TryToFormSolid,
+                        ["merge"] = fillDef.Merge,
+                        ["reverse_surface"] = fillDef.ReverseSurface,
+                        ["reverse_direction"] = fillDef.ReverseDirection
+                    };
+                    return;
+                }
                 if (defObj is IBoundaryBossFeatureData bdDef)
                 {
                     var bj = new JObject
@@ -1158,7 +1235,8 @@ namespace SolidworksExecution.Services
                 if (def == null)
                 {
                     bool isSurfLoft = type.IndexOf("Loft", StringComparison.OrdinalIgnoreCase) >= 0
-                                      || type.IndexOf("NetBlend", StringComparison.OrdinalIgnoreCase) >= 0;
+                                      || type.IndexOf("NetBlend", StringComparison.OrdinalIgnoreCase) >= 0
+                                      || type.IndexOf("Blend", StringComparison.OrdinalIgnoreCase) >= 0;
                     if (!isSurfLoft) return;
                     // Surface lofts (NetBlend) created via InsertLoftRefSurface2 may return null from GetDefinition();
                     // extract consumed profile/guide sketch count from sub-features.
@@ -1222,7 +1300,7 @@ namespace SolidworksExecution.Services
                 var def = feat.GetDefinition() as ISurfaceKnitFeatureData;
                 if (def == null) return;
                 bool acc = false;
-                try { acc = def.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
+                try { acc = !_skipAccessSelections && def.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
                 try
                 {
                     var kj = new JObject
@@ -1331,7 +1409,7 @@ namespace SolidworksExecution.Services
                 try { cj["propagate_tangent"] = def.TangentPropagation; } catch { }
                 try { if (def.KeepFeatures) cj["keep_features"] = true; } catch { }
                 bool acc = false;
-                try { acc = def.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
+                try { acc = !_skipAccessSelections && def.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
                 if (acc)
                 {
                     try
@@ -1392,7 +1470,7 @@ namespace SolidworksExecution.Services
                     ["miter_gap"] = R6(def.MiterGap),
                 };
                 bool acc = false;
-                try { acc = def.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
+                try { acc = !_skipAccessSelections && def.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
                 if (acc)
                 {
                     try
@@ -1441,7 +1519,7 @@ namespace SolidworksExecution.Services
                 }
                 catch { }
                 bool acc = false;
-                try { acc = def.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
+                try { acc = !_skipAccessSelections && def.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
                 if (acc)
                 {
                     try
@@ -1496,7 +1574,7 @@ namespace SolidworksExecution.Services
                 if (def == null) return;
                 var tj = new JObject();
                 bool acc = false;
-                try { acc = def.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
+                try { acc = !_skipAccessSelections && def.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
                 try
                 {
                     try { tj["trim_tools_count"] = def.GetTrimToolsCount(); } catch { }
@@ -1537,7 +1615,7 @@ namespace SolidworksExecution.Services
                     ["rot_origin"] = new JArray { R6(def.RotationOriginX), R6(def.RotationOriginY), R6(def.RotationOriginZ) },
                 };
                 bool acc = false;
-                try { acc = def.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
+                try { acc = !_skipAccessSelections && def.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
                 if (acc)
                 {
                     try
@@ -1612,7 +1690,7 @@ namespace SolidworksExecution.Services
                 }
                 catch { }
                 bool acc = false;
-                try { acc = def.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
+                try { acc = !_skipAccessSelections && def.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
                 if (acc)
                 {
                     try
@@ -1693,7 +1771,7 @@ namespace SolidworksExecution.Services
                 bj["position"] = pos;
                 if (def.ReverseDirection) bj["flip"] = true;
                 bool acc = false;
-                try { acc = def.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
+                try { acc = !_skipAccessSelections && def.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
                 if (acc)
                 {
                     try
@@ -1900,7 +1978,7 @@ namespace SolidworksExecution.Services
                     if (sdef == null) return;
                     var smj = new JObject { ["mirror_bodies"] = true };
                     bool sacc = false;
-                    try { sacc = sdef.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
+                    try { sacc = !_skipAccessSelections && sdef.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
                     try
                     {
                         var po = sdef.Face;
@@ -1960,7 +2038,7 @@ namespace SolidworksExecution.Services
                 }
                 var mj = new JObject();
                 bool acc = false;
-                try { acc = def.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
+                try { acc = !_skipAccessSelections && def.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
                 try
                 {
                     var planeObj = def.Plane;
@@ -2093,7 +2171,7 @@ namespace SolidworksExecution.Services
                 try { if (def.ConstantWidth) flj["constant_width"] = true; } catch { }
                 try { int ft = def.Type; if (ft != 0) flj["fillet_type"] = ft; } catch { }
                 bool acc = false;
-                try { acc = def.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
+                try { acc = !_skipAccessSelections && def.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
                 if (acc)
                 {
                     try
@@ -2277,7 +2355,7 @@ namespace SolidworksExecution.Services
                     ["outward"] = def.Direction,
                 };
                 bool acc = false;
-                try { acc = def.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
+                try { acc = !_skipAccessSelections && def.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
                 if (acc)
                 {
                     try
@@ -2454,7 +2532,7 @@ namespace SolidworksExecution.Services
                     bool acc = false;
                     try
                     {
-                        acc = ed2.AccessSelections(modelDoc as ModelDoc2, null);
+                        acc = !_skipAccessSelections && ed2.AccessSelections(modelDoc as ModelDoc2, null);
                         if (acc)
                         {
                             if (isUpToOrOffset)
@@ -2796,7 +2874,7 @@ namespace SolidworksExecution.Services
                     try
                     {
                         if (modelDoc != null)
-                            accessed = rd.AccessSelections(modelDoc, null);
+                            accessed = !_skipAccessSelections && rd.AccessSelections(modelDoc, null);
                         object axObj = rd.Axis;
                         if (axObj is ISketchLine skLine)
                         {
@@ -3388,7 +3466,7 @@ namespace SolidworksExecution.Services
                                 ["equal_spacing"] = equalSpacing,
                             };
                             bool acc = false;
-                            try { acc = cd.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
+                            try { acc = !_skipAccessSelections && cd.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
                             try
                             {
                                 try { if (cd.GeometryPattern) cp["geometry_pattern"] = true; } catch { }
@@ -3480,7 +3558,7 @@ namespace SolidworksExecution.Services
                             bool acc = false;
                             try
                             {
-                                acc = ld.AccessSelections(modelDoc, null);
+                                acc = !_skipAccessSelections && ld.AccessSelections(modelDoc, null);
                                 object[] pfeats = null;
                                 try { pfeats = ld.PatternFeatureArray as object[]; } catch { }
                                 if (pfeats != null && pfeats.Length > 0)
