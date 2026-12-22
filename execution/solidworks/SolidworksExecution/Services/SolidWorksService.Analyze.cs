@@ -464,11 +464,23 @@ namespace SolidworksExecution.Services
                             errCode ?? "FEATURE_MAP_FAILED", errMsg ?? "feature_map failed.");
                     results.Add(mapResult.ToString(Newtonsoft.Json.Formatting.None));
                 }
+                else if (analysisType == "loops")
+                {
+                    var partDoc = modelDoc as IPartDoc;
+                    if (partDoc == null)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "WRONG_DOCUMENT_TYPE",
+                            "analysis_type='loops' requires a part document.");
+
+                    int offset = Math.Max(0, p?.Value<int?>("offset") ?? 0);
+                    int limit = Math.Max(0, p?.Value<int?>("limit") ?? 0);
+                    results.Add(ReadFaceLoops(partDoc, offset, limit).ToString(Newtonsoft.Json.Formatting.None));
+                }
                 else
                 {
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "UNSUPPORTED_ANALYSIS_TYPE",
-                        $"analysis_type '{analysisType}' is not supported. Supported: mass_properties, geometry, bodies, edges, faces, features, sketch, feature_map.");
+                        $"analysis_type '{analysisType}' is not supported. Supported: mass_properties, geometry, bodies, edges, faces, features, sketch, feature_map, loops.");
                 }
 
                 // AnalyzeModel does NOT increment state_version — read-only, same pattern as VerifyState
@@ -4039,6 +4051,116 @@ namespace SolidworksExecution.Services
                 if (limit > 0) root["limit"] = limit;
                 root["has_more"] = (offset + facesArr.Count) < totalCount;
             }
+            root["faces"] = facesArr;
+            return root;
+        }
+
+        // v0.11.0: High-speed B-rep Face -> Loop (is_outer) -> Edge extraction in a single STA COM pass.
+        // Feeds 2.5D dumb-solid / SavedExtBody / SplitBody featurization without per-face Python roundtrips.
+        private JObject ReadFaceLoops(IPartDoc partDoc, int offset = 0, int limit = 0)
+        {
+            var swTotal = System.Diagnostics.Stopwatch.StartNew();
+            const long SoftBudgetMs = 60000;
+            var root = new JObject();
+            var facesArr = new JArray();
+
+            object[] bodies = partDoc.GetBodies2((int)swBodyType_e.swSolidBody, true) as object[];
+            int totalFaces = 0;
+            if (bodies != null)
+            {
+                foreach (var b in bodies)
+                {
+                    var body = b as IBody2;
+                    if (body != null) totalFaces += body.GetFaceCount();
+                }
+            }
+
+            int idx = 0;
+            bool budgetExceeded = false;
+            if (bodies != null)
+            {
+                foreach (var b in bodies)
+                {
+                    if (budgetExceeded || (limit > 0 && facesArr.Count >= limit)) break;
+                    var body = b as IBody2;
+                    if (body == null) continue;
+                    object[] faces = body.GetFaces() as object[];
+                    if (faces == null) continue;
+                    foreach (var f in faces)
+                    {
+                        var face = f as IFace2;
+                        if (face == null) continue;
+                        int curIdx = idx++;
+                        if (curIdx < offset) continue;
+                        if (limit > 0 && facesArr.Count >= limit) break;
+                        if (facesArr.Count > 0 && swTotal.ElapsedMilliseconds >= SoftBudgetMs)
+                        {
+                            budgetExceeded = true;
+                            break;
+                        }
+
+                        var fj = BuildFaceJson(face, curIdx);
+                        var loopsArr = new JArray();
+                        try
+                        {
+                            object[] loops = face.GetLoops() as object[];
+                            if (loops != null)
+                            {
+                                foreach (var lo in loops)
+                                {
+                                    var loop = lo as ILoop2;
+                                    if (loop == null) continue;
+                                    bool isOuter = false;
+                                    try { isOuter = loop.IsOuter(); } catch { }
+                                    var edgesArr = new JArray();
+                                    try
+                                    {
+                                        object[] loopEdges = loop.GetEdges() as object[];
+                                        if (loopEdges != null)
+                                        {
+                                            int eidx = 0;
+                                            foreach (var eo in loopEdges)
+                                            {
+                                                var edge = eo as IEdge;
+                                                if (edge == null) continue;
+                                                edgesArr.Add(BuildEdgeJson(edge, eidx++));
+                                            }
+                                        }
+                                    }
+                                    catch { }
+                                    loopsArr.Add(new JObject
+                                    {
+                                        ["is_outer"] = isOuter,
+                                        ["edge_count"] = edgesArr.Count,
+                                        ["edges"] = edgesArr
+                                    });
+                                }
+                            }
+                        }
+                        catch { }
+                        fj["loop_count"] = loopsArr.Count;
+                        fj["loops"] = loopsArr;
+                        facesArr.Add(fj);
+                    }
+                }
+            }
+
+            swTotal.Stop();
+            int nextOffset = offset + facesArr.Count;
+            bool hasMore = nextOffset < totalFaces;
+            ExecLog.Write($"ReadFaceLoops: returned={facesArr.Count} total={totalFaces} elapsed={swTotal.ElapsedMilliseconds}ms offset={offset} limit={limit} budget_exceeded={budgetExceeded}");
+
+            root["face_count"] = facesArr.Count;
+            root["total_face_count"] = totalFaces;
+            root["offset"] = offset;
+            if (limit > 0) root["limit"] = limit;
+            root["has_more"] = hasMore;
+            if (budgetExceeded)
+            {
+                root["budget_exceeded"] = true;
+                root["next_offset"] = nextOffset;
+            }
+            root["elapsed_ms"] = swTotal.ElapsedMilliseconds;
             root["faces"] = facesArr;
             return root;
         }

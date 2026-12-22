@@ -534,7 +534,7 @@
       "operation_id": "string (required, unique idempotency key)",
       "state_version": "integer (required, must match current execution state)",
       "params": {
-        "analysis_type": "string (required: 'mass_properties', 'geometry', 'bodies', 'edges', 'faces', 'features', 'sketch', or 'feature_map')",
+        "analysis_type": "string (required: 'mass_properties', 'geometry', 'bodies', 'edges', 'faces', 'features', 'sketch', 'feature_map', 'loops', or 'decompose_25d')",
         "name": "string (required only for analysis_type='sketch' — the sketch feature name, e.g. 'Sketch2')",
         "from_feature": "string (optional, feature_map only — start the walk at this tree feature name; default = tree base)",
         "to_feature": "string (optional, feature_map only — end the walk at this tree feature name; default = tree end)",
@@ -543,8 +543,8 @@
         "axis": "string (optional, edges/faces only — JSON '[x,y,z]'; keep only entities whose direction is ~parallel to axis: faces filter by planar NORMAL, edges by chord direction)",
         "precision": "integer (optional, default 6, range 6–12 — decimal places for sketch/face/edge/feature_map geometry; strict reconstruction typically uses 9; planar faces include d for n·x=d)",
         "document": "string (optional — title or full path of an open document to analyze without switching active document)",
-        "offset": "integer (optional, default 0 — 0-based pagination offset for features/faces/edges on large parts)",
-        "limit": "integer (optional, default 0 — max items to return for features/faces/edges; 0 = all)"
+        "offset": "integer (optional, default 0 — 0-based pagination offset for features/faces/edges/feature_map/loops on large parts)",
+        "limit": "integer (optional, default 0 — max items to return for features/faces/edges/feature_map/loops; 0 = all)"
       }
     },
     "output": "→ see execution-response.json — results encoded in CadState.Features list. mass_properties/geometry: flat 'key=value' strings. edges: a single JSON string {edge_count, edges:[{i,start,end,mid}]} (closed/circular edges also carry length). faces: a single JSON string {face_count, faces:[{i, planar, area, normal?, point?}]} (normal/point only for planar faces). features: a single consolidated JSON string {feature_count, features[], equations[]} — sketches carry a summary (counts [+circle]); NO raw segments. sketch: a single JSON string {name, sketch:{counts, segments[]}, plane} for the one named sketch. feature_map: a single JSON string {feature_count, map:[{feature, type, suppressed?, delta:{faces,edges,vertices}, consumed_edges:[{mid,len}], created_faces:[{point, normal?, planar, area}]}]} — coords in meters rounded to 6 decimals; delta/consumed/created present only for unsuppressed solid-affecting features (sketches/ref geometry are listed name+type only)."

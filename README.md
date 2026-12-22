@@ -21,11 +21,11 @@
 - `save_analysis → Feature Graph IR → rebuild_from_ir → compare_parts` 逆向回环。
 - DXF/DWG 图纸分析（当前 `analyze_drawing` 仅对带 `UP/DOWN` 折弯标注的钣金展开图提供直接构建路径；其他图纸返回 `NOT_DIRECT` 并附完整分析供 `submit_feature_graph` 使用）及 `submit_feature_graph` 正向建模。
 
-## 能力边界矩阵（`v0.10.0` 稳定基线）
+## 能力边界矩阵（`v0.11.0` 稳定基线）
 
-| 能力域 | `v0.10.0` 已验证覆盖（SW2024 SP4 / SW2026 SP0） | 明确边界 / `v0.11+` 路线图 |
+| 能力域 | `v0.11.0` 已验证覆盖（SW2024 SP4 / SW2026 SP0） | 明确边界 / `v0.12+` 路线图 |
 |---|---|---|
-| **实体特征** | 拉伸/切除（`blind`/`through_all`/`through_all_both`/`up_to_next`/`up_to_surface`/`offset_from_surface`/`up_to_body`/`mid_plane` + 原生 `from_offset` + `region_anchors` + 薄壁）、旋转（`boss`/`cut`/`one_direction`/`mid_plane`/`two_direction` + 外部基准轴 + 多构造线自动轴回读）、扫描/放样（引导线/相切控制）、筋、异型孔（2D/3D `point+axis`）、常半径/圆锥/完整圆角（`FullRound`）、倒角、抽壳、线性/圆周/曲线阵列（特征与多实体 `bodies`）、镜像（特征与多实体 + `knit_surfaces`）、实体分割（`split_body`）、组合（`combine`）、移动/复制实体（含零位移 `MOVE_NO_EFFECT` 守卫） | 变半径圆角（`VarFillet`）、派生 `SplitBody` 哑实体 B-rep 自动反特征识别 |
+| **实体特征** | 拉伸/切除（`blind`/`through_all`/`through_all_both`/`up_to_next`/`up_to_surface`/`offset_from_surface`/`up_to_body`/`mid_plane` + 原生 `from_offset` + `region_anchors` + 薄壁）、旋转（`boss`/`cut`/`one_direction`/`mid_plane`/`two_direction` + 外部基准轴 + 多构造线自动轴回读）、扫描/放样（引导线/相切控制）、筋、异型孔（2D/3D `point+axis`）、常半径/圆锥/完整圆角（`FullRound`）、倒角、抽壳、线性/圆周/曲线阵列（特征与多实体 `bodies`）、镜像（特征与多实体 + `knit_surfaces`）、实体分割（`split_body`）、组合（`combine`）、移动/复制实体（含零位移 `MOVE_NO_EFFECT` 守卫）、**2.5D 哑实体/派生体半自动反特征识别**（`analyze_model(loops)` 单趟 STA 环提取 + `analyze_model(decompose_25d)` 主轴/台阶/轴向孔/正交横孔 IR 草案生成） | 变半径圆角（`VarFillet`）、自由曲面体全自动反特征 |
 | **参数化草图** | 2D/3D 草图（直线/圆/圆弧/3点弧/矩形/椭圆/样条/直槽/弧槽/点 + B-Spline 阶数/控制点/节点向量导出）；Front/Top/Right/偏置面/翻转 frame 跨基准面 `add_dimension`（坐标 + 0 基 `entity_index`/`entity_index2`）；原生 `FullyDefineSketch` / `auto_dimension`；`analyze_model(sketch)` 求解状态（`under_defined`/`fully_defined`/`over_defined`）；`submit_feature_graph(sketch_mode="frozen"|"auto_dimension"|"fully_defined")` | — |
 | **钣金特征** | 基体法兰（含开轮廓宽度/中面）、草图折弯、边线法兰（自定义轮廓与长度模式）、褶边（`hem`）、斜接法兰（`miter_flange`）、闭合角（`closed_corner`）、实体转钣金（`convert_to_sheet_metal`） | 钣金薄壁切除、成形工具 |
 | **装配体与配合** | 多层嵌套子装配递归分析与自底向上重建（内容哈希去重）、批插组件（Gram-Schmidt 正交化 + 多语言默认配置别名 EN/ZH/RU/TR/DE/FR/JA/ES/KO/IT）、零部件线性/圆周阵列、标准配合 + `width` 四面配合 + `gear` + 原生 `set`（组件级 `lock`）+ `origin` 原点配合、`add_mates` 单次批建、装配 `faces`/`edges` 分页与 `space="world"` 世界坐标输出、轻化装配自动解析质量属性 | `PathMate` 创建、原生 `Belt/Chain` 特征创建（当前已支持识别 `belt` / `lock_to_sketch` 配合名） |
@@ -397,8 +397,11 @@
 - `v0.10.0` 稳定里程碑收口版（冻结 78 工具 + 14 资源 + 2 模板 + 28 词汇集/158 tokens 契约，SW2024 SP4 全量 12 项实机冒烟基线 + 300/300 适配器单测 + 68/68 编译器单测全绿）：
   - **汇总 `v0.9.0–v0.9.17` 全部实战演进**：完整收口大装配（`width` / `set` / `origin` / `add_mates` / `space="world"` / `mate_detail="full"` / `pose_relaxed` / 多语言默认配置别名 / 轻化质量解析）、高保真验证（`strict_extended` 六项判据 / `PASS_SURFACE_ONLY` / 惯性积双口径 / `torus`&`cone` 解析面配对 / `recipe.material`）、参数化草图（跨基准面 `add_dimension` / `entity_index` / `FullyDefineSketch` / `sketch_mode` / B-Spline 控制点与节点向量）、逆向自动 IR（3D `HoleWzd` / `FullRound` / `from_offset` / `region_anchors` / `curve_pattern.bodies` / 多构造线 `revolve` 自动轴回读）。
   - **补齐 `README.md` 能力边界矩阵**并固化 `docs/live-smoke-baseline-v0.10.0-sw2024.json` 实机基线；沿用 `v0.9.17` 实机验证 Release 二进制（零 C# 改动，0 Interop DLLs，10 个打包文件），供全员统一升级。
+- `v0.11.0` 高速 B-rep 环提取与 2.5D 哑实体/派生体半自动反特征识别（零新增顶层工具，保持 78 工具）：
+  - **新增 `analyze_model(analysis_type="loops")`（`SolidWorksService.Analyze.cs`）**：单趟 STA COM 遍历实体 `IFace2 -> ILoop2 (is_outer) -> IEdge`，复用 `BuildFaceJson`/`BuildEdgeJson`（完整保留 `planar`/`normal`/`d`/`cylinder` 与 `circle`/`arc` 圆心半径），支持 `offset`/`limit` 分页与 60s 软时间预算（`budget_exceeded`/`next_offset`）。
+  - **新增 `analyze_model(analysis_type="decompose_25d")`（`adapters/claude/brep_25d.py` + `server.py`）**：纯 Python 2.5D 哑实体（`SavedExtBody`/`SplitBody`/STEP 导入件）半自动反特征器，自动识别主拉伸轴（`z→front`/`y→top`/`x→right`）与 2.5D 覆盖率（`axis_coverage_ratio`），按端面高程分层生成 `mid_plane` 凸台切片、轴向通孔/盲孔与正交横孔切除，并经 `pycompiler.ir_schema.validate` 校验输出可直接送入 `submit_feature_graph` 的 `ir_draft`。
 
-上述修改已通过全量离线测试（含 `test_schema_contract.py`）。历史跨版本核心能力已在三版本验证；12 项实机冒烟基线已在 **SolidWorks 2024 SP4** 与 **SolidWorks 2026 SP0** 全量 **12/12 PASS**，**SolidWorks 2025 SP5** 详见 `docs/LIVE_SMOKE_BASELINE.md` 待复测项。`v0.10.0`（78 个 MCP 工具）离线契约 **78 工具 + 14 资源 + 2 模板 + VERSION=0.10.0 同步**，Release 校验清单同时包含执行层 ZIP 与 `execution/MCP_Solidworks_Mechdog.exe` 单文件 SHA-256。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
+上述修改已通过全量离线测试（含 `test_schema_contract.py`）。历史跨版本核心能力已在三版本验证；12 项实机冒烟基线已在 **SolidWorks 2024 SP4** 与 **SolidWorks 2026 SP0** 全量 **12/12 PASS**，**SolidWorks 2025 SP5** 详见 `docs/LIVE_SMOKE_BASELINE.md` 待复测项。`v0.11.0`（78 个 MCP 工具）离线契约 **78 工具 + 14 资源 + 2 模板 + VERSION=0.11.0 同步**，Release 校验清单同时包含执行层 ZIP 与 `execution/MCP_Solidworks_Mechdog.exe` 单文件 SHA-256。预编译 Release 的 `SHA256SUMS.txt` 仅对随附二进制有效（源码自编译因构建路径不同哈希会变化）；若处于代理缓存环境，建议通过 GitHub API `releases/assets/<asset_id>` 下载校验资产，版本查询以 `/tags` 或 `/releases` 列表为准。
 
 2026-12-06，`v0.1.0` 已在 SolidWorks 2024 SP4 上通过新零件、文档比较、索引边圆角、装配批量写入、up_to_body、圆形几何阵列、抽壳和 15 实例输送机只读实机回归。
 

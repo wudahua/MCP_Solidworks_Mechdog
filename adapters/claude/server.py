@@ -1752,7 +1752,7 @@ def save_document(file_path: str = "", document: str = "") -> str:
 # ---------------------------------------------------------------------------
 @mcp.tool(structured_output=False)
 def analyze_model(
-    analysis_type: Literal["mass_properties", "geometry", "bodies", "edges", "faces", "features", "sketch", "feature_map"],
+    analysis_type: Literal["mass_properties", "geometry", "bodies", "edges", "faces", "features", "sketch", "feature_map", "loops", "decompose_25d"],
     name: str = "",
     from_feature: str = "",
     to_feature: str = "",
@@ -1761,8 +1761,8 @@ def analyze_model(
     axis: str = "",
     precision: Annotated[int, Field(ge=6, le=12, description="Decimal places for geometry reads; default 6, strict reconstruction typically 9")] = 6,
     document: str = "",
-    offset: Annotated[int, Field(ge=0, description="0-based pagination offset for features/faces/edges/feature_map on large parts (default 0)")] = 0,
-    limit: Annotated[int, Field(ge=0, description="Max items to return for features/faces/edges/feature_map (0 = all; e.g. 8-25 to prevent 120s timeout on 600+ face parts)")] = 0,
+    offset: Annotated[int, Field(ge=0, description="0-based pagination offset for features/faces/edges/feature_map/loops on large parts (default 0)")] = 0,
+    limit: Annotated[int, Field(ge=0, description="Max items to return for features/faces/edges/feature_map/loops (0 = all; e.g. 8-25 to prevent 120s timeout on 600+ face parts)")] = 0,
 ) -> str:
     """Analyze the active SolidWorks PART or ASSEMBLY document (read-only, does NOT change state).
     analysis_type='mass_properties': returns volume, surface_area, center of gravity (cx, cy, cz), mass,
@@ -1820,6 +1820,14 @@ def analyze_model(
         Sketches/planes are listed without a delta; suppressed features are skipped. Optional from_feature/to_feature
         (tree names) limit the walk to a range. NON-DESTRUCTIVE: the rollback bar is restored to the end, nothing is
         saved — but it does rebuild the model feature-by-feature, so it is the slowest mode on big trees.
+    analysis_type='loops': high-speed single-pass B-rep Face -> Loop (is_outer) -> Edge extraction in STA COM.
+        Each solid face carries its geometry (planar/kind/area/normal/d/point or cylinder origin/axis/radius) plus
+        loops:[{is_outer, edge_count, edges:[...]}] where each edge matches 'edges' format (kind/start/end/mid/center/radius).
+        Supports offset/limit pagination and a 60s soft time budget (budget_exceeded/next_offset).
+    analysis_type='decompose_25d': pure-Python 2.5D B-rep semi-automatic featurizer for dumb solids / SavedExtBody /
+        SplitBody parts. Fetches 'loops' (auto-paging if needed), detects principal extrusion axis (z->front, y->top,
+        x->right) and axis_coverage_ratio, slices cap elevations into mid_plane boss slabs + axial/transverse circular
+        hole cuts, and returns a schema-validated Feature Graph IR draft (ir_draft) ready for submit_feature_graph.
 
     near / k / axis (edges and faces modes ONLY — a TARGETED read instead of the full dump): when you already
         know approximately where the geometry is (the common build-time case — you almost always do), pass
@@ -1834,6 +1842,36 @@ def analyze_model(
         constant d for n·x=d, computed from RAW normal + RAW on-plane point before final rounding.
     document: optional title or full path of an open document to analyze (defaults to active).
     Does NOT increment state_version."""
+    if analysis_type == "decompose_25d":
+        from brep_25d import decompose_25d as _decompose_25d
+        all_faces: list = []
+        cur_offset = offset
+        doc_title = ""
+        for _ in range(20):
+            lp: dict = {"analysis_type": "loops", "precision": precision}
+            if document:
+                lp["document"] = document
+            if cur_offset > 0:
+                lp["offset"] = cur_offset
+            if limit > 0:
+                lp["limit"] = limit
+            resp = _call_raw("analyze_model", lp)
+            if resp.get("status") != "COMPLETED":
+                return map_response(resp)
+            if not doc_title:
+                doc_title = ((resp.get("cadState") or {}).get("activeDocument") or "").strip()
+            items = _analysis_items(resp)
+            page = json.loads(items[0]) if items else {}
+            page_faces = page.get("faces") or []
+            all_faces.extend(page_faces)
+            if limit > 0 or not page.get("has_more") or not page_faces:
+                break
+            cur_offset = int(page.get("next_offset") or (cur_offset + len(page_faces)))
+        part_name = (name or os.path.splitext(os.path.basename(doc_title))[0] or "decomposed_25d").strip()
+        result = _decompose_25d({"faces": all_faces}, name=part_name, precision=precision)
+        result["source_face_count"] = len(all_faces)
+        return json.dumps(result, ensure_ascii=False, separators=(",", ":"))
+
     params = {
         "analysis_type": analysis_type, "name": name,
         "from_feature": from_feature, "to_feature": to_feature,
