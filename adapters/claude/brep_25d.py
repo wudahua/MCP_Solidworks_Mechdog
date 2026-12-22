@@ -167,6 +167,24 @@ def _loop_as_full_circle(
             cu, cv = _project_uv(c, spec)
             return (cu, cv, float(r))
         return None
+    # v0.12.2: SolidWorks 2026 occasionally represents a full closed circular hole loop as a
+    # single closed 'spline' edge (start == end, mid = antipodal point, length ≈ pi * diameter).
+    if len(edges) == 1 and str(edges[0].get("kind") or "") == "spline":
+        p_start = _vec3(edges[0].get("start"))
+        p_end = _vec3(edges[0].get("end"))
+        p_mid = _vec3(edges[0].get("mid"))
+        length = edges[0].get("length")
+        if p_start is not None and p_end is not None and p_mid is not None and isinstance(length, (int, float)):
+            u_s, v_s = _project_uv(p_start, spec)
+            u_e, v_e = _project_uv(p_end, spec)
+            u_m, v_m = _project_uv(p_mid, spec)
+            if _dist2((u_s, v_s), (u_e, v_e)) <= _GEOM_TOL:
+                diam = _dist2((u_s, v_s), (u_m, v_m))
+                if diam > 1e-6:
+                    expected_len = math.pi * diam
+                    if abs(float(length) - expected_len) / expected_len <= 0.02:
+                        return (0.5 * (u_s + u_m), 0.5 * (v_s + v_m), 0.5 * diam)
+        return None
     if len(edges) >= 2 and all(str(e.get("kind") or "") in ("arc", "circle") for e in edges):
         centers: List[Tuple[float, float]] = []
         radii: List[float] = []
@@ -515,11 +533,16 @@ def _decompose_single_body(
                     "unsupported_edges": unsup,
                     "open_endpoints": dangling,
                 })
-                warnings.append(
-                    f"Face #{fi} loop #{lp_idx} ({'outer' if is_outer else 'inner'}) skipped: "
-                    f"{unsup} unsupported edge(s) (e.g. intersection spline), contour is open "
-                    f"({len(dangling)} dangling endpoint(s)) and excluded from ir_draft."
-                )
+                if dangling:
+                    warnings.append(
+                        f"Face #{fi} loop #{lp_idx} ({'outer' if is_outer else 'inner'}) skipped: "
+                        f"{unsup} unsupported edge(s), contour is open ({len(dangling)} dangling endpoint(s)) and excluded from ir_draft."
+                    )
+                else:
+                    warnings.append(
+                        f"Face #{fi} loop #{lp_idx} ({'outer' if is_outer else 'inner'}) skipped: "
+                        f"{unsup} unsupported edge(s) (non-analytic curve) excluded from ir_draft."
+                    )
                 continue
             if not prims:
                 continue

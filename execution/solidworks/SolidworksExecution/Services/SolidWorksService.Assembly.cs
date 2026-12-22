@@ -473,6 +473,18 @@ namespace SolidworksExecution.Services
                             int mtype = -1;
                             try { mtype = mate.Type; } catch { }
                             mj["type"] = MateTypeName(mtype);
+                            if (mtype == 10)
+                            {
+                                string subTypeName = "";
+                                try { subTypeName = sub.GetTypeName2() ?? ""; } catch { }
+                                string mName = sub.Name ?? "";
+                                if (subTypeName.IndexOf("Belt", StringComparison.OrdinalIgnoreCase) >= 0
+                                    || mName.IndexOf("Belt", StringComparison.OrdinalIgnoreCase) >= 0
+                                    || mName.Contains("皮带"))
+                                {
+                                    mj["derived_from"] = "belt";
+                                }
+                            }
                             try
                             {
                                 string rawAlign = MateAlignName(mate.Alignment);

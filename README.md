@@ -1,8 +1,8 @@
-# MCP_Solidworks_Mechdog 0.12.1
+# MCP_Solidworks_Mechdog 0.12.2
 
-![version](https://img.shields.io/badge/version-0.12.1-blue) ![license](https://img.shields.io/badge/license-AGPL--3.0-green) ![platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey) ![python](https://img.shields.io/badge/python-3.9%2B-blue) ![SolidWorks](https://img.shields.io/badge/SolidWorks-2024%20%2F%202025%20%2F%202026-orange) ![MCP](https://img.shields.io/badge/MCP-stdio-purple)
+![version](https://img.shields.io/badge/version-0.12.2-blue) ![license](https://img.shields.io/badge/license-AGPL--3.0-green) ![platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey) ![python](https://img.shields.io/badge/python-3.9%2B-blue) ![SolidWorks](https://img.shields.io/badge/SolidWorks-2024%20%2F%202025%20%2F%202026-orange) ![MCP](https://img.shields.io/badge/MCP-stdio-purple)
 
-当前正式版 **`v0.12.1`**（2026-12-22，公开工具 **79** / `search` 发现模式置顶 **5** 工具，14 个资源 + 2 个模板，预编译执行层 0 残留 Interop DLL，离线测试 **313/313 PASS**）。本版集中收口 `v0.11.0–v0.12.0` 与两份 SW2026 SP0 实战反馈：上线高速 B-rep 环提取（`analyze_model(loops)`）、2.5D 哑实体/STEP 反特征器（`analyze_model(decompose_25d)`，含非圆通槽/盲腔、切片合并、过渡面 `face_accounting`、多实体拆解与相贯样条开口轮廓闭合性门禁）、FeatureWorks 薄适配（`recognize_features`，含 3D Interconnect 链接守卫）、`cad-planner/step_reverse/` Gate D/E/F 验证框架，并修复 `swMateType_e=10`（`gear`）映射、补齐 `surface_revolve` IR、33 点隐式样条采样与哑实体/装配 `fixed_state` 合规透明度。[实机冒烟基线](docs/LIVE_SMOKE_BASELINE.md) · [GitHub Release](https://github.com/wudahua/MCP_Solidworks_Mechdog/releases/tag/v0.12.1)
+当前正式版 **`v0.12.2`**（2026-12-22，公开工具 **79** / `search` 发现模式置顶 **5** 工具，14 个资源 + 2 个模板，预编译执行层 0 残留 Interop DLL）。本版响应 9 份 SW2024 SP4 / SW2026 SP0 一线实机验收反馈，交付 9 项精准修复：一键升级脚本动态发现 Release ZIP 资产名；`brep_25d` 识别 SW2026 单条闭合整圆 `spline` 内环并拆分诊断文案；`open_document` 规范化 STEP 正斜杠路径；`recognize_features` 修正 `MBimport` 归类并消除 0 识别假 `COMPLETE`；`surface_feature(revolve)` 无轴段 fail-closed；`thin_ir_mapper` 忽略树尾纯点/纯构造未消费草图（如 Excavator `Sketch28`）；`submit_feature_graph`/`validate_ir`/`attach_ir` 新增 `graph_file` 与 `base_dir`（跨机相对路径基准）；`analyze_assembly(mates)` 区分皮带派生配合 `derived_from="belt"`；同步扩展 `find_doc_drift()` 门禁。[实机冒烟基线](docs/LIVE_SMOKE_BASELINE.md) · [GitHub Release](https://github.com/wudahua/MCP_Solidworks_Mechdog/releases/tag/v0.12.2)
 
 > 让 AI 客户端通过 MCP，直接在 SolidWorks 里创建与逆向重建**原生可编辑的参数化特征树**——不是死网格，也不是脚本录屏模拟。
 
@@ -207,6 +207,7 @@ WorkBuddy / Claude / Cursor / Codex (MCP stdio)
 
 ## 近期版本演进
 
+- **`v0.12.2`（2026-12-22）**：9 项 SW2024/SW2026 一线验收精准修复——`upgrade_mechdog.ps1` 动态发现 Release ZIP 资产名；`brep_25d` 识别单条闭合整圆 `spline` 内环；`open_document` 规范化 STEP 正斜杠路径；`recognize_features` 修正 `MBimport` 分类与 0 识别假 `COMPLETE`；`surface_feature(revolve)` 无轴 fail-closed；`thin_ir_mapper` 忽略树尾纯点/纯构造未消费草图；`submit_feature_graph`/`validate_ir`/`attach_ir` 增 `graph_file` + `base_dir`；`analyze_assembly(mates)` 标注皮带派生 `derived_from="belt"`；扩展 `find_doc_drift()`。
 - **`v0.12.1`（2026-12-22）**：SW2026 双份实战反馈质量加固——`brep_25d` 轮廓闭合性门禁与显式降级 + 偏置草图 `frame`；修复 `swMateType_e=10` 为 `"gear"` 并补全全枚举；补齐 `surface_revolve` IR；`save_body_as_part` 哑实体风险告警、`compare_assemblies` `fixed_state`、`save_analysis` 显式 `rotation_order` 与 33 点隐式样条采样。
 - **`v0.12.0`（2026-12-22）**：STEP 逆向原生特征树统一底座（Phase 0 + Phase 1 + 2.5D 深化）——新增 `recognize_features`（FeatureWorks 晚绑定薄适配 + 3D Interconnect 守卫）、`brep_25d` 非圆通槽/盲腔与多实体拆解、`cad-planner/step_reverse/` Gate D/E/F 验证器，SW2024 SP4 实机 3 件真实 `.STEP` 端到端 L4 `PASS_STRICT_EXTENDED`。
 - **`v0.11.0`（2026-12-22）**：新增 `analyze_model(loops)` 单趟 STA B-rep 环提取与 `analyze_model(decompose_25d)` 2.5D 半自动反特征器。

@@ -585,7 +585,10 @@ def save_body_as_part(body_index: int, file_path: str) -> str:
     SOURCE coordinates (recover the instance transform separately); the new part is saved to
     file_path and closed, and the source document is re-activated. Use for flattened assembly
     imports whose per-part files don't exist: one file per DISTINCT body (fingerprint-deduped),
-    then instances reference it with recovered transforms."""
+    then instances reference it with recovered transforms.
+    NOTE: produces a BaseBody-only dumb solid (0 sketches, 0 parametric features) and appends
+    warning=DUMB_SOLID_COMPLIANCE_RISK(BaseBody_only_not_feature_level) on COMPLETED — do not
+    substitute it for feature-level reconstruction when parametric feature trees are required."""
     res = _call("save_body_as_part", {"body_index": body_index, "file_path": file_path})
     if res.startswith("COMPLETED"):
         res += " | warning=DUMB_SOLID_COMPLIANCE_RISK(BaseBody_only_not_feature_level)"
@@ -3131,18 +3134,86 @@ def _ir_validation_errors(graph_obj) -> list:
     return validate_graph(graph_obj)
 
 
-@mcp.tool(structured_output=False)
-def validate_ir(graph: str) -> str:
-    """Validate a Feature Graph IR without opening SolidWorks or changing any CAD/file state.
-    graph: complete graph as a JSON STRING. Uses the same pycompiler validator as
-    submit_feature_graph/rebuild_from_ir. Returns VALID with node count and part/assembly kind,
-    or INVALID with every structural/grammar error. It does NOT prove geometric feasibility."""
-    try:
-        graph_obj = json.loads(graph)
-    except Exception as ex:
-        return f"INVALID | INVALID_JSON | {ex}"
+def _resolve_relative_component_paths(graph_obj: dict, base_dir: str) -> dict:
+    """Resolve relative component source.path entries against base_dir (non-mutating copy)."""
+    if not base_dir or not isinstance(graph_obj, dict):
+        return graph_obj
+    nodes = graph_obj.get("nodes")
+    if not isinstance(nodes, list):
+        return graph_obj
+    abs_base = os.path.abspath(base_dir)
+    changed = False
+    new_nodes = []
+    for n in nodes:
+        if isinstance(n, dict) and n.get("type") == "component":
+            n2 = dict(n)
+            src = n2.get("source")
+            if isinstance(src, dict) and isinstance(src.get("path"), str) and src["path"].strip():
+                p = src["path"].strip()
+                if not os.path.isabs(p):
+                    src2 = dict(src)
+                    src2["path"] = os.path.normpath(os.path.join(abs_base, p))
+                    n2["source"] = src2
+                    changed = True
+            if isinstance(n2.get("subassembly_graph"), dict):
+                sub2 = _resolve_relative_component_paths(n2["subassembly_graph"], abs_base)
+                if sub2 is not n2["subassembly_graph"]:
+                    n2["subassembly_graph"] = sub2
+                    changed = True
+            new_nodes.append(n2)
+        else:
+            new_nodes.append(n)
+    if not changed:
+        return graph_obj
+    out = dict(graph_obj)
+    out["nodes"] = new_nodes
+    return out
+
+
+def _load_graph_input(graph: str = "", graph_file: str = "", base_dir: str = "") -> tuple[dict, str]:
+    """Load a Feature Graph IR from inline JSON string or UTF-8 file, resolving relative component paths.
+    Returns (graph_obj, error_message_or_empty)."""
+    has_str = bool(graph and graph.strip())
+    has_file = bool(graph_file and graph_file.strip())
+    if has_str and has_file:
+        return {}, "INVALID_PARAMETER | pass either graph OR graph_file, not both"
+    if not has_str and not has_file:
+        return {}, "MISSING_PARAMETER | either graph or graph_file is required"
+    resolved_base = base_dir.strip() if base_dir else ""
+    if has_file:
+        gpath = os.path.abspath(graph_file.strip())
+        if not os.path.isfile(gpath):
+            return {}, f"FILE_NOT_FOUND | graph_file not found: {gpath}"
+        try:
+            with open(gpath, "r", encoding="utf-8-sig") as fh:
+                graph_obj = json.load(fh)
+        except Exception as ex:
+            return {}, f"INVALID_JSON | failed to parse graph_file '{gpath}': {ex}"
+        if not resolved_base:
+            resolved_base = os.path.dirname(gpath)
+    else:
+        try:
+            graph_obj = json.loads(graph)
+        except Exception as ex:
+            return {}, f"INVALID_JSON | {ex}"
     if not isinstance(graph_obj, dict):
-        return "INVALID | graph root must be a JSON object"
+        return {}, "INVALID_GRAPH | graph root must be a JSON object"
+    if resolved_base:
+        graph_obj = _resolve_relative_component_paths(graph_obj, resolved_base)
+    return graph_obj, ""
+
+
+@mcp.tool(structured_output=False)
+def validate_ir(graph: str = "", graph_file: str = "", base_dir: str = "") -> str:
+    """Validate a Feature Graph IR without opening SolidWorks or changing any CAD/file state.
+    graph: complete graph as a JSON STRING (mutually exclusive with graph_file).
+    graph_file (optional, v0.12.2): path to a UTF-8 JSON file containing the graph (recommended for 20+ node graphs).
+    base_dir (optional, v0.12.2): base directory for resolving relative component source.path entries (defaults to graph_file directory).
+    Uses the same pycompiler validator as submit_feature_graph/rebuild_from_ir. Returns VALID with node count
+    and part/assembly kind, or INVALID with every structural/grammar error. It does NOT prove geometric feasibility."""
+    graph_obj, load_err = _load_graph_input(graph, graph_file, base_dir)
+    if load_err:
+        return f"INVALID | {load_err}"
     try:
         errors = _ir_validation_errors(graph_obj)
     except Exception as ex:
@@ -3157,23 +3228,22 @@ def validate_ir(graph: str) -> str:
 
 
 @mcp.tool(structured_output=False)
-def attach_ir(artifact_path: str, graph: str) -> str:
+def attach_ir(artifact_path: str, graph: str = "", graph_file: str = "", base_dir: str = "") -> str:
     """Validate and atomically attach a graph to an analysis artifact, with NO CAD execution.
     artifact_path: an existing *.analysis.json produced by save_analysis. The source CAD path and
         sha256 in identity must still match the current file; stale/missing identity is rejected.
-    graph: complete graph JSON STRING. Invalid graphs are never written. Part/assembly kind must
-        match document_type. The existing artifact is preserved as <artifact>.bak; the new ir block
-        is ALWAYS verification.status='unverified' until rebuild_from_ir + compare_* actually run.
+    graph: complete graph JSON STRING (mutually exclusive with graph_file).
+    graph_file (optional, v0.12.2): path to a UTF-8 JSON file containing the graph.
+    base_dir (optional, v0.12.2): base directory for resolving relative component source.path entries.
+    Invalid graphs are never written. Part/assembly kind must match document_type. The existing artifact is
+    preserved as <artifact>.bak; the new ir block is ALWAYS verification.status='unverified' until rebuild_from_ir + compare_* actually run.
     Returns artifact path, node count and source hash. Does NOT modify the source CAD file."""
     path = os.path.abspath(artifact_path)
     if not os.path.isfile(path):
         _fail(f"FAILED | ARTIFACT_NOT_FOUND | {path}")
-    try:
-        graph_obj = json.loads(graph)
-    except Exception as ex:
-        _fail(f"FAILED | INVALID_JSON | {ex}")
-    if not isinstance(graph_obj, dict):
-        _fail("FAILED | INVALID_GRAPH | graph root must be an object")
+    graph_obj, load_err = _load_graph_input(graph, graph_file, base_dir)
+    if load_err:
+        _fail(f"FAILED | {load_err}")
     try:
         errors = _ir_validation_errors(graph_obj)
     except Exception as ex:
@@ -4503,6 +4573,11 @@ def compare_assemblies(
         rotation (radians, default 1e-6) tolerances for component transform checks.
     mate_detail (optional, v0.9.13): 'summary' (default) or 'full' (pairs mates between A and B and
         reports alignment match count, max distance/angle value delta, and entity-kind mismatches).
+    verification_policy (optional, v0.9.17): 'strict' (default — requires mates to match too) or
+        'pose_relaxed' (returns verified_criteria=POSE_VERIFIED_RELAXED when component set, poses,
+        and mass properties all match even if mate count/types differ).
+    Output also includes fixed_state (A=<n>fixed/<m>float B=<n>fixed/<m>float) so pose-locked
+    rebuilds are clearly distinguished from floating-DOF equivalents.
 
     Multiple instances of the same component are paired by nearest pose (order-independent);
     locale default configurations ('Default' / '默认' / 'По умолчанию' / 'Varsayılan' etc.) are treated as equivalent.
@@ -5562,7 +5637,7 @@ def _run_graph(graph_obj, fresh_document, *, close_previous: bool = False,
 
 @mcp.tool(structured_output=False)
 def submit_feature_graph(
-    graph: str,
+    graph: str = "",
     fresh_document: bool = True,
     close_previous: bool = False,
     checkpoint_path: str = "",
@@ -5570,6 +5645,8 @@ def submit_feature_graph(
     discard_on_failure: bool = False,
     defer_mate_rebuild: bool = False,
     sketch_mode: Literal["frozen", "auto_dimension", "fully_defined"] = "frozen",
+    graph_file: str = "",
+    base_dir: str = "",
 ) -> str:
     """Build a part (or assembly) from a Feature Graph IR in ONE call — the deterministic
     compiler lowers each IR node to the right low-level tool sequence and resolves references
@@ -5586,7 +5663,7 @@ def submit_feature_graph(
     LARGEST coherent batches (fresh_document=True for the first, append with fresh_document=False),
     never one node at a time.
 
-    graph: the Feature Graph as a JSON STRING. Authoring from DESIGN INTENT: read the MCP resource
+    graph: the Feature Graph as a JSON STRING (mutually exclusive with graph_file). Authoring from DESIGN INTENT: read the MCP resource
         `recipe://usage/forward` FIRST (grammar, anchor design, self-verification), plus
         `schema://feature-graph` — the schema IS the capability registry.
         Replaying an ANALYZED part instead: `recipe://usage/canonicalization` +
@@ -5596,6 +5673,11 @@ def submit_feature_graph(
         sketched_bend consume the IMMEDIATELY preceding sketch node; loft profiles, a sweep's
         path, pattern seeds and mirror features reference EARLIER nodes by id; an optional
         graph-level material {name, library?} applies after the last node.
+    graph_file (optional, v0.12.2): path to a UTF-8 JSON file containing the Feature Graph (mutually
+        exclusive with graph; recommended for 20+ node / 30–60 KB graphs to avoid inline escaping).
+    base_dir (optional, v0.12.2): base directory for resolving relative component source.path entries
+        in assembly graphs (defaults to graph_file's parent directory when graph_file is given,
+        preventing relative paths from resolving against the execution server CWD).
     fresh_document (default True): open a new blank document first — part graphs a part,
         assembly graphs (component/mate nodes) an assembly. Pass False to build into the
         CURRENT active document instead.
@@ -5614,10 +5696,9 @@ def submit_feature_graph(
     (reported, never hidden). The adapter resyncs state_version after every run, so subsequent
     normal tools keep working. Verify the result objectively (analyze_model / compare_parts) —
     never assume."""
-    try:
-        graph_obj = json.loads(graph)
-    except Exception as ex:  # noqa: BLE001
-        _fail(f"FAILED | INVALID_JSON | the graph is not valid JSON: {ex}")
+    graph_obj, load_err = _load_graph_input(graph, graph_file, base_dir)
+    if load_err:
+        _fail(f"FAILED | {load_err}")
     if defer_mate_rebuild and isinstance(graph_obj, dict) and not graph_obj.get("defer_mate_rebuild"):
         graph_obj = dict(graph_obj)
         graph_obj["defer_mate_rebuild"] = True

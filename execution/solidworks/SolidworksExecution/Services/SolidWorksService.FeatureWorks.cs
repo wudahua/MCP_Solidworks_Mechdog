@@ -37,7 +37,8 @@ namespace SolidworksExecution.Services
             "HistoryFolder", "SensorFolder", "DetailCabinet", "SolidBodyFolder", "SurfaceBodyFolder",
             "MaterialFolder", "RefPlane", "OriginProfileFeature", "ProfileFeature", "3DProfileFeature",
             "ConfigTableFolder", "TableFolder", "DesignTableFolder", "FtrFolder", "SelectionSetFolder",
-            "CommentsFolder", "FavoriteFolder", "EnvFolder", "DocsFolder", "EqnFolder", "RefAxis", "RefPoint"
+            "CommentsFolder", "FavoriteFolder", "EnvFolder", "DocsFolder", "EqnFolder", "RefAxis", "RefPoint",
+            "InkMarkupFolder", "Annotations", "LiveSectionFolder"
         };
 
         /// <summary>
@@ -247,7 +248,10 @@ namespace SolidworksExecution.Services
                         sketchCount++;
                     }
                     else if (ftype.IndexOf("Imported", StringComparison.OrdinalIgnoreCase) >= 0
+                          || ftype.IndexOf("MBimport", StringComparison.OrdinalIgnoreCase) >= 0
+                          || ftype.IndexOf("ImportBody", StringComparison.OrdinalIgnoreCase) >= 0
                           || ftype.IndexOf("SavedExtBody", StringComparison.OrdinalIgnoreCase) >= 0
+                          || ftype.IndexOf("BaseBody", StringComparison.OrdinalIgnoreCase) >= 0
                           || ftype.IndexOf("Stock", StringComparison.OrdinalIgnoreCase) >= 0)
                     {
                         importedArr.Add(new JObject { ["name"] = fname, ["type"] = ftype, ["error_code"] = errCode });
@@ -266,7 +270,7 @@ namespace SolidworksExecution.Services
                 }
 
                 string statusHint;
-                if (nativeArr.Count == 0)
+                if (recognizedCount <= 0 || !created || nativeArr.Count == 0)
                     statusHint = "NO_FEATURES_CREATED";
                 else if (importedArr.Count == 0 && errorArr.Count == 0 && !allowFailCreation)
                     statusHint = "COMPLETE";

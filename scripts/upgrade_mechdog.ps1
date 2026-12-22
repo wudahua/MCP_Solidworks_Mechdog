@@ -117,7 +117,28 @@ if (-not $SkipGitPull) {
 
 Write-Step "3/6 Resolving release tag & downloading assets from $Repo"
 $Tag = Resolve-TargetTag -RequestedVersion $Version -TargetRepo $Repo
-$ZipName = "MCP_Solidworks_Mechdog-$Tag-execution.zip"
+$CandidateZipNames = @(
+    "MCP_Solidworks_Mechdog-$Tag-win-x64.zip",
+    "MCP_Solidworks_Mechdog-$Tag-execution-win-x64.zip",
+    "MCP_Solidworks_Mechdog-$Tag-execution.zip"
+)
+
+$headers = @{ "User-Agent" = "MCP_Solidworks_Mechdog-Upgrader" }
+$rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/tags/$Tag" -Headers $headers -UseBasicParsing
+$zipAsset = $null
+foreach ($cand in $CandidateZipNames) {
+    $zipAsset = $rel.assets | Where-Object { $_.name -eq $cand } | Select-Object -First 1
+    if ($zipAsset) { break }
+}
+if (-not $zipAsset) {
+    $zipAsset = $rel.assets | Where-Object { $_.name -like "MCP_Solidworks_Mechdog-$Tag*.zip" } | Select-Object -First 1
+}
+$sumsAsset = $rel.assets | Where-Object { $_.name -eq "SHA256SUMS.txt" } | Select-Object -First 1
+if (-not $zipAsset -or -not $sumsAsset) {
+    $avail = ($rel.assets | ForEach-Object { $_.name }) -join ", "
+    throw "Release $Tag is missing execution ZIP or SHA256SUMS.txt (available assets: $avail)."
+}
+$ZipName = $zipAsset.name
 Write-Host "Target release: $Tag ($ZipName)"
 
 $TmpDir = Join-Path ([IO.Path]::GetTempPath()) ("mechdog-upgrade-" + [Guid]::NewGuid().ToString("N"))
@@ -137,13 +158,6 @@ try {
     }
 
     if (-not $downloadedWithGh) {
-        $headers = @{ "User-Agent" = "MCP_Solidworks_Mechdog-Upgrader" }
-        $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/tags/$Tag" -Headers $headers -UseBasicParsing
-        $zipAsset = $rel.assets | Where-Object { $_.name -eq $ZipName } | Select-Object -First 1
-        $sumsAsset = $rel.assets | Where-Object { $_.name -eq "SHA256SUMS.txt" } | Select-Object -First 1
-        if (-not $zipAsset -or -not $sumsAsset) {
-            throw "Release $Tag is missing $ZipName or SHA256SUMS.txt."
-        }
         $assetHeaders = @{
             "User-Agent" = "MCP_Solidworks_Mechdog-Upgrader"
             "Accept"     = "application/octet-stream"

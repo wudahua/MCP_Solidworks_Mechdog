@@ -422,6 +422,9 @@ namespace SolidworksExecution.Services
                 if (string.IsNullOrEmpty(filePath))
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "MISSING_PARAMETER", "file_path is required.");
+                // v0.12.2: Normalize forward slashes to Windows backslashes before OpenDoc6/LoadFile4.
+                // SW2026 LoadFile4 fails with errors=2097152 on forward-slash STEP paths ('F:/a.step').
+                filePath = System.IO.Path.GetFullPath(filePath.Replace('/', '\\'));
                 if (!System.IO.File.Exists(filePath))
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "FILE_NOT_FOUND", $"No file at '{filePath}'.");

@@ -529,13 +529,23 @@ namespace SolidworksExecution.Services
                     if (!SelectFeatureOrSketchByName(modelDoc, sketchName, false, 0))
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                             "SKETCH_NOT_FOUND", $"Sketch '{sketchName}' not found.");
-                    modelDoc.Extension.SelectByID2("", "SKETCHSEGMENT", (ax1 + ax2) / 2.0, (ay1 + ay2) / 2.0, 0, true, 16, null, 0);
+                    int sheetBefore = ((modelDoc as IPartDoc)?.GetBodies2((int)swBodyType_e.swSheetBody, true) as object[])?.Length ?? 0;
+                    bool axisSelected = modelDoc.Extension.SelectByID2("", "SKETCHSEGMENT", (ax1 + ax2) / 2.0, (ay1 + ay2) / 2.0, 0, true, 16, null, 0);
+                    if (!axisSelected)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "SURFACE_CREATION_FAILED",
+                            $"surface_feature(revolve) could not select an axis segment in sketch '{sketchName}' at midpoint ({(ax1 + ax2) / 2.0:G6}, {(ay1 + ay2) / 2.0:G6}). Add a construction centerline and pass matching axis_x1/y1..axis_x2/y2.");
 
                     createdFeat = featureMgr.FeatureRevolve2(
                         true, false, false, false, false, false,
                         0, 0, angleRad, 0.0, false, false,
                         0.0, 0.0, 0, 0.0, 0.0,
                         false, false, false) as IFeature;
+                    int sheetAfter = ((modelDoc as IPartDoc)?.GetBodies2((int)swBodyType_e.swSheetBody, true) as object[])?.Length ?? 0;
+                    if (createdFeat == null || sheetAfter <= sheetBefore)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "SURFACE_CREATION_FAILED",
+                            $"surface_feature(revolve) produced no new sheet body (sketch='{sketchName}', sheet_bodies {sheetBefore}->{sheetAfter}). Ensure the sketch has a valid profile and axis segment.");
                 }
                 else if (featureType == "loft")
                 {

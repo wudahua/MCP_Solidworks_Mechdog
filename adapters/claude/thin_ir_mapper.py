@@ -244,8 +244,29 @@ def map_thin_graph(features: dict, read_sketch) -> dict:
             nodes.append(node)
             feature_name_to_id[feature_name] = nid
 
-        if unconsumed_sketches:
-            leftover = next(iter(unconsumed_sketches))
+        # v0.12.2: Ignore trailing reference-only unconsumed sketches (point-only or construction-only,
+        # e.g. Excavator Sketch28 {point: 1}) instead of blocking the entire auto-IR with VOCABULARY_GAP.
+        ignored_sketches: list[str] = []
+        blocking_sketches: list[str] = []
+        for sk_name, sk_feat in unconsumed_sketches.items():
+            sk_info = sk_feat.get("sketch") or {}
+            counts = sk_info.get("counts") or {}
+            segs = sk_info.get("segments") or []
+            non_point_keys = [k for k, v in counts.items() if k != "point" and isinstance(v, (int, float)) and v > 0]
+            has_solid_seg = any(
+                isinstance(s, dict)
+                and s.get("type") != "point"
+                and s.get("kind") != "point"
+                and not s.get("construction")
+                for s in segs
+            )
+            if not non_point_keys or (segs and not has_solid_seg):
+                ignored_sketches.append(sk_name)
+            else:
+                blocking_sketches.append(sk_name)
+
+        if blocking_sketches:
+            leftover = blocking_sketches[0]
             raise ThinIrMappingError(
                 "VOCABULARY_GAP", f"{leftover}: unconsumed sketch at end of tree")
     except ThinIrMappingError as exc:
@@ -254,7 +275,10 @@ def map_thin_graph(features: dict, read_sketch) -> dict:
         raise
     if not nodes:
         raise ThinIrMappingError("VOCABULARY_GAP", "no mappable parametric feature nodes")
-    return {"schema_version": IR_SCHEMA_VERSION, "units": "meters", "auto_generated": True, "nodes": nodes}
+    out_graph: dict = {"schema_version": IR_SCHEMA_VERSION, "units": "meters", "auto_generated": True, "nodes": nodes}
+    if ignored_sketches:
+        out_graph["ignored_sketches"] = ignored_sketches
+    return out_graph
 
 
 def _extrude_node(feature: dict, block: dict) -> dict:
