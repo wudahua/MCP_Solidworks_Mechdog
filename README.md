@@ -35,16 +35,16 @@
 | **工程图、图纸分析与导出** | DXF/DWG 图纸分析（带 `UP/DOWN` 折弯标注钣金展开图直接构建）、工程图视图与标注、STEP/IGES/STL/PDF/DWG/DXF 批量导出：`analyze_drawing`、`export_document`、`batch_export` |
 
 <details>
-<summary>查看详细能力边界矩阵（v0.12.1 稳定基线，点击展开）</summary>
+<summary>查看详细能力边界矩阵（v0.14.1 稳定基线，点击展开）</summary>
 
-| 能力域 | `v0.12.1` 已验证覆盖（SW2024 SP4 / SW2026 SP0） | 明确边界 / `v0.13+` 路线图 |
+| 能力域 | `v0.14.1` 已验证覆盖（SW2024 SP4 / SW2026 SP0） | 明确边界 / `v0.15+` → `v1.0.0` 路线图 |
 |---|---|---|
-| **实体特征** | 拉伸/切除（`blind`/`through_all`/`through_all_both`/`up_to_next`/`up_to_surface`/`offset_from_surface`/`up_to_body`/`mid_plane` + 原生 `from_offset` + `region_anchors` + 薄壁）、旋转（`boss`/`cut`/`one_direction`/`mid_plane`/`two_direction` + 外部基准轴 + 多构造线自动轴回读）、扫描/放样（引导线/相切控制）、筋、异型孔（2D/3D `point+axis`）、常半径/圆锥/完整圆角（`FullRound`）、倒角、抽壳、线性/圆周/曲线阵列（特征与多实体 `bodies`）、镜像（特征与多实体 + `knit_surfaces`）、实体分割（`split_body`）、组合（`combine`）、移动/复制实体（含零位移 `MOVE_NO_EFFECT` 守卫）、**STEP/哑实体反特征识别**（`recognize_features` + `analyze_model(loops/decompose_25d)` 非圆通槽/盲腔、切片合并、过渡面 `face_accounting`、多实体拆解、开口轮廓闭合性门禁） | 变半径圆角（`VarFillet`）、`quiddity` 融合与回转体/圆角自动重建（Phase 2–4） |
-| **参数化草图** | 2D/3D 草图（直线/圆/圆弧/3点弧/矩形/椭圆/样条/直槽/弧槽/点 + B-Spline 阶数/控制点/节点向量导出 + 隐式样条 33 点密采样）；Front/Top/Right/偏置面/翻转 frame 跨基准面 `add_dimension`（坐标 + 0 基 `entity_index`/`entity_index2`）；原生 `FullyDefineSketch` / `auto_dimension`；`analyze_model(sketch)` 求解状态；`submit_feature_graph(sketch_mode="frozen"|"auto_dimension"|"fully_defined")` | — |
+| **实体特征** | 拉伸/切除（全 8 种终止条件 + 原生 `from_offset` + `region_anchors` + 薄壁）、旋转（`boss`/`cut` + 外部基准轴 + 多构造线自动轴回读）、扫描（含 **扭转扫描** `twist_ctrl`/`twist_angle`/`twist_turns`）/放样（引导线/相切控制）、筋、异型孔（2D/3D `point+axis`）、常半径/圆锥/完整圆角（`FullRound`）、倒角、抽壳、线性/圆周/曲线阵列（特征与多实体）、镜像、分割、组合、移动/复制实体、**STEP/哑实体全自动反特征识别**（`quiddity 0.7.3` 棱柱体/回转体零 `LoadFile4` 直出 + `brep_25d` + `run_step_to_sldprt` 6/6 全 L4 Gate D/E/F PASS） | 变半径圆角（`VarFillet`）、STEP Phase 4（沉头孔/孔阵列/筋/抽壳/多实体 L5 工业件） |
+| **参数化草图** | 2D/3D 草图（直线/圆/圆弧/3点弧/矩形/椭圆/样条/直槽/弧槽/点 + **B-Spline 控制点/阶数/节点向量精确写入** + **任意固定倾斜基准面 `sketch.ref.plane`**）；跨基准面 `add_dimension`（附 `is_fully_defined` 与 `WARNING=OVER_DEFINED_SKETCH`）；**原点锚定 `FullyDefineSketch`**（`is_fully_defined=true` + 未达标告警透传）；`submit_feature_graph(sketch_mode="frozen"|"auto_dimension"|"fully_defined")` | — |
 | **钣金特征** | 基体法兰（含开轮廓宽度/中面）、草图折弯、边线法兰（自定义轮廓与长度模式）、褶边（`hem`）、斜接法兰（`miter_flange`）、闭合角（`closed_corner`）、实体转钣金（`convert_to_sheet_metal`） | 钣金薄壁切除、成形工具 |
-| **装配体与配合** | 多层嵌套子装配递归分析与自底向上重建（内容哈希去重）、批插组件（Gram-Schmidt 正交化 + 10 语种默认配置别名）、零部件线性/圆周阵列、标准配合 + `width` 四面配合 + `gear` + 原生 `set`（组件级 `lock`）+ `origin` 原点配合、`swMateType_e` 全枚举读取、`add_mates` 单次批建、装配 `faces`/`edges` 分页与 `space="world"`、轻化装配自动解析质量属性、`compare_assemblies` `fixed_state` 对比与 `pose_relaxed` | `PathMate` 创建、原生 `Belt/Chain` 特征创建 |
-| **基础曲面与纯曲面验证** | `surface_extrude`、`surface_revolve`（IR + `thicken` 已贯通）、`surface_loft`、`surface_planar`、`knit_surface`（支持缝合成实体）、`thicken`、`trim_surface`、`mirror_body`、`r9` 曲面持久引用、`save_analysis` 0 实体落盘、`compare_parts` 纯曲面 `PASS_SURFACE_ONLY` | **Stage S5 高阶自由曲面**：`Boundary-Surface (NetBlend)`、`Surface-Fill`、`Surface-Offset`、`Surface-Extend`、`SurfaceCut`、`SplitLine`、`DeleteFace`、`MoveFace`、`Indent` |
-| **验证与工程治理** | `compare_parts`（`strict` / `geometry_equivalent` / `strict_extended` 六项严格判据 / `PASS_SURFACE_ONLY` + `torus`/`cone` 解析面配对）、`compare_assemblies`（`pos_tol_m`/`rot_tol_rad` + `mate_detail="full"` + `pose_relaxed` + `fixed_state`）、惯性积双口径（`solidworks_engineering` + `tensor_Ixy/Ixz/Iyz`）、`recipe.material` 自动提取、节点级自动断点续跑、`server_info` 版本矩阵、79 工具全契约门禁 | 单客户端串行 STA 执行（不支持多客户端并发操作同一 SolidWorks） |
+| **装配体与配合** | 多层嵌套子装配递归分析与自底向上重建（内容哈希去重）、批插组件（Gram-Schmidt 正交化 + 10 语种默认配置别名）、零部件阵列、标准配合 + `width` + `gear` + `set`（组件级 `lock`）+ `origin` + **`@assembly` 几何 `plane`/`circle`/`cylinder`/`line` 锚点**、**原生 `Belt/Chain` 皮带链特征**（`create_belt_chain` + IR `belt_chain`）、`add_mates` 单次批建、`compare_assemblies` `fixed_state` 与 `pose_relaxed` | `PathMate` 创建 |
+| **基础曲面与纯曲面验证** | `surface_extrude`、`surface_revolve`（含无轴 fail-closed）、`surface_loft`、`surface_planar`、`knit_surface`（支持缝合成实体）、`thicken`、`trim_surface`、`mirror_body`、`r9` 曲面持久引用、`save_analysis` 0 实体落盘、`compare_parts` 纯曲面 `PASS_SURFACE_ONLY` | **Stage S5 高阶自由曲面（`v0.15.0`）**：`Boundary-Surface`、`Surface-Fill`、`Surface-Offset`、`Surface-Extend`、`DeleteFace` |
+| **验证与工程治理** | `compare_parts`（`strict` / `geometry_equivalent` / `strict_extended` 六项判据 / `PASS_SURFACE_ONLY` + `dIxy/dIxz/dIyz` 分项与 `surface_orientation_flip_count` 面写向诊断）、`compare_assemblies`、惯性积双口径、节点级断点续跑、`server_info` 版本矩阵、**80 工具 / 337 离线单测 / 28 IR 词表全契约门禁** | 单客户端串行 STA 执行（不支持多客户端并发操作同一 SolidWorks） |
 
 </details>
 
