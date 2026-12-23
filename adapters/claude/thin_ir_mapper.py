@@ -55,6 +55,7 @@ _THIN_FIELDS = ("thin", "thin_type", "thin_thickness", "thin_thickness2")
 _MAPPABLE_BLOCKS = (
     "extrude", "revolve", "base_flange", "mirror", "fillet", "chamfer", "shell", "hole_wizard",
     "surface_extrude", "surface_revolve", "surface_offset", "surface_extend", "surface_cut",
+    "trim_surface", "delete_face", "split_line", "move_face", "var_fillet",
     "projected_curve", "surface_boundary", "surface_fill", "knit_surface", "thicken", "ruled_surface", "delete_body", "loft", "sweep", "rib",
 )
 
@@ -318,6 +319,16 @@ def map_thin_graph(features: dict, read_sketch) -> dict:
                 node = _delete_body_node(feature, delete_body, feature_name_to_id)
             elif isinstance(feature.get("surface_cut"), dict):
                 node = _surface_cut_node(feature, feature["surface_cut"], feature_name_to_id)
+            elif isinstance(feature.get("trim_surface"), dict):
+                node = _trim_surface_node(feature, feature["trim_surface"], feature_name_to_id, _ensure_curve_or_sketch_id)
+            elif isinstance(feature.get("delete_face"), dict):
+                node = _delete_face_node(feature, feature["delete_face"])
+            elif isinstance(feature.get("split_line"), dict):
+                node = _split_line_node(feature, feature["split_line"], _ensure_curve_or_sketch_id)
+            elif isinstance(feature.get("move_face"), dict):
+                node = _move_face_node(feature, feature["move_face"])
+            elif isinstance(feature.get("var_fillet"), dict):
+                node = _var_fillet_node(feature, feature["var_fillet"])
             elif isinstance(loft, dict) and loft.get("is_surface") is True:
                 node = _surface_loft_node(feature, loft, _ensure_curve_or_sketch_id)
             elif isinstance(loft, dict) and loft.get("is_surface") is not True:
@@ -1283,6 +1294,159 @@ def _ruled_surface_node(feature: dict, block: dict, feature_name_to_id: dict[str
     if block.get("connect_surface") is False:
         node["connect_surface"] = False
     return node
+
+
+def _extract_face_anchor_list(raw_anchors) -> list[dict]:
+    """Convert Analyze.cs ExtractFaceAnchors items -> IR geometric face anchors [{near:[x,y,z], ...}]."""
+    out = []
+    for a in (raw_anchors or []):
+        if not isinstance(a, dict):
+            continue
+        pt = a.get("point")
+        if not _is_valid_3d_point(pt):
+            continue
+        anc: dict = {"near": [float(v) for v in pt[:3]]}
+        if a.get("planar") is True and _is_valid_3d_point(a.get("normal")):
+            anc["normal"] = [float(v) for v in a["normal"][:3]]
+        out.append(anc)
+    return out
+
+
+def _trim_surface_node(feature: dict, block: dict, feature_name_to_id: dict[str, str], ensure_curve_id) -> dict:
+    """v0.20.0: Map ISurfaceTrimFeatureData (trim_surface) -> IR trim_surface node."""
+    name = feature.get("name")
+    pick_pts = [
+        [float(v) for v in pt[:3]]
+        for pt in (block.get("pick_points") or [])
+        if _is_valid_3d_point(pt)
+    ]
+    if not pick_pts:
+        raise ThinIrMappingError("RESOLVER_GAP", f"{name}: trim_surface lacks pick_points")
+    tools_raw = [t for t in (block.get("trim_tools") or []) if isinstance(t, str) and t.strip()]
+    is_mutual = str(block.get("trim_type") or "standard").lower() == "mutual"
+    if is_mutual:
+        sbs = []
+        for tn in tools_raw:
+            sid = feature_name_to_id.get(tn)
+            if sid and sid not in sbs:
+                sbs.append(sid)
+        if len(sbs) < 2:
+            raise ThinIrMappingError(
+                "RESOLVER_GAP",
+                f"{name}: mutual trim_surface requires >= 2 mapped surface bodies (tools={tools_raw})")
+        return {
+            "type": "trim_surface",
+            "mutual": True,
+            "surface_bodies": sbs,
+            "keep_or_remove": "keep",
+            "pick_points": pick_pts,
+        }
+    # Standard trim: prefer datum plane or sketch among trim_tools (GetParents also includes the trimmed target surface).
+    tool_id = None
+    for tn in tools_raw:
+        if tn in _DATUMS:
+            tool_id = _DATUMS[tn]
+            break
+    if not tool_id:
+        for tn in tools_raw:
+            cid = ensure_curve_id(tn)
+            if cid:
+                tool_id = cid
+                break
+    if not tool_id:
+        for tn in tools_raw:
+            if tn in feature_name_to_id:
+                tool_id = feature_name_to_id[tn]
+                break
+    if not tool_id:
+        raise ThinIrMappingError(
+            "RESOLVER_GAP",
+            f"{name}: standard trim_surface lacks mapped trim_tool (tools={tools_raw})")
+    return {
+        "type": "trim_surface",
+        "mutual": False,
+        "trim_tool": tool_id,
+        "keep_or_remove": "keep",
+        "pick_points": pick_pts,
+    }
+
+
+def _delete_face_node(feature: dict, block: dict) -> dict:
+    """v0.20.0: Map IDeleteFaceFeatureData (delete_face) -> IR delete_face node."""
+    name = feature.get("name")
+    faces = _extract_face_anchor_list(block.get("face_anchors"))
+    if not faces:
+        raise ThinIrMappingError("RESOLVER_GAP", f"{name}: delete_face lacks face_anchors")
+    opt = str(block.get("option") or "delete")
+    if opt not in ("delete", "delete_and_patch", "delete_and_fill"):
+        opt = "delete"
+    return {"type": "delete_face", "faces": faces, "option": opt}
+
+
+def _split_line_node(feature: dict, block: dict, ensure_curve_id) -> dict:
+    """v0.20.0: Map ISplitLineFeatureData (split_line) -> IR split_line node."""
+    name = feature.get("name")
+    faces = _extract_face_anchor_list(block.get("face_anchors"))
+    if not faces:
+        raise ThinIrMappingError("RESOLVER_GAP", f"{name}: split_line lacks face_anchors")
+    st = str(block.get("split_type") or "projection").lower()
+    node: dict = {"type": "split_line", "split_type": st, "faces": faces}
+    if st == "silhouette":
+        pl = block.get("plane")
+        if not isinstance(pl, str) or not pl.strip():
+            raise ThinIrMappingError("RESOLVER_GAP", f"{name}: silhouette split_line lacks pull plane")
+        node["plane"] = _DATUMS.get(pl.strip(), pl.strip())
+    else:
+        sk_name = block.get("sketch") or feature.get("parent_sketch")
+        sk_id = ensure_curve_id(sk_name) if isinstance(sk_name, str) and sk_name.strip() else None
+        if not sk_id:
+            raise ThinIrMappingError("RESOLVER_GAP", f"{name}: projection split_line lacks mapped sketch ({sk_name!r})")
+        node["sketch"] = sk_id
+    if block.get("single_direction") is True:
+        node["single_direction"] = True
+    if block.get("flip_direction") is True:
+        node["flip_direction"] = True
+    return node
+
+
+def _move_face_node(feature: dict, block: dict) -> dict:
+    """v0.20.0: Map IMoveFaceFeatureData (move_face) -> IR move_face node."""
+    name = feature.get("name")
+    faces = _extract_face_anchor_list(block.get("face_anchors"))
+    if not faces:
+        raise ThinIrMappingError("RESOLVER_GAP", f"{name}: move_face lacks face_anchors")
+    mt = str(block.get("move_type") or "offset").lower()
+    if mt not in ("offset", "translate", "rotate"):
+        mt = "offset"
+    node: dict = {"type": "move_face", "move_type": mt, "faces": faces}
+    dist = block.get("distance")
+    if mt == "offset":
+        if not isinstance(dist, (int, float)) or dist <= 0:
+            raise ThinIrMappingError("RESOLVER_GAP", f"{name}: move_face(offset) requires positive distance")
+        node["distance"] = float(dist)
+    elif isinstance(dist, (int, float)) and dist > 0:
+        node["distance"] = float(dist)
+    if block.get("reverse") is True:
+        node["reversed"] = True
+    return node
+
+
+def _var_fillet_node(feature: dict, block: dict) -> dict:
+    """v0.20.0: Map IVariableFilletFeatureData2 (var_fillet) -> IR var_fillet node."""
+    name = feature.get("name")
+    edges = []
+    for e in (block.get("edges") or []):
+        if isinstance(e, dict) and _is_valid_3d_point(e.get("mid")):
+            anc: dict = {"near": [float(v) for v in e["mid"][:3]]}
+            if isinstance(e.get("kind"), str) and e["kind"]:
+                anc["kind"] = e["kind"]
+            edges.append(anc)
+    radii = [float(r) for r in (block.get("radii") or []) if isinstance(r, (int, float)) and r > 0]
+    if not edges:
+        raise ThinIrMappingError("RESOLVER_GAP", f"{name}: var_fillet lacks edge mid anchors")
+    if len(radii) < 2:
+        raise ThinIrMappingError("RESOLVER_GAP", f"{name}: var_fillet requires >= 2 positive radii (got {radii})")
+    return {"type": "var_fillet", "edges": edges, "radii": radii}
 
 
 def _surface_revolve_node(feature: dict, block: dict) -> dict:

@@ -1443,10 +1443,13 @@ def validate(graph, *, require_sketch_frame=False):
                 errors.append("%s: requires at least 2 intersecting references across 'surfaces', 'planes', and/or 'face_indices'." % label)
 
         elif ntype == "delete_face":
-            # Stage S5 (v0.15.0): Delete Face (InsertDeleteFace2)
+            # Stage S5 (v0.15.0) + v0.20.0: Delete Face (InsertDeleteFace2) — face_indices OR geometric faces anchors
             fidx = node.get("face_indices")
-            if not isinstance(fidx, list) or not fidx or not all(isinstance(i, int) and not isinstance(i, bool) and i >= 0 for i in fidx):
-                errors.append("%s: 'face_indices' must be a non-empty array of non-negative integers." % label)
+            fanc = node.get("faces")
+            has_fidx = isinstance(fidx, list) and len(fidx) > 0 and all(isinstance(i, int) and not isinstance(i, bool) and i >= 0 for i in fidx)
+            has_fanc = isinstance(fanc, list) and len(fanc) > 0 and all(isinstance(a, dict) and _is_point3(a.get("near")) for a in fanc)
+            if not (has_fidx or has_fanc):
+                errors.append("%s: requires non-empty 'face_indices' (int[]) or 'faces' ([{near:[x,y,z]}])." % label)
             opt = node.get("option")
             if opt is not None and opt not in ("delete", "delete_and_patch", "delete_and_fill"):
                 errors.append("%s: 'option' must be 'delete', 'delete_and_patch', or 'delete_and_fill' (got %r)." % (label, opt))
@@ -1460,7 +1463,7 @@ def validate(graph, *, require_sketch_frame=False):
                 errors.append("%s: 'flip' must be a boolean." % label)
 
         elif ntype == "split_line":
-            # Wave S5-B (v0.15.1) + v0.16.1 (P1-5): Projection OR Silhouette Split Line
+            # Wave S5-B (v0.15.1) + v0.16.1 (P1-5) + v0.20.0 (face anchors): Projection OR Silhouette Split Line
             st = node.get("split_type", "projection")
             if st not in ("projection", "silhouette"):
                 errors.append("%s: 'split_type' must be 'projection' or 'silhouette' (got %r)." % (label, st))
@@ -1473,17 +1476,23 @@ def validate(graph, *, require_sketch_frame=False):
                 if not isinstance(sk, str) or seen.get(sk) != "sketch":
                     errors.append("%s: 'sketch' (%r) must reference an earlier sketch node." % (label, sk))
             fidx = node.get("face_indices")
-            if not isinstance(fidx, list) or not fidx or not all(isinstance(i, int) and not isinstance(i, bool) and i >= 0 for i in fidx):
-                errors.append("%s: 'face_indices' must be a non-empty array of non-negative integers." % label)
+            fanc = node.get("faces")
+            has_fidx = isinstance(fidx, list) and len(fidx) > 0 and all(isinstance(i, int) and not isinstance(i, bool) and i >= 0 for i in fidx)
+            has_fanc = isinstance(fanc, list) and len(fanc) > 0 and all(isinstance(a, dict) and _is_point3(a.get("near")) for a in fanc)
+            if not (has_fidx or has_fanc):
+                errors.append("%s: requires non-empty 'face_indices' (int[]) or 'faces' ([{near:[x,y,z]}])." % label)
             for bk in ("single_direction", "flip_direction"):
                 if node.get(bk) is not None and not isinstance(node.get(bk), bool):
                     errors.append("%s: '%s' must be a boolean." % (label, bk))
 
         elif ntype == "move_face":
-            # Wave S5-B (v0.15.1): Move Face (InsertMoveFace3)
+            # Wave S5-B (v0.15.1) + v0.20.0 (face anchors): Move Face (InsertMoveFace3)
             fidx = node.get("face_indices")
-            if not isinstance(fidx, list) or not fidx or not all(isinstance(i, int) and not isinstance(i, bool) and i >= 0 for i in fidx):
-                errors.append("%s: 'face_indices' must be a non-empty array of non-negative integers." % label)
+            fanc = node.get("faces")
+            has_fidx = isinstance(fidx, list) and len(fidx) > 0 and all(isinstance(i, int) and not isinstance(i, bool) and i >= 0 for i in fidx)
+            has_fanc = isinstance(fanc, list) and len(fanc) > 0 and all(isinstance(a, dict) and _is_point3(a.get("near")) for a in fanc)
+            if not (has_fidx or has_fanc):
+                errors.append("%s: requires non-empty 'face_indices' (int[]) or 'faces' ([{near:[x,y,z]}])." % label)
             mt = node.get("move_type", "offset")
             if mt not in ("offset", "translate", "rotate"):
                 errors.append("%s: 'move_type' must be 'offset', 'translate', or 'rotate' (got %r)." % (label, mt))
@@ -1493,10 +1502,13 @@ def validate(graph, *, require_sketch_frame=False):
                 errors.append("%s: 'reversed' must be a boolean." % label)
 
         elif ntype == "var_fillet":
-            # Wave S5-B (v0.15.1): Variable Radius Fillet (FeatureFillet3 Ftyp=1)
+            # Wave S5-B (v0.15.1) + v0.20.0 (edge anchors): Variable Radius Fillet (FeatureFillet3 Ftyp=1)
             eidx = node.get("edge_indices")
-            if not isinstance(eidx, list) or not eidx or not all(isinstance(i, int) and not isinstance(i, bool) and i >= 0 for i in eidx):
-                errors.append("%s: 'edge_indices' must be a non-empty array of non-negative integers." % label)
+            eanc = node.get("edges")
+            has_eidx = isinstance(eidx, list) and len(eidx) > 0 and all(isinstance(i, int) and not isinstance(i, bool) and i >= 0 for i in eidx)
+            has_eanc = isinstance(eanc, list) and len(eanc) > 0 and all(isinstance(a, dict) and _is_point3(a.get("near")) for a in eanc)
+            if not (has_eidx or has_eanc):
+                errors.append("%s: requires non-empty 'edge_indices' (int[]) or 'edges' ([{near:[x,y,z]}])." % label)
             radii = node.get("radii")
             if not isinstance(radii, list) or len(radii) < 2 or not all(_is_pos_number(r) for r in radii):
                 errors.append("%s: 'radii' must be an array of >= 2 positive numbers (meters)." % label)

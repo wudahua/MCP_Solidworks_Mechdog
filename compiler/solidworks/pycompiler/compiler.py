@@ -1090,6 +1090,12 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
             pl_names = [datum_map.get(str(pl).lower(), str(pl)) for pl in node["planes"]]
         return lowering.lower_intersection_curve(node, surface_body_names=sb_names, plane_names=pl_names)
     if ntype == "delete_face":
+        if not node.get("face_indices") and node.get("faces"):
+            fidx = [
+                int(resolve_face_by_anchor(port, state_version, anc, node_id=node.get("id"))[0])
+                for anc in node["faces"]
+            ]
+            node = dict(node, face_indices=fidx)
         return lowering.lower_delete_face(node)
     if ntype == "surface_cut":
         sid = node["surface"]
@@ -1099,6 +1105,12 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
                                code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
         return lowering.lower_surface_cut(node, s_nm)
     if ntype == "split_line":
+        if not node.get("face_indices") and node.get("faces"):
+            fidx = [
+                int(resolve_face_by_anchor(port, state_version, anc, node_id=node.get("id"))[0])
+                for anc in node["faces"]
+            ]
+            node = dict(node, face_indices=fidx)
         st = node.get("split_type", "projection")
         if st == "silhouette":
             datum_map = {"front": "Front Plane", "top": "Top Plane", "right": "Right Plane"}
@@ -1112,8 +1124,17 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
                                code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
         return lowering.lower_split_line(node, sketch_name=sk_nm)
     if ntype == "move_face":
+        if not node.get("face_indices") and node.get("faces"):
+            fidx = [
+                int(resolve_face_by_anchor(port, state_version, anc, node_id=node.get("id"))[0])
+                for anc in node["faces"]
+            ]
+            node = dict(node, face_indices=fidx)
         return lowering.lower_move_face(node)
     if ntype == "var_fillet":
+        if not node.get("edge_indices") and node.get("edges"):
+            eidx, _ = resolve_edges_by_anchor(port, state_version, node["edges"], node_id=node.get("id"))
+            node = dict(node, edge_indices=list(eidx))
         return lowering.lower_var_fillet(node)
     if ntype == "ruled_surface":
         s_nm = None
