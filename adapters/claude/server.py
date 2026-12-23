@@ -1231,9 +1231,10 @@ def surface_feature(
       - 'offset' (Stage S5): InsertOffsetSurface on surface_body or face_indices by distance >= 0 m (0 = copy surface).
       - 'extend' (Stage S5): InsertExtendSurface on surface_body or edge_indices by distance > 0 m (extend_linear=False SameSurface / True Linear).
       - 'fill' (Stage S5): InsertFillSurface2 across closed boundaries (sketch/3D sketch names) or edge_indices.
-      - 'boundary' (Stage S5 + S5-D): InsertNetBlend2 (Boundary-Surface) across >= 2 Direction-1 profiles and optional Direction-2 curves, with G1/G2 start_tangency/end_tangency.
+      - 'boundary' (Stage S5 + S5-D + v0.16.2): InsertNetBlend2 (Boundary-Surface) across >= 2 Direction-1 profiles OR 1 Direction-1 + >= 1 Direction-2 curves (`direction2_curves`, `profile_edge_indices`, `dir2_edge_indices`), with G1/G2 `start_tangency`/`end_tangency`, optional `wants_solid`/`merge_body`.
       - 'projected_curve' (Wave S5-D): InsertProjectedSketch2 (Sketch-on-Sketch via sketches=[sk1,sk2], or Sketch-on-Face via sketch_name + surface_body/face_indices).
       - 'intersection_curve' (Wave S5-D): Sketch3DIntersections across intersecting surface_bodies, planes, and/or face_indices.
+      - 'ruled_surface' (v0.15.5): InsertRuledSurfaceFromEdge (`ruled_type`: tangent|normal|tapered|perpendicular|sweep, `depth` m, `angle_deg`, `flip_pull`, `trim_and_knit`, `connect_surface`).
     Returns the new sheet body or curve feature runtime name in cadState.features[0]."""
     params: dict = {"feature_type": feature_type}
     if sketch_name and sketch_name.strip():
@@ -1412,7 +1413,15 @@ def surface_finish_feature(
       - 'mirror_body': InsertMirrorFeature2 (BMirrorBody=true) mirroring bodies JSON array across plane (canonical datum or ref plane).
       - 'combine': InsertCombineFeature (add|subtract|common) combining main_body with tool_bodies JSON array.
       - 'trim': PreTrimSurface + PostTrimSurface trimming surface(s) by trim_tool (mutual=False) or mutual surface_bodies (mutual=True), selecting regions to keep/remove via pick_points JSON [[x,y,z],...] or face_indices.
-      - 'move_copy_body': InsertMoveCopyBody2 translating/rotating (and optionally copying) solid or surface bodies JSON array."""
+      - 'move_copy_body': InsertMoveCopyBody2 translating/rotating (and optionally copying) solid or surface bodies JSON array.
+      - 'split_body': InsertSplitLine/SplitBody splitting solid/surface bodies by trim_tool/plane (optional `consume_bodies`).
+      - 'delete_face': InsertDeleteFace2 removing `face_indices` with `delete_face_option` (delete|patch|fill).
+      - 'surface_cut': FeatureCutSurface cutting solid body with `surface_body` (`flip_cut` reverses side).
+      - 'split_line': InsertSplitLineProject (`split_type='projection'`, `sketch_name` + `face_indices`, `single_direction`) or InsertSplitLineSil (`split_type='silhouette'`, `plane` + `face_indices`, `flip_direction`).
+      - 'move_face': InsertMoveFace3 (`move_type`: offset|translate|rotate, `face_indices`, `distance` m, `angle_deg`, `reverse`).
+      - 'var_fillet': Variable-radius fillet across `edge_indices` and `radii` JSON arrays (`propagate_tangent`).
+      - 'dome': InsertDome on `face_indices` with `distance` m (`elliptical`, `reverse`).
+      - 'delete_body': InsertDeleteBody deleting `bodies` JSON array (or keeping `keep_bodies=True`)."""
     params: dict = {"operation": operation}
     if operation == "knit":
         params.update({
@@ -3960,6 +3969,9 @@ def save_analysis(file_path: str, auto_exit_sketch: bool = True, recursive: bool
         ir_graph = auto_ir.get("graph") or {}
         ir_summary = (" | ir=%s | ir_nodes=%d" % (
             (auto_ir.get("verification") or {}).get("status"), len(ir_graph.get("nodes") or [])))
+        ign = ir_graph.get("ignored_sketches")
+        if isinstance(ign, list) and ign:
+            ir_summary += f" | ignored_sketches={json.dumps(ign, ensure_ascii=False)}"
     partial_summary = " | PARTIAL_FEATURES=true" if (isinstance(features, dict) and features.get("partial")) else ""
     return (f"COMPLETED | artifact={out_path} | features={feature_count} | "
             f"parameters={len(parameters)} | geometry={{bodies:{geo.get('bodies')},"
@@ -4654,35 +4666,39 @@ def compare_parts(
             geom_eq_str = f" geometry_equivalent=true(face_segmentation_only) tol={geom_eq_tol:g}%"
             if verification_policy == "geometry_equivalent" and not verified:
                 line = line.replace("verified_criteria=FAIL", "verified_criteria=PASS_GEOMETRY_EQUIVALENT", 1)
-        # v0.13.2: Count matched analytic faces whose underlying surface parameterization vector
-        # (plane normal / cylinder axis) is antiparallel (dot < -0.99) — distinguishes Parasolid
-        # historical parameterization flips from geometric/dimension errors.
+        # v0.13.2 + v0.17.3: Count matched analytic faces whose underlying surface parameterization vector
+        # (plane surface_normal_raw / cylinder, torus, cone axis) is antiparallel (dot < -0.99) — distinguishes
+        # Parasolid historical parameterization flips from geometric/dimension errors.
         fa_by_key: dict = {}
         for f in faces_a:
             fa_by_key.setdefault(_support_key(f), []).append(f)
         fb_by_key: dict = {}
         for f in faces_b:
             fb_by_key.setdefault(_support_key(f), []).append(f)
-        flip_plane = 0
-        flip_cyl = 0
+        flip_counts = {"plane": 0, "cylinder": 0, "torus": 0, "cone": 0}
         for k in set(fa_by_key) & set(fb_by_key):
-            if not (isinstance(k, tuple) and k and k[0] in ("plane", "cylinder")):
+            if not (isinstance(k, tuple) and k and k[0] in flip_counts):
                 continue
             la = sorted(fa_by_key[k], key=lambda x: float(x.get("area") or 0.0))
             lb = sorted(fb_by_key[k], key=lambda x: float(x.get("area") or 0.0))
-            vec_key = "normal" if k[0] == "plane" else "axis"
             for fa_i, fb_i in zip(la, lb):
-                va = fa_i.get(vec_key)
-                vb = fb_i.get(vec_key)
+                if k[0] == "plane":
+                    va = fa_i.get("surface_normal_raw") or fa_i.get("normal")
+                    vb = fb_i.get("surface_normal_raw") or fb_i.get("normal")
+                else:
+                    va = fa_i.get("axis")
+                    vb = fb_i.get("axis")
                 if isinstance(va, list) and len(va) >= 3 and isinstance(vb, list) and len(vb) >= 3:
                     dot = float(va[0]) * float(vb[0]) + float(va[1]) * float(vb[1]) + float(va[2]) * float(vb[2])
                     if dot < -0.99:
-                        if k[0] == "plane":
-                            flip_plane += 1
-                        else:
-                            flip_cyl += 1
-        flip_total = flip_plane + flip_cyl
-        flip_str = f" surface_orientation_flip_count={flip_total}(plane={flip_plane},cylinder={flip_cyl})" if flip_total > 0 else ""
+                        flip_counts[k[0]] += 1
+        flip_total = sum(flip_counts.values())
+        flip_str = (
+            f" surface_orientation_flip_count={flip_total}"
+            f"(plane={flip_counts['plane']},cylinder={flip_counts['cylinder']},"
+            f"torus={flip_counts['torus']},cone={flip_counts['cone']})"
+            if flip_total > 0 else ""
+        )
 
         line += (f"\nfaces: matched={len(faces_a) - len(missing)} "
                  f"MISSING(in A only)={len(missing)} EXTRA(in B only)={len(extra)}"

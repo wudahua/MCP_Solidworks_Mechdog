@@ -172,7 +172,7 @@ class V0132DiagnosticsTests(unittest.TestCase):
              patch.object(server, "_call_raw", side_effect=fake_call_raw):
             out = server.compare_parts("A.SLDPRT", "B.SLDPRT", detail="faces", verification_policy="strict_extended")
 
-        self.assertIn("surface_orientation_flip_count=2(plane=1,cylinder=1)", out)
+        self.assertIn("surface_orientation_flip_count=2(plane=1,cylinder=1,torus=0,cone=0)", out)
         self.assertIn("dIxy=1.290e-04(1.29x)", out)
         self.assertIn("dIxz=2.500e-05(0.25x)", out)
         self.assertIn("dIyz=2.900e-05(0.29x)", out)

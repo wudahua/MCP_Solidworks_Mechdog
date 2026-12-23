@@ -4281,6 +4281,17 @@ namespace SolidworksExecution.Services
                     // once at the configured precision; do not derive d from separately rounded fields.
                     if (n != null && n.Length >= 3 && planePoint != null)
                         fj["d"] = R6(n[0] * planePoint[0] + n[1] * planePoint[1] + n[2] * planePoint[2]);
+                    // v0.17.3: Raw underlying ISurface.PlaneParams normal (un-flipped Parasolid surface
+                    // parameterization vector, distinct from outward face.Normal) for compare_parts flip diagnostics.
+                    try
+                    {
+                        var pp = surf.PlaneParams as double[];
+                        if (pp == null && surf.PlaneParams is object[] ppo)
+                            pp = Array.ConvertAll(ppo, o => (double)o);
+                        if (pp != null && pp.Length >= 3)
+                            fj["surface_normal_raw"] = new JArray { R6(pp[0]), R6(pp[1]), R6(pp[2]) };
+                    }
+                    catch { }
                 }
                 else if (surf != null)
                 {

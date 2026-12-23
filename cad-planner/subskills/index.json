@@ -28,7 +28,7 @@
       "id": "surface-loft-knit",
       "title": "Native Surface Loft, Knit-to-Solid, Thicken & Curved Durable References",
       "keywords": ["surface", "loft", "sweep", "helix", "knit", "thicken", "mirror_body", "combine", "bspline", "r9", "曲面", "放样", "缝合", "加厚", "螺旋", "体镜像", "球鼻艏", "桨叶"],
-      "ir_nodes": ["sketch", "sketch_3d", "helix", "sweep", "loft", "surface_extrude", "surface_loft", "surface_planar", "knit_surface", "thicken", "mirror_body", "combine"],
+      "ir_nodes": ["sketch", "sketch_3d", "helix", "sweep", "loft", "surface_extrude", "surface_revolve", "surface_loft", "surface_sweep", "surface_planar", "surface_offset", "surface_extend", "surface_fill", "surface_boundary", "ruled_surface", "projected_curve", "intersection_curve", "knit_surface", "trim_surface", "thicken", "surface_cut", "split_line", "move_face", "delete_face", "var_fillet", "dome", "delete_body", "mirror_body", "combine"],
       "recipe_path": "surface-loft-knit/recipe.md",
       "manifest_path": "surface-loft-knit/manifest.json",
       "examples": [

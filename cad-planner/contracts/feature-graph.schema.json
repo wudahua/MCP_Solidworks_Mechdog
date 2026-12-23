@@ -718,8 +718,8 @@
       "merge_result": "boolean (optional, default false)"
     },
     "surface_boundary": {
-      "description": "Boundary Surface / NetBlend (Stage S5 + S5-D + v0.16.0: InsertNetBlend2 + SetNetBlendCurveData). Supports mixing sketch/curve profiles and upstream surface edges.",
-      "profiles": "array of earlier sketch/sketch_3d/projected_curve/intersection_curve node ids (total Direction-1 with profile_edges/profile_edge_indices >= 2)",
+      "description": "Boundary Surface / NetBlend (Stage S5 + S5-D + v0.16.0-v0.16.2: InsertNetBlend2 + SetNetBlendCurveData). Supports mixing sketch/curve profiles and upstream surface edges, including sweep-like d1=1 + d2>=1 boundaries.",
+      "profiles": "array of earlier sketch/sketch_3d/projected_curve/intersection_curve node ids (total Direction-1 with profile_edges/profile_edge_indices >= 2, OR 1 Direction-1 + >= 1 Direction-2 curve/edge)",
       "profile_edges": "array of {near:[x,y,z]} edge anchors (optional)",
       "profile_edge_indices": "array of non-negative ints (optional)",
       "direction2_curves": "array of earlier sketch/curve node ids (optional)",

@@ -238,18 +238,36 @@ def find_doc_drift():
         "add_edge_feature": ("full_round_faces_json", "2/512/4"),
         "compare_assemblies": ("verification_policy", "pose_relaxed", "fixed_state"),
         "save_body_as_part": ("DUMB_SOLID_COMPLIANCE_RISK",),
-        "submit_feature_graph": ("graph_file", "base_dir", "sketch_mode"),
+        "submit_feature_graph": ("graph_file", "base_dir", "sketch_mode", "crosscad-ir/1.0"),
         "recognize_features": ("NO_FEATURES_CREATED", "allow_fail_creation"),
+        "surface_feature": ("OR 1 Direction-1", "direction2_curves", "profile_edge_indices", "dir2_edge_indices"),
+        "surface_finish_feature": ("split_type", "silhouette"),
     }
     for tname, tokens in doc_expectations.items():
         tdoc = (tools.get(tname).description or "") if tools.get(tname) else ""
         for tok in tokens:
             if tok not in tdoc:
                 errors.append(f"server.py {tname} docstring missing '{tok}'")
+    # v0.17.3: Auto-derive docstring assertions from JSON schema enum values for surface_feature
+    # and surface_finish_feature so newly added operations/feature_types can never drift again.
+    for tname, prop_name in (
+        ("surface_feature", "feature_type"),
+        ("surface_finish_feature", "operation"),
+        ("surface_finish_feature", "split_type"),
+    ):
+        t_obj = tools.get(tname)
+        if t_obj is None:
+            continue
+        tdoc = t_obj.description or ""
+        schema_obj = getattr(t_obj, "inputSchema", None) or getattr(t_obj, "parameters", None) or {}
+        enum_vals = ((schema_obj.get("properties") or {}).get(prop_name) or {}).get("enum") or []
+        for ev in enum_vals:
+            if str(ev) not in tdoc:
+                errors.append(f"server.py {tname} docstring missing enum value '{ev}' from {prop_name}")
     fg_schema_path = os.path.join(_REPO_ROOT, "cad-planner", "contracts", "feature-graph.schema.json")
     with open(fg_schema_path, encoding="utf-8") as fh:
         fg_text = fh.read()
-    for tok in ("full_round", "face_sets", "edge_indices", "region_anchors", "from_offset", "knit_surfaces", "direct_edge_coords", "curve_pattern", "surface_revolve"):
+    for tok in ("full_round", "face_sets", "edge_indices", "region_anchors", "from_offset", "knit_surfaces", "direct_edge_coords", "curve_pattern", "surface_revolve", "OR 1 Direction-1"):
         if tok not in fg_text:
             errors.append(f"cad-planner/contracts/feature-graph.schema.json missing '{tok}'")
     return errors

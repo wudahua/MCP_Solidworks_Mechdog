@@ -1025,15 +1025,14 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
                 d2_names.append(nm)
         p_eidx = [int(i) for i in (node.get("profile_edge_indices") or [])]
         d2_eidx = [int(i) for i in (node.get("dir2_edge_indices") or [])]
-        if node.get("profile_edges") or node.get("direction2_edges"):
-            edges_resp = client.execute("analyze_model", {"analysis_type": "edges"}, state_version)
-            if edges_resp.get("status") != "COMPLETED":
-                raise FeatureError("surface_boundary edge resolution failed: analyze_model(edges) did not complete",
-                                   code="EDGE_RESOLVE_FAILED", node_id=node.get("id"))
-            for anc in (node.get("profile_edges") or []):
-                p_eidx.append(resolver.resolve_edge(edges_resp, anc))
-            for anc in (node.get("direction2_edges") or []):
-                d2_eidx.append(resolver.resolve_edge(edges_resp, anc))
+        if node.get("profile_edges"):
+            resolved_p, _ = resolve_edges_by_anchor(
+                port, state_version, node["profile_edges"], node_id=node.get("id"))
+            p_eidx.extend(resolved_p)
+        if node.get("direction2_edges"):
+            resolved_d2, _ = resolve_edges_by_anchor(
+                port, state_version, node["direction2_edges"], node_id=node.get("id"))
+            d2_eidx.extend(resolved_d2)
         return lowering.lower_surface_boundary(
             node, p_names, dir2_names=d2_names,
             profile_edge_indices=p_eidx or None,
