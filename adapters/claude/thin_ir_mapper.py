@@ -1028,25 +1028,81 @@ def _projected_curve_node(feature: dict, block: dict, ensure_curve_id, feature_n
 
 
 def _surface_boundary_node(feature: dict, block: dict, ensure_curve_id) -> dict:
-    """v0.16.0: Map IBoundaryBossFeatureData -> IR surface_boundary node (curve profiles)."""
+    """v0.16.0 + v0.18.0 (R2): Map IBoundaryBossFeatureData -> IR surface_boundary node.
+
+    Supports mixing sketch/curve profiles (`d1_curves`/`d2_curves`/`parent_curves`) with
+    surface-edge 3D midpoint anchors (`profile_edges`/`direction2_edges`), including sweep-like
+    `d1=1, d2>=1` boundary surfaces.
+    """
     name = feature.get("name")
-    pcurves = [p for p in (block.get("parent_curves") or []) if isinstance(p, str)]
-    cids = []
-    for pn in pcurves:
-        cid = ensure_curve_id(pn)
-        if cid and cid not in cids:
-            cids.append(cid)
-    if len(cids) < 2:
+
+    def _edge_anchors_from(raw_list) -> list[dict]:
+        out = []
+        for e in (raw_list or []):
+            if isinstance(e, dict) and _is_valid_3d_point(e.get("mid")):
+                anc: dict = {"near": [float(v) for v in e["mid"]]}
+                if isinstance(e.get("kind"), str) and e["kind"]:
+                    anc["kind"] = e["kind"]
+                if isinstance(e.get("length"), (int, float)) and not isinstance(e.get("length"), bool) and e["length"] > 0:
+                    anc["length"] = float(e["length"])
+                out.append(anc)
+        return out
+
+    d1_edges = _edge_anchors_from(block.get("profile_edges"))
+    d2_edges = _edge_anchors_from(block.get("direction2_edges"))
+
+    d1_raw = block.get("d1_curves")
+    d2_raw = block.get("d2_curves")
+    if isinstance(d1_raw, list) or isinstance(d2_raw, list):
+        d1_cids = []
+        for pn in (d1_raw or []):
+            if isinstance(pn, str):
+                cid = ensure_curve_id(pn)
+                if cid and cid not in d1_cids:
+                    d1_cids.append(cid)
+        d2_cids = []
+        for pn in (d2_raw or []):
+            if isinstance(pn, str):
+                cid = ensure_curve_id(pn)
+                if cid and cid not in d2_cids:
+                    d2_cids.append(cid)
+    else:
+        pcurves = [p for p in (block.get("parent_curves") or []) if isinstance(p, str)]
+        cids = []
+        for pn in pcurves:
+            cid = ensure_curve_id(pn)
+            if cid and cid not in cids:
+                cids.append(cid)
+        d1_cnt = block.get("d1_curves_count")
+        if isinstance(d1_cnt, int) and 1 <= d1_cnt < len(cids):
+            d1_cids = cids[:d1_cnt]
+            d2_cids = cids[d1_cnt:]
+        else:
+            # Preserve feature-tree creation order so the boundary surface normal matches the source.
+            d1_cids = sorted(cids, key=lambda cid: int(cid[1:]) if cid.startswith("n") and cid[1:].isdigit() else 0)
+            d2_cids = []
+
+    total_d1 = len(d1_cids) + len(d1_edges)
+    total_d2 = len(d2_cids) + len(d2_edges)
+    if total_d1 < 1 or (total_d1 < 2 and total_d2 < 1):
         raise ThinIrMappingError(
             "RESOLVER_GAP",
-            f"{name}: surface_boundary requires >= 2 resolvable curve profiles (got {len(cids)} from {pcurves}; surface-edge profiles need explicit edge anchors)")
-    d1_cnt = block.get("d1_curves_count")
-    if isinstance(d1_cnt, int) and 2 <= d1_cnt < len(cids):
-        node = {"type": "surface_boundary", "profiles": cids[:d1_cnt], "direction2_curves": cids[d1_cnt:]}
-    else:
-        # Preserve feature-tree creation order so the boundary surface normal (and downstream thicken side) matches the source.
-        cids_ordered = sorted(cids, key=lambda cid: int(cid[1:]) if cid.startswith("n") and cid[1:].isdigit() else 0)
-        node = {"type": "surface_boundary", "profiles": cids_ordered}
+            f"{name}: surface_boundary requires >= 2 Direction-1 curves/edges, or 1 D1 + >= 1 D2 "
+            f"(got d1={total_d1} [curves={d1_cids}, edges={len(d1_edges)}], d2={total_d2} [curves={d2_cids}, edges={len(d2_edges)}])",
+        )
+    node: dict = {"type": "surface_boundary"}
+    if d1_cids:
+        node["profiles"] = d1_cids
+    if d1_edges:
+        node["profile_edges"] = d1_edges
+    if d2_cids:
+        node["direction2_curves"] = d2_cids
+    if d2_edges:
+        node["direction2_edges"] = d2_edges
+    if block.get("merge_result") is True:
+        node["merge_result"] = True
+    if block.get("merge_tangent_faces") is True:
+        node["merge_tangent_faces"] = True
     return node
 
 

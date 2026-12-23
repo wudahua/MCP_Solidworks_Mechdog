@@ -59,6 +59,10 @@ COMMANDS: list[tuple[str, list[str]]] = [
         "anchor_and_gate_v0175",
         [str(ROOT / "adapters/claude/tests/test_v0175_anchor_and_gate.py")],
     ),
+    (
+        "freeform_refs_v0180",
+        [str(ROOT / "adapters/claude/tests/test_v0180_freeform_refs.py")],
+    ),
 ]
 
 

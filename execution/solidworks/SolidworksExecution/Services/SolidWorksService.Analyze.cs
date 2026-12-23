@@ -950,7 +950,7 @@ namespace SolidworksExecution.Services
             TryReadClosedCorner(feat, fj);
             TryReadConvertToSheetMetal(feat, fj);
             TryReadSplitBody(feat, fj);
-            TryReadStageS5Features(feat, type, fj);
+            TryReadStageS5Features(feat, type, modelDoc, fj);
 
             return fj;
         }
@@ -1000,7 +1000,20 @@ namespace SolidworksExecution.Services
             return arr;
         }
 
-        private void TryReadStageS5Features(IFeature feat, string type, JObject fj)
+        // v0.18.0: Helper to extract compact geometric face anchors from an array of IFace2 objects.
+        private JArray ExtractFaceAnchors(object[] objs)
+        {
+            var arr = new JArray();
+            if (objs == null) return arr;
+            foreach (var o in objs)
+            {
+                if (o is IFace2 f)
+                    arr.Add(BuildFaceJson(f, -1));
+            }
+            return arr;
+        }
+
+        private void TryReadStageS5Features(IFeature feat, string type, IModelDoc2 modelDoc, JObject fj)
         {
             object defObj = null;
             try { defObj = feat.GetDefinition(); } catch { return; }
@@ -1181,10 +1194,68 @@ namespace SolidworksExecution.Services
                     };
                     // v0.16.1 (P0-2): IBoundaryBossFeatureData.GetCurvesCount uses 0-based direction
                     // (swDirection1=0, swDirection2=1); previously passing (1)/(2) shifted D1->D2.
-                    try { bj["d1_curves_count"] = bdDef.GetCurvesCount(0); } catch { }
-                    try { bj["d2_curves_count"] = bdDef.GetCurvesCount(1); } catch { }
+                    int d1Cnt = 0, d2Cnt = 0;
+                    try { d1Cnt = bdDef.GetCurvesCount(0); bj["d1_curves_count"] = d1Cnt; } catch { }
+                    try { d2Cnt = bdDef.GetCurvesCount(1); bj["d2_curves_count"] = d2Cnt; } catch { }
                     var pcurves = ParentFeatureNames(feat, curvesOnly: true);
                     if (pcurves.Count > 0) bj["parent_curves"] = pcurves;
+                    // v0.18.0 (R2): Extract per-direction curves & surface-edge 3D midpoint anchors via AccessSelections.
+                    bool acc = false;
+                    try { acc = !_skipAccessSelections && bdDef.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
+                    if (acc)
+                    {
+                        try
+                        {
+                            var d1Curves = new JArray();
+                            var d1Edges = new JArray();
+                            var d2Curves = new JArray();
+                            var d2Edges = new JArray();
+                            for (int dir = 0; dir <= 1; dir++)
+                            {
+                                var rawCurves = (dir == 0 ? bdDef.D1Curves : bdDef.D2Curves) as object[];
+                                if (rawCurves == null) continue;
+                                var cArr = dir == 0 ? d1Curves : d2Curves;
+                                var eArr = dir == 0 ? d1Edges : d2Edges;
+                                foreach (var cObj in rawCurves)
+                                {
+                                    try
+                                    {
+                                        if (cObj is IEdge ce)
+                                        {
+                                            eArr.Add(BuildEdgeJson(ce, -1));
+                                        }
+                                        else if (cObj is IFeature cf && !string.IsNullOrEmpty(cf.Name))
+                                        {
+                                            cArr.Add(cf.Name);
+                                        }
+                                        else if (cObj is ISketchSegment ss)
+                                        {
+                                            var skFeat = ss.GetSketch() as IFeature;
+                                            if (skFeat != null && !string.IsNullOrEmpty(skFeat.Name))
+                                                cArr.Add(skFeat.Name);
+                                        }
+                                        else if (cObj is object[] subArr)
+                                        {
+                                            foreach (var so in subArr)
+                                            {
+                                                if (so is IEdge se) eArr.Add(BuildEdgeJson(se, -1));
+                                                else if (so is IFeature sf && !string.IsNullOrEmpty(sf.Name)) cArr.Add(sf.Name);
+                                            }
+                                        }
+                                    }
+                                    catch { }
+                                }
+                            }
+                            if (d1Curves.Count > 0) bj["d1_curves"] = d1Curves;
+                            if (d1Edges.Count > 0) bj["profile_edges"] = d1Edges;
+                            if (d2Curves.Count > 0) bj["d2_curves"] = d2Curves;
+                            if (d2Edges.Count > 0) bj["direction2_edges"] = d2Edges;
+                        }
+                        finally
+                        {
+                            try { bdDef.ReleaseSelectionAccess(); } catch { }
+                        }
+                    }
                     fj["surface_boundary"] = bj;
                     return;
                 }
@@ -1192,19 +1263,55 @@ namespace SolidworksExecution.Services
                 {
                     int opt = dfDef.Options;
                     string optName = opt == 1 ? "delete_and_patch" : (opt == 2 ? "delete_and_fill" : "delete");
-                    fj["delete_face"] = new JObject { ["option"] = optName, ["option_code"] = opt };
+                    var dfj = new JObject { ["option"] = optName, ["option_code"] = opt };
+                    // v0.18.0 (R3): Extract deleted face geometric anchors via AccessSelections.
+                    bool acc = false;
+                    try { acc = !_skipAccessSelections && dfDef.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
+                    if (acc)
+                    {
+                        try
+                        {
+                            var faces = dfDef.GetDeletedFaces() as object[];
+                            var anchors = ExtractFaceAnchors(faces);
+                            if (anchors.Count > 0)
+                            {
+                                dfj["face_count"] = anchors.Count;
+                                dfj["face_anchors"] = anchors;
+                            }
+                        }
+                        finally
+                        {
+                            try { dfDef.ReleaseSelectionAccess(); } catch { }
+                        }
+                    }
+                    fj["delete_face"] = dfj;
                     return;
                 }
                 if (defObj is ISurfaceCutFeatureData scDef)
                 {
                     var scj = new JObject { ["flip"] = scDef.Flip };
+                    bool acc = false;
+                    try { acc = !_skipAccessSelections && scDef.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
                     try
                     {
-                        var sb = scDef.SurfaceForCut as IBody2;
-                        if (sb != null && !string.IsNullOrEmpty(sb.Name))
+                        object sfc = scDef.SurfaceForCut;
+                        if (sfc is IBody2 sb && !string.IsNullOrEmpty(sb.Name))
                             scj["surface_body"] = sb.Name;
+                        else if (sfc is IFeature sf && !string.IsNullOrEmpty(sf.Name))
+                            scj["surface_body"] = sf.Name;
+                        else if (sfc is IFace2 sface && sface.GetBody() is IBody2 fb && !string.IsNullOrEmpty(fb.Name))
+                            scj["surface_body"] = fb.Name;
                     }
                     catch { }
+                    finally
+                    {
+                        if (acc) { try { scDef.ReleaseSelectionAccess(); } catch { } }
+                    }
+                    if (scj["surface_body"] == null)
+                    {
+                        string ps = FirstParentNonSketchName(feat);
+                        if (!string.IsNullOrEmpty(ps)) scj["parent_surface"] = ps;
+                    }
                     fj["surface_cut"] = scj;
                     return;
                 }
@@ -1212,12 +1319,53 @@ namespace SolidworksExecution.Services
                 {
                     int st = slDef.SplitType;
                     string stName = st == 1 ? "projection" : (st == 2 ? "intersection" : "silhouette");
-                    fj["split_line"] = new JObject
+                    var slj = new JObject
                     {
                         ["split_type"] = stName,
                         ["single_direction"] = slDef.SingleDirection,
                         ["reverse"] = slDef.ReverseDirection
                     };
+                    // v0.18.0 (R3): Extract silhouette pull plane, projection sketch, and split face anchors.
+                    bool acc = false;
+                    try { acc = !_skipAccessSelections && slDef.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
+                    if (acc)
+                    {
+                        try
+                        {
+                            try
+                            {
+                                object pullObj = slDef.PullDirectionBase;
+                                if (pullObj is IFeature pf && !string.IsNullOrEmpty(pf.Name))
+                                    slj["plane"] = pf.Name;
+                                else if (pullObj is IFace2 pface)
+                                    slj["pull_direction_face"] = BuildFaceJson(pface, -1);
+                            }
+                            catch { }
+                            try
+                            {
+                                var sk = slDef.Sketch as IFeature;
+                                if (sk != null && !string.IsNullOrEmpty(sk.Name))
+                                    slj["sketch"] = sk.Name;
+                            }
+                            catch { }
+                            try
+                            {
+                                var splitFaces = slDef.Faces as object[] ?? slDef.SplitTargets as object[];
+                                var anchors = ExtractFaceAnchors(splitFaces);
+                                if (anchors.Count > 0)
+                                {
+                                    slj["face_count"] = anchors.Count;
+                                    slj["face_anchors"] = anchors;
+                                }
+                            }
+                            catch { }
+                        }
+                        finally
+                        {
+                            try { slDef.ReleaseSelectionAccess(); } catch { }
+                        }
+                    }
+                    fj["split_line"] = slj;
                     return;
                 }
                 if (defObj is IMoveFaceFeatureData mfDef)
@@ -1245,18 +1393,78 @@ namespace SolidworksExecution.Services
                             mfj["rotation_params"] = new JArray(R6(rp[0]), R6(rp[1]), R6(rp[2]), R6(rp[3]), R6(rp[4]), R6(rp[5]));
                     }
                     catch { }
+                    // v0.18.0 (R3): Extract moved face geometric anchors via AccessSelections.
+                    bool acc = false;
+                    try { acc = !_skipAccessSelections && mfDef.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
+                    if (acc)
+                    {
+                        try
+                        {
+                            var faces = mfDef.Faces as object[];
+                            var anchors = ExtractFaceAnchors(faces);
+                            if (anchors.Count > 0)
+                            {
+                                mfj["face_count"] = anchors.Count;
+                                mfj["face_anchors"] = anchors;
+                            }
+                        }
+                        finally
+                        {
+                            try { mfDef.ReleaseSelectionAccess(); } catch { }
+                        }
+                    }
                     fj["move_face"] = mfj;
                     return;
                 }
                 if (defObj is IVariableFilletFeatureData2 vfDef)
                 {
-                    fj["var_fillet"] = new JObject
+                    int ecnt = 0;
+                    try { ecnt = vfDef.FilletEdgeCount; } catch { }
+                    var vfj = new JObject
                     {
                         ["default_radius"] = R6(vfDef.DefaultRadius),
-                        ["edge_count"] = vfDef.FilletEdgeCount,
+                        ["edge_count"] = ecnt,
                         ["propagate_tangent"] = vfDef.PropagateToTangentFaces,
                         ["curvature_continuous"] = vfDef.CurvatureContinuous
                     };
+                    // v0.18.0 (R3): Extract variable fillet edge anchors + per-edge radii via AccessSelections.
+                    bool acc = false;
+                    try { acc = !_skipAccessSelections && vfDef.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
+                    if (acc)
+                    {
+                        try
+                        {
+                            var edgeArr = new JArray();
+                            var radiiArr = new JArray();
+                            for (int ei = 0; ei < ecnt; ei++)
+                            {
+                                try
+                                {
+                                    var ve = vfDef.GetFilletEdgeAtIndex(ei) as IEdge;
+                                    if (ve != null)
+                                    {
+                                        var ej = BuildEdgeJson(ve, -1);
+                                        double rVal = vfDef.DefaultRadius;
+                                        try { double gr = vfDef.GetRadius(ve); if (gr > 0) rVal = gr; } catch { }
+                                        ej["radius"] = R6(rVal);
+                                        edgeArr.Add(ej);
+                                        radiiArr.Add(R6(rVal));
+                                    }
+                                }
+                                catch { }
+                            }
+                            if (edgeArr.Count > 0)
+                            {
+                                vfj["edges"] = edgeArr;
+                                vfj["radii"] = radiiArr;
+                            }
+                        }
+                        finally
+                        {
+                            try { vfDef.ReleaseSelectionAccess(); } catch { }
+                        }
+                    }
+                    fj["var_fillet"] = vfj;
                     return;
                 }
             }
@@ -1764,6 +1972,7 @@ namespace SolidworksExecution.Services
                 try
                 {
                     try { tj["trim_tools_count"] = def.GetTrimToolsCount(); } catch { }
+                    try { tj["pieces_to_keep_count"] = def.GetPiecesToKeepCount(); } catch { }
                     var tools = def.TrimTools as object[];
                     if (tools != null)
                     {
@@ -1775,6 +1984,29 @@ namespace SolidworksExecution.Services
                         }
                         if (arr.Count > 0) tj["trim_tools"] = arr;
                     }
+                    // v0.18.0 (R3): Extract PiecesToKeep face UV-midpoints as pick_points for trim_surface.
+                    try
+                    {
+                        var pieces = def.PiecesToKeep as object[];
+                        if (pieces != null && pieces.Length > 0)
+                        {
+                            var pts = new JArray();
+                            var pAnchors = new JArray();
+                            foreach (var po in pieces)
+                            {
+                                if (po is IFace2 pf)
+                                {
+                                    var pfj = BuildFaceJson(pf, -1);
+                                    pAnchors.Add(pfj);
+                                    if (pfj["point"] is JArray pArr && pArr.Count >= 3)
+                                        pts.Add(pArr.DeepClone());
+                                }
+                            }
+                            if (pts.Count > 0) tj["pick_points"] = pts;
+                            if (pAnchors.Count > 0) tj["piece_face_anchors"] = pAnchors;
+                        }
+                    }
+                    catch { }
                 }
                 finally
                 {

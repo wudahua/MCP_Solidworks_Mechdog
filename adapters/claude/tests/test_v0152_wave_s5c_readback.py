@@ -18,7 +18,7 @@ class WaveS5CReadbackContractTests(unittest.TestCase):
             cls.src = fh.read()
 
     def test_try_read_stage_s5_features_wired(self):
-        self.assertIn("TryReadStageS5Features(feat, type, fj);", self.src)
+        self.assertIn("TryReadStageS5Features(feat, type, modelDoc, fj);", self.src)
         for iface in (
             "ISurfaceOffsetFeatureData",
             "ISurfaceExtendFeatureData",
