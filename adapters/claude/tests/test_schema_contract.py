@@ -233,7 +233,8 @@ def find_doc_drift():
     # v0.9.11-v0.12.2: Prevent model-visible docstring and feature-graph.schema.json drift.
     doc_expectations = {
         "add_mate": ("expected_kind",),
-        "extrude_feature": ("from_offset", "offset_reverse", "translate_surface", "region_anchors"),
+        "extrude_feature": ("from_offset", "offset_reverse", "translate_surface", "region_anchors", "through_all_both", "MUTUALLY EXCLUSIVE"),
+        "add_reference_geometry": ("result_geometry.frame", "CreatePlaneFixed2"),
         "create_pattern": ("knit_surfaces", "bodies_json"),
         "add_edge_feature": ("full_round_faces_json", "2/512/4"),
         "compare_assemblies": ("verification_policy", "pose_relaxed", "fixed_state"),

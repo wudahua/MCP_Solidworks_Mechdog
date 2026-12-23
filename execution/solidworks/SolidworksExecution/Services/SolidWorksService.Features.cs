@@ -2913,6 +2913,35 @@ namespace SolidworksExecution.Services
                     catch { }
                 }
 
+                // v0.18.1 (B2): Read actual RefPlane coordinate frame (origin/xdir/ydir/normal) so callers
+                // using CreatePlaneFixed2 / angled planes know the exact sketch origin & axis orientation.
+                JObject resultGeom = null;
+                if (geoType == "plane")
+                {
+                    try
+                    {
+                        var rp = feature.GetSpecificFeature2() as IRefPlane;
+                        var xf = rp?.Transform;
+                        var arr = xf?.ArrayData as double[];
+                        if (arr == null && xf?.ArrayData is object[] oa)
+                            arr = Array.ConvertAll(oa, o => Convert.ToDouble(o));
+                        if (arr != null && arr.Length >= 12)
+                        {
+                            resultGeom = new JObject
+                            {
+                                ["frame"] = new JObject
+                                {
+                                    ["origin"] = new JArray { R6(arr[9]), R6(arr[10]), R6(arr[11]) },
+                                    ["xdir"]   = new JArray { R6(arr[0]), R6(arr[1]), R6(arr[2]) },
+                                    ["ydir"]   = new JArray { R6(arr[3]), R6(arr[4]), R6(arr[5]) },
+                                    ["normal"] = new JArray { R6(arr[6]), R6(arr[7]), R6(arr[8]) },
+                                }
+                            };
+                        }
+                    }
+                    catch { }
+                }
+
                 var response = new ExecutionResponse
                 {
                     OperationId = request.OperationId,
@@ -2928,6 +2957,7 @@ namespace SolidworksExecution.Services
                         Features = new List<string> { feature.Name },
                         Dimensions = new List<string>()
                     },
+                    ResultGeometry = resultGeom,
                     Error = null
                 };
 

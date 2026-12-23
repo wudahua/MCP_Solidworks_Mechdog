@@ -1028,10 +1028,15 @@ def extrude_feature(
         Optional twist_ctrl ('follow_path'|'keep_normal_constant'|'constant_twist_along_path'|'normal_constant_twist_along_path')
         and twist_angle (radians, e.g. 2*pi*10 for a 10-turn spring) enable native twisted sweeps.
     feature_type='loft': lofts through multiple profiles — requires profiles (JSON array of sketch names, e.g. '[\"Sketch1\",\"Sketch2\"]').
-    END CONDITION (boss/cut) — pick ONE; depth is required only for BLIND or mid_plane:
-      through=True          through-all; depth ignored. Use it instead of guessing a depth.
+    END CONDITION (boss/cut) — MUTUALLY EXCLUSIVE: pick AT MOST ONE; depth is required only for BLIND or mid_plane:
+      through=True          ONE-SIDED through-all (+normal, or -normal with reverse=True); depth ignored.
+                            WARNING: if a solid straddles the sketch plane, through=True cuts ONLY ONE SIDE
+                            and still returns COMPLETED — use through_all_both=True instead!
+      through_all_both=True TWO-SIDED through-all (cuts/extrudes BOTH directions from the sketch plane);
+                            depth ignored. MUTUALLY EXCLUSIVE with through=True (pass ONLY through_all_both=True).
+      up_to_next=True       terminate at the next body face along extrusion direction.
       up_to_face_index >= 0 terminates exactly ON that model face (index from
-                            analyze_model('faces'), same indexin g as create_sketch face_index);
+                            analyze_model('faces'), same indexing as create_sketch face_index);
                             depth ignored unless offset_from_surface=True (swEndCondOffsetFromSurface,
                             depth = offset distance in meters; optional offset_reverse=True flips
                             offset side, translate_surface=True translates instead of true offset). -1 (default) = off.
@@ -1055,6 +1060,11 @@ def extrude_feature(
     On COMPLETED the result carries result_geometry {volume, faces, edges} after the feature — verify
         the step from that rather than a separate analyze_model.
     Exits sketch mode automatically before executing."""
+    if through and through_all_both:
+        _fail(
+            "FAILED | INVALID_PARAMETER | through=True and through_all_both=True are mutually exclusive — "
+            "pass ONLY through_all_both=True for two-sided through-all cut/boss."
+        )
     params = {
         "depth": depth,
         "feature_type": feature_type,
@@ -2661,9 +2671,13 @@ def add_reference_geometry(
         axis_name at angle_deg (degrees) from ref_plane_name when axis_name is non-empty, OR an
         arbitrary fixed tilted plane via CreatePlaneFixed2 when origin_json + xdir_json + ydir_json
         (3-element JSON arrays in meters) are provided.
+        NOTE (v0.18.1 / B2): SolidWorks CreatePlaneFixed2 guarantees the infinite plane passes through
+        the 3 points, NOT that origin_json becomes the sketch origin (SW projects global origin onto
+        the plane and may flip axes). On COMPLETED, result_geometry.frame reports the ACTUAL RefPlane
+        coordinate frame {origin, xdir, ydir, normal} — project 3D points into that frame before sketching.
     type='axis': axis at intersection of two entities. Provide entity1_name, entity1_type, entity2_name, entity2_type (e.g. 'Top Plane'/'PLANE' and 'Right Plane'/'PLANE').
     type='point': reference point at vertex (px, py, pz). Coordinates must match an existing vertex exactly.
-    Returns the created feature name (e.g. 'Plane1', 'Axis1', 'Point1')."""
+    Returns the created feature name (e.g. 'Plane1', 'Axis1', 'Point1') plus actual frame for planes."""
     params = {
         "type": type,
         "ref_plane_name": ref_plane_name,
@@ -2799,6 +2813,84 @@ def set_part_material(
     if density_override > 0:
         params["density_override"] = density_override
     return _call("set_part_material", params)
+
+
+# ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# Tool: capture_view (v0.18.1 — A1 viewport screenshot & view orientation)
+# ---------------------------------------------------------------------------
+@mcp.tool(structured_output=False)
+def capture_view(
+    file_path: str,
+    view: Literal["isometric", "front", "back", "left", "right", "top", "bottom", "trimetric", "dimetric", "current"] = "isometric",
+    width: Annotated[int, Field(ge=64, le=4096, description="Image width in pixels")] = 1280,
+    height: Annotated[int, Field(ge=64, le=4096, description="Image height in pixels")] = 800,
+    zoom_to_fit: bool = True,
+    zoom_factor: Annotated[float, Field(gt=0.01, le=20.0, description="Post-fit zoom factor (1.0 = no change)")] = 1.0,
+    rotate_x: float = 0.0,
+    rotate_y: float = 0.0,
+    hide_all_types: bool = True,
+    document: str = "",
+) -> str:
+    """Capture a viewport screenshot (.png or .bmp) of the active (or named) SolidWorks document (v0.18.1).
+    Sets standard view orientation ('isometric'|'front'|'back'|'left'|'right'|'top'|'bottom'|'trimetric'|'dimetric'|'current'),
+    optionally hides sketches/planes/origins (hide_all_types=True), zooms to fit + zoom_factor, rotates about center
+    (rotate_x/rotate_y in radians), and writes the PNG/BMP image to file_path. Read-only (does not bump state_version)."""
+    params: dict = {
+        "file_path": file_path,
+        "view": view,
+        "width": width,
+        "height": height,
+        "zoom_to_fit": zoom_to_fit,
+        "zoom_factor": zoom_factor,
+        "rotate_x": rotate_x,
+        "rotate_y": rotate_y,
+        "hide_all_types": hide_all_types,
+    }
+    if document and document.strip():
+        params["document"] = document.strip()
+    return _call("capture_view", params)
+
+
+# ---------------------------------------------------------------------------
+# Tool: set_body_appearance (v0.18.1 — A2 per-body RGB/transparency & display control)
+# ---------------------------------------------------------------------------
+@mcp.tool(structured_output=False)
+def set_body_appearance(
+    body_index: int = -1,
+    body_name: str = "",
+    rgb_json: str = "",
+    ambient: Annotated[float, Field(ge=0.0, le=1.0)] = 0.5,
+    diffuse: Annotated[float, Field(ge=0.0, le=1.0)] = 0.8,
+    specular: Annotated[float, Field(ge=0.0, le=1.0)] = 0.5,
+    shininess: Annotated[float, Field(ge=0.0, le=1.0)] = 0.4,
+    transparency: Annotated[float, Field(ge=0.0, le=1.0)] = 0.0,
+    emission: Annotated[float, Field(ge=0.0, le=1.0)] = 0.0,
+    visible: Optional[bool] = None,
+    hide_all_types: Optional[bool] = None,
+) -> str:
+    """Set per-body visual appearance (RGB, optical properties, transparency), body visibility,
+    and/or hide all reference types (sketches/planes/axes/origins) in the active SolidWorks part (v0.18.1).
+    Target a body by body_index (0-based solid+sheet index from analyze_model('bodies'), preferred since
+    body names change with downstream features) or body_name. rgb_json accepts '[r, g, b]' in 0..1 or 0..255.
+    Pass hide_all_types=True to hide all sketches/planes/origins via swViewDisplayHideAllTypes.
+    Refreshes viewport via GraphicsRedraw2 and returns readback material_property_values."""
+    params: dict = {
+        "body_index": body_index,
+        "body_name": body_name,
+        "rgb_json": rgb_json,
+        "ambient": ambient,
+        "diffuse": diffuse,
+        "specular": specular,
+        "shininess": shininess,
+        "transparency": transparency,
+        "emission": emission,
+    }
+    if visible is not None:
+        params["visible"] = visible
+    if hide_all_types is not None:
+        params["hide_all_types"] = hide_all_types
+    return _call("set_body_appearance", params)
 
 
 # ---------------------------------------------------------------------------

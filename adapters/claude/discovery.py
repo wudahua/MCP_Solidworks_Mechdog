@@ -85,8 +85,10 @@ TOOL_CATEGORIES: dict[str, str] = {
     "delete_feature": "part_feature",
     "add_reference_geometry": "part_feature",
     "set_part_material": "part_feature",
+    "set_body_appearance": "part_feature",
     "save_body_as_part": "part_feature",
     "recognize_features": "inspection",
+    "capture_view": "inspection",
     # sheet metal (1)
     "sheet_metal_feature": "sheet_metal",
     # assembly (7)

@@ -273,6 +273,8 @@ namespace SolidworksExecution.Controllers
                 case "create_belt_chain":      return _service.CreateBeltChainTool(request);
                 case "save_body_as_part":      return _service.SaveBodyAsPart(request);
                 case "recognize_features":     return _service.RecognizeFeatures(request);
+                case "capture_view":           return _service.CaptureView(request);
+                case "set_body_appearance":    return _service.SetBodyAppearance(request);
                 default:                       return null;
             }
         }
