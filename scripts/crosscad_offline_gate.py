@@ -71,6 +71,10 @@ COMMANDS: list[tuple[str, list[str]]] = [
         "emergency_fixes_v0182",
         [str(ROOT / "adapters/claude/tests/test_v0182_emergency_fixes.py")],
     ),
+    (
+        "ux_polish_v0183",
+        [str(ROOT / "adapters/claude/tests/test_v0183_ux_polish.py")],
+    ),
 ]
 
 

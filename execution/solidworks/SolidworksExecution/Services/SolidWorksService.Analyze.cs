@@ -4309,7 +4309,8 @@ namespace SolidworksExecution.Services
                 object raw = modelDoc.GetMassProperties2(ref st);
                 double[] mp = raw as double[];
                 if (mp == null && raw is object[] oa) mp = Array.ConvertAll(oa, o => (double)o);
-                if (mp != null && mp.Length >= 4) s["volume"] = R6(mp[3]);
+                if (mp != null && mp.Length >= 4) s["volume"] = Math.Round(mp[3], 12);
+                if (mp != null && mp.Length >= 5) s["surface_area"] = Math.Round(mp[4], 12);
                 var partDoc = modelDoc as IPartDoc;
                 if (partDoc != null)
                 {
@@ -4599,7 +4600,7 @@ namespace SolidworksExecution.Services
                     }
                     catch { }
                 }
-                try { fj["area"] = R6(face.GetArea()); } catch { }
+                try { fj["area"] = Math.Round(face.GetArea(), Math.Max(9, _analysisPrecision)); } catch { }
                 if (planar)
                 {
                     // Plane normal (model space) — the sketch-plane direction for on_face.
@@ -5740,12 +5741,12 @@ namespace SolidworksExecution.Services
                     double[] curVA = readVolArea();
                     if (prevVA != null && curVA != null)
                     {
-                        entry["volume_before"] = R6(prevVA[0]);
-                        entry["volume_after"] = R6(curVA[0]);
-                        entry["delta_volume"] = R6(curVA[0] - prevVA[0]);
-                        entry["area_before"] = R6(prevVA[1]);
-                        entry["area_after"] = R6(curVA[1]);
-                        entry["delta_area"] = R6(curVA[1] - prevVA[1]);
+                        entry["volume_before"] = Math.Round(prevVA[0], 12);
+                        entry["volume_after"] = Math.Round(curVA[0], 12);
+                        entry["delta_volume"] = Math.Round(curVA[0] - prevVA[0], 12);
+                        entry["area_before"] = Math.Round(prevVA[1], 9);
+                        entry["area_after"] = Math.Round(curVA[1], 9);
+                        entry["delta_area"] = Math.Round(curVA[1] - prevVA[1], 9);
                     }
                     prevVA = curVA;
                     swStep.Restart();

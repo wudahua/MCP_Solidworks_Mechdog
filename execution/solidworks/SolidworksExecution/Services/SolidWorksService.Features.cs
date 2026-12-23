@@ -3980,17 +3980,27 @@ namespace SolidworksExecution.Services
                         resultName = newName;
                         break;
                     case "delete":
-                        // Select the FOUND IFeature directly (type-agnostic) then EditDelete. The old
-                        // SelectByID2(..., "BODYFEATURE", ...) only matched body features and FAILED on
-                        // sketches / reference geometry (a sketch is "SKETCH", not "BODYFEATURE"); selecting
-                        // the feature object we already resolved via FindFeatureByName deletes ANY type.
+                        // Select the FOUND IFeature directly (type-agnostic) then DeleteSelection2 (when
+                        // delete_absorbed/delete_children requested, v0.18.3 C2) or EditDelete.
                         modelDoc.ClearSelection2(true);
                         bool sel = feature.Select2(false, 0);
                         if (!sel)
                             return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                                 "FEATURE_NOT_FOUND",
                                 $"Feature '{featureName}' could not be selected for deletion.");
-                        modelDoc.EditDelete();
+                        bool delAbsorbed = p?.Value<bool?>("delete_absorbed") ?? false;
+                        bool delChildren = p?.Value<bool?>("delete_children") ?? false;
+                        if (delAbsorbed || delChildren)
+                        {
+                            int delOpts = 0;
+                            if (delAbsorbed) delOpts |= (int)swDeleteSelectionOptions_e.swDelete_Absorbed;
+                            if (delChildren) delOpts |= (int)swDeleteSelectionOptions_e.swDelete_Children;
+                            modelDoc.Extension.DeleteSelection2(delOpts);
+                        }
+                        else
+                        {
+                            modelDoc.EditDelete();
+                        }
                         break;
                 }
 
@@ -4012,6 +4022,7 @@ namespace SolidworksExecution.Services
                         Features = action == "delete" ? new List<string>() : new List<string> { resultName },
                         Dimensions = new List<string>()
                     },
+                    ResultGeometry = action == "delete" ? BuildBodySummary(modelDoc) : null,
                     Error = null
                 };
 

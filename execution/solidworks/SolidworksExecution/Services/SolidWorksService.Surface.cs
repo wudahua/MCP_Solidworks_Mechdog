@@ -1483,6 +1483,7 @@ namespace SolidworksExecution.Services
                 IFeature createdFeat = null;
                 double? requestedKnitTol = null;
                 double? effectiveKnitTol = null;
+                List<KeyValuePair<string, double>> mirrorSourceVols = null;
 
                 if (operation == "knit")
                 {
@@ -1601,12 +1602,32 @@ namespace SolidworksExecution.Services
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                             "PLANE_NOT_FOUND", $"Mirror plane '{planeName}' not found.");
 
+                    mirrorSourceVols = new List<KeyValuePair<string, double>>();
                     for (int i = 0; i < bodyArr.Count; i++)
                     {
                         string bName = bodyArr[i].Value<string>();
                         if (!SelectBodyByName(modelDoc, bName, true, 256, null))
                             return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                                 "BODY_NOT_FOUND", $"Body '{bName}' not found for mirror_body.");
+                        double srcVol = -1.0;
+                        try
+                        {
+                            var sbList = partDoc.GetBodies2((int)swBodyType_e.swSolidBody, false) as object[];
+                            if (sbList != null)
+                            {
+                                foreach (var bo in sbList)
+                                {
+                                    if (bo is IBody2 b2 && string.Equals(b2.Name, bName, StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        var mp2 = b2.GetMassProperties(0.0) as double[];
+                                        if (mp2 != null && mp2.Length >= 4) srcVol = mp2[3];
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        catch { }
+                        mirrorSourceVols.Add(new KeyValuePair<string, double>(bName, srcVol));
                     }
 
                     createdFeat = featureMgr.InsertMirrorFeature2(true, false, mergeSolids, knitSurfaces, 0) as IFeature;
@@ -2563,6 +2584,72 @@ namespace SolidworksExecution.Services
                     featList.Add("solid_closure_fallback=true");
 
                 var bodySummary = BuildBodySummary(modelDoc);
+                // v0.18.3 (P2): Emit deterministic source -> mirrored body_map for multi-body mirror_body.
+                if (operation == "mirror_body" && mirrorSourceVols != null && mirrorSourceVols.Count > 0 && bodySummary != null)
+                {
+                    try
+                    {
+                        var newBodies = new List<KeyValuePair<string, double>>();
+                        var afterSolids = partDoc.GetBodies2((int)swBodyType_e.swSolidBody, false) as object[];
+                        if (afterSolids != null)
+                        {
+                            foreach (var bo in afterSolids)
+                            {
+                                if (bo is IBody2 b2 && !string.IsNullOrEmpty(b2.Name) && !beforeSolids.Contains(b2.Name))
+                                {
+                                    double mv = -1.0;
+                                    try { var mp2 = b2.GetMassProperties(0.0) as double[]; if (mp2 != null && mp2.Length >= 4) mv = mp2[3]; } catch { }
+                                    newBodies.Add(new KeyValuePair<string, double>(b2.Name, mv));
+                                }
+                            }
+                        }
+                        var afterSheets = partDoc.GetBodies2((int)swBodyType_e.swSheetBody, false) as object[];
+                        if (afterSheets != null)
+                        {
+                            foreach (var bo in afterSheets)
+                            {
+                                if (bo is IBody2 b2 && !string.IsNullOrEmpty(b2.Name) && !beforeSheets.Contains(b2.Name))
+                                    newBodies.Add(new KeyValuePair<string, double>(b2.Name, -1.0));
+                            }
+                        }
+                        if (newBodies.Count > 0)
+                        {
+                            var used = new HashSet<int>();
+                            var bmap = new JArray();
+                            foreach (var src in mirrorSourceVols)
+                            {
+                                int bestIdx = -1;
+                                double bestDiff = double.MaxValue;
+                                for (int ni = 0; ni < newBodies.Count; ni++)
+                                {
+                                    if (used.Contains(ni)) continue;
+                                    double diff = (src.Value >= 0 && newBodies[ni].Value >= 0)
+                                        ? Math.Abs(src.Value - newBodies[ni].Value)
+                                        : (bestIdx < 0 ? 0.0 : double.MaxValue);
+                                    if (diff < bestDiff)
+                                    {
+                                        bestDiff = diff;
+                                        bestIdx = ni;
+                                    }
+                                }
+                                if (bestIdx >= 0)
+                                {
+                                    used.Add(bestIdx);
+                                    var entry = new JObject
+                                    {
+                                        ["source"] = src.Key,
+                                        ["mirrored"] = newBodies[bestIdx].Key,
+                                    };
+                                    if (src.Value >= 0) entry["source_volume"] = Math.Round(src.Value, 12);
+                                    if (newBodies[bestIdx].Value >= 0) entry["mirrored_volume"] = Math.Round(newBodies[bestIdx].Value, 12);
+                                    bmap.Add(entry);
+                                }
+                            }
+                            if (bmap.Count > 0) bodySummary["body_map"] = bmap;
+                        }
+                    }
+                    catch { }
+                }
                 if (requestedKnitTol.HasValue)
                 {
                     bodySummary["requested_knit_tolerance"] = requestedKnitTol.Value;

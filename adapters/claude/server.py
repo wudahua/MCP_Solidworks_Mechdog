@@ -905,8 +905,14 @@ def add_sketch_constraint(
 ) -> str:
     """Apply a geometric constraint or native solver pass to the active sketch (works across Front/Top/Right/offset/face planes).
     constraint_type:
-      - 'fully_define': runs SolidWorks native FullyDefineSketch (adds geometric relations + driving dimensions).
       - 'auto_dimension': runs SolidWorks native auto-dimensioning (dimensions only, no extra relations).
+        RECOMMENDED for preserving exact imported/rebuilt geometry (e.g. tangent arc chains / splines):
+        unlike 'fully_define', it does not add inferred geometric relations that can shift tangent arc joints.
+        Note on open/periodic splines: SolidWorks leaves 2 translational DOFs on a spline after 'auto_dimension';
+        lock ONE control/endpoint with constraint_type='fix' and entity_type1='SKETCHPOINT' (NEVER apply 'fix'
+        to the entire spline SKETCHSEGMENT, which causes over_defined).
+      - 'fully_define': runs SolidWorks native FullyDefineSketch (adds geometric relations + driving dimensions;
+        may subtly shift tangent arc joints when SolidWorks infers extra relations).
       - 'horizontal', 'vertical', 'fix': single entity (pass entity_index1 >= 0 OR sketch coords px1, py1).
       - 'coincident', 'parallel', 'perpendicular', 'tangent', 'equal', 'midpoint', 'concentric', 'collinear':
         two entities (pass entity_index1/entity_index2 >= 0 OR sketch coords px1/py1 & px2/py2).
@@ -3075,6 +3081,8 @@ def edit_feature(
     feature_name: str,
     action: Literal["suppress", "unsuppress", "delete", "rename"],
     new_name: str = "",
+    delete_absorbed: bool = False,
+    delete_children: bool = False,
 ) -> str:
     """Structurally edit an existing feature by name (suppress / unsuppress / delete / rename).
     feature_name: exact feature-tree name, e.g. 'Boss-Extrude1', 'Cut-Extrude1', 'CirPattern1'
@@ -3082,15 +3090,20 @@ def edit_feature(
     action='suppress':   removes the feature (and anything dependent on it) from the build WITHOUT deleting it.
     action='unsuppress': brings a suppressed feature back into the build.
     action='delete':     permanently removes the feature (works for ANY feature type, incl. sketches and reference geometry).
+          Returns post-delete result_geometry body summary (body_count / surface_body_count) so re-exposed
+          sheet/solid bodies are immediately visible without an extra analyze_model call.
     action='rename':     renames the feature; requires new_name.
     new_name: required only for action='rename' (ignored otherwise).
+    delete_absorbed: action='delete' only (default False) — also delete absorbed child sketches.
+    delete_children: action='delete' only (default False) — also delete dependent downstream features.
     Bumps state_version. WARNING: suppress and delete CHANGE the model topology, so any coordinate /
     edge / face selection captured earlier may no longer resolve — re-run analyze_model
     (analysis_type='edges' or 'features') after a structural edit before selecting geometry again."""
-    return _call(
-        "edit_feature",
-        {"feature_name": feature_name, "action": action, "new_name": new_name},
-    )
+    params: dict = {"feature_name": feature_name, "action": action, "new_name": new_name}
+    if action == "delete":
+        params["delete_absorbed"] = delete_absorbed
+        params["delete_children"] = delete_children
+    return _call("edit_feature", params)
 
 
 @mcp.tool(structured_output=False)
@@ -4365,20 +4378,41 @@ def _compare_references(doc_a: str, doc_b: str, *, allow_same_stem_paths: bool =
     return a, b
 
 
-def _read_compare_identity(ref: dict, label: str) -> dict:
-    if ref["kind"] == "path":
-        response = _call_raw("open_document", {"file_path": ref["path"]})
-    else:
-        response = _call_raw("activate_document", {"title": ref["title"]})
-    if response.get("status") != "COMPLETED":
-        err = response.get("error") or {}
-        raise RuntimeError(
-            f"DOC_{label}_UNAVAILABLE | {ref['input']} | {err.get('code')}: {err.get('message')}")
+def _read_compare_identity(ref: dict, label: str, *, skip_open_if_active: bool = False) -> dict:
+    # v0.18.3 (P1-1): Skip redundant open_document when the exact path is already the active document
+    # (prevents SW2024/2026 modal/COM stall when compare_assemblies is called right after save_document).
+    already_active = False
+    state_response = None
+    if skip_open_if_active and ref["kind"] == "path":
+        pre_state = _call_raw("verify_state", {})
+        if pre_state.get("status") == "COMPLETED":
+            ps = pre_state.get("cadState") or {}
+            pre_path = ps.get("activeDocumentPath") or ""
+            pre_title = ps.get("activeDocument") or ""
+            if (
+                pre_path
+                and pre_title
+                and _compare_title_key(pre_title) == ref["title_key"]
+                and os.path.normcase(os.path.normpath(pre_path))
+                == os.path.normcase(os.path.normpath(ref["path"]))
+            ):
+                already_active = True
+                state_response = pre_state
 
-    # Read back the ACTIVE document after open/activate. Do not infer success from the
-    # request alone. activeDocumentPath is additive on the fork's execution layer; older
-    # executables still get title verification, never an automatic basename fallback.
-    state_response = _call_raw("verify_state", {})
+    if not already_active:
+        if ref["kind"] == "path":
+            response = _call_raw("open_document", {"file_path": ref["path"]})
+        else:
+            response = _call_raw("activate_document", {"title": ref["title"]})
+        if response.get("status") != "COMPLETED":
+            err = response.get("error") or {}
+            raise RuntimeError(
+                f"DOC_{label}_UNAVAILABLE | {ref['input']} | {err.get('code')}: {err.get('message')}")
+
+        # Read back the ACTIVE document after open/activate. Do not infer success from the
+        # request alone. activeDocumentPath is additive on the fork's execution layer; older
+        # executables still get title verification, never an automatic basename fallback.
+        state_response = _call_raw("verify_state", {})
     if state_response.get("status") != "COMPLETED":
         err = state_response.get("error") or {}
         raise RuntimeError(
@@ -5038,7 +5072,7 @@ def compare_assemblies(
     locale default configurations ('Default' / '默认' / 'По умолчанию' / 'Varsayılan' etc.) are treated as equivalent.
     The verdict is a REPORT; writing ir.verification into the artifact stays the caller's job."""
     def _read(ref: dict, label: str):
-        identity = _read_compare_identity(ref, label)
+        identity = _read_compare_identity(ref, label, skip_open_if_active=True)
         comps = json.loads(_analysis_items(_call_raw("analyze_assembly", {"analysis_type": "components"}))[0])
         mates = json.loads(_analysis_items(_call_raw("analyze_assembly", {"analysis_type": "mates"}))[0])
         mass = _kv_dict(_analysis_items(_call_raw("analyze_model", {"analysis_type": "mass_properties", "name": ""})))

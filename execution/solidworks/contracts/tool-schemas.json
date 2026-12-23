@@ -737,10 +737,12 @@
       "params": {
         "feature_name": "string (required — exact feature-tree name, e.g. 'Boss-Extrude1')",
         "action": "string (required: 'suppress', 'unsuppress', 'delete', or 'rename')",
-        "new_name": "string (required only for action='rename' — the new feature name)"
+        "new_name": "string (required only for action='rename' — the new feature name)",
+        "delete_absorbed": "boolean (optional, action='delete' only, default false — also delete absorbed child sketches)",
+        "delete_children": "boolean (optional, action='delete' only, default false — also delete dependent downstream features)"
       }
     },
-    "output": "→ see execution-response.json — CadState.Features[0] holds the (possibly renamed) feature name (delete works for any feature type incl. sketches); empty for delete"
+    "output": "→ see execution-response.json — CadState.Features[0] holds the (possibly renamed) feature name (delete works for any feature type incl. sketches); action='delete' also returns result_geometry body summary (body_count / surface_body_count)"
   },
   "delete_feature": {
     "description": "Deletes a single named feature from the active document via Extension.DeleteSelection2 without discarding the document. Bumps state_version.",
