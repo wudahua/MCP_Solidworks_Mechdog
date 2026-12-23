@@ -899,6 +899,25 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
         sk = node.get("sketch")
         sk_name = node_features.get(sk) if sk else None
         return lowering.lower_surface_revolve(node, sketch_name=sk_name)
+    if ntype == "surface_sweep":
+        sk_name = node_features.get(node["sketch"])
+        path_name = node_features.get(node["path"])
+        if not sk_name:
+            raise FeatureError("surface_sweep profile '%s' has no recorded runtime sketch name" % node["sketch"],
+                               code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
+        if not path_name:
+            raise FeatureError("surface_sweep path '%s' has no recorded runtime sketch/curve name" % node["path"],
+                               code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
+        guide_names = None
+        if node.get("guide_curves"):
+            guide_names = []
+            for gid in node["guide_curves"]:
+                gnm = node_features.get(gid)
+                if not gnm:
+                    raise FeatureError("surface_sweep guide_curve '%s' has no recorded runtime sketch name" % gid,
+                                       code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
+                guide_names.append(gnm)
+        return lowering.lower_surface_sweep(node, sk_name, path_name, guide_names=guide_names)
     if ntype == "surface_loft":
         names = []
         for pid in node["profiles"]:

@@ -80,6 +80,7 @@
       "surface_offset",
       "surface_planar",
       "surface_revolve",
+      "surface_sweep",
       "sweep",
       "thicken",
       "trim_surface",
@@ -239,6 +240,7 @@
       "surface_offset",
       "surface_planar",
       "surface_revolve",
+      "surface_sweep",
       "trim_surface"
     ],
     "feature_producers": [
@@ -276,6 +278,7 @@
       "surface_offset",
       "surface_planar",
       "surface_revolve",
+      "surface_sweep",
       "sweep",
       "thicken",
       "trim_surface",
@@ -623,6 +626,12 @@
       "angle": "number (optional, default 2*pi) — radians in (0, 2*pi]",
       "axis": "{x1, y1, x2, y2} (optional — 2D coordinates in meters of the construction centerline in the preceding sketch; the sketch MUST contain a `construction: true` line segment matching this axis or `surface_revolve` fails closed with `SURFACE_CREATION_FAILED`)",
       "reversed": "boolean (optional, default false)"
+    },
+    "surface_sweep": {
+      "description": "Swept surface along a path sketch/curve with optional guide curves (surface_feature(feature_type='sweep')).",
+      "sketch": "string — id of earlier sketch/sketch_3d profile node",
+      "path": "string — id of earlier sketch/sketch_3d/helix/curve path node",
+      "guide_curves": "array of string (optional) — earlier sketch/curve node ids"
     },
     "surface_loft": {
       "description": "Multi-profile surface loft (Stage S3: InsertLoftRefSurface2). Supports open/closed profiles, guide_curves (Mark=2), and tangency controls; records the runtime sheet body name in node_features.",

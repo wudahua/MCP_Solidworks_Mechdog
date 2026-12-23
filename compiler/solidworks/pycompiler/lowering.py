@@ -1112,6 +1112,18 @@ def lower_surface_revolve(node, sketch_name=None):
     return [Op("surface_feature", params, "surface_revolve angle=%gdeg" % angle_deg)]
 
 
+def lower_surface_sweep(node, sketch_name, path_name, guide_names=None):
+    """surface_sweep -> surface_feature(feature_type='sweep')."""
+    params = {
+        "feature_type": "sweep",
+        "sketch_name": sketch_name,
+        "path_sketch": path_name,
+    }
+    if guide_names:
+        params["guide_curves"] = json.dumps(list(guide_names))
+    return [Op("surface_feature", params, "surface_sweep profile=%s path=%s" % (sketch_name, path_name))]
+
+
 def lower_surface_loft(node, profile_names, guide_names=None):
     """surface_loft -> surface_feature(feature_type='loft')."""
     params = {

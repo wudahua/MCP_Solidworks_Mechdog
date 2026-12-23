@@ -383,8 +383,25 @@ namespace SolidworksExecution.Services
                     }
                     // Endpoints passed VERBATIM (shared exactly with neighbours — the closed contour is
                     // preserved). The caller's AddToDB bracket keeps SW inference off the exact radius.
+                    // Pre-snap (cx, cy) onto the perpendicular bisector of (x1,y1)-(x2,y2) when 6-decimal
+                    // rounding creates a tiny |r1 - r2| <= 0.1mm mismatch: SW CreateArc otherwise silently
+                    // creates 3 stray sketch points instead of an arc! Both endpoints stay 100% verbatim.
+                    double arcCx = cx.Value, arcCy = cy.Value;
+                    {
+                        double r1 = Math.Sqrt((x1.Value - arcCx) * (x1.Value - arcCx) + (y1.Value - arcCy) * (y1.Value - arcCy));
+                        double r2 = Math.Sqrt((x2.Value - arcCx) * (x2.Value - arcCx) + (y2.Value - arcCy) * (y2.Value - arcCy));
+                        double dx = x2.Value - x1.Value, dy = y2.Value - y1.Value;
+                        double len2 = dx * dx + dy * dy;
+                        if (len2 > 1e-18 && Math.Abs(r1 - r2) > 1e-12 && Math.Abs(r1 - r2) <= 1e-4)
+                        {
+                            double mx = 0.5 * (x1.Value + x2.Value), my = 0.5 * (y1.Value + y2.Value);
+                            double t = ((arcCx - mx) * (-dy) + (arcCy - my) * dx) / len2;
+                            arcCx = mx + t * (-dy);
+                            arcCy = my + t * dx;
+                        }
+                    }
                     var arc = modelDoc.SketchManager.CreateArc(
-                        cx.Value, cy.Value, 0,
+                        arcCx, arcCy, 0,
                         x1.Value, y1.Value, 0,
                         x2.Value, y2.Value, 0,
                         direction);

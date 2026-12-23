@@ -1,8 +1,8 @@
-# MCP_Solidworks_Mechdog 0.16.1
+# MCP_Solidworks_Mechdog 0.16.2
 
-![version](https://img.shields.io/badge/version-0.16.1-blue) ![license](https://img.shields.io/badge/license-AGPL--3.0-green) ![platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey) ![python](https://img.shields.io/badge/python-3.9%2B-blue) ![SolidWorks](https://img.shields.io/badge/SolidWorks-2024%20%2F%202025%20%2F%202026-orange) ![MCP](https://img.shields.io/badge/MCP-stdio-purple)
+![version](https://img.shields.io/badge/version-0.16.2-blue) ![license](https://img.shields.io/badge/license-AGPL--3.0-green) ![platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey) ![python](https://img.shields.io/badge/python-3.9%2B-blue) ![SolidWorks](https://img.shields.io/badge/SolidWorks-2024%20%2F%202025%20%2F%202026-orange) ![MCP](https://img.shields.io/badge/MCP-stdio-purple)
 
-当前正式版 **`v0.16.1`**（2026-12-23，公开工具 **80** / `search` 发现模式置顶 **5** 工具，14 个资源 + 2 个模板，预编译执行层 0 残留 Interop DLL）。本版响应 4 份 SW2024/SW2026 一线实战反馈完成 **7 项精准质量加固**：**① 纯曲面体 `geometry`/`edges`/`faces` 及曲面圆角边枚举**（打通 `Sport Glasses` 曲面圆角链）、**② `surface_boundary` 回退失败 fail-closed + 方向计数 `GetCurvesCount(0)/(1)` 校准**、**③ 修复 `surface_extend.extend_linear` 回读取反**（`extDef.Type == 0`）、**④ 恢复 `SHA256SUMS.txt` 内 `MCP_Solidworks_Mechdog.exe` 单文件哈希并将 `upgrade_mechdog.ps1` EXE 校验改为 fail-closed**、**⑤ `split_line` 支持 `silhouette` 轮廓线模式 + `surface_offset.parent_surface` 过滤非曲面特征**、**⑥ `compare_parts` 纯曲面分支面积量化**、**⑦ 补齐 `feature-graph.schema.json` 全部 14 项新增节点文档**。[实机冒烟基线](docs/LIVE_SMOKE_BASELINE.md) · [GitHub Release](https://github.com/wudahua/MCP_Solidworks_Mechdog/releases/tag/v0.16.1)
+当前正式版 **`v0.16.2`**（2026-12-23，公开工具 **80** / `search` 发现模式置顶 **5** 工具，14 个资源 + 2 个模板，预编译执行层 0 残留 Interop DLL）。本版在 `v0.16.1` 基础上基于贴合式镜框太阳眼镜自由曲面实战完成 **4 项精准 MCP 加固**：**① `CreateArc` 6 位小数圆弧前置垂直平分线圆心吸附**（根治 SW 静默生成 3 孤立草图点且保持两端点不断口）、**② IR 全链路注册 `surface_sweep` 节点**（28 词表 / 204 tokens 同步）、**③ `surface_boundary` 支持 `d1=1, d2>=1` 扫描型边界曲面**、**④ `trim_surface` 预裁片体去重**（多 `pick_points` 命中同一片体不再取消选中）。[实机冒烟基线](docs/LIVE_SMOKE_BASELINE.md) · [GitHub Release](https://github.com/wudahua/MCP_Solidworks_Mechdog/releases/tag/v0.16.2)
 
 > 让 AI 客户端通过 MCP，直接在 SolidWorks 里创建与逆向重建**原生可编辑的参数化特征树**——不是死网格，也不是脚本录屏模拟。
 

@@ -920,9 +920,6 @@ namespace SolidworksExecution.Services
                             dir1EdgeIdx.Add(tok.Value<int>());
                     }
                     int totalDir1 = dir1.Count + dir1EdgeIdx.Count;
-                    if (totalDir1 < 2)
-                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                            "MISSING_PARAMETER", "surface_feature(boundary) requires >= 2 Direction-1 curves across 'profiles' and/or 'profile_edge_indices'.");
 
                     var dir2 = new List<string>();
                     if (!string.IsNullOrEmpty(dir2Raw))
@@ -940,6 +937,9 @@ namespace SolidworksExecution.Services
                             dir2EdgeIdx.Add(tok.Value<int>());
                     }
                     int totalDir2 = dir2.Count + dir2EdgeIdx.Count;
+                    if (totalDir1 < 1 || (totalDir1 < 2 && totalDir2 < 1))
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "MISSING_PARAMETER", "surface_feature(boundary) requires >= 2 Direction-1 curves, or 1 Direction-1 curve + >= 1 Direction-2 curve.");
 
                     // Pre-collect all solid+sheet edges only if edge indices were requested.
                     List<IEdge> bAllEdges = null;
@@ -1852,12 +1852,21 @@ namespace SolidworksExecution.Services
                                 }
                                 if (bestBody != null)
                                 {
-                                    // Keep mark=1 trim tool selected and append the pre-trimmed IBody2 at mark=2.
-                                    selPiece = bestBody.Select2(true, trimSd);
-                                    if (selPiece)
+                                    // Deduplicate: multiple pick_points on the same connected pre-trimmed IBody2
+                                    // must not call Select2(true) twice (which toggles/corrupts PostTrimSurface).
+                                    if (selectedBodies.Contains(bestBody))
                                     {
-                                        selectedBodies.Add(bestBody);
-                                        if (bestFace != null) selectedFaces.Add(bestFace);
+                                        selPiece = true;
+                                    }
+                                    else
+                                    {
+                                        // Keep mark=1 trim tool selected and append the pre-trimmed IBody2 at mark=2.
+                                        selPiece = bestBody.Select2(true, trimSd);
+                                        if (selPiece)
+                                        {
+                                            selectedBodies.Add(bestBody);
+                                            if (bestFace != null) selectedFaces.Add(bestFace);
+                                        }
                                     }
                                 }
                             }

@@ -64,5 +64,41 @@ class TestV0161QualityHardening(unittest.TestCase):
             self.assertIn(expected, ft, f"Missing feature_types doc for {expected}")
 
 
+    def test_sport_glasses_4_mcp_fixes(self):
+        # Fix 1: surface_boundary supports 1 D1 profile + >=1 D2 curve
+        g_bd = {
+            "schema_version": "0.8.0-mechdog-draft",
+            "units": "meters",
+            "nodes": [
+                {"id": "sk1", "type": "sketch", "plane": "front", "profile": [{"kind": "line", "x1": 0, "y1": 0, "x2": 0.05, "y2": 0}]},
+                {"id": "sk2", "type": "sketch", "plane": "right", "profile": [{"kind": "line", "x1": 0, "y1": 0, "x2": 0, "y2": 0.04}]},
+                {"id": "sb1", "type": "surface_boundary", "profiles": ["sk1"], "direction2_curves": ["sk2"]},
+            ],
+        }
+        self.assertEqual(ir_schema.validate(g_bd), [])
+        # Fix 2: surface_sweep registered in IR & lowering
+        g_sw = {
+            "schema_version": "0.8.0-mechdog-draft",
+            "units": "meters",
+            "nodes": [
+                {"id": "sk1", "type": "sketch", "plane": "top", "profile": [{"kind": "line", "x1": 0, "y1": 0, "x2": 0.05, "y2": 0}]},
+                {"id": "sk2", "type": "sketch", "plane": "right", "profile": [{"kind": "line", "x1": 0, "y1": 0, "x2": 0, "y2": 0.04}]},
+                {"id": "sw1", "type": "surface_sweep", "sketch": "sk2", "path": "sk1"},
+            ],
+        }
+        self.assertEqual(ir_schema.validate(g_sw), [])
+        op = lowering.lower_surface_sweep(g_sw["nodes"][2], "Sketch2", "Sketch1")[0]
+        self.assertEqual(op.params["feature_type"], "sweep")
+        self.assertEqual(op.params["sketch_name"], "Sketch2")
+        self.assertEqual(op.params["path_sketch"], "Sketch1")
+        # Fix 3 & 4: C# arc center snap & trim_surface body deduplication
+        with open(os.path.join(REPO, "execution", "solidworks", "SolidworksExecution", "Services", "SolidWorksService.Sketch.cs"), encoding="utf-8") as f:
+            sketch_cs = f.read()
+        with open(os.path.join(REPO, "execution", "solidworks", "SolidworksExecution", "Services", "SolidWorksService.Surface.cs"), encoding="utf-8") as f:
+            surface_cs = f.read()
+        self.assertIn("perpendicular bisector", sketch_cs)
+        self.assertIn("if (selectedBodies.Contains(bestBody))", surface_cs)
+
+
 if __name__ == "__main__":
     unittest.main()

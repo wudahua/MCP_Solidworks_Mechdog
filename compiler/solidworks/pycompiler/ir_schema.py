@@ -42,7 +42,7 @@ NODE_TYPES = frozenset(("box", "sketch", "sketch_3d", "helix", "projected_curve"
                         "extrude", "revolve", "sweep", "rib", "hole", "fillet",
                         "chamfer", "shell", "loft", "linear_pattern", "circular_pattern", "curve_pattern", "sheet_metal",
                         "sketched_bend", "mirror", "edge_flange", "hem",
-                        "surface_extrude", "surface_revolve", "surface_loft", "surface_planar",
+                        "surface_extrude", "surface_revolve", "surface_sweep", "surface_loft", "surface_planar",
                         "surface_offset", "surface_extend", "surface_fill", "surface_boundary", "ruled_surface",
                         "knit_surface", "thicken", "mirror_body", "combine", "trim_surface", "move_copy_body",
                         "delete_face", "surface_cut", "split_line", "move_face", "var_fillet", "dome", "delete_body")) \
@@ -67,7 +67,7 @@ THIN_TYPES = frozenset(("one_direction", "opposite_direction", "mid_plane", "two
 # normal is that axis; 'flip' patterns toward the negative axis).
 PATTERN_DIRECTIONS = frozenset(("x", "y", "z"))
 BODY_PRODUCERS = frozenset(("box", "extrude", "revolve", "sweep", "move_copy_body"))  # node types whose body a 'hole' may reference
-SURFACE_PRODUCERS = frozenset(("surface_extrude", "surface_revolve", "surface_loft", "surface_planar",
+SURFACE_PRODUCERS = frozenset(("surface_extrude", "surface_revolve", "surface_sweep", "surface_loft", "surface_planar",
                                "surface_offset", "surface_extend", "surface_fill", "surface_boundary", "ruled_surface",
                                "knit_surface", "mirror_body", "trim_surface", "move_copy_body"))
 # Node types that CREATE a named feature — valid seeds for a linear/circular/curve pattern / mirror
@@ -77,7 +77,7 @@ FEATURE_PRODUCERS = frozenset(("box", "extrude", "revolve", "sweep", "rib", "hol
                                "shell", "loft", "linear_pattern", "circular_pattern", "curve_pattern", "sheet_metal",
                                "sketched_bend", "mirror", "edge_flange", "hem", "belt_chain",
                                "projected_curve", "intersection_curve",
-                               "surface_extrude", "surface_revolve", "surface_loft", "surface_planar",
+                               "surface_extrude", "surface_revolve", "surface_sweep", "surface_loft", "surface_planar",
                                "surface_offset", "surface_extend", "surface_fill", "surface_boundary", "ruled_surface",
                                "knit_surface", "thicken", "mirror_body", "combine", "trim_surface", "move_copy_body",
                                "delete_face", "surface_cut", "split_line", "move_face", "var_fillet", "dome", "delete_body"))
@@ -1282,6 +1282,22 @@ def validate(graph, *, require_sketch_frame=False):
                 if node.get(bk) is not None and not isinstance(node.get(bk), bool):
                     errors.append("%s: '%s' must be a boolean." % (label, bk))
 
+        elif ntype == "surface_sweep":
+            sk = node.get("sketch")
+            pth = node.get("path")
+            if not isinstance(sk, str) or seen.get(sk) not in ("sketch", "sketch_3d"):
+                errors.append("%s: 'sketch' must reference an earlier sketch or sketch_3d node." % label)
+            if not isinstance(pth, str) or seen.get(pth) not in ("sketch", "sketch_3d", "helix", "projected_curve", "intersection_curve"):
+                errors.append("%s: 'path' must reference an earlier sketch, sketch_3d, helix, or curve node." % label)
+            guides = node.get("guide_curves")
+            if guides is not None:
+                if not isinstance(guides, list) or not guides:
+                    errors.append("%s: 'guide_curves' must be a non-empty array of earlier sketch/curve node ids." % label)
+                else:
+                    for gid in guides:
+                        if not isinstance(gid, str) or seen.get(gid) not in ("sketch", "sketch_3d", "projected_curve", "intersection_curve"):
+                            errors.append("%s: guide_curve '%s' must reference an earlier sketch or curve node." % (label, gid))
+
         elif ntype == "surface_boundary":
             # Stage S5 (v0.15.0) + Wave S5-D (v0.15.3 G1/G2 tangency) + v0.16.0 (surface-edge anchors)
             profiles = node.get("profiles") or []
@@ -1297,8 +1313,13 @@ def validate(graph, *, require_sketch_frame=False):
                 errors.append("%s: 'profile_edge_indices' must be an array of non-negative integers." % label)
             if not isinstance(p_edges, list) or not all(isinstance(e, dict) and _is_point3(e.get("near")) for e in p_edges):
                 errors.append("%s: 'profile_edges' must be an array of edge anchors with near=[x,y,z]." % label)
-            if (len(profiles) if isinstance(profiles, list) else 0) + (len(p_eidx) if isinstance(p_eidx, list) else 0) + (len(p_edges) if isinstance(p_edges, list) else 0) < 2:
-                errors.append("%s: requires >= 2 Direction-1 curves across 'profiles', 'profile_edge_indices', and/or 'profile_edges'." % label)
+            d1_total = (len(profiles) if isinstance(profiles, list) else 0) + (len(p_eidx) if isinstance(p_eidx, list) else 0) + (len(p_edges) if isinstance(p_edges, list) else 0)
+            d2_raw = node.get("direction2_curves") or []
+            d2_eidx_raw = node.get("dir2_edge_indices") or []
+            d2_edges_raw = node.get("direction2_edges") or []
+            d2_total = (len(d2_raw) if isinstance(d2_raw, list) else 0) + (len(d2_eidx_raw) if isinstance(d2_eidx_raw, list) else 0) + (len(d2_edges_raw) if isinstance(d2_edges_raw, list) else 0)
+            if d1_total < 1 or (d1_total < 2 and d2_total < 1):
+                errors.append("%s: requires >= 2 Direction-1 curves, or 1 Direction-1 curve + >= 1 Direction-2 curve." % label)
             d2 = node.get("direction2_curves")
             if d2 is not None:
                 if not isinstance(d2, list) or not d2:
