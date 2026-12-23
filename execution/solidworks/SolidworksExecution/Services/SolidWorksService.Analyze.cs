@@ -936,6 +936,7 @@ namespace SolidworksExecution.Services
             TryReadLoft(feat, type, fj);
             TryReadRib(feat, fj);
             TryReadSurfaceExtrude(feat, fj);
+            TryReadSurfaceRevolve(feat, type, fj);
             TryReadSurfaceKnit(feat, modelDoc, fj);
             TryReadThicken(feat, fj);
             TryReadCombine(feat, fj);
@@ -953,6 +954,35 @@ namespace SolidworksExecution.Services
             TryReadStageS5Features(feat, type, modelDoc, fj);
 
             return fj;
+        }
+
+        private static void TryReadSurfaceRevolve(IFeature feat, string type, JObject fj)
+        {
+            if (type != "RevolvRefSurf") return;
+            try
+            {
+                double ang = 0.0;
+                bool revDir = false;
+                object def = feat.GetDefinition();
+                if (def is ISurfRevolveFeatureData srd)
+                {
+                    ang = srd.GetRevolutionAngle(true);
+                    revDir = srd.ReverseDirection;
+                }
+                else if (def is IRevolveFeatureData2 rd)
+                {
+                    ang = rd.GetRevolutionAngle(true);
+                    revDir = rd.ReverseDirection;
+                }
+                if (ang <= 0) ang = Math.PI * 2.0;
+                var sr = new JObject
+                {
+                    ["angle"] = Math.Round(ang, 6),
+                    ["reverse"] = revDir,
+                };
+                fj["surface_revolve"] = sr;
+            }
+            catch { }
         }
 
         // Wave S5-C / S5-D (v0.15.2-v0.15.3): Early-bound structured readback for Stage S5 & S5-B freeform surface/topology features.

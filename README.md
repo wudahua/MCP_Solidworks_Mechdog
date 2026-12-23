@@ -1,8 +1,8 @@
-# MCP_Solidworks_Mechdog 0.18.4
+# MCP_Solidworks_Mechdog 0.19.0
 
-![version](https://img.shields.io/badge/version-0.18.4-blue) ![license](https://img.shields.io/badge/license-AGPL--3.0-green) ![platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey) ![python](https://img.shields.io/badge/python-3.9%2B-blue) ![SolidWorks](https://img.shields.io/badge/SolidWorks-2024%20%2F%202025%20%2F%202026-orange) ![MCP](https://img.shields.io/badge/MCP-stdio-purple)
+![version](https://img.shields.io/badge/version-0.19.0-blue) ![license](https://img.shields.io/badge/license-AGPL--3.0-green) ![platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey) ![python](https://img.shields.io/badge/python-3.9%2B-blue) ![SolidWorks](https://img.shields.io/badge/SolidWorks-2024%20%2F%202025%20%2F%202026-orange) ![MCP](https://img.shields.io/badge/MCP-stdio-purple)
 
-当前正式版 **`v0.18.4`**（2026-12-24，公开工具 **82** / `search` 发现模式置顶 **5** 工具，14 个资源 + 2 个模板，预编译执行层严格 10 文件白名单、0 残留 Interop DLL、0 日志/XML 混入）。本版针对 7 份 SW2024/SW2026 回归报告完成 **6 项 P0 紧急闭环 + 4 项 P1 收口**：**① 修复 `surface_feature(revolve)` 构造中心线选轴回归**（改用枚举草图线段 `ISketch.GetSketchSegments()` + `Select4(Mark=16)` + 3D 变换兜底，全面支持 Front/Top/Right/偏置面）；**② 根治 `curve_pattern` 多段折线路径失败**（`add_sketch_entity` 新增 `merge_endpoints` 禁用 `AddToDB` 并自动添加端点重合约束，`lower_sketch(disable_batch=True)` 自动开启）；**③ 修复 `capture_view` `hide_all_types` 永久污染用户显示偏好**（截图前保存、结束后 `finally` 还原原偏好）；**④ 修复 `surface_cut` 完全贯穿静默假成功并补齐 `thin_ir_mapper` `SurfCut` 自动映射**；**⑤ `decompose_25d` 增加几何可行性自检**（退化轮廓或面覆盖率 `<85%` 时自动降级 `NEEDS_REVIEW`）；**⑥ `create_belt_chain` / IR `belt_chain` 新增 `preserve_pose` 防止求解器翻转从动轮**；同时 `compare_assemblies` 新增 `strip_suffix` 与 `set_diff` 差异清单、`feature_map.created_faces[].area` 补齐 9 位精度、`mapping_assembly` 同步 `gear`/`width`/`belt_chain`。[实机冒烟基线](docs/LIVE_SMOKE_BASELINE.md) · [GitHub Release](https://github.com/wudahua/MCP_Solidworks_Mechdog/releases/tag/v0.18.4)
+当前正式版 **`v0.19.0`**（2026-12-24，公开工具 **83** / `search` 发现模式置顶 **5** 工具，14 个资源 + 2 个模板，预编译执行层严格 10 文件白名单、0 残留 Interop DLL、0 日志/XML 混入）。本版完成 **3D 视觉、合规门禁与薄壁曲面回环闭环**：**① MCP 原生视觉闭环**：`capture_view(return_image=True)` 直接返回 MCP `ImageContent`（无本地读文件能力的客户端可直接看图）+ 新增 **`set_component_appearance`**（装配体组件级 RGB/透明度/显隐控制）；**② 哑实体合规门禁**：`compare_parts` 新增 `verification_policy="feature_level_strict"` 与 `check_feature_level=True`，输出 `feature_tree_summary` 并拦截纯 `BaseBody` 哑实体（`COMPLIANCE_FAIL(base_body_only)`）；**③ 薄壁回转 + 有理 NURBS 闭环**：`Analyze.cs` + `thin_ir_mapper` 打通 `RevolvRefSurf` → `surface_revolve` 自动 IR 映射，IR `spline` 与 C# `ISplineParamData` 支持可选 `weights`（`Dimension=4` 齐次有理 NURBS）。[实机冒烟基线](docs/LIVE_SMOKE_BASELINE.md) · [GitHub Release](https://github.com/wudahua/MCP_Solidworks_Mechdog/releases/tag/v0.19.0)
 
 > 让 AI 客户端通过 MCP，直接在 SolidWorks 里创建与逆向重建**原生可编辑的参数化特征树**——不是死网格，也不是脚本录屏模拟。
 
@@ -230,6 +230,7 @@ WorkBuddy / Claude / Cursor / Codex (MCP stdio)
 
 ## 已知边界
 
+- **职责边界（工程图）**：本 MCP 专注 3D 零件/装配建模、逆向 IR 与视觉验证；高阶工程图（如 `.SLDDRW` 图幅/比例/标题栏/标注自动化）由机械狗社区独立工程图 MCP **`Solidworks_AssetMate_MechDog`** 承接，不再在本仓库继续扩展。
 - 并非所有 SolidWorks 特征与复杂几何组合都已实机覆盖；当前 12 项实机冒烟基线已在 **SolidWorks 2024 SP4** 与 **SolidWorks 2026 SP0** 全量 **12/12 PASS**，**SolidWorks 2025 SP5** 详见 [docs/LIVE_SMOKE_BASELINE.md](docs/LIVE_SMOKE_BASELINE.md)。
 - `analyze_model(decompose_25d)` 面向 2.5D 棱柱体/台阶/孔/槽腔类哑实体，遇到含相贯样条边的非闭合端面会主动 fail-closed 降级为 `PARTIAL` / `UNSUPPORTED_GEOMETRY`，不输出不可重建的开口轮廓。
 - `recognize_features`（FeatureWorks）在 3D Interconnect 虚拟链接件上会主动返回 `FEATUREWORKS_3D_INTERCONNECT_LINKED` 防止 COM 挂起，需先断开链接或提取实体后再识别。

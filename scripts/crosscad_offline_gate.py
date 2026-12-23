@@ -79,6 +79,10 @@ COMMANDS: list[tuple[str, list[str]]] = [
         "regression_fixes_v0184",
         [str(ROOT / "adapters/claude/tests/test_v0184_regression_fixes.py")],
     ),
+    (
+        "visual_and_compliance_v0190",
+        [str(ROOT / "adapters/claude/tests/test_v0190_visual_and_compliance.py")],
+    ),
 ]
 
 

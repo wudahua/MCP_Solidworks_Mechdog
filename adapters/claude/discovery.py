@@ -86,6 +86,7 @@ TOOL_CATEGORIES: dict[str, str] = {
     "add_reference_geometry": "part_feature",
     "set_part_material": "part_feature",
     "set_body_appearance": "part_feature",
+    "set_component_appearance": "assembly",
     "save_body_as_part": "part_feature",
     "recognize_features": "inspection",
     "capture_view": "inspection",

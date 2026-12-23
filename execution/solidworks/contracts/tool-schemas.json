@@ -867,8 +867,9 @@
         "doc_a": "string (required — REFERENCE document: absolute .SLDPRT path or open-doc title; deltas are relative to it — normally the ORIGINAL)",
         "doc_b": "string (required — comparison document: absolute .SLDPRT path or open-doc title — normally the REBUILD)",
         "detail": "string (optional — 'faces' also lists EXTRA (in doc_b only) / MISSING (in doc_a only) surfaces, matched by supporting plane or cylinder axis+radius; blank = summary only)",
-        "verification_policy": "string (optional — 'strict' (default: topology EXACT & |dV|<=1% & |dA|<=1%), 'geometry_equivalent' (requires detail='faces'; upgrades to PASS_GEOMETRY_EQUIVALENT when |dV|<=1%, |dA|<=1%, and unmatched_area_ratio or agg_area_diff <= geometry_equiv_tol_pct; NOT topology EXACT), or 'strict_extended' (v0.9.13 six-criteria gate: topology EXACT + |dV|<=1% + |dA|<=1% + principal inertia max_diag<=1% + inertia products max_prod<=1e-4 kg*m^2 + per-body volume set <=1%))",
-        "geometry_equiv_tol_pct": "number (optional, default 0.5 — percentage tolerance for unmatched_area_ratio / agg_area_diff in geometry_equivalent checks)"
+        "verification_policy": "string (optional — 'strict' (default: topology EXACT & |dV|<=1% & |dA|<=1%), 'geometry_equivalent' (requires detail='faces'; upgrades to PASS_GEOMETRY_EQUIVALENT when |dV|<=1%, |dA|<=1%, and unmatched_area_ratio or agg_area_diff <= geometry_equiv_tol_pct; NOT topology EXACT), 'strict_extended' (v0.9.13 six-criteria gate), or 'feature_level_strict' (v0.19.0 — adds feature_tree_summary & fails BaseBody-only dumb solids with COMPLIANCE_FAIL(base_body_only)))",
+        "geometry_equiv_tol_pct": "number (optional, default 0.5 — percentage tolerance for unmatched_area_ratio / agg_area_diff in geometry_equivalent checks)",
+        "check_feature_level": "boolean (optional, default false, v0.19.0 — inspect doc_b feature tree, emit feature_tree_summary, and fail BaseBody-only dumb solids with COMPLIANCE_FAIL(base_body_only))"
       }
     },
     "output": "One-line report: verified_criteria PASS/FAIL | topology A/B (EXACT|DIFFER) | volume A/B + dV% | area A/B + dA% | cg_distance. With detail='faces', a trailing faces: matched/MISSING/EXTRA breakdown."
@@ -1381,7 +1382,8 @@
         "rotate_x": "number radians (optional, default 0.0)",
         "rotate_y": "number radians (optional, default 0.0)",
         "hide_all_types": "boolean (optional, default true)",
-        "document": "string (optional — target open document name)"
+        "document": "string (optional — target open document name)",
+        "return_image": "boolean (optional, default false, v0.19.0 — return MCP ImageContent alongside text receipt)"
       }
     },
     "output": "-> see execution-response.json - cadState.features[0] = JSON {file_path, view, width, height, bytes, hide_all_types}"
@@ -1406,5 +1408,25 @@
       }
     },
     "output": "-> see execution-response.json - cadState.features[0] = JSON {body_name?, material_property_values?, visible?, hide_all_types?}"
+  },
+  "set_component_appearance": {
+    "description": "Set per-component RGB/optical appearance, transparency, visibility, and/or swViewDisplayHideAllTypes in an active SolidWorks assembly (v0.19.0).",
+    "input": {
+      "operation_id": "string (required)",
+      "state_version": "integer (required)",
+      "params": {
+        "component_name": "string (optional — runtime assembly component Name2, e.g. 'Part1-1')",
+        "rgb_json": "string (optional — JSON [r, g, b] in 0..1 or 0..255)",
+        "ambient": "number 0..1 (optional, default 0.5)",
+        "diffuse": "number 0..1 (optional, default 0.8)",
+        "specular": "number 0..1 (optional, default 0.5)",
+        "shininess": "number 0..1 (optional, default 0.4)",
+        "transparency": "number 0..1 (optional, default 0.0)",
+        "emission": "number 0..1 (optional, default 0.0)",
+        "visible": "boolean (optional — show/hide component via IComponent2.Visible)",
+        "hide_all_types": "boolean (optional — toggle swViewDisplayHideAllTypes)"
+      }
+    },
+    "output": "-> see execution-response.json - cadState.features[0] = JSON {component_name?, material_property_values?, visible?, hide_all_types?}"
   }
 }

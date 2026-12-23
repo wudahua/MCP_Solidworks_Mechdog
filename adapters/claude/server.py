@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import inspect
 import json
@@ -8,6 +9,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Annotated, Literal, Optional
 from pydantic import Field
+from mcp import types as mcp_types
 from mcp.server import MCPServer
 from mcp.server.caching import CacheHint
 from mcp.server.mcpserver.exceptions import ResourceError, ToolError
@@ -2839,12 +2841,15 @@ def capture_view(
     rotate_y: float = 0.0,
     hide_all_types: bool = True,
     document: str = "",
-) -> str:
-    """Capture a viewport screenshot (.png or .bmp) of the active (or named) SolidWorks document (v0.18.1).
+    return_image: bool = False,
+):
+    """Capture a viewport screenshot (.png or .bmp) of the active (or named) SolidWorks document (v0.18.1 + v0.19.0).
     Sets standard view orientation ('isometric'|'front'|'back'|'left'|'right'|'top'|'bottom'|'trimetric'|'dimetric'|'current'),
     temporarily applies hide_all_types (default True) and restores the previous user preference after capture (v0.18.4),
     zooms to fit + zoom_factor, rotates about center (rotate_x/rotate_y in radians), and writes the PNG/BMP image to
-    file_path. Does not bump state_version; if document is specified, activates that open document first."""
+    file_path. Does not bump state_version; if document is specified, activates that open document first.
+    return_image (optional, default False, v0.19.0): when True, returns both the text receipt AND an MCP ImageContent
+    (image/png or image/bmp) so MCP clients without local file access can inspect the rendered model directly."""
     params: dict = {
         "file_path": file_path,
         "view": view,
@@ -2858,7 +2863,18 @@ def capture_view(
     }
     if document and document.strip():
         params["document"] = document.strip()
-    return _call("capture_view", params)
+    receipt = _call("capture_view", params)
+    if return_image:
+        abs_path = os.path.abspath(file_path)
+        if os.path.isfile(abs_path):
+            with open(abs_path, "rb") as fh:
+                b64 = base64.b64encode(fh.read()).decode("ascii")
+            mime = "image/bmp" if abs_path.lower().endswith(".bmp") else "image/png"
+            return [
+                mcp_types.TextContent(type="text", text=receipt),
+                mcp_types.ImageContent(type="image", data=b64, mime_type=mime),
+            ]
+    return receipt
 
 
 # ---------------------------------------------------------------------------
@@ -2900,6 +2916,44 @@ def set_body_appearance(
     if hide_all_types is not None:
         params["hide_all_types"] = hide_all_types
     return _call("set_body_appearance", params)
+
+
+# ---------------------------------------------------------------------------
+# Tool: set_component_appearance (v0.19.0 — assembly component RGB/transparency/visibility)
+# ---------------------------------------------------------------------------
+@mcp.tool(structured_output=False)
+def set_component_appearance(
+    component_name: str = "",
+    rgb_json: str = "",
+    ambient: Annotated[float, Field(ge=0.0, le=1.0)] = 0.5,
+    diffuse: Annotated[float, Field(ge=0.0, le=1.0)] = 0.8,
+    specular: Annotated[float, Field(ge=0.0, le=1.0)] = 0.5,
+    shininess: Annotated[float, Field(ge=0.0, le=1.0)] = 0.4,
+    transparency: Annotated[float, Field(ge=0.0, le=1.0)] = 0.0,
+    emission: Annotated[float, Field(ge=0.0, le=1.0)] = 0.0,
+    visible: Optional[bool] = None,
+    hide_all_types: Optional[bool] = None,
+) -> str:
+    """Set per-component visual appearance (RGB, optical properties, transparency), component visibility,
+    and/or hide all reference types in the active SolidWorks ASSEMBLY (v0.19.0).
+    component_name: exact runtime component Name2 from analyze_assembly('components'), e.g. 'Part1-1'.
+    rgb_json accepts '[r, g, b]' in 0..1 or 0..255. visible=True/False shows or hides the component.
+    Refreshes viewport via GraphicsRedraw2 and returns readback material_property_values."""
+    params: dict = {
+        "component_name": component_name,
+        "rgb_json": rgb_json,
+        "ambient": ambient,
+        "diffuse": diffuse,
+        "specular": specular,
+        "shininess": shininess,
+        "transparency": transparency,
+        "emission": emission,
+    }
+    if visible is not None:
+        params["visible"] = visible
+    if hide_all_types is not None:
+        params["hide_all_types"] = hide_all_types
+    return _call("set_component_appearance", params)
 
 
 # ---------------------------------------------------------------------------
@@ -4480,8 +4534,9 @@ def compare_parts(
     doc_a: str,
     doc_b: str,
     detail: str = "",
-    verification_policy: Literal["strict", "geometry_equivalent", "strict_extended"] = "strict",
+    verification_policy: Literal["strict", "geometry_equivalent", "strict_extended", "feature_level_strict"] = "strict",
     geometry_equiv_tol_pct: float = 0.5,
+    check_feature_level: bool = False,
 ) -> str:
     """Objectively diff two part documents — the round-trip verifier behind the artifact's
     `verified` label (and a general-purpose "are these the same part?" check).
@@ -4545,7 +4600,8 @@ def compare_parts(
         return geo, mass, faces, bodies_list, identity
 
     want_faces = detail == "faces"
-    want_bodies = verification_policy == "strict_extended"
+    want_bodies = verification_policy in ("strict_extended", "feature_level_strict")
+    want_feature_level = check_feature_level or verification_policy == "feature_level_strict"
     try:
         ref_a, ref_b = _compare_references(doc_a, doc_b, allow_same_stem_paths=True)
         sequential_same_stem = bool(ref_a.get("same_stem_sequential"))
@@ -4886,6 +4942,51 @@ def compare_parts(
             line += "\n  MISSING: " + _list(missing)
         if extra:
             line += "\n  EXTRA:   " + _list(extra)
+
+    # v0.19.0: Optional feature-level compliance gate (closes BaseBody dumb-solid loophole).
+    if want_feature_level:
+        _SYSTEM_TYPES = frozenset({
+            "OriginProfileFeature", "RefPlane", "ProfileFeature", "3DProfileFeature",
+            "HistoryFolder", "SolidBodyFolder", "SurfaceBodyFolder", "MaterialFolder",
+            "EnvFolder", "DocFolder", "CommentsFolder", "SensorFolder", "FavoriteFolder",
+            "SelectionSetFolder", "DetailCabinet", "NotesAreaFtrFolder", "AmbientLight",
+            "DirectionLight", "EqnFolder", "TableFolder", "DesignTableFolder",
+            "RefAxis", "CoordSys", "RefPoint", "SurfaceFolder", "Sketch",
+        })
+        _DUMB_TYPES = frozenset({"BaseBody", "Imported", "Stock", "StockSolid"})
+        feat_resp = _call_raw("analyze_model", {"analysis_type": "features", "name": ""})
+        feat_items = _analysis_items(feat_resp) if feat_resp.get("status") == "COMPLETED" else []
+        feat_objs: list = []
+        for item in feat_items:
+            try:
+                parsed = json.loads(item)
+                if isinstance(parsed, dict) and isinstance(parsed.get("features"), list):
+                    feat_objs.extend(parsed["features"])
+                elif isinstance(parsed, dict) and "type" in parsed:
+                    feat_objs.append(parsed)
+            except Exception:  # noqa: BLE001
+                pass
+        has_base_body = False
+        parametric_count = 0
+        for fo in feat_objs:
+            if not isinstance(fo, dict):
+                continue
+            ft = str(fo.get("type") or "")
+            if ft in _DUMB_TYPES:
+                has_base_body = True
+            elif ft and ft not in _SYSTEM_TYPES:
+                parametric_count += 1
+        base_body_only = has_base_body and parametric_count == 0
+        line += (
+            f"\nfeature_tree_summary: total={len(feat_objs)} parametric={parametric_count} "
+            f"has_base_body={str(has_base_body).lower()} base_body_only={str(base_body_only).lower()}"
+        )
+        if base_body_only:
+            for pass_tok in ("verified_criteria=PASS_STRICT_EXTENDED", "verified_criteria=PASS_GEOMETRY_EQUIVALENT",
+                             "verified_criteria=PASS_SURFACE_ONLY", "verified_criteria=PASS"):
+                if pass_tok in line:
+                    line = line.replace(pass_tok, "verified_criteria=COMPLIANCE_FAIL(base_body_only)", 1)
+                    break
     return line
 
 

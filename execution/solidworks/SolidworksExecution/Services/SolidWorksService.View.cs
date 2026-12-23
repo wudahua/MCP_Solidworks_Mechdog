@@ -339,5 +339,144 @@ namespace SolidworksExecution.Services
                 return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(), "UNEXPECTED_ERROR", ex.Message);
             }
         }
+
+        // v0.19.0: Assembly-level per-component RGB/optical appearance, transparency, visibility & hide_all_types.
+        public ExecutionResponse SetComponentAppearance(ToolRequest request)
+        {
+            if (_guard.IsDuplicate(request.OperationId))
+                return _guard.GetDuplicate(request.OperationId);
+            if (!_guard.IsStateVersionValid(request.StateVersion))
+                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                    "INVALID_STATE_VERSION", "Incoming state_version does not match current state.");
+            if (!EnsureConnected())
+                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                    "COM_ATTACH_FAILED", "SolidWorks process not found or COM not registered.");
+
+            try
+            {
+                var modelDoc = _solidWorks.IActiveDoc2 as IModelDoc2;
+                if (modelDoc == null)
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "NO_ACTIVE_DOCUMENT", "No active SolidWorks document.");
+
+                var p = request.Params as JObject;
+                string compName = (p?.Value<string>("component_name") ?? "").Trim();
+                string rgbJson = (p?.Value<string>("rgb_json") ?? "").Trim();
+                bool? visible = p?["visible"] != null && p["visible"].Type == JTokenType.Boolean ? (bool?)p["visible"].Value<bool>() : null;
+                bool? hideAllTypes = p?["hide_all_types"] != null && p["hide_all_types"].Type == JTokenType.Boolean ? (bool?)p["hide_all_types"].Value<bool>() : null;
+
+                var receipt = new JObject();
+                if (hideAllTypes.HasValue)
+                {
+                    modelDoc.SetUserPreferenceToggle((int)swUserPreferenceToggle_e.swViewDisplayHideAllTypes, hideAllTypes.Value);
+                    receipt["hide_all_types"] = hideAllTypes.Value;
+                }
+
+                if (!string.IsNullOrEmpty(compName))
+                {
+                    var asmDoc = modelDoc as IAssemblyDoc;
+                    if (asmDoc == null)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "WRONG_DOCUMENT_TYPE", "set_component_appearance requires an active assembly document.");
+
+                    IComponent2 target = null;
+                    var allComps = asmDoc.GetComponents(false) as object[];
+                    if (allComps != null)
+                    {
+                        foreach (var co in allComps)
+                        {
+                            if (co is IComponent2 c2 && string.Equals(c2.Name2, compName, StringComparison.OrdinalIgnoreCase))
+                            {
+                                target = c2;
+                                break;
+                            }
+                        }
+                    }
+                    if (target == null)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "COMPONENT_NOT_FOUND", $"Assembly component '{compName}' not found.");
+
+                    receipt["component_name"] = target.Name2 ?? compName;
+
+                    if (!string.IsNullOrEmpty(rgbJson))
+                    {
+                        JArray rgbArr;
+                        try { rgbArr = JArray.Parse(rgbJson); }
+                        catch
+                        {
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "INVALID_PARAMETER", "rgb_json must be a 3-element JSON array [r, g, b] in 0..1 or 0..255.");
+                        }
+                        if (rgbArr.Count < 3)
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "INVALID_PARAMETER", "rgb_json requires 3 numbers [r, g, b].");
+
+                        double r = rgbArr[0].Value<double>();
+                        double g = rgbArr[1].Value<double>();
+                        double b = rgbArr[2].Value<double>();
+                        if (r > 1.0 || g > 1.0 || b > 1.0) { r /= 255.0; g /= 255.0; b /= 255.0; }
+                        r = Math.Max(0.0, Math.Min(1.0, r));
+                        g = Math.Max(0.0, Math.Min(1.0, g));
+                        b = Math.Max(0.0, Math.Min(1.0, b));
+
+                        double ambient = Math.Max(0.0, Math.Min(1.0, p?.Value<double?>("ambient") ?? 0.5));
+                        double diffuse = Math.Max(0.0, Math.Min(1.0, p?.Value<double?>("diffuse") ?? 0.8));
+                        double specular = Math.Max(0.0, Math.Min(1.0, p?.Value<double?>("specular") ?? 0.5));
+                        double shininess = Math.Max(0.0, Math.Min(1.0, p?.Value<double?>("shininess") ?? 0.4));
+                        double transparency = Math.Max(0.0, Math.Min(1.0, p?.Value<double?>("transparency") ?? 0.0));
+                        double emission = Math.Max(0.0, Math.Min(1.0, p?.Value<double?>("emission") ?? 0.0));
+
+                        double[] matProps = new[] { r, g, b, ambient, diffuse, specular, shininess, transparency, emission };
+                        target.SetMaterialPropertyValues2(matProps, (int)swInConfigurationOpts_e.swThisConfiguration, null);
+
+                        var readback = target.GetMaterialPropertyValues2((int)swInConfigurationOpts_e.swThisConfiguration, null) as double[];
+                        if (readback != null && readback.Length >= 9)
+                        {
+                            var rbArr = new JArray();
+                            for (int i = 0; i < 9; i++) rbArr.Add(Math.Round(readback[i], 4));
+                            receipt["material_property_values"] = rbArr;
+                        }
+                    }
+
+                    if (visible.HasValue)
+                    {
+                        target.Visible = visible.Value
+                            ? (int)swComponentVisibilityState_e.swComponentVisible
+                            : (int)swComponentVisibilityState_e.swComponentHidden;
+                        receipt["visible"] = visible.Value;
+                    }
+                }
+
+                try { modelDoc.GraphicsRedraw2(); } catch { }
+
+                var response = new ExecutionResponse
+                {
+                    OperationId = request.OperationId,
+                    Status = "COMPLETED",
+                    Verified = true,
+                    StateVersion = _guard.GetCurrentStateVersion() + 1,
+                    CadState = new CadState
+                    {
+                        StateVersion = _guard.GetCurrentStateVersion() + 1,
+                        ActiveDocument = modelDoc.GetTitle(),
+                        DocumentType = DocumentTypeName(modelDoc),
+                        ActiveSketch = null,
+                        Features = new List<string> { receipt.ToString(Newtonsoft.Json.Formatting.None) },
+                        Dimensions = new List<string>()
+                    },
+                    Error = null
+                };
+                _guard.RegisterCompleted(request.OperationId, response);
+                return response;
+            }
+            catch (COMException ex)
+            {
+                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(), "COM_ERROR", ex.Message);
+            }
+            catch (Exception ex)
+            {
+                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(), "UNEXPECTED_ERROR", ex.Message);
+            }
+        }
     }
 }

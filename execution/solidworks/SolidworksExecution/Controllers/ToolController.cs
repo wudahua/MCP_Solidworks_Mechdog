@@ -275,6 +275,7 @@ namespace SolidworksExecution.Controllers
                 case "recognize_features":     return _service.RecognizeFeatures(request);
                 case "capture_view":           return _service.CaptureView(request);
                 case "set_body_appearance":    return _service.SetBodyAppearance(request);
+                case "set_component_appearance": return _service.SetComponentAppearance(request);
                 default:                       return null;
             }
         }

@@ -1861,6 +1861,11 @@ def _check_profile_prim(prim, label, errors):
             knots = prim.get("knots")
             if knots is not None and (not isinstance(knots, list) or not all(_is_number(v) for v in knots)):
                 errors.append("%s: spline 'knots' must be a list of numbers." % label)
+            weights = prim.get("weights")
+            if weights is not None:
+                expected_n = (len(cps) // dim) if (isinstance(cps, list) and dim in (2, 3) and len(cps) % dim == 0) else -1
+                if not isinstance(weights, list) or len(weights) != expected_n or not all(_is_pos_number(v) for v in weights):
+                    errors.append("%s: spline 'weights' must be a list of %d positive numbers matching control point count." % (label, expected_n))
             if prim.get("periodic") is not None and not isinstance(prim.get("periodic"), bool):
                 errors.append("%s: spline 'periodic' must be a boolean." % label)
         else:

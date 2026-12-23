@@ -245,6 +245,8 @@ def _profile_op(prim):
             }
             if prim.get("knots") is not None:
                 params["knots"] = [float(v) for v in prim["knots"]]
+            if prim.get("weights") is not None:
+                params["weights"] = [float(v) for v in prim["weights"]]
             if prim.get("periodic") is True:
                 params["periodic"] = True
         else:

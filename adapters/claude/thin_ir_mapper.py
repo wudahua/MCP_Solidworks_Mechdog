@@ -54,7 +54,7 @@ _DATUMS = {
 _THIN_FIELDS = ("thin", "thin_type", "thin_thickness", "thin_thickness2")
 _MAPPABLE_BLOCKS = (
     "extrude", "revolve", "base_flange", "mirror", "fillet", "chamfer", "shell", "hole_wizard",
-    "surface_extrude", "surface_offset", "surface_extend",
+    "surface_extrude", "surface_revolve", "surface_offset", "surface_extend", "surface_cut",
     "projected_curve", "surface_boundary", "surface_fill", "knit_surface", "thicken", "ruled_surface", "delete_body", "loft", "sweep", "rib",
 )
 
@@ -215,6 +215,7 @@ def map_thin_graph(features: dict, read_sketch) -> dict:
             shell = feature.get("shell")
             hole_wizard = feature.get("hole_wizard")
             surface_extrude = feature.get("surface_extrude")
+            surface_revolve = feature.get("surface_revolve")
             surface_offset = feature.get("surface_offset")
             surface_extend = feature.get("surface_extend")
             projected_curve = feature.get("projected_curve")
@@ -226,13 +227,15 @@ def map_thin_graph(features: dict, read_sketch) -> dict:
             delete_body = feature.get("delete_body")
             loft = feature.get("loft")
 
-            if isinstance(extrude, dict) or isinstance(revolve, dict) or isinstance(base_flange, dict) or isinstance(surface_extrude, dict):
+            if isinstance(extrude, dict) or isinstance(revolve, dict) or isinstance(base_flange, dict) or isinstance(surface_extrude, dict) or isinstance(surface_revolve, dict):
                 if isinstance(extrude, dict):
                     consumer = _extrude_node(feature, extrude)
                 elif isinstance(revolve, dict):
                     consumer = _revolve_node(feature, revolve)
                 elif isinstance(surface_extrude, dict):
                     consumer = _surface_extrude_node(feature, surface_extrude)
+                elif isinstance(surface_revolve, dict):
+                    consumer = _surface_revolve_node(feature, surface_revolve)
                 else:
                     consumer = _sheet_metal_node(feature, base_flange)
 
@@ -272,6 +275,10 @@ def map_thin_graph(features: dict, read_sketch) -> dict:
                     if isinstance(ax, str):
                         consumer["axis_ref"] = ax
                     else:
+                        consumer["axis"] = ax
+                elif consumer["type"] == "surface_revolve":
+                    ax = _revolve_axis(sketch_node, feature_name, revolve_block=surface_revolve)
+                    if isinstance(ax, dict):
                         consumer["axis"] = ax
                 nodes.append(consumer)
                 feature_name_to_id[feature_name] = cid
@@ -1275,6 +1282,17 @@ def _ruled_surface_node(feature: dict, block: dict, feature_name_to_id: dict[str
         node["trim_and_knit"] = True
     if block.get("connect_surface") is False:
         node["connect_surface"] = False
+    return node
+
+
+def _surface_revolve_node(feature: dict, block: dict) -> dict:
+    """v0.19.0: Map RevolvRefSurf (surface_revolve) -> IR surface_revolve node."""
+    ang = block.get("angle")
+    if not isinstance(ang, (int, float)) or ang <= 0:
+        ang = 6.283185307179586
+    node: dict = {"type": "surface_revolve", "angle": float(ang)}
+    if block.get("reverse") is True:
+        node["reverse"] = True
     return node
 
 

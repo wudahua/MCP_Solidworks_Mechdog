@@ -440,22 +440,50 @@ namespace SolidworksExecution.Services
                         if (cpTok.Count % inDim != 0)
                             return $"INVALID_PARAMETER|spline control_points length ({cpTok.Count}) must be a multiple of dimension ({inDim}).";
                         int nCp = cpTok.Count / inDim;
-                        var cp3 = new double[nCp * 3];
-                        for (int i = 0; i < nCp; i++)
-                        {
-                            cp3[i * 3] = cpTok[i * inDim].Value<double>();
-                            cp3[i * 3 + 1] = cpTok[i * inDim + 1].Value<double>();
-                            cp3[i * 3 + 2] = (inDim == 3) ? cpTok[i * inDim + 2].Value<double>() : 0.0;
-                        }
+                        var wTok = p?["weights"] as JArray;
+                        bool hasWeights = wTok != null && wTok.Count == nCp;
                         var spd = modelDoc.SketchManager.CreateSplineParamData() as SplineParamData;
                         if (spd == null)
                             return "SPLINE_PARAM_DATA_FAILED|CreateSplineParamData returned null.";
                         bool periodic = p?.Value<bool?>("periodic") ?? false;
-                        spd.Dimension = 3;
-                        spd.Order = order;
-                        spd.Periodic = periodic ? 1 : 0;
-                        spd.ControlPointsCount = nCp;
-                        spd.SetControlPoints(cp3);
+                        if (hasWeights)
+                        {
+                            // v0.19.0: Rational NURBS — SolidWorks ISplineParamData Dimension=4 expects
+                            // homogeneous control points [x*w, y*w, z*w, w].
+                            var cp4 = new double[nCp * 4];
+                            for (int i = 0; i < nCp; i++)
+                            {
+                                double w = wTok[i].Value<double>();
+                                if (w <= 0) w = 1.0;
+                                double px = cpTok[i * inDim].Value<double>();
+                                double py = cpTok[i * inDim + 1].Value<double>();
+                                double pz = (inDim == 3) ? cpTok[i * inDim + 2].Value<double>() : 0.0;
+                                cp4[i * 4] = px * w;
+                                cp4[i * 4 + 1] = py * w;
+                                cp4[i * 4 + 2] = pz * w;
+                                cp4[i * 4 + 3] = w;
+                            }
+                            spd.Dimension = 4;
+                            spd.Order = order;
+                            spd.Periodic = periodic ? 1 : 0;
+                            spd.ControlPointsCount = nCp;
+                            spd.SetControlPoints(cp4);
+                        }
+                        else
+                        {
+                            var cp3 = new double[nCp * 3];
+                            for (int i = 0; i < nCp; i++)
+                            {
+                                cp3[i * 3] = cpTok[i * inDim].Value<double>();
+                                cp3[i * 3 + 1] = cpTok[i * inDim + 1].Value<double>();
+                                cp3[i * 3 + 2] = (inDim == 3) ? cpTok[i * inDim + 2].Value<double>() : 0.0;
+                            }
+                            spd.Dimension = 3;
+                            spd.Order = order;
+                            spd.Periodic = periodic ? 1 : 0;
+                            spd.ControlPointsCount = nCp;
+                            spd.SetControlPoints(cp3);
+                        }
                         var knTok = p?["knots"] as JArray;
                         if (knTok != null && knTok.Count >= nCp + order)
                         {
