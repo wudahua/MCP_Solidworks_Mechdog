@@ -216,7 +216,27 @@ try {
     if (-not (Test-Path $ExecSrcDir)) {
         $ExecSrcDir = $ExtractDir
     }
-    Copy-Item -Path (Join-Path $ExecSrcDir "*") -Destination $ReleaseDir -Recurse -Force
+    # v0.18.2: Strictly whitelist the 10 runtime files so release extraction never copies
+    # stray *.xml / *.pdb or clobbers the user's local execution.log.
+    $RuntimeWhitelist = @(
+        "MCP_Solidworks_Mechdog.exe",
+        "MCP_Solidworks_Mechdog.exe.config",
+        "Microsoft.Owin.dll",
+        "Microsoft.Owin.Host.HttpListener.dll",
+        "Microsoft.Owin.Hosting.dll",
+        "Newtonsoft.Json.dll",
+        "Owin.dll",
+        "System.Net.Http.Formatting.dll",
+        "System.Web.Http.dll",
+        "System.Web.Http.Owin.dll"
+    )
+    foreach ($rf in $RuntimeWhitelist) {
+        $srcFile = Join-Path $ExecSrcDir $rf
+        if (-not (Test-Path $srcFile)) {
+            throw "Required runtime file '$rf' missing from release archive ($ExecSrcDir)."
+        }
+        Copy-Item -Path $srcFile -Destination (Join-Path $ReleaseDir $rf) -Force
+    }
 
     $ExePath = Join-Path $ReleaseDir "MCP_Solidworks_Mechdog.exe"
     if (-not (Test-Path $ExePath)) {

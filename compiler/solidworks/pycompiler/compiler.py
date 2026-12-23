@@ -296,6 +296,14 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
         ntype = node.get("type")
         if nid:
             node_defs[nid] = node
+        # v0.18.2: Sketches used as curve_pattern.curve or sweep.path MUST NOT use AddToDB batching
+        # (add_sketch_entities), because SolidWorks AddToDB skips automatic endpoint merging and breaks
+        # continuous path chains for ICurveDrivenPatternFeatureData (fixes Belt3/Belt4 regression).
+        curve_path_sketches = {
+            n.get("curve") for n in nodes if isinstance(n, dict) and n.get("type") == "curve_pattern" and n.get("curve")
+        } | {
+            n.get("path") for n in nodes if isinstance(n, dict) and n.get("type") in ("sweep", "surface_sweep") and n.get("path")
+        }
         rec = {"id": nid, "type": ntype, "status": "PENDING", "ops": []}
         t_node_start = time.monotonic()
         try:
@@ -312,7 +320,8 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                              prefer_plane=bool(graph.get("prefer_plane")),
                              direct_edge_coords=bool(graph.get("direct_edge_coords")),
                              auto_dimension_sketches=bool(graph.get("auto_dimension_sketches")),
-                             fully_define_sketches=bool(graph.get("fully_define_sketches")))  # may do a live (read-only) resolve
+                             fully_define_sketches=bool(graph.get("fully_define_sketches")),
+                             disable_sketch_batch=(nid in curve_path_sketches))  # may do a live (read-only) resolve
             if defer_mate_rebuild and ntype == "mate" and idx_node != last_mate_idx and "rebuild" not in node:
                 for _op in ops:
                     if _op.tool == "add_mate":
@@ -608,7 +617,7 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
     return result
 
 
-def _plan_node(port, node, state_version, node_features, rec=None, component_entity_cache=None, node_defs=None, resolved_subasm_path=None, prefer_plane=False, direct_edge_coords=False, auto_dimension_sketches=False, fully_define_sketches=False):
+def _plan_node(port, node, state_version, node_features, rec=None, component_entity_cache=None, node_defs=None, resolved_subasm_path=None, prefer_plane=False, direct_edge_coords=False, auto_dimension_sketches=False, fully_define_sketches=False, disable_sketch_batch=False):
     ntype = node["type"]
     if ntype == "box":
         return lowering.lower_box(node)
@@ -627,6 +636,7 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
                 node, face_index=face_index,
                 auto_dimension_default=auto_dimension_sketches,
                 fully_define_default=fully_define_sketches,
+                disable_batch=disable_sketch_batch,
             )
         offset = float(ref.get("offset") or 0.0)
         face_index = None
@@ -643,6 +653,7 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
             node, face_index=face_index,
             auto_dimension_default=auto_dimension_sketches,
             fully_define_default=fully_define_sketches,
+            disable_batch=disable_sketch_batch,
         )
     if ntype == "sketch_3d":
         return lowering.lower_sketch_3d(node)

@@ -79,7 +79,7 @@ def lower_box(node):
     ]
 
 
-def lower_sketch(node, face_index=None, auto_dimension_default=False, fully_define_default=False):
+def lower_sketch(node, face_index=None, auto_dimension_default=False, fully_define_default=False, disable_batch=False):
     """sketch -> support op(s) + create_sketch + one entity per profile primitive (leaves the
     sketch active). Support preference for offset != 0 (decided with the user, 2026-07-05):
       1. face_index given (the resolver found an EXISTING face on that plane) -> sketch ON the
@@ -118,7 +118,7 @@ def lower_sketch(node, face_index=None, auto_dimension_default=False, fully_defi
         plane = _PLANE[_datum(node)]
         ops.append(Op("create_sketch", {"plane": plane, "on_face": False}, "sketch on " + plane))
     profile_ops = [_profile_op(prim) for prim in node.get("profile", [])]
-    if len(profile_ops) >= 4:
+    if len(profile_ops) >= 4 and not disable_batch:
         ops.append(Op(
             "add_sketch_entities",
             {"segments": [po.params for po in profile_ops]},
@@ -703,7 +703,7 @@ def lower_edge_flange(node, edge_index):
     ops = [Op("sheet_metal_feature", gen,
               "edge flange: generate+clear the profile sketch on edge #%d" % single_idx)]
     profile_ops = [_profile_op(prim) for prim in node.get("profile", [])]
-    if len(profile_ops) >= 4:
+    if len(profile_ops) >= 4 and not disable_batch:
         ops.append(Op(
             "add_sketch_entities",
             {"segments": [po.params for po in profile_ops]},

@@ -67,6 +67,10 @@ COMMANDS: list[tuple[str, list[str]]] = [
         "view_and_docs_v0181",
         [str(ROOT / "adapters/claude/tests/test_v0181_view_and_docs.py")],
     ),
+    (
+        "emergency_fixes_v0182",
+        [str(ROOT / "adapters/claude/tests/test_v0182_emergency_fixes.py")],
+    ),
 ]
 
 
@@ -84,7 +88,8 @@ def _porcelain(root: Path) -> list[str]:
 
 
 def run_gate(*, json_out: Path | None = None) -> dict:
-    before = _porcelain(ROOT)
+    is_git_repo = (ROOT / ".git").exists()
+    before = _porcelain(ROOT) if is_git_repo else []
     env = os.environ.copy()
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["PYTHONUTF8"] = "1"
@@ -122,19 +127,30 @@ def run_gate(*, json_out: Path | None = None) -> dict:
             print(proc.stdout)
             print(proc.stderr, file=sys.stderr)
 
-    after = _porcelain(ROOT)
-    before_set, after_set = set(before), set(after)
-    worktree_unchanged = before == after
-    results.append(
-        {
-            "name": "worktree_clean_after_tests",
-            "ok": worktree_unchanged,
-            "added": sorted(after_set - before_set),
-            "removed": sorted(before_set - after_set),
-            "preexisting_status_entries": len(before),
-        }
-    )
-    print(f"[{'PASS' if worktree_unchanged else 'FAIL'}] worktree_clean_after_tests")
+    if is_git_repo:
+        after = _porcelain(ROOT)
+        before_set, after_set = set(before), set(after)
+        worktree_unchanged = before == after
+        results.append(
+            {
+                "name": "worktree_clean_after_tests",
+                "ok": worktree_unchanged,
+                "added": sorted(after_set - before_set),
+                "removed": sorted(before_set - after_set),
+                "preexisting_status_entries": len(before),
+            }
+        )
+        print(f"[{'PASS' if worktree_unchanged else 'FAIL'}] worktree_clean_after_tests")
+    else:
+        worktree_unchanged = True
+        results.append(
+            {
+                "name": "worktree_clean_after_tests",
+                "ok": True,
+                "skipped": "not_a_git_repo",
+            }
+        )
+        print("[SKIP] worktree_clean_after_tests (not a git repository)")
 
     report = {
         "ok": all_ok and worktree_unchanged,

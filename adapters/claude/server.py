@@ -4714,6 +4714,50 @@ def compare_parts(
                     proj = ox * ax0 + oy * ax1 + oz * ax2
                     px, py, pz = ox - proj * ax0, oy - proj * ax1, oz - proj * ax2
                     return ("cylinder", round(ax0, 3), round(ax1, 3), round(ax2, 3), round(px, 4), round(py, 4), round(pz, 4), round(float(rad), 4))
+            # v0.18.2: Dedicated canonical keys for torus & cone so axis-flipped torus/cone faces
+            # group together for surface_orientation_flip_count diagnostics (fixes Excavator torus=2 leak).
+            if kind == "torus":
+                ax = f.get("axis")
+                ctr = f.get("center") or f.get("origin") or f.get("point")
+                maj = f.get("major_radius")
+                mnr = f.get("minor_radius")
+                if (
+                    isinstance(ax, list) and len(ax) >= 3
+                    and isinstance(ctr, list) and len(ctr) >= 3
+                    and isinstance(maj, (int, float)) and isinstance(mnr, (int, float))
+                ):
+                    ax0, ax1, ax2 = float(ax[0]), float(ax[1]), float(ax[2])
+                    for c in (ax0, ax1, ax2):
+                        if abs(c) > 1e-4:
+                            if c < 0:
+                                ax0, ax1, ax2 = -ax0, -ax1, -ax2
+                            break
+                    return (
+                        "torus",
+                        round(float(ctr[0]), 4), round(float(ctr[1]), 4), round(float(ctr[2]), 4),
+                        round(ax0, 3), round(ax1, 3), round(ax2, 3),
+                        round(float(maj), 4), round(float(mnr), 4),
+                    )
+            if kind == "cone":
+                ax = f.get("axis")
+                orig = f.get("origin") or f.get("point")
+                ha = f.get("half_angle")
+                if isinstance(ax, list) and len(ax) >= 3 and isinstance(orig, list) and len(orig) >= 3 and isinstance(ha, (int, float)):
+                    ax0, ax1, ax2 = float(ax[0]), float(ax[1]), float(ax[2])
+                    for c in (ax0, ax1, ax2):
+                        if abs(c) > 1e-4:
+                            if c < 0:
+                                ax0, ax1, ax2 = -ax0, -ax1, -ax2
+                            break
+                    ox, oy, oz = float(orig[0]), float(orig[1]), float(orig[2])
+                    proj = ox * ax0 + oy * ax1 + oz * ax2
+                    px, py, pz = ox - proj * ax0, oy - proj * ax1, oz - proj * ax2
+                    return (
+                        "cone",
+                        round(ax0, 3), round(ax1, 3), round(ax2, 3),
+                        round(px, 4), round(py, 4), round(pz, 4),
+                        round(float(ha), 4),
+                    )
             # v0.5.13: Never collapse distinct non-analytic surfaces (bspline/torus/sphere/cone/other)
             # into a single (kind,) bucket — key by quantized (point, area) so genuinely different
             # freeform faces cannot cancel each other out in agg_area_diff.

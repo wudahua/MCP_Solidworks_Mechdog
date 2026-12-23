@@ -25,7 +25,7 @@ class V0510Sw2026FixesTest(unittest.TestCase):
         ps1 = (ROOT / "scripts" / "upgrade_mechdog.ps1").read_text(encoding="utf-8")
         gate_idx = ps1.index("VERSION MISMATCH (pre-overwrite gate)")
         extract_idx = ps1.index("Expand-Archive")
-        copy_idx = ps1.index("Copy-Item -Path (Join-Path $ExecSrcDir")
+        copy_idx = ps1.index("Copy-Item -Path $srcFile -Destination")
         self.assertLess(gate_idx, extract_idx, "VERSION gate must run BEFORE Expand-Archive")
         self.assertLess(gate_idx, copy_idx, "VERSION gate must run BEFORE Copy-Item overwrites bin\\Release")
 

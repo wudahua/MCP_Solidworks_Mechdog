@@ -2216,9 +2216,9 @@ namespace SolidworksExecution.Services
                     int cutErr = 0;
                     createdFeat = featureMgr.InsertCutSurface(flip, keepPiece, false, true, null, out cutErr) as IFeature;
                     modelDoc.ClearSelection2(true);
-                    if (createdFeat == null)
+                    if (createdFeat == null || cutErr != 0)
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                            "SURFACE_CUT_FAILED", $"InsertCutSurface returned null for '{surfBody}' (error={cutErr}). Ensure the surface completely intersects the solid body.");
+                            "SURFACE_CUT_FAILED", $"InsertCutSurface failed for '{surfBody}' (error={cutErr}, feat={(createdFeat == null ? "null" : createdFeat.Name)}). Ensure the surface completely intersects the solid body.");
                 }
                 else if (operation == "split_line")
                 {

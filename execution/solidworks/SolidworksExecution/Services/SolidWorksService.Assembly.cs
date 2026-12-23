@@ -2249,8 +2249,9 @@ namespace SolidworksExecution.Services
                         "FeatureManager.CreateDefinition(swFmBeltAndChain) returned null.");
 
                 beltData.PulleyComponents = pulleyWrappers;
-                if (anyFlip)
-                    beltData.FlipSides = flipSides;
+                // v0.18.2 (P0-2): Always assign FlipSides (even when all false) — leaving it unset
+                // can cause SolidWorks to flip driven pulleys 180 deg by default.
+                beltData.FlipSides = flipSides;
                 string locPlane = p?.Value<string>("belt_location_plane");
                 if (!string.IsNullOrWhiteSpace(locPlane))
                 {
@@ -2269,7 +2270,9 @@ namespace SolidworksExecution.Services
                 if (useBeltThickness && beltThickness > 0)
                     beltData.BeltThickness = beltThickness;
                 beltData.DrivingLength = drivingLength;
-                if (drivingLength && beltLength > 0)
+                // v0.18.2 (P0-2): Set BeltLength whenever > 0 regardless of DrivingLength so
+                // non-driving reference belt length is preserved verbatim.
+                if (beltLength > 0)
                     beltData.BeltLength = beltLength;
                 beltData.EngageBelt = engageBelt;
                 beltData.CreateBeltPart = createBeltPart;

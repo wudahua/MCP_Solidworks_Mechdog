@@ -1224,6 +1224,10 @@ namespace SolidworksExecution.Services
                                         {
                                             eArr.Add(BuildEdgeJson(ce, -1));
                                         }
+                                        else if (cObj is ICoEdge co && co.GetEdge() is IEdge coe)
+                                        {
+                                            eArr.Add(BuildEdgeJson(coe, -1));
+                                        }
                                         else if (cObj is IFeature cf && !string.IsNullOrEmpty(cf.Name))
                                         {
                                             cArr.Add(cf.Name);
@@ -1239,6 +1243,7 @@ namespace SolidworksExecution.Services
                                             foreach (var so in subArr)
                                             {
                                                 if (so is IEdge se) eArr.Add(BuildEdgeJson(se, -1));
+                                                else if (so is ICoEdge sco && sco.GetEdge() is IEdge scoe) eArr.Add(BuildEdgeJson(scoe, -1));
                                                 else if (so is IFeature sf && !string.IsNullOrEmpty(sf.Name)) cArr.Add(sf.Name);
                                             }
                                         }
@@ -1317,37 +1322,56 @@ namespace SolidworksExecution.Services
                 }
                 if (defObj is ISplitLineFeatureData slDef)
                 {
-                    int st = slDef.SplitType;
-                    string stName = st == 1 ? "projection" : (st == 2 ? "intersection" : "silhouette");
+                    int st = -1;
+                    try { st = slDef.SplitType; } catch { }
+                    string stName = st == 1 ? "projection" : (st == 2 ? "intersection" : (st == 0 ? "silhouette" : "unknown"));
                     var slj = new JObject
                     {
                         ["split_type"] = stName,
+                        ["split_type_code"] = st,
                         ["single_direction"] = slDef.SingleDirection,
                         ["reverse"] = slDef.ReverseDirection
                     };
-                    // v0.18.0 (R3): Extract silhouette pull plane, projection sketch, and split face anchors.
+                    // v0.18.0 + v0.18.2: Extract silhouette pull plane, projection sketch, and split face anchors.
+                    // On SW2026 slDef.SplitType returns -1 for both projection and silhouette, so infer
+                    // split_type authoritatively from PullDirectionBase vs Sketch evidence.
                     bool acc = false;
                     try { acc = !_skipAccessSelections && slDef.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
                     if (acc)
                     {
                         try
                         {
+                            bool hasPull = false;
+                            bool hasSketch = false;
                             try
                             {
                                 object pullObj = slDef.PullDirectionBase;
                                 if (pullObj is IFeature pf && !string.IsNullOrEmpty(pf.Name))
+                                {
                                     slj["plane"] = pf.Name;
+                                    hasPull = true;
+                                }
                                 else if (pullObj is IFace2 pface)
+                                {
                                     slj["pull_direction_face"] = BuildFaceJson(pface, -1);
+                                    hasPull = true;
+                                }
                             }
                             catch { }
                             try
                             {
                                 var sk = slDef.Sketch as IFeature;
                                 if (sk != null && !string.IsNullOrEmpty(sk.Name))
+                                {
                                     slj["sketch"] = sk.Name;
+                                    hasSketch = true;
+                                }
                             }
                             catch { }
+                            if (hasPull && !hasSketch)
+                                slj["split_type"] = "silhouette";
+                            else if (hasSketch)
+                                slj["split_type"] = "projection";
                             try
                             {
                                 var splitFaces = slDef.Faces as object[] ?? slDef.SplitTargets as object[];
@@ -1455,6 +1479,26 @@ namespace SolidworksExecution.Services
                             }
                             if (edgeArr.Count > 0)
                             {
+                                // v0.18.2: On SW2026 vfDef.GetRadius(ve) can return 0.0; fall back to
+                                // feature dimensions (D0/D01/...) when all extracted radii are <= 0.
+                                bool allZero = true;
+                                foreach (var rt in radiiArr)
+                                    if (rt.Value<double>() > 0) { allZero = false; break; }
+                                if (allZero && fj["dimensions"] is JArray dimArr && dimArr.Count > 0)
+                                {
+                                    var dimRadii = new JArray();
+                                    foreach (var dt in dimArr)
+                                    {
+                                        double dv = dt?["value_si"]?.Value<double>() ?? 0.0;
+                                        if (dv > 0) dimRadii.Add(R6(dv));
+                                    }
+                                    if (dimRadii.Count > 0)
+                                    {
+                                        radiiArr = dimRadii;
+                                        for (int ri = 0; ri < edgeArr.Count && ri < dimRadii.Count; ri++)
+                                            edgeArr[ri]["radius"] = dimRadii[ri];
+                                    }
+                                }
                                 vfj["edges"] = edgeArr;
                                 vfj["radii"] = radiiArr;
                             }
@@ -1971,20 +2015,28 @@ namespace SolidworksExecution.Services
                 try { acc = !_skipAccessSelections && def.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
                 try
                 {
-                    try { tj["trim_tools_count"] = def.GetTrimToolsCount(); } catch { }
+                    int ttCnt = 0;
+                    try { ttCnt = def.GetTrimToolsCount(); tj["trim_tools_count"] = ttCnt; } catch { }
                     try { tj["pieces_to_keep_count"] = def.GetPiecesToKeepCount(); } catch { }
+                    tj["trim_type"] = ttCnt > 1 ? "mutual" : "standard";
                     var tools = def.TrimTools as object[];
+                    var toolArr = new JArray();
                     if (tools != null)
                     {
-                        var arr = new JArray();
                         foreach (var o in tools)
                         {
-                            if (o is IFeature tf) arr.Add(tf.Name);
-                            else if (o is IBody2 tb && !string.IsNullOrEmpty(tb.Name)) arr.Add(tb.Name);
+                            if (o is IFeature tf && !string.IsNullOrEmpty(tf.Name)) toolArr.Add(tf.Name);
+                            else if (o is IBody2 tb && !string.IsNullOrEmpty(tb.Name)) toolArr.Add(tb.Name);
                         }
-                        if (arr.Count > 0) tj["trim_tools"] = arr;
                     }
-                    // v0.18.0 (R3): Extract PiecesToKeep face UV-midpoints as pick_points for trim_surface.
+                    // v0.18.2: Fall back to feat.GetParents() when TrimTools returns empty/null under AccessSelections.
+                    if (toolArr.Count == 0)
+                    {
+                        var pfs = ParentFeatureNames(feat, curvesOnly: false);
+                        if (pfs.Count > 0) toolArr = pfs;
+                    }
+                    if (toolArr.Count > 0) tj["trim_tools"] = toolArr;
+                    // v0.18.0 + v0.18.2 (R3): Extract PiecesToKeep face/body UV-midpoints as pick_points.
                     try
                     {
                         var pieces = def.PiecesToKeep as object[];
@@ -2000,6 +2052,17 @@ namespace SolidworksExecution.Services
                                     pAnchors.Add(pfj);
                                     if (pfj["point"] is JArray pArr && pArr.Count >= 3)
                                         pts.Add(pArr.DeepClone());
+                                }
+                                else if (po is IBody2 pb)
+                                {
+                                    var bFaces = pb.GetFaces() as object[];
+                                    if (bFaces != null && bFaces.Length > 0 && bFaces[0] is IFace2 bf)
+                                    {
+                                        var bfj = BuildFaceJson(bf, -1);
+                                        pAnchors.Add(bfj);
+                                        if (bfj["point"] is JArray bArr && bArr.Count >= 3)
+                                            pts.Add(bArr.DeepClone());
+                                    }
                                 }
                             }
                             if (pts.Count > 0) tj["pick_points"] = pts;
@@ -5568,7 +5631,7 @@ namespace SolidworksExecution.Services
                         catch { }
                         return null;
                     };
-                    double[] prevVA = readVolArea();
+                    double[] prevVA = readVolArea() ?? new[] { 0.0, 0.0 };
                     if (!baseOk)
                     {
                         budgetExceeded = true;

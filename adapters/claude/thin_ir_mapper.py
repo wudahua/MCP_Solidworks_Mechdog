@@ -175,6 +175,7 @@ def map_thin_graph(features: dict, read_sketch) -> dict:
         if isinstance(_f, dict) and _f.get("type") == "HoleWzd" and isinstance(_f.get("name"), str):
             hole_wizard_names.add(_f["name"])
 
+    skipped_suppressed_features: list[str] = []
     try:
         for feature in source_features:
             if not isinstance(feature, dict):
@@ -186,9 +187,8 @@ def map_thin_graph(features: dict, read_sketch) -> dict:
             if feature.get("in_folder") in hole_wizard_names and feature_type in ("ProfileFeature", "3DProfileFeature"):
                 continue
             if feature.get("suppressed") is True:
-                raise ThinIrMappingError(
-                    "VOCABULARY_GAP",
-                    f"{feature_name} ({feature_type}): suppressed features are outside automatic mapping")
+                skipped_suppressed_features.append(f"{feature_name} ({feature_type})")
+                continue
 
             if feature_type in ("ProfileFeature", "BeltProfileFeature"):
                 if not isinstance(feature.get("sketch"), dict):
@@ -361,6 +361,8 @@ def map_thin_graph(features: dict, read_sketch) -> dict:
     out_graph: dict = {"schema_version": IR_SCHEMA_VERSION, "units": "meters", "auto_generated": True, "nodes": nodes}
     if ignored_sketches:
         out_graph["ignored_sketches"] = ignored_sketches
+    if skipped_suppressed_features:
+        out_graph["skipped_suppressed_features"] = skipped_suppressed_features
     return out_graph
 
 
