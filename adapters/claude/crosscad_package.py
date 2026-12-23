@@ -160,6 +160,14 @@ def extract_baseline_from_artifact(artifact: dict) -> dict:
             "size": [round(bmax[i] - bmin[i], 9) for i in range(3)],
             "basis": bbox_basis,
         }
+    bodies = recipe.get("bodies") or geom.get("bodies_detail") or []
+    if isinstance(bodies, list) and bodies:
+        bvols = sorted(
+            float(b["volume"]) for b in bodies
+            if isinstance(b, dict) and isinstance(b.get("volume"), (int, float)) and float(b["volume"]) > 0
+        )
+        if bvols:
+            baseline["per_body_volumes_m3_sorted"] = bvols
     return baseline
 
 
@@ -184,7 +192,7 @@ def export_crosscad_package(
     parts: list[dict[str, Any]] | None = None,
     assemblies: list[dict[str, Any]] | None = None,
     source_version: str = "",
-    generator_version: str = "0.17.1",
+    generator_version: str = "0.17.2",
 ) -> dict[str, Any]:
     """Export parts and/or assemblies into a self-contained `crosscad-package/1` directory.
 

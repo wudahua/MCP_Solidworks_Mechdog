@@ -1,6 +1,7 @@
 import hashlib
 import inspect
 import json
+import math
 import os
 import sys
 import uuid
@@ -3252,7 +3253,17 @@ def _recipe_index() -> str:
         "Reading order — ARTIFACT→IR: contract + canonicalization + mapping, then the vocabulary\n"
         "section matching the document (mapping_part / mapping_sheet_metal / mapping_assembly),\n"
         "then verification BEFORE labeling anything. INTENT→IR (no original part): forward.\n"
-        "DXF/DWG DRAWING→PART: reverse."
+        "DXF/DWG DRAWING→PART: reverse.\n\n"
+        "External-source / Cross-CAD IR (crosscad-ir/1.0, e.g. imported from Creo):\n"
+        "- Standard entry: `submit_feature_graph(graph=...|graph_file=..., fresh_document=True,\n"
+        "  discard_on_failure=True, defer_mate_rebuild=True, checkpoint_path=...)` — no source\n"
+        "  `.SLDPRT` required; `crosscad-ir/1.0` root (`schema_version`, `units: \"meters\"`, `nodes`)\n"
+        "  and `circle.radius` are auto-normalized.\n"
+        "- Strict verified-only replay: `rebuild_from_ir(artifact_path, allow_unverified=False)`.\n"
+        "- Independent acceptance: `validate_part_reconstruction(baseline_path=...)` (Mode B\n"
+        "  external `baseline.json`, 4-tier `crosscad_verdict` + principal inertia/axes).\n"
+        "- D7 note: `move_copy_body` takes standard `(rot_x_deg, rot_y_deg, rot_z_deg)` (C# handles\n"
+        "  SolidWorks `InsertMoveCopyBody2`'s internal `(RotZ, RotY, RotX)` parameter quirk)."
     )
 
 
@@ -5136,15 +5147,79 @@ def _baseline_to_validation_spec(baseline: dict) -> dict:
     }
 
 
+def _principal_inertia_3x3(
+    ixx: float, iyy: float, izz: float,
+    ixy: float = 0.0, ixz: float = 0.0, iyz: float = 0.0,
+    sign_mode: str = "solidworks_engineering",
+) -> tuple[list[float], list[list[float]]]:
+    """S6 (v0.17.2): Pure-Python Jacobi eigensolver for a 3x3 symmetric inertia tensor.
+
+    Returns (sorted_moments [I1 <= I2 <= I3], unit_eigenvectors [v1, v2, v3]).
+    In SolidWorks engineering convention, products of inertia are reported as positive
+    integrals (+∫xy dm), so the tensor off-diagonals are (-Ixy, -Ixz, -Iyz).
+    """
+    s = -1.0 if sign_mode == "solidworks_engineering" else 1.0
+    a = [
+        [float(ixx), s * float(ixy), s * float(ixz)],
+        [s * float(ixy), float(iyy), s * float(iyz)],
+        [s * float(ixz), s * float(iyz), float(izz)],
+    ]
+    v = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+    for _ in range(40):
+        # Find largest off-diagonal element
+        p, q, max_off = 0, 1, abs(a[0][1])
+        if abs(a[0][2]) > max_off:
+            p, q, max_off = 0, 2, abs(a[0][2])
+        if abs(a[1][2]) > max_off:
+            p, q, max_off = 1, 2, abs(a[1][2])
+        if max_off < 1e-18:
+            break
+        app, aqq, apq = a[p][p], a[q][q], a[p][q]
+        tau = (aqq - app) / (2.0 * apq)
+        t = (1.0 / (abs(tau) + math.sqrt(1.0 + tau * tau))) * (1.0 if tau >= 0 else -1.0)
+        c = 1.0 / math.sqrt(1.0 + t * t)
+        sn = t * c
+        a[p][p] = app - t * apq
+        a[q][q] = aqq + t * apq
+        a[p][q] = a[q][p] = 0.0
+        r = 3 - p - q
+        arp, arq = a[r][p], a[r][q]
+        a[r][p] = a[p][r] = c * arp - sn * arq
+        a[r][q] = a[q][r] = sn * arp + c * arq
+        for k in range(3):
+            vkp, vkq = v[k][p], v[k][q]
+            v[k][p] = c * vkp - sn * vkq
+            v[k][q] = sn * vkp + c * vkq
+    pairs = sorted(
+        [(a[i][i], [v[0][i], v[1][i], v[2][i]]) for i in range(3)],
+        key=lambda item: item[0],
+    )
+    moments = [p[0] for p in pairs]
+    axes = []
+    for _, vec in pairs:
+        nrm = math.sqrt(vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2]) or 1.0
+        axes.append([vec[0] / nrm, vec[1] / nrm, vec[2] / nrm])
+    return moments, axes
+
+
 def _evaluate_crosscad_tier(baseline: dict, report: dict, mass_kv: dict, bodies_data: dict | None) -> tuple[str, dict]:
-    """S6 (v0.17.0): Compute 4-tier Cross-CAD verdict (strict_topology_pass / geometry_equivalent /
-    approximated_geometry / failed) including inertia & per-body volume checks."""
+    """S6 (v0.17.0 / v0.17.2): Compute 4-tier Cross-CAD verdict (strict_topology_pass /
+    geometry_equivalent / approximated_geometry / failed) including COM inertia, principal
+    moments/axes (§8.2), and per-body volume checks."""
     th = baseline.get("acceptance_thresholds") or {}
     diag_tol = float(th.get("inertia_diag_rel_diff_max", 0.01))
     prod_tol = float(th.get("inertia_prod_abs_diff_max", 1e-4))
+    pmom_tol = float(th.get("principal_moments_rel_diff_max", diag_tol))
+    paxis_deg_tol = float(th.get("principal_axis_angle_deg_max", 0.5))
     body_tol = float(th.get("per_body_volume_rel_diff_max", 0.01))
 
-    extra = {"inertia_diag_ok": True, "inertia_prod_ok": True, "body_volumes_ok": True}
+    extra: dict = {
+        "inertia_diag_ok": True,
+        "inertia_prod_ok": True,
+        "principal_moments_ok": True,
+        "principal_axes_ok": True,
+        "body_volumes_ok": True,
+    }
     mp = baseline.get("mass_properties") or {}
     exp_in = mp.get("inertia_com_kg_m2") or baseline.get("inertia_com_kg_m2") or {}
     if exp_in:
@@ -5175,6 +5250,45 @@ def _evaluate_crosscad_tier(baseline: dict, report: dict, mass_kv: dict, bodies_
                         extra["inertia_prod_ok"] = False
         extra["max_inertia_prod_abs"] = max_prod
 
+        # v0.17.2 (S6-4 / §8.2): Principal moments & principal axes angle comparison
+        if all(isinstance(exp_in.get(k), (int, float)) for k in ("Ixx", "Iyy", "Izz")) and all(
+            isinstance(mass_kv.get(k), (int, float)) for k in ("Ixx", "Iyy", "Izz")
+        ):
+            sign_mode = str(exp_in.get("inertia_product_sign") or "solidworks_engineering")
+            exp_m, exp_ax = _principal_inertia_3x3(
+                exp_in["Ixx"], exp_in["Iyy"], exp_in["Izz"],
+                exp_in.get("Ixy", 0.0), exp_in.get("Ixz", 0.0), exp_in.get("Iyz", 0.0),
+                sign_mode=sign_mode,
+            )
+            act_m, act_ax = _principal_inertia_3x3(
+                mass_kv["Ixx"], mass_kv["Iyy"], mass_kv["Izz"],
+                mass_kv.get("Ixy", 0.0), mass_kv.get("Ixz", 0.0), mass_kv.get("Iyz", 0.0),
+                sign_mode="solidworks_engineering",
+            )
+            max_pm = 0.0
+            for em, am in zip(exp_m, act_m):
+                if abs(em) > 1e-12:
+                    rel = abs(am - em) / abs(em)
+                    max_pm = max(max_pm, rel)
+                    if rel > pmom_tol:
+                        extra["principal_moments_ok"] = False
+            extra["max_principal_moment_rel"] = round(max_pm, 6)
+            max_ang = 0.0
+            for i in range(3):
+                # §8.2: skip axis comparison when principal moments are nearly equal (degenerate)
+                degenerate = any(
+                    abs(exp_m[i] - exp_m[j]) / max(abs(exp_m[i]), abs(exp_m[j]), 1e-12) <= 1e-2
+                    for j in range(3) if j != i
+                )
+                if degenerate:
+                    continue
+                dot = abs(sum(exp_ax[i][c] * act_ax[i][c] for c in range(3)))
+                ang_deg = math.degrees(math.acos(min(1.0, max(0.0, dot))))
+                max_ang = max(max_ang, ang_deg)
+                if ang_deg > paxis_deg_tol:
+                    extra["principal_axes_ok"] = False
+            extra["max_principal_axis_angle_deg"] = round(max_ang, 6)
+
     exp_bvols = baseline.get("per_body_volumes_m3_sorted")
     if isinstance(exp_bvols, list) and exp_bvols and isinstance(bodies_data, dict):
         act_bvols = sorted(
@@ -5196,7 +5310,13 @@ def _evaluate_crosscad_tier(baseline: dict, report: dict, mass_kv: dict, bodies_
     non_topo_fail = any(m["status"] == "FAIL" and m["metric"] not in topo_metrics for m in report.get("metrics", []))
     topo_fail = any(m["status"] == "FAIL" and m["metric"] in topo_metrics for m in report.get("metrics", []))
     any_unknown = any(m["status"] == "UNKNOWN" for m in report.get("metrics", []))
-    extra_ok = extra["inertia_diag_ok"] and extra["inertia_prod_ok"] and extra["body_volumes_ok"]
+    extra_ok = (
+        extra["inertia_diag_ok"]
+        and extra["inertia_prod_ok"]
+        and extra["principal_moments_ok"]
+        and extra["principal_axes_ok"]
+        and extra["body_volumes_ok"]
+    )
     if non_topo_fail or any_unknown or not extra_ok:
         return "failed", extra
     if not topo_fail:
@@ -6122,6 +6242,10 @@ def submit_feature_graph(
         sketched_bend consume the IMMEDIATELY preceding sketch node; loft profiles, a sweep's
         path, pattern seeds and mirror features reference EARLIER nodes by id; an optional
         graph-level material {name, library?} applies after the last node.
+        External / Cross-CAD IR (`crosscad-ir/1.0`, no source `.SLDPRT` required): pass a graph
+        with `schema_version: "crosscad-ir/1.0"`, `units: "meters"`, `nodes: [...]` (`circle.radius`
+        is auto-normalized to `diameter`); recommend `fresh_document=True`, `discard_on_failure=True`,
+        and for large assemblies `defer_mate_rebuild=True` + `checkpoint_path`.
     graph_file (optional, v0.12.2): path to a UTF-8 JSON file containing the Feature Graph (mutually
         exclusive with graph; recommended for 20+ node / 30–60 KB graphs to avoid inline escaping).
     base_dir (optional, v0.12.2): base directory for resolving relative component source.path entries

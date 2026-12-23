@@ -932,6 +932,7 @@ namespace SolidworksExecution.Services
             TryReadHelix(feat, fj);
             TryReadSweep(feat, type, fj);
             TryReadLoft(feat, type, fj);
+            TryReadRib(feat, fj);
             TryReadSurfaceExtrude(feat, fj);
             TryReadSurfaceKnit(feat, modelDoc, fj);
             TryReadThicken(feat, fj);
@@ -1312,7 +1313,66 @@ namespace SolidworksExecution.Services
                 }
                 if (def.ThinFeature)
                     sj["thin"] = true;
+                try
+                {
+                    if (def.Profile is IFeature profFeat && !string.IsNullOrEmpty(profFeat.Name))
+                        sj["profile_sketch"] = profFeat.Name;
+                }
+                catch { }
+                try
+                {
+                    if (def.Path is IFeature pathFeat && !string.IsNullOrEmpty(pathFeat.Name))
+                        sj["path_sketch"] = pathFeat.Name;
+                }
+                catch { }
                 fj["sweep"] = sj;
+            }
+            catch { }
+        }
+
+        // v0.17.2 (S1): Read Rib feature parameters via IRibFeatureData2 for deterministic thin_ir_mapper.
+        private void TryReadRib(IFeature feat, JObject fj)
+        {
+            try
+            {
+                var def = feat.GetDefinition() as IRibFeatureData2;
+                if (def == null) return;
+                var rj = new JObject
+                {
+                    ["thickness"] = R6(def.Thickness),
+                    ["is_two_sided"] = def.IsTwoSided,
+                    ["flip_material"] = def.FlipSide,
+                    ["extrusion_direction"] = def.ExtrusionDirection == 1 ? "normal" : "parallel",
+                };
+                if (def.IsTwoSided)
+                    rj["side"] = "both";
+                else
+                    rj["side"] = def.Type == 1 ? "second" : "first";
+                if (def.EnableDraft)
+                    rj["draft_angle_rad"] = R6(def.DraftAngle);
+                if (fj["parent_sketch"] != null)
+                {
+                    rj["sketch"] = fj["parent_sketch"];
+                }
+                else
+                {
+                    try
+                    {
+                        var sub = feat.GetFirstSubFeature() as IFeature;
+                        while (sub != null)
+                        {
+                            string st = sub.GetTypeName2() ?? "";
+                            if (st == "ProfileFeature" || st == "3DProfileFeature")
+                            {
+                                rj["sketch"] = sub.Name;
+                                break;
+                            }
+                            sub = sub.GetNextSubFeature() as IFeature;
+                        }
+                    }
+                    catch { }
+                }
+                fj["rib"] = rj;
             }
             catch { }
         }
@@ -4279,7 +4339,22 @@ namespace SolidworksExecution.Services
                             }
                             catch { }
                         }
-                        else if (surf.IsSphere()) fj["kind"] = "sphere";
+                        else if (surf.IsSphere())
+                        {
+                            fj["kind"] = "sphere";
+                            try
+                            {
+                                var sp = surf.SphereParams as double[];
+                                if (sp == null && surf.SphereParams is object[] spo)
+                                    sp = Array.ConvertAll(spo, o => (double)o);
+                                if (sp != null && sp.Length >= 4)
+                                {
+                                    fj["center"] = new JArray { R6(sp[0]), R6(sp[1]), R6(sp[2]) };
+                                    fj["radius"] = R6(sp[3]);
+                                }
+                            }
+                            catch { }
+                        }
                         var uv2 = face.GetUVBounds() as double[];
                         if (uv2 != null && uv2.Length >= 4)
                         {

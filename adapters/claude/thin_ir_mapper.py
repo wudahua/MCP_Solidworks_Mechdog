@@ -1363,7 +1363,20 @@ def _ir_block(graph, status: str, method: str, detail=None) -> dict:
 
 def _failed_ir(reason: str, message: str, partial_nodes=None) -> dict:
     pnodes = list(partial_nodes) if partial_nodes else []
-    detail = {"reason": reason, "missing": [message], "partial_nodes": pnodes}
+    feat_hint = message.split(":", 1)[0].strip() if isinstance(message, str) and ":" in message else ""
+    reverse_note = {
+        "status": "gap",
+        "reason": reason,
+        "feature": feat_hint,
+        "message": message,
+        "partial_node_count": len(pnodes),
+    }
+    detail = {
+        "reason": reason,
+        "missing": [message],
+        "partial_nodes": pnodes,
+        "_reverse_notes": [reverse_note],
+    }
     if pnodes:
         detail["partial_graph"] = {
             "schema_version": IR_SCHEMA_VERSION,
