@@ -1,0 +1,410 @@
+"""S3 (v0.17.1): Official `crosscad-package/1` self-contained cross-machine IR package exporter & verifier.
+
+Exports SolidWorks analysis artifacts or (part_key, ir_graph, baseline) entries into a portable
+`crosscad-package/1` directory with:
+- `manifest.json` (ASCII-safe `part_key` <-> `source_name` mapping, `build_order`, units="meters")
+- `parts/<part_key>.ir.json` (`crosscad-ir/1.0`, zero hardcoded absolute paths)
+- `parts/<part_key>.baseline.json` (authoritative SI mass/bbox/topology + SW 300-face bbox `basis`)
+- `assemblies/<asm_key>.ir.json` & `.baseline.json` (component paths rewritten to relative `part_key`)
+- `compatibility.json` (per-node Core / Expanded / Ext / GAP-v1 tier classification)
+- `hashes.json` (UTF-8 SHA-256 manifest of every file in the package)
+"""
+from __future__ import annotations
+
+import argparse
+import copy
+import datetime
+import hashlib
+import json
+import os
+import re
+import sys
+from typing import Any
+
+_REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+if os.path.join(_REPO_ROOT, "compiler", "solidworks") not in sys.path:
+    sys.path.insert(0, os.path.join(_REPO_ROOT, "compiler", "solidworks"))
+
+from pycompiler import ir_schema  # noqa: E402
+
+PACKAGE_SCHEMA_VERSION = "crosscad-package/1"
+IR_SCHEMA_VERSION = "crosscad-ir/1.0"
+
+# §6.1 tier classification for compatibility.json preflight report
+NODE_TIERS: dict[str, str] = {
+    "sketch": "Core",
+    "extrude": "Core",
+    "revolve": "Core",
+    "fillet": "Core",
+    "chamfer": "Core",
+    "hole": "Core",
+    "shell": "Core",
+    "mirror": "Core",
+    "linear_pattern": "Core",
+    "circular_pattern": "Core",
+    "rib": "Core",
+    "surface_extrude": "Core",
+    "surface_planar": "Core",
+    "knit_surface": "Core",
+    "thicken": "Core",
+    "combine": "Core",
+    "move_copy_body": "Core",
+    "component": "Core",
+    "mate": "Core",
+    "box": "Expanded",
+    "mirror_body": "Expanded",
+    "loft": "Ext",
+    "sweep": "Ext",
+    "curve_pattern": "Ext",
+    "sketch_3d": "Ext",
+    "helix": "Ext",
+    "sheet_metal": "Ext",
+    "sketched_bend": "Ext",
+    "edge_flange": "Ext",
+    "surface_loft": "Ext",
+    "surface_revolve": "Ext",
+    "surface_sweep": "Ext",
+    "trim_surface": "Ext",
+    "hem": "GAP-v1",
+}
+
+
+def sanitize_part_key(raw_name: str, fallback: str = "part") -> str:
+    """Convert any Unicode/localized CAD filename to a Creo+SW safe ASCII key: ^[a-z][a-z0-9_]{0,30}$."""
+    stem = os.path.splitext(os.path.basename(str(raw_name or "")))[0].lower()
+    cleaned = re.sub(r"[^a-z0-9_]+", "_", stem).strip("_")
+    if not cleaned:
+        cleaned = fallback
+    if not cleaned[0].isalpha():
+        cleaned = "p_" + cleaned
+    return cleaned[:31]
+
+
+def _atomic_write_json(path: str, payload: Any) -> None:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+        json.dump(payload, fh, ensure_ascii=False, indent=2)
+        fh.write("\n")
+    os.replace(tmp, path)
+
+
+def _sha256_file(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def extract_baseline_from_artifact(artifact: dict) -> dict:
+    """Extract a normalized `crosscad-package/1` baseline dict from a SW `*.analysis.json` artifact."""
+    recipe = artifact.get("recipe") or {}
+    geom = recipe.get("geometry") or {}
+    mp = recipe.get("mass_properties") or {}
+    bbox = recipe.get("bbox") or geom.get("bounding_box") or {}
+    ident = artifact.get("identity") or {}
+    mat = recipe.get("material") or {}
+
+    faces_cnt = geom.get("faces")
+    bbox_basis = (
+        "solidworks_GetExtremePoint_tight (faces<=300)"
+        if isinstance(faces_cnt, int) and faces_cnt <= 300
+        else "solidworks_GetBodyBox (faces>300)"
+    )
+
+    bmin = None
+    bmax = None
+    if all(isinstance(bbox.get(k), (int, float)) for k in ("min_x", "min_y", "min_z", "max_x", "max_y", "max_z")):
+        bmin = [float(bbox["min_x"]), float(bbox["min_y"]), float(bbox["min_z"])]
+        bmax = [float(bbox["max_x"]), float(bbox["max_y"]), float(bbox["max_z"])]
+    elif isinstance(bbox.get("min"), list) and isinstance(bbox.get("max"), list):
+        bmin = [float(v) for v in bbox["min"][:3]]
+        bmax = [float(v) for v in bbox["max"][:3]]
+
+    cg = mp.get("center_of_mass_m")
+    if cg is None and all(isinstance(mp.get(k), (int, float)) for k in ("cx", "cy", "cz")):
+        cg = [float(mp["cx"]), float(mp["cy"]), float(mp["cz"])]
+
+    inertia = {}
+    for k in ("Ixx", "Iyy", "Izz", "Ixy", "Ixz", "Iyz"):
+        if isinstance(mp.get(k), (int, float)):
+            inertia[k] = float(mp[k])
+    if inertia:
+        inertia["inertia_product_sign"] = mp.get("inertia_product_sign") or "solidworks_engineering"
+
+    baseline: dict[str, Any] = {
+        "units": "SI (meters, kg, kg*m^2)",
+        "source_cad": "solidworks",
+        "source_sha256": ident.get("source_hash"),
+        "material_density_kg_m3": float(mat.get("density_kg_m3") or mp.get("density") or 1000.0),
+        "topology": {
+            "bodies": geom.get("bodies"),
+            "surface_bodies": geom.get("surface_bodies", 0),
+            "faces": faces_cnt,
+            "edges": geom.get("edges"),
+            "vertices": geom.get("vertices"),
+        },
+        "face_type_census": geom.get("face_type_census"),
+        "mass_properties": {
+            "volume_m3": mp.get("volume") if mp.get("volume") is not None else mp.get("volume_m3"),
+            "surface_area_m2": mp.get("surface_area") if mp.get("surface_area") is not None else mp.get("surface_area_m2"),
+            "center_of_mass_m": cg,
+            "inertia_com_kg_m2": inertia or None,
+        },
+    }
+    if bmin is not None and bmax is not None:
+        baseline["tight_bbox_m"] = {
+            "min": bmin,
+            "max": bmax,
+            "size": [round(bmax[i] - bmin[i], 9) for i in range(3)],
+            "basis": bbox_basis,
+        }
+    return baseline
+
+
+def classify_ir_compatibility(graph: dict) -> dict:
+    """Classify all IR nodes by §6.1 tier for compatibility.json."""
+    counts = {"Core": 0, "Expanded": 0, "Ext": 0, "GAP-v1": 0}
+    gaps: list[dict[str, str]] = []
+    for node in graph.get("nodes") or []:
+        if not isinstance(node, dict):
+            continue
+        ntype = str(node.get("type") or "")
+        tier = NODE_TIERS.get(ntype, "GAP-v1")
+        counts[tier] = counts.get(tier, 0) + 1
+        if tier == "GAP-v1":
+            gaps.append({"node_id": str(node.get("id") or ""), "type": ntype, "reason": "outside v1.0 Core/Ext whitelist"})
+    return {"tier_counts": counts, "gaps": gaps}
+
+
+def export_crosscad_package(
+    output_dir: str,
+    *,
+    parts: list[dict[str, Any]] | None = None,
+    assemblies: list[dict[str, Any]] | None = None,
+    source_version: str = "",
+    generator_version: str = "0.17.1",
+) -> dict[str, Any]:
+    """Export parts and/or assemblies into a self-contained `crosscad-package/1` directory.
+
+    Each entry in `parts` / `assemblies` accepts:
+      - `source_name`: original filename or part label
+      - `part_key` (optional): ASCII-safe key (auto-generated if omitted)
+      - `ir`: Feature Graph IR dict (normalized to `crosscad-ir/1.0`)
+      - `baseline`: baseline dict (optional; empty dict if unavailable)
+      - OR `artifact_path`: path to an existing `*.analysis.json` (auto-extracts `ir` & `baseline`)
+    """
+    out_root = os.path.abspath(output_dir)
+    os.makedirs(out_root, exist_ok=True)
+
+    used_keys: set[str] = set()
+    part_records: list[dict[str, Any]] = []
+    source_to_part_key: dict[str, str] = {}
+    compat_parts: dict[str, Any] = {}
+    build_order: list[str] = []
+
+    def _alloc_key(raw: str, prefix: str) -> str:
+        base = sanitize_part_key(raw, fallback=prefix)
+        key = base
+        idx = 2
+        while key in used_keys:
+            suffix = f"_{idx}"
+            key = base[: 31 - len(suffix)] + suffix
+            idx += 1
+        used_keys.add(key)
+        return key
+
+    for item in parts or []:
+        art = None
+        if item.get("artifact_path"):
+            with open(os.path.abspath(item["artifact_path"]), "r", encoding="utf-8-sig") as fh:
+                art = json.load(fh)
+        src_name = item.get("source_name") or (
+            os.path.basename((art.get("identity") or {}).get("source_path") or "") if art else ""
+        ) or item.get("part_key") or "part"
+        pkey = _alloc_key(item.get("part_key") or src_name, "part")
+
+        ir_graph = copy.deepcopy(item.get("ir") or ((art.get("ir") or {}).get("graph") if art else None))
+        if not isinstance(ir_graph, dict) or not ir_graph.get("nodes"):
+            raise ValueError(f"Part '{src_name}' has no executable IR graph to export.")
+        ir_graph = ir_schema.normalize_crosscad_ir(ir_graph)
+        ir_graph["schema_version"] = IR_SCHEMA_VERSION
+        ir_graph["units"] = "meters"
+        ir_graph.setdefault("document_type", "part")
+
+        baseline = copy.deepcopy(item.get("baseline")) if isinstance(item.get("baseline"), dict) else (
+            extract_baseline_from_artifact(art) if art else {}
+        )
+
+        ir_rel = f"parts/{pkey}.ir.json"
+        bl_rel = f"parts/{pkey}.baseline.json"
+        _atomic_write_json(os.path.join(out_root, ir_rel), ir_graph)
+        _atomic_write_json(os.path.join(out_root, bl_rel), baseline)
+
+        compat_parts[pkey] = classify_ir_compatibility(ir_graph)
+        part_records.append({
+            "part_key": pkey,
+            "source_name": src_name,
+            "ir_path": ir_rel,
+            "baseline_path": bl_rel,
+        })
+        build_order.append(pkey)
+        source_to_part_key[os.path.basename(src_name).casefold()] = pkey
+        source_to_part_key[os.path.splitext(os.path.basename(src_name))[0].casefold()] = pkey
+        source_to_part_key[pkey.casefold()] = pkey
+
+    asm_records: list[dict[str, Any]] = []
+    compat_asms: dict[str, Any] = {}
+    for item in assemblies or []:
+        art = None
+        if item.get("artifact_path"):
+            with open(os.path.abspath(item["artifact_path"]), "r", encoding="utf-8-sig") as fh:
+                art = json.load(fh)
+        src_name = item.get("source_name") or (
+            os.path.basename((art.get("identity") or {}).get("source_path") or "") if art else ""
+        ) or item.get("part_key") or "assembly"
+        akey = _alloc_key(item.get("part_key") or src_name, "asm")
+
+        ir_graph = copy.deepcopy(item.get("ir") or ((art.get("ir") or {}).get("graph") if art else None))
+        if not isinstance(ir_graph, dict) or not ir_graph.get("nodes"):
+            raise ValueError(f"Assembly '{src_name}' has no executable IR graph to export.")
+        ir_graph["schema_version"] = IR_SCHEMA_VERSION
+        ir_graph["units"] = "meters"
+        ir_graph["document_type"] = "assembly"
+
+        # Rewrite every component.source.path to package-relative part_key reference (zero absolute paths!)
+        for node in ir_graph.get("nodes") or []:
+            if isinstance(node, dict) and node.get("type") == "component":
+                src = node.get("source")
+                if isinstance(src, dict) and src.get("path"):
+                    base_nm = os.path.basename(str(src["path"]))
+                    stem_nm = os.path.splitext(base_nm)[0]
+                    matched_key = (
+                        source_to_part_key.get(base_nm.casefold())
+                        or source_to_part_key.get(stem_nm.casefold())
+                        or sanitize_part_key(stem_nm)
+                    )
+                    src["part_key"] = matched_key
+                    src["path"] = f"parts/{matched_key}.ir.json"
+
+        baseline = copy.deepcopy(item.get("baseline")) if isinstance(item.get("baseline"), dict) else (
+            extract_baseline_from_artifact(art) if art else {}
+        )
+        ir_rel = f"assemblies/{akey}.ir.json"
+        bl_rel = f"assemblies/{akey}.baseline.json"
+        _atomic_write_json(os.path.join(out_root, ir_rel), ir_graph)
+        _atomic_write_json(os.path.join(out_root, bl_rel), baseline)
+
+        compat_asms[akey] = classify_ir_compatibility(ir_graph)
+        asm_records.append({
+            "asm_key": akey,
+            "source_name": src_name,
+            "ir_path": ir_rel,
+            "baseline_path": bl_rel,
+        })
+        build_order.append(akey)
+
+    manifest = {
+        "package_schema": PACKAGE_SCHEMA_VERSION,
+        "ir_schema": IR_SCHEMA_VERSION,
+        "source_cad": "solidworks",
+        "source_version": source_version,
+        "units": "meters",
+        "generated_utc": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "generator": f"MCP_Solidworks_Mechdog/{generator_version}",
+        "parts": part_records,
+        "assemblies": asm_records,
+        "build_order": build_order,
+    }
+    _atomic_write_json(os.path.join(out_root, "manifest.json"), manifest)
+
+    compatibility = {
+        "package_schema": PACKAGE_SCHEMA_VERSION,
+        "parts": compat_parts,
+        "assemblies": compat_asms,
+    }
+    _atomic_write_json(os.path.join(out_root, "compatibility.json"), compatibility)
+
+    # Compute SHA-256 of every file in package (excluding hashes.json itself)
+    hashes: dict[str, str] = {}
+    for root, _dirs, files in os.walk(out_root):
+        for fn in sorted(files):
+            if fn == "hashes.json" or fn.endswith(".tmp"):
+                continue
+            full = os.path.join(root, fn)
+            rel = os.path.relpath(full, out_root).replace("\\", "/")
+            hashes[rel] = _sha256_file(full)
+    _atomic_write_json(os.path.join(out_root, "hashes.json"), dict(sorted(hashes.items())))
+
+    return {
+        "status": "EXPORTED",
+        "output_dir": out_root,
+        "parts_count": len(part_records),
+        "assemblies_count": len(asm_records),
+        "file_count": len(hashes) + 1,
+    }
+
+
+def verify_crosscad_package(package_dir: str) -> list[str]:
+    """Verify integrity, relative-path safety, and zero hardcoded paths on a `crosscad-package/1` directory."""
+    errors: list[str] = []
+    root = os.path.abspath(package_dir)
+    hpath = os.path.join(root, "hashes.json")
+    mpath = os.path.join(root, "manifest.json")
+    if not os.path.isfile(mpath):
+        return ["missing manifest.json"]
+    if not os.path.isfile(hpath):
+        return ["missing hashes.json"]
+    with open(hpath, "r", encoding="utf-8") as fh:
+        hashes = json.load(fh)
+    for rel, expected in hashes.items():
+        if ".." in rel.split("/") or os.path.isabs(rel):
+            errors.append(f"unsafe relative path in hashes.json: {rel}")
+            continue
+        full = os.path.join(root, rel)
+        if not os.path.isfile(full):
+            errors.append(f"missing file: {rel}")
+            continue
+        actual = _sha256_file(full)
+        if actual != expected:
+            errors.append(f"sha256 mismatch for {rel}: expected {expected}, got {actual}")
+        if rel.endswith(".ir.json"):
+            with open(full, "r", encoding="utf-8") as rf:
+                txt = rf.read()
+            if re.search(r"[A-Za-z]:\\\\|/Users/|/home/", txt):
+                errors.append(f"hardcoded absolute path detected in {rel}")
+    return errors
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Export or verify a crosscad-package/1 directory.")
+    ap.add_argument("--out", required=True, help="Output package directory (or directory to verify)")
+    ap.add_argument("--part-artifact", action="append", default=[], help="Path to part *.analysis.json")
+    ap.add_argument("--part-ir", action="append", default=[], help="Path to standalone part *.ir.json")
+    ap.add_argument("--baseline", default="", help="Optional baseline JSON paired with single --part-ir")
+    ap.add_argument("--verify", action="store_true", help="Verify an existing package directory")
+    args = ap.parse_args(argv)
+    if args.verify:
+        errs = verify_crosscad_package(args.out)
+        if errs:
+            print("VERIFY FAILED:\n" + "\n".join(" - " + e for e in errs))
+            return 1
+        print(f"VERIFY OK: {args.out}")
+        return 0
+    parts_list: list[dict[str, Any]] = [{"artifact_path": p} for p in args.part_artifact]
+    for p in args.part_ir:
+        with open(os.path.abspath(p), "r", encoding="utf-8-sig") as fh:
+            ir_d = json.load(fh)
+        bl_d = None
+        if args.baseline and os.path.isfile(args.baseline):
+            with open(os.path.abspath(args.baseline), "r", encoding="utf-8-sig") as fh:
+                bl_d = json.load(fh)
+        parts_list.append({"source_name": os.path.basename(p), "ir": ir_d, "baseline": bl_d})
+    res = export_crosscad_package(args.out, parts=parts_list)
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

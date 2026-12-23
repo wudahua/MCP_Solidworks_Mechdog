@@ -419,13 +419,18 @@ def resolve_component_entity_by_anchor(port, state_version, component_name, anch
     if isinstance(ei_direct, int) and not isinstance(ei_direct, bool) and ei_direct >= 0:
         return "edge", int(ei_direct)
 
-    # v0.8.4 (A1/A2): Component or @assembly default datum plane (front=0, top=1, right=2) — zero live RPCs.
+    # v0.8.4 (A1/A2) + v0.17.1 (S2): Default datum plane (front=0, top=1, right=2) — zero live RPCs;
+    # custom/non-standard datum_plane falls back to planar anchor matching when `near` is provided.
     if kind == "datum_plane":
         datum = anchor.get("datum")
-        if datum not in _DATUM_PLANE_INDEX:
-            raise FeatureError("datum_plane anchor requires datum in ('front','top','right') (got %r)" % datum,
-                               code="REFERENCE_UNRESOLVED", node_id=node_id, step=step)
-        return "datum_plane", _DATUM_PLANE_INDEX[datum]
+        if datum in _DATUM_PLANE_INDEX:
+            return "datum_plane", _DATUM_PLANE_INDEX[datum]
+        if isinstance(anchor.get("near"), list) and len(anchor["near"]) >= 3:
+            kind = "plane"
+        else:
+            raise FeatureError(
+                "datum_plane anchor requires datum in ('front','top','right') or a geometric 'near' point for custom plane fallback (got %r)" % datum,
+                code="REFERENCE_UNRESOLVED", node_id=node_id, step=step)
     # v0.9.13: Component-level set (for lock mates) and component/@assembly OriginProfileFeature — zero live RPCs.
     if kind == "set":
         return "set", 0
@@ -587,10 +592,6 @@ def resolve_component_entity_by_anchor(port, state_version, component_name, anch
         raise FeatureError("anchor kind %r is not resolvable (supported: %s)"
                            % (kind, sorted(_FACE_ANCHOR_KINDS | _EDGE_ANCHOR_KINDS)),
                            code="REFERENCE_UNRESOLVED", node_id=node_id, step=step)
-    if kind in ("cone", "sphere"):
-        raise FeatureError("anchor kind %r is a recorded RESOLVER gap (v0 resolves plane/cylinder/swept_surface "
-                           "faces, datum_plane, and line/circle edges)" % kind,
-                           code="REFERENCE_UNRESOLVED", node_id=node_id, step=step)
 
     # Optional stored DIRECTION (C7 ground truth from the original mate's EntityParams): the
     # plane NORMAL / cylinder AXIS. A stored point can lie on TWO distinct planes (the 4-1
@@ -623,6 +624,52 @@ def resolve_component_entity_by_anchor(port, state_version, component_name, anch
                 nn = tuple(round(abs(c), 3) for c in n[:3])
                 d = round(abs(near[0] * n[0] + near[1] * n[1] + near[2] * n[2]), 5)
                 matches.append((_dist3(near, p), idx, (nn, d)))
+        elif kind == "cone":
+            # S2 (v0.17.1): Conical face anchor matching by axis alignment + distance to cone axis/surface.
+            if f.get("kind") != "cone":
+                continue
+            origin = f.get("origin") or f.get("apex")
+            axis = f.get("axis")
+            if isinstance(axis, list) and len(axis) >= 3 and a_dir is not None:
+                if abs(axis[0] * a_dir[0] + axis[1] * a_dir[1] + axis[2] * a_dir[2]) < 0.995:
+                    continue
+            matched_dist = None
+            if isinstance(origin, list) and len(origin) >= 3 and isinstance(axis, list) and len(axis) >= 3:
+                d_axis = _point_axis_distance(near, origin, axis)
+                radius = f.get("radius")
+                half_angle = f.get("half_angle")
+                if _is_num(radius) and _is_num(half_angle):
+                    t_proj = sum((near[j] - origin[j]) * axis[j] for j in range(3))
+                    r_at_t = abs(float(radius) + t_proj * math.tan(float(half_angle)))
+                    surf_err = abs(d_axis - r_at_t) * math.cos(float(half_angle))
+                    if surf_err <= _PLANE_TOL * 5.0 or d_axis <= _EDGE_TOL:
+                        matched_dist = min(surf_err, d_axis)
+                elif d_axis <= _EDGE_TOL:
+                    matched_dist = d_axis
+            if matched_dist is None and isinstance(p, list) and len(p) >= 3:
+                dp = _dist3(near, p)
+                if dp <= _EDGE_TOL * 2.0:
+                    matched_dist = dp
+            if matched_dist is not None:
+                ax_key = tuple(round(abs(float(c)), 3) for c in (axis[:3] if isinstance(axis, list) and len(axis) >= 3 else [0.0, 0.0, 0.0]))
+                org_key = tuple(round(float(c), 4) for c in (origin[:3] if isinstance(origin, list) and len(origin) >= 3 else (p[:3] if isinstance(p, list) and len(p) >= 3 else [0.0, 0.0, 0.0])))
+                matches.append((matched_dist, idx, ("cone", ax_key, org_key)))
+        elif kind == "sphere":
+            # S2 (v0.17.1): Spherical face anchor matching by center/surface distance + radius filter.
+            if f.get("kind") != "sphere":
+                continue
+            center = f.get("center") or f.get("origin")
+            radius = f.get("radius")
+            if not (isinstance(center, list) and len(center) >= 3):
+                continue
+            if a_radius is not None and _is_num(radius) and abs(float(radius) - float(a_radius)) > _PLANE_TOL * 2.0:
+                continue
+            d_center = _dist3(near, center)
+            surf_err = abs(d_center - float(radius)) if _is_num(radius) else float("inf")
+            if d_center <= _EDGE_TOL or surf_err <= _PLANE_TOL * 5.0:
+                c_key = tuple(round(float(c), 4) for c in center[:3])
+                r_key = round(float(radius), 5) if _is_num(radius) else -1.0
+                matches.append((min(d_center, surf_err), idx, ("sphere", c_key, r_key)))
         else:  # cylinder
             if f.get("kind") != "cylinder":
                 continue

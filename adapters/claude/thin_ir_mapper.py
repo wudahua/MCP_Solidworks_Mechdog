@@ -54,7 +54,7 @@ _THIN_FIELDS = ("thin", "thin_type", "thin_thickness", "thin_thickness2")
 _MAPPABLE_BLOCKS = (
     "extrude", "revolve", "base_flange", "mirror", "fillet", "chamfer", "shell", "hole_wizard",
     "surface_extrude", "surface_offset", "surface_extend",
-    "projected_curve", "surface_boundary", "surface_fill", "knit_surface", "thicken", "ruled_surface", "delete_body", "loft",
+    "projected_curve", "surface_boundary", "surface_fill", "knit_surface", "thicken", "ruled_surface", "delete_body", "loft", "sweep", "rib",
 )
 
 
@@ -310,6 +310,12 @@ def map_thin_graph(features: dict, read_sketch) -> dict:
                 node = _delete_body_node(feature, delete_body, feature_name_to_id)
             elif isinstance(loft, dict) and loft.get("is_surface") is True:
                 node = _surface_loft_node(feature, loft, _ensure_curve_or_sketch_id)
+            elif isinstance(loft, dict) and loft.get("is_surface") is not True:
+                node = _solid_loft_node(feature, loft, _ensure_curve_or_sketch_id)
+            elif isinstance(feature.get("sweep"), dict):
+                node = _solid_sweep_node(feature, feature["sweep"], _ensure_curve_or_sketch_id)
+            elif isinstance(feature.get("rib"), dict):
+                node = _rib_node(feature, feature["rib"], _ensure_curve_or_sketch_id)
             else:
                 raise ThinIrMappingError(
                     "VOCABULARY_GAP",
@@ -964,6 +970,65 @@ def _surface_boundary_node(feature: dict, block: dict, ensure_curve_id) -> dict:
         # Preserve feature-tree creation order so the boundary surface normal (and downstream thicken side) matches the source.
         cids_ordered = sorted(cids, key=lambda cid: int(cid[1:]) if cid.startswith("n") and cid[1:].isdigit() else 0)
         node = {"type": "surface_boundary", "profiles": cids_ordered}
+    return node
+
+
+def _solid_loft_node(feature: dict, block: dict, ensure_curve_id) -> dict:
+    """S1 (v0.17.1): Map simple solid loft (Blend) -> IR loft node (strict fail-closed)."""
+    name = feature.get("name", "Loft")
+    pcurves = block.get("parent_curves") or block.get("profiles") or []
+    cids = []
+    for cname in pcurves:
+        cid = ensure_curve_id(cname)
+        if cid:
+            cids.append(cid)
+    if len(cids) < 2:
+        raise ThinIrMappingError(
+            "VOCABULARY_GAP",
+            f"{name}: solid loft requires >= 2 resolvable prior sketch profiles (got {len(cids)} from {pcurves})")
+    node: dict[str, Any] = {"type": "loft", "profiles": cids}
+    if block.get("merge_result") is False:
+        node["merge_result"] = False
+    if block.get("closed_loft") is True:
+        node["closed_loft"] = True
+    return node
+
+
+def _solid_sweep_node(feature: dict, block: dict, ensure_curve_id) -> dict:
+    """S1 (v0.17.1): Map simple solid sweep (Sweep) -> IR sweep node (strict fail-closed)."""
+    name = feature.get("name", "Sweep")
+    if block.get("twist_angle_deg") or block.get("twist_turns"):
+        raise ThinIrMappingError("VOCABULARY_GAP", f"{name}: twisted sweep not auto-mapped without verified twist params")
+    prof_name = block.get("profile_sketch")
+    path_name = block.get("path_sketch")
+    pcurves = block.get("parent_curves") or []
+    if (not prof_name or not path_name) and len(pcurves) >= 2:
+        prof_name = prof_name or pcurves[0]
+        path_name = path_name or pcurves[1]
+    prof_id = ensure_curve_id(prof_name) if prof_name else None
+    path_id = ensure_curve_id(path_name) if path_name else None
+    if not prof_id or not path_id:
+        raise ThinIrMappingError(
+            "VOCABULARY_GAP",
+            f"{name}: solid sweep requires resolvable profile ({prof_name}) and path ({path_name}) sketches")
+    return {"type": "sweep", "sketch": prof_id, "path": path_id}
+
+
+def _rib_node(feature: dict, block: dict, ensure_curve_id) -> dict:
+    """S1 (v0.17.1): Map simple rib (Rib) -> IR rib node (strict fail-closed)."""
+    name = feature.get("name", "Rib")
+    thick = block.get("thickness")
+    if not isinstance(thick, (int, float)) or float(thick) <= 0.0:
+        raise ThinIrMappingError("VOCABULARY_GAP", f"{name}: rib requires positive thickness (got {thick!r})")
+    sk_name = block.get("sketch") or (block.get("parent_curves") or [None])[0]
+    sk_id = ensure_curve_id(sk_name) if sk_name else None
+    if not sk_id:
+        raise ThinIrMappingError("VOCABULARY_GAP", f"{name}: rib requires resolvable prior sketch ({sk_name!r})")
+    node: dict[str, Any] = {"type": "rib", "sketch": sk_id, "thickness": float(thick)}
+    if block.get("side") in ("both", "left", "right", "first", "second"):
+        node["side"] = block["side"]
+    if isinstance(block.get("flip_material"), bool):
+        node["flip_material"] = block["flip_material"]
     return node
 
 
