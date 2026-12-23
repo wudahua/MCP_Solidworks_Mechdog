@@ -375,8 +375,12 @@
         },
         "spline": {
           "kind": "spline",
-          "points": "array of FLAT through-point coordinates [x1, y1, x2, y2, ...] — >= 2 points (4 numbers), even count",
-          "_note": "COVERED since v0.7.0. Mirrors analyze_model(sketch)'s spline 'points' (flat x,y list). HONEST CAVEAT (KNOWN-LIMITATIONS): recreating a spline from through-points is VISUALLY equivalent, not bit-identical (SW stores control points + tangency, not interpolation points) — volume/area round-trips within tolerance, never byte-exact."
+          "points": "array of FLAT through-point coordinates [x1, y1, x2, y2, ...] — >= 2 points (4 numbers), even count (mutually exclusive with control_points)",
+          "control_points": "array of FLAT B-Spline/NURBS control-point coordinates [x1, y1, x2, y2, ...] (optional, v0.13.0 — exact NURBS mode via CreateSpline3, mutually exclusive with points)",
+          "order": "integer >= 2 (optional, with control_points — spline order = degree + 1, e.g. 4 for cubic)",
+          "knots": "array of numbers (optional, with control_points — non-decreasing knot vector)",
+          "periodic": "boolean (optional, with control_points — true for closed periodic B-spline)",
+          "_note": "COVERED since v0.7.0 (through-points) + v0.13.0 (exact B-Spline control_points/order/knots/periodic). For L3 bit-exact reverse reconstruction, prefer control_points + order + knots directly from analyze_model(sketch); through-points ('points') are visually equivalent but not bit-identical."
         },
         "_common_flag": "any primitive may carry construction: true — created as CONSTRUCTION/reference geometry (mirrors analyze_model's per-segment flag)"
       },
@@ -663,7 +667,7 @@
       "merge_result": "boolean (optional, default true)"
     },
     "mirror_body": {
-      "description": "Body-level mirror about a canonical datum plane (Stage S3: InsertMirrorFeature2 with BMirrorBody=true). Supports solid and surface bodies.",
+      "description": "Body-level mirror about a canonical datum plane (Stage S3: InsertMirrorFeature2 with BMirrorBody=true). Supports solid and surface bodies. NOTE (v0.17.4): A mirror_body node records a single feature name; if a downstream combine needs to boolean only ONE of several mirrored bodies, split into separate mirror_body nodes (one per body).",
       "plane": "{ datum: 'front' | 'top' | 'right' }",
       "bodies": "array of >= 1 earlier body-producing node ids",
       "merge_solids": "boolean (optional, default false)",
@@ -673,7 +677,7 @@
       "description": "Multi-body solid boolean combine (Stage S3: InsertCombineFeature).",
       "combine_type": "string (optional, default 'add') — 'add' | 'subtract' | 'common'",
       "main_body": "string — id of an earlier body-producing node",
-      "tool_bodies": "array of >= 1 earlier body-producing node ids (distinct from main_body)"
+      "tool_bodies": "array of >= 1 earlier body-producing node ids (distinct from main_body; each referenced node should produce one unambiguous body — split multi-body mirror_body nodes if combining only a subset)"
     },
     "hem": {
       "description": "Sheet-metal hem along a sheet edge (sheet_metal_feature(operation='hem')).",

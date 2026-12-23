@@ -219,6 +219,8 @@ namespace SolidworksExecution.Services
                         results.Add($"bbox_dx={R6(bbox[3] - bbox[0]):G6}");
                         results.Add($"bbox_dy={R6(bbox[4] - bbox[1]):G6}");
                         results.Add($"bbox_dz={R6(bbox[5] - bbox[2]):G6}");
+                        results.Add($"bbox_method={(isLargePart ? "body_box_conservative" : "extreme_point_tight")}");
+                        results.Add($"bbox_is_conservative={(isLargePart ? "true" : "false")}");
                     }
                     if (isLargePart)
                     {
@@ -3873,6 +3875,21 @@ namespace SolidworksExecution.Services
             }
         }
 
+        // v0.17.4 (M3): Shared surface-kind classifier matching BuildFaceTypeCensusJson.
+        private static string SurfaceKindFromIdentity(int identityCode)
+        {
+            switch (identityCode)
+            {
+                case (int)swSurfaceTypes_e.PLANE_TYPE:    return "plane";
+                case (int)swSurfaceTypes_e.CYLINDER_TYPE: return "cylinder";
+                case (int)swSurfaceTypes_e.CONE_TYPE:     return "cone";
+                case (int)swSurfaceTypes_e.TORUS_TYPE:    return "torus";
+                case (int)swSurfaceTypes_e.SPHERE_TYPE:   return "sphere";
+                case (int)swSurfaceTypes_e.BSURF_TYPE:    return "bspline";
+                default:                                  return "other";
+            }
+        }
+
         private static string BuildFaceTypeCensusJson(object[] bodies)
         {
             var counts = new Dictionary<string, int>();
@@ -4145,6 +4162,25 @@ namespace SolidworksExecution.Services
                         try
                         {
                             var emid = edge.Evaluate2(uMid, 0) as double[];
+                            // v0.17.4 (M2): For trimmed/intersection curves (e.g. curve_type=3004), Evaluate2(uMid)
+                            // can evaluate outside the trimmed span on the parent curve. Sanity-check against chord
+                            // midpoint and fall back to IEdge.GetClosestPointOn(chordMid) if wildly displaced.
+                            if (emid != null && emid.Length >= 3 && edgeKind == "other" && chord > 1e-9)
+                            {
+                                double cmx = (sp[0] + ep[0]) / 2.0, cmy = (sp[1] + ep[1]) / 2.0, cmz = (sp[2] + ep[2]) / 2.0;
+                                double dMid = Math.Sqrt(
+                                    (emid[0] - cmx) * (emid[0] - cmx) +
+                                    (emid[1] - cmy) * (emid[1] - cmy) +
+                                    (emid[2] - cmz) * (emid[2] - cmz));
+                                if (dMid > Math.Max(chord * 3.0, 0.02))
+                                {
+                                    var proj = edge.GetClosestPointOn(cmx, cmy, cmz) as double[];
+                                    if (proj != null && proj.Length >= 3)
+                                        emid = proj;
+                                    else
+                                        emid = new[] { cmx, cmy, cmz };
+                                }
+                            }
                             if (emid != null && emid.Length >= 3)
                             {
                                 ej["mid"] = new JArray { R6(emid[0]), R6(emid[1]), R6(emid[2]) };
@@ -4257,6 +4293,17 @@ namespace SolidworksExecution.Services
                 var surf = face.IGetSurface();
                 bool planar = surf != null && surf.IsPlane();
                 fj["planar"] = planar;
+                // v0.17.4 (M3): Emit uniform surface_kind + surface_type_code on every face (faces & loops).
+                if (surf != null)
+                {
+                    try
+                    {
+                        int stCode = surf.Identity();
+                        fj["surface_kind"] = SurfaceKindFromIdentity(stCode);
+                        fj["surface_type_code"] = stCode;
+                    }
+                    catch { }
+                }
                 try { fj["area"] = R6(face.GetArea()); } catch { }
                 if (planar)
                 {
@@ -5275,6 +5322,21 @@ namespace SolidworksExecution.Services
                     }
                     bool prevHasEdges = NextIsEdgeConsumer(startIdx);
                     bool baseOk = SnapshotTopology(partDoc, prevEdges, prevFaces, prevCounts, includeEdges: prevHasEdges, includeFaces: false, swBudget: swTotal, budgetMs: budgetMs);
+                    // v0.17.4 (M4): Track solid volume & surface area across rollback stops for delta_volume / delta_area audit.
+                    Func<double[]> readVolArea = () =>
+                    {
+                        try
+                        {
+                            int mpSt = 0;
+                            object rawMp = modelDoc.GetMassProperties2(ref mpSt);
+                            var mpa = rawMp as double[];
+                            if (mpa == null && rawMp is object[] mpo) mpa = Array.ConvertAll(mpo, o => Convert.ToDouble(o));
+                            if (mpa != null && mpa.Length >= 5) return new[] { mpa[3], mpa[4] };
+                        }
+                        catch { }
+                        return null;
+                    };
+                    double[] prevVA = readVolArea();
                     if (!baseOk)
                     {
                         budgetExceeded = true;
@@ -5343,17 +5405,20 @@ namespace SolidworksExecution.Services
                                     var sf = ff.IGetSurface();
                                     bool isPl = sf != null && sf.IsPlane();
                                     fj["planar"] = isPl;
+                                    if (sf != null)
+                                    {
+                                        try { fj["surface_kind"] = SurfaceKindFromIdentity(sf.Identity()); } catch { }
+                                    }
                                     try { fj["area"] = R6(ff.GetArea()); } catch { }
+                                    // v0.17.4 (M4): Use outward face.Normal + UV-midpoint on the trimmed face (never
+                                    // unflipped PlaneParams normal or infinite-plane root origin), matching BuildFaceJson.
                                     if (isPl)
                                     {
-                                        var pp = sf.PlaneParams as double[];
-                                        if (pp != null && pp.Length >= 6)
-                                        {
-                                            fj["normal"] = new JArray { R6(pp[0]), R6(pp[1]), R6(pp[2]) };
-                                            fj["point"] = new JArray { R6(pp[3]), R6(pp[4]), R6(pp[5]) };
-                                        }
+                                        var fn = ff.Normal as double[];
+                                        if (fn != null && fn.Length >= 3)
+                                            fj["normal"] = new JArray { R6(fn[0]), R6(fn[1]), R6(fn[2]) };
                                     }
-                                    else if (sf != null)
+                                    if (sf != null)
                                     {
                                         var uv = ff.GetUVBounds() as double[];
                                         if (uv != null && uv.Length >= 4)
@@ -5377,6 +5442,17 @@ namespace SolidworksExecution.Services
                         ["edges"] = curCounts[1] - prevCounts[1],
                         ["vertices"] = curCounts[2] - prevCounts[2]
                     };
+                    double[] curVA = readVolArea();
+                    if (prevVA != null && curVA != null)
+                    {
+                        entry["volume_before"] = R6(prevVA[0]);
+                        entry["volume_after"] = R6(curVA[0]);
+                        entry["delta_volume"] = R6(curVA[0] - prevVA[0]);
+                        entry["area_before"] = R6(prevVA[1]);
+                        entry["area_after"] = R6(curVA[1]);
+                        entry["delta_area"] = R6(curVA[1] - prevVA[1]);
+                    }
+                    prevVA = curVA;
                     swStep.Restart();
                     if (curIsEdgeConsumer && prevHasEdges)
                         DiffTopology(prevEdges, prevFaces, curEdges, curFaces, entry);

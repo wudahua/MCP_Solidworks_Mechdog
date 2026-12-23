@@ -267,7 +267,7 @@ def find_doc_drift():
     fg_schema_path = os.path.join(_REPO_ROOT, "cad-planner", "contracts", "feature-graph.schema.json")
     with open(fg_schema_path, encoding="utf-8") as fh:
         fg_text = fh.read()
-    for tok in ("full_round", "face_sets", "edge_indices", "region_anchors", "from_offset", "knit_surfaces", "direct_edge_coords", "curve_pattern", "surface_revolve", "OR 1 Direction-1"):
+    for tok in ("full_round", "face_sets", "edge_indices", "region_anchors", "from_offset", "knit_surfaces", "direct_edge_coords", "curve_pattern", "surface_revolve", "OR 1 Direction-1", "control_points", "knots"):
         if tok not in fg_text:
             errors.append(f"cad-planner/contracts/feature-graph.schema.json missing '{tok}'")
     return errors
