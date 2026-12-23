@@ -144,6 +144,12 @@ def _validate_edge_selection(node, label, errors):
             errors.append("%s: 'edges' must be a non-empty array of edge anchors ({near:[x,y,z], hint?})." % label)
             return
         for j, e in enumerate(edges):
+            if isinstance(e, dict) and e.get("anchor_unresolved") is True:
+                errors.append(
+                    "%s.edges[%d]: ANCHOR_UNRESOLVED — %s."
+                    % (label, j, e.get("reason") or "edge anchor unresolved")
+                )
+                continue
             if not isinstance(e, dict) or not _is_point3(e.get("near")):
                 errors.append("%s.edges[%d]: 'near' must be a 3D point [x, y, z] in meters." % (label, j))
             else:

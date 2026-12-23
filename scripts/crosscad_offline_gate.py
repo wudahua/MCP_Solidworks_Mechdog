@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+"""v0.17.5 Cross-CAD offline gate (R9 worktree cleanliness + full contract/unit suite).
+
+Runs all core offline suites (adapter unittest discover, pycompiler, IR schema contract,
+drawing contract, MCP tool schema contract) plus the v0.17.x Cross-CAD test modules,
+and asserts that `git status --porcelain` is identical before and after the run.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+COMMANDS: list[tuple[str, list[str]]] = [
+    (
+        "adapters_unittest_discover",
+        ["-m", "unittest", "discover", "-s", str(ROOT / "adapters" / "claude" / "tests"), "-p", "test_*.py"],
+    ),
+    (
+        "test_compiler",
+        [str(ROOT / "compiler/solidworks/pycompiler/tests/test_compiler.py")],
+    ),
+    (
+        "test_ir_schema_contract",
+        [str(ROOT / "compiler/solidworks/pycompiler/tests/test_ir_schema_contract.py")],
+    ),
+    (
+        "test_draw_contract",
+        [str(ROOT / "cad-planner/drawing/tests/test_draw_contract.py")],
+    ),
+    (
+        "test_schema_contract",
+        [str(ROOT / "adapters/claude/tests/test_schema_contract.py")],
+    ),
+    (
+        "crosscad_batch1_v0170",
+        [str(ROOT / "adapters/claude/tests/test_v0170_crosscad_batch1.py")],
+    ),
+    (
+        "crosscad_batch2_v0171",
+        [str(ROOT / "adapters/claude/tests/test_v0171_crosscad_batch2.py")],
+    ),
+    (
+        "crosscad_polish_v0172",
+        [str(ROOT / "adapters/claude/tests/test_v0172_crosscad_polish.py")],
+    ),
+    (
+        "surface_fixes_v0173",
+        [str(ROOT / "adapters/claude/tests/test_v0173_surface_fixes.py")],
+    ),
+    (
+        "anchor_and_gate_v0175",
+        [str(ROOT / "adapters/claude/tests/test_v0175_anchor_and_gate.py")],
+    ),
+]
+
+
+def _porcelain(root: Path) -> list[str]:
+    proc = subprocess.run(
+        ["git", "-C", str(root), "status", "--porcelain=v1", "--untracked-files=all"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(proc.stderr.strip() or "git status failed")
+    return sorted(line for line in proc.stdout.splitlines() if line.strip())
+
+
+def run_gate(*, json_out: Path | None = None) -> dict:
+    before = _porcelain(ROOT)
+    env = os.environ.copy()
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    env["PYTHONUTF8"] = "1"
+
+    version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+    results: list[dict] = []
+    started = time.monotonic()
+    all_ok = True
+
+    for name, args in COMMANDS:
+        t0 = time.monotonic()
+        proc = subprocess.run(
+            [sys.executable, "-B", *args],
+            cwd=str(ROOT),
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        ok = proc.returncode == 0
+        all_ok = all_ok and ok
+        tail = "\n".join((proc.stderr or proc.stdout).strip().splitlines()[-4:])
+        results.append(
+            {
+                "name": name,
+                "ok": ok,
+                "returncode": proc.returncode,
+                "duration_seconds": round(time.monotonic() - t0, 3),
+                "summary_tail": tail,
+            }
+        )
+        print(f"[{'PASS' if ok else 'FAIL'}] {name} ({time.monotonic() - t0:.2f}s)")
+        if not ok:
+            print(proc.stdout)
+            print(proc.stderr, file=sys.stderr)
+
+    after = _porcelain(ROOT)
+    before_set, after_set = set(before), set(after)
+    worktree_unchanged = before == after
+    results.append(
+        {
+            "name": "worktree_clean_after_tests",
+            "ok": worktree_unchanged,
+            "added": sorted(after_set - before_set),
+            "removed": sorted(before_set - after_set),
+            "preexisting_status_entries": len(before),
+        }
+    )
+    print(f"[{'PASS' if worktree_unchanged else 'FAIL'}] worktree_clean_after_tests")
+
+    report = {
+        "ok": all_ok and worktree_unchanged,
+        "repo_root": str(ROOT),
+        "sw_version": version,
+        "python": sys.executable,
+        "duration_seconds": round(time.monotonic() - started, 3),
+        "steps": results,
+    }
+    if json_out is not None:
+        json_out.parent.mkdir(parents=True, exist_ok=True)
+        json_out.write_text(
+            json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+    print(json.dumps({"ok": report["ok"], "sw_version": version, "steps": len(results)}, ensure_ascii=False))
+    return report
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--json-out", type=Path, default=None)
+    args = parser.parse_args()
+    return 0 if run_gate(json_out=args.json_out)["ok"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

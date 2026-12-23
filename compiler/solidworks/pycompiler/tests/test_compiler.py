@@ -1167,7 +1167,7 @@ def test_assembly_anchor_unresolved_and_gap_kinds():
     ])
     r2 = compile_and_run(FakePort(asm_faces={"Body-1": _BODY_FACES, "Shaft-1": _SHAFT_FACES}), g2)
     assert r2.status == "FAILED" and r2.error["code"] == "REFERENCE_UNRESOLVED"
-    assert "gap" in r2.error["message"]
+    assert "cone" in r2.error["message"].lower()
 
 
 # ---------------------------------------------------------------------------

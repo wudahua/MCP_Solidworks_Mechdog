@@ -16,6 +16,7 @@ already-mapped prefix nodes in verification.detail.partial_nodes for AI reuse.
 from __future__ import annotations
 
 import copy
+import math
 import re
 from typing import Optional
 
@@ -643,6 +644,100 @@ def _linear_pattern_node(feature: dict, block: dict, feature_name_to_id: dict[st
     return node
 
 
+def _is_valid_3d_point(pt) -> bool:
+    return (
+        isinstance(pt, list)
+        and len(pt) == 3
+        and all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v)) for v in pt)
+    )
+
+
+def _is_zero_origin(pt) -> bool:
+    if not _is_valid_3d_point(pt):
+        return False
+    return math.sqrt(float(pt[0]) ** 2 + float(pt[1]) ** 2 + float(pt[2]) ** 2) <= 1e-12
+
+
+def _build_edge_anchors(feature: dict, block: dict, kind_label: str) -> tuple[list[dict], list[str]]:
+    """Build edge anchors for fillet/chamfer without silently dropping edges or emitting fake [0,0,0] (S1 / v0.17.5).
+
+    When an edge lacks a valid 3D midpoint, carries an unverified [0,0,0] placeholder,
+    or fewer edges were extracted than block.edge_count, emit explicit anchor_unresolved=true
+    entries carrying failure reason and candidate metadata.
+    """
+    raw_edges = block.get("edges")
+    expected_count = block.get("edge_count")
+    has_expected = isinstance(expected_count, int) and not isinstance(expected_count, bool) and expected_count > 0
+    anchors: list[dict] = []
+    unresolved_reasons: list[str] = []
+
+    if not isinstance(raw_edges, list) or not raw_edges:
+        entry: dict = {
+            "anchor_unresolved": True,
+            "reason": "missing_edge_anchors",
+            "expected_edge_count": expected_count if has_expected else None,
+            "extracted_edge_count": 0,
+            "candidates": copy.deepcopy(block.get("candidates") or []),
+        }
+        anchors.append(entry)
+        unresolved_reasons.append(f"{kind_label}: missing_edge_anchors (expected={expected_count}, extracted=0)")
+        return anchors, unresolved_reasons
+
+    for idx, e in enumerate(raw_edges):
+        if isinstance(e, dict) and _is_valid_3d_point(e.get("mid")):
+            mid = [float(v) for v in e["mid"]]
+            is_zero = _is_zero_origin(mid)
+            if not is_zero or e.get("origin_anchor_verified") is True:
+                anc: dict = {"near": mid}
+                if isinstance(e.get("kind"), str) and e["kind"]:
+                    anc["kind"] = e["kind"]
+                if isinstance(e.get("length"), (int, float)) and not isinstance(e.get("length"), bool) and e["length"] > 0:
+                    anc["length"] = e["length"]
+                if isinstance(e.get("radius"), (int, float)) and not isinstance(e.get("radius"), bool) and e["radius"] > 0:
+                    anc["radius"] = e["radius"]
+                if e.get("origin_anchor_verified") is True:
+                    anc["origin_anchor_verified"] = True
+                anchors.append(anc)
+                continue
+            reason = "zero_origin_anchor"
+        else:
+            reason = "missing_or_invalid_mid"
+
+        cand_info = {}
+        if isinstance(e, dict):
+            for ck in ("kind", "length", "radius", "start", "end"):
+                if e.get(ck) is not None:
+                    cand_info[ck] = copy.deepcopy(e[ck])
+            if e.get("mid") is not None:
+                cand_info["raw_mid"] = copy.deepcopy(e["mid"])
+        candidates = copy.deepcopy(e.get("candidates")) if isinstance(e, dict) and isinstance(e.get("candidates"), list) else []
+        if cand_info:
+            candidates.append(cand_info)
+        anchors.append({
+            "anchor_unresolved": True,
+            "reason": reason,
+            "edge_index": idx,
+            "candidates": candidates,
+        })
+        unresolved_reasons.append(f"{kind_label}.edges[{idx}]: {reason}")
+
+    if has_expected and len(raw_edges) < expected_count:
+        missing_count = expected_count - len(raw_edges)
+        anchors.append({
+            "anchor_unresolved": True,
+            "reason": "edge_count_mismatch",
+            "expected_edge_count": expected_count,
+            "extracted_edge_count": len(raw_edges),
+            "missing_edge_count": missing_count,
+            "candidates": copy.deepcopy(block.get("candidates") or []),
+        })
+        unresolved_reasons.append(
+            f"{kind_label}: edge_count_mismatch (expected={expected_count}, extracted={len(raw_edges)}, missing={missing_count})"
+        )
+
+    return anchors, unresolved_reasons
+
+
 def _fillet_node(feature: dict, block: dict) -> dict:
     name = feature.get("name")
     # v0.9.7: Full-round fillet (fillet_type=3, radius=0.0) uses 3 face sets instead of radius + edges.
@@ -663,22 +758,13 @@ def _fillet_node(feature: dict, block: dict) -> dict:
             "RESOLVER_GAP",
             f"{name}: full_round fillet (fillet_type=3) requires face_set1/face_set2/face_set3 anchors (re-run save_analysis with v0.9.7+)")
     radius = block.get("radius")
-    edges = block.get("edges")
     if not isinstance(radius, (int, float)) or radius <= 0:
         raise ThinIrMappingError("RESOLVER_GAP", f"{name}: fillet requires positive radius")
-    if not isinstance(edges, list) or not edges:
-        raise ThinIrMappingError("RESOLVER_GAP", f"{name}: fillet requires recorded edge anchors")
-    anchors = []
-    for e in edges:
-        if not isinstance(e, dict) or not isinstance(e.get("mid"), list) or len(e["mid"]) != 3:
-            raise ThinIrMappingError("RESOLVER_GAP", f"{name}: fillet edge lacks 3D mid anchor")
-        anc = {"near": list(e["mid"])}
-        if isinstance(e.get("kind"), str) and e["kind"]:
-            anc["kind"] = e["kind"]
-        if isinstance(e.get("length"), (int, float)) and e["length"] > 0:
-            anc["length"] = e["length"]
-        anchors.append(anc)
+    anchors, unresolved_reasons = _build_edge_anchors(feature, block, "fillet")
     node = {"type": "fillet", "radius": radius, "edges": anchors}
+    if unresolved_reasons:
+        node["anchor_unresolved"] = True
+        node["anchor_unresolved_reason"] = "; ".join(unresolved_reasons)
     if block.get("propagate_tangent") is False:
         node["propagate_tangent"] = False
     if block.get("keep_features") is False:
@@ -711,22 +797,13 @@ def _chamfer_node(feature: dict, block: dict) -> dict:
     name = feature.get("name")
     ctype = block.get("chamfer_type", "distance_angle")
     dist = block.get("distance")
-    edges = block.get("edges")
     if not isinstance(dist, (int, float)) or dist <= 0:
         raise ThinIrMappingError("RESOLVER_GAP", f"{name}: chamfer requires positive distance")
-    if not isinstance(edges, list) or not edges:
-        raise ThinIrMappingError("RESOLVER_GAP", f"{name}: chamfer requires recorded edge anchors")
-    anchors = []
-    for e in edges:
-        if not isinstance(e, dict) or not isinstance(e.get("mid"), list) or len(e["mid"]) != 3:
-            raise ThinIrMappingError("RESOLVER_GAP", f"{name}: chamfer edge lacks 3D mid anchor")
-        anc = {"near": list(e["mid"])}
-        if isinstance(e.get("kind"), str) and e["kind"]:
-            anc["kind"] = e["kind"]
-        if isinstance(e.get("length"), (int, float)) and e["length"] > 0:
-            anc["length"] = e["length"]
-        anchors.append(anc)
+    anchors, unresolved_reasons = _build_edge_anchors(feature, block, "chamfer")
     node = {"type": "chamfer", "chamfer_type": ctype, "distance": dist, "edges": anchors}
+    if unresolved_reasons:
+        node["anchor_unresolved"] = True
+        node["anchor_unresolved_reason"] = "; ".join(unresolved_reasons)
     if ctype == "distance_distance":
         d2 = block.get("distance2")
         if not isinstance(d2, (int, float)) or d2 <= 0:

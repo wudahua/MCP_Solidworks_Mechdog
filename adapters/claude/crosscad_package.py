@@ -107,11 +107,17 @@ def extract_baseline_from_artifact(artifact: dict) -> dict:
     mat = recipe.get("material") or {}
 
     faces_cnt = geom.get("faces")
-    bbox_basis = (
-        "solidworks_GetExtremePoint_tight (faces<=300)"
-        if isinstance(faces_cnt, int) and faces_cnt <= 300
-        else "solidworks_GetBodyBox (faces>300)"
-    )
+    raw_bbox_method = geom.get("bbox_method") or bbox.get("bbox_method")
+    if raw_bbox_method == "extreme_point_tight":
+        bbox_basis = "solidworks_GetExtremePoint_tight"
+    elif raw_bbox_method == "body_box_conservative":
+        bbox_basis = "solidworks_GetBodyBox_conservative"
+    else:
+        bbox_basis = (
+            "solidworks_GetExtremePoint_tight (faces<=300)"
+            if isinstance(faces_cnt, int) and faces_cnt <= 300
+            else "solidworks_GetBodyBox (faces>300)"
+        )
 
     bmin = None
     bmax = None
@@ -123,15 +129,27 @@ def extract_baseline_from_artifact(artifact: dict) -> dict:
         bmax = [float(v) for v in bbox["max"][:3]]
 
     cg = mp.get("center_of_mass_m")
-    if cg is None and all(isinstance(mp.get(k), (int, float)) for k in ("cx", "cy", "cz")):
-        cg = [float(mp["cx"]), float(mp["cy"]), float(mp["cz"])]
+    if cg is None:
+        cg_obj = mp.get("cg")
+        if isinstance(cg_obj, dict) and all(isinstance(cg_obj.get(k), (int, float)) for k in ("x", "y", "z")):
+            cg = [float(cg_obj["x"]), float(cg_obj["y"]), float(cg_obj["z"])]
+        elif isinstance(cg_obj, list) and len(cg_obj) >= 3:
+            cg = [float(v) for v in cg_obj[:3]]
+        elif all(isinstance(mp.get(k), (int, float)) for k in ("cx", "cy", "cz")):
+            cg = [float(mp["cx"]), float(mp["cy"]), float(mp["cz"])]
 
     inertia = {}
+    nested_in = mp.get("inertia_com_kg_m2") if isinstance(mp.get("inertia_com_kg_m2"), dict) else {}
     for k in ("Ixx", "Iyy", "Izz", "Ixy", "Ixz", "Iyz"):
-        if isinstance(mp.get(k), (int, float)):
-            inertia[k] = float(mp[k])
+        val = nested_in.get(k) if isinstance(nested_in.get(k), (int, float)) else mp.get(k)
+        if isinstance(val, (int, float)):
+            inertia[k] = float(val)
     if inertia:
-        inertia["inertia_product_sign"] = mp.get("inertia_product_sign") or "solidworks_engineering"
+        inertia["inertia_product_sign"] = (
+            nested_in.get("inertia_product_sign")
+            or mp.get("inertia_product_sign")
+            or "solidworks_engineering"
+        )
 
     baseline: dict[str, Any] = {
         "units": "SI (meters, kg, kg*m^2)",
@@ -192,7 +210,7 @@ def export_crosscad_package(
     parts: list[dict[str, Any]] | None = None,
     assemblies: list[dict[str, Any]] | None = None,
     source_version: str = "",
-    generator_version: str = "0.17.4",
+    generator_version: str = "0.17.5",
 ) -> dict[str, Any]:
     """Export parts and/or assemblies into a self-contained `crosscad-package/1` directory.
 
