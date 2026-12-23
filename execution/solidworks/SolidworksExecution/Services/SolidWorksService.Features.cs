@@ -565,7 +565,7 @@ namespace SolidworksExecution.Services
                             catch { }
                             string avail = candLines.Count > 0 ? $" Available sketch lines: [{string.Join(", ", candLines)}]." : "";
                             return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                                "AXIS_NOT_FOUND", $"No sketch segment found at provided axis coords ({ax1},{ay1})-({ax2},{ay2}).{avail}");
+                                "AXIS_NOT_FOUND", $"No sketch segment found at provided axis coords ({ax1},{ay1})-({ax2},{ay2}) (expected 2D coordinates in the sketch's own frame).{avail}");
                         }
 
                         // Remember the profile sketch, then exit it (post-exit, re-select it by name — names

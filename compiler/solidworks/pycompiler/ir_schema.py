@@ -1197,7 +1197,7 @@ def validate(graph, *, require_sketch_frame=False):
                                 errors.append("%s: anchor.kind must be one of %s (got %r)." % (pwhere, sorted(ANCHOR_KINDS), anchor.get("kind")))
                     if pul.get("flip") is not None and not isinstance(pul.get("flip"), bool):
                         errors.append("%s: 'flip' must be a boolean." % pwhere)
-            for bk in ("use_belt_thickness", "driving_length", "engage_belt", "create_belt_part"):
+            for bk in ("use_belt_thickness", "driving_length", "engage_belt", "create_belt_part", "preserve_pose"):
                 if node.get(bk) is not None and not isinstance(node.get(bk), bool):
                     errors.append("%s: '%s' must be a boolean." % (label, bk))
             for nk in ("belt_thickness", "belt_length"):

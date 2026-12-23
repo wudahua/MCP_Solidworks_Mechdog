@@ -103,7 +103,8 @@
         "direction": "number (arc_center: sweep sense from start to end, +1 CCW / -1 CW; default +1; ignored by other types)",
         "points": "string (spline: JSON array of flat through-points '[x1,y1,x2,y2,...]', >= 2 points; parsed by the adapter into a number array; ignored by other types)",
         "closed": "boolean (spline only, optional, default false — close the NURBS spline loop)",
-        "construction": "boolean (optional, default false — convert the created entity to CONSTRUCTION/reference geometry; mirrors analyze_model's per-segment 'construction' flag so analyzed construction entities can be reproduced)"
+        "construction": "boolean (optional, default false — convert the created entity to CONSTRUCTION/reference geometry; mirrors analyze_model's per-segment 'construction' flag so analyzed construction entities can be reproduced)",
+        "merge_endpoints": "boolean (optional, default false — disable AddToDB and add coincident endpoint constraints to touching segments, required for continuous multi-segment curve_pattern/sweep path sketches)"
       }
     },
     "output": "→ see execution-response.json (add_sketch_entity additionally returns result_geometry: the real created segment geometry, read-only — does NOT affect state_version)"
@@ -1359,7 +1360,8 @@
         "driving_length": "boolean (optional, default false)",
         "belt_length": "number > 0 meters (optional, used when driving_length=true)",
         "engage_belt": "boolean (optional, default true)",
-        "create_belt_part": "boolean (optional, default false)"
+        "create_belt_part": "boolean (optional, default false)",
+        "preserve_pose": "boolean (optional, default false — snapshot top-level component transforms before creation and restore after rebuild so SW's belt solver does not flip driven pulleys)"
       }
     },
     "output": "-> see execution-response.json - cadState.features[0] = created Belt/Chain feature name"

@@ -57,49 +57,22 @@ namespace SolidworksExecution.Services
                 double rotateY = p?.Value<double?>("rotate_y") ?? 0.0;
                 bool hideAllTypes = p?.Value<bool?>("hide_all_types") ?? true;
 
-                if (hideAllTypes)
+                // v0.18.4 (P0-3): Save previous hide-all-types preference and restore it in finally
+                // so capture_view is truly read-only and never pollutes the user's SW view settings.
+                bool prevHideAllTypes = false;
+                bool toggledHideAll = false;
+                try
                 {
-                    try { modelDoc.SetUserPreferenceToggle((int)swUserPreferenceToggle_e.swViewDisplayHideAllTypes, true); } catch { }
-                }
-
-                if (view != "current")
-                {
-                    string vName = "*Isometric";
-                    int vId = (int)swStandardViews_e.swIsometricView;
-                    switch (view)
+                    prevHideAllTypes = modelDoc.GetUserPreferenceToggle((int)swUserPreferenceToggle_e.swViewDisplayHideAllTypes);
+                    if (prevHideAllTypes != hideAllTypes)
                     {
-                        case "front":     vName = "*Front";     vId = (int)swStandardViews_e.swFrontView; break;
-                        case "back":      vName = "*Back";      vId = (int)swStandardViews_e.swBackView; break;
-                        case "left":      vName = "*Left";      vId = (int)swStandardViews_e.swLeftView; break;
-                        case "right":     vName = "*Right";     vId = (int)swStandardViews_e.swRightView; break;
-                        case "top":       vName = "*Top";       vId = (int)swStandardViews_e.swTopView; break;
-                        case "bottom":    vName = "*Bottom";    vId = (int)swStandardViews_e.swBottomView; break;
-                        case "trimetric": vName = "*Trimetric"; vId = (int)swStandardViews_e.swTrimetricView; break;
-                        case "dimetric":  vName = "*Dimetric";  vId = (int)swStandardViews_e.swDimetricView; break;
-                        default:          vName = "*Isometric"; vId = (int)swStandardViews_e.swIsometricView; break;
-                    }
-                    try { modelDoc.ShowNamedView2(vName, vId); } catch { }
-                }
-
-                if (zoomToFit)
-                {
-                    try { modelDoc.ViewZoomtofit2(); } catch { }
-                }
-
-                var activeView = modelDoc.ActiveView as IModelView;
-                if (activeView != null)
-                {
-                    if (Math.Abs(zoomFactor - 1.0) > 1e-6 && zoomFactor > 0.01)
-                    {
-                        try { activeView.ZoomByFactor(zoomFactor); } catch { }
-                    }
-                    if (Math.Abs(rotateX) > 1e-6 || Math.Abs(rotateY) > 1e-6)
-                    {
-                        try { activeView.RotateAboutCenter(rotateX, rotateY); } catch { }
+                        modelDoc.SetUserPreferenceToggle((int)swUserPreferenceToggle_e.swViewDisplayHideAllTypes, hideAllTypes);
+                        toggledHideAll = true;
                     }
                 }
-                try { modelDoc.GraphicsRedraw2(); } catch { }
+                catch { }
 
+                bool saved = false;
                 string absOut = Path.GetFullPath(filePath);
                 string parentDir = Path.GetDirectoryName(absOut);
                 if (!string.IsNullOrEmpty(parentDir))
@@ -110,7 +83,55 @@ namespace SolidworksExecution.Services
                     ? Path.Combine(parentDir ?? Path.GetTempPath(), $"_sw_cap_{Guid.NewGuid():N}.bmp")
                     : absOut;
 
-                bool saved = modelDoc.SaveBMP(bmpPath, width, height);
+                try
+                {
+                    if (view != "current")
+                    {
+                        string vName = "*Isometric";
+                        int vId = (int)swStandardViews_e.swIsometricView;
+                        switch (view)
+                        {
+                            case "front":     vName = "*Front";     vId = (int)swStandardViews_e.swFrontView; break;
+                            case "back":      vName = "*Back";      vId = (int)swStandardViews_e.swBackView; break;
+                            case "left":      vName = "*Left";      vId = (int)swStandardViews_e.swLeftView; break;
+                            case "right":     vName = "*Right";     vId = (int)swStandardViews_e.swRightView; break;
+                            case "top":       vName = "*Top";       vId = (int)swStandardViews_e.swTopView; break;
+                            case "bottom":    vName = "*Bottom";    vId = (int)swStandardViews_e.swBottomView; break;
+                            case "trimetric": vName = "*Trimetric"; vId = (int)swStandardViews_e.swTrimetricView; break;
+                            case "dimetric":  vName = "*Dimetric";  vId = (int)swStandardViews_e.swDimetricView; break;
+                            default:          vName = "*Isometric"; vId = (int)swStandardViews_e.swIsometricView; break;
+                        }
+                        try { modelDoc.ShowNamedView2(vName, vId); } catch { }
+                    }
+
+                    if (zoomToFit)
+                    {
+                        try { modelDoc.ViewZoomtofit2(); } catch { }
+                    }
+
+                    var activeView = modelDoc.ActiveView as IModelView;
+                    if (activeView != null)
+                    {
+                        if (Math.Abs(zoomFactor - 1.0) > 1e-6 && zoomFactor > 0.01)
+                        {
+                            try { activeView.ZoomByFactor(zoomFactor); } catch { }
+                        }
+                        if (Math.Abs(rotateX) > 1e-6 || Math.Abs(rotateY) > 1e-6)
+                        {
+                            try { activeView.RotateAboutCenter(rotateX, rotateY); } catch { }
+                        }
+                    }
+                    try { modelDoc.GraphicsRedraw2(); } catch { }
+
+                    saved = modelDoc.SaveBMP(bmpPath, width, height);
+                }
+                finally
+                {
+                    if (toggledHideAll)
+                    {
+                        try { modelDoc.SetUserPreferenceToggle((int)swUserPreferenceToggle_e.swViewDisplayHideAllTypes, prevHideAllTypes); } catch { }
+                    }
+                }
                 if (!saved || !File.Exists(bmpPath))
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "CAPTURE_FAILED", $"SolidWorks SaveBMP failed for '{absOut}'.");

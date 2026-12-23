@@ -125,6 +125,10 @@ def lower_sketch(node, face_index=None, auto_dimension_default=False, fully_defi
             "batch %d sketch entities" % len(profile_ops),
         ))
     else:
+        if disable_batch:
+            for po in profile_ops:
+                if po.tool == "add_sketch_entity":
+                    po.params["merge_endpoints"] = True
         ops.extend(profile_ops)
     # v0.9.14: Explicit sketch constraints & dimensions + auto_dimension / fully_define authoring modes.
     for con in node.get("constraints") or []:
@@ -703,7 +707,7 @@ def lower_edge_flange(node, edge_index):
     ops = [Op("sheet_metal_feature", gen,
               "edge flange: generate+clear the profile sketch on edge #%d" % single_idx)]
     profile_ops = [_profile_op(prim) for prim in node.get("profile", [])]
-    if len(profile_ops) >= 4 and not disable_batch:
+    if len(profile_ops) >= 4:
         ops.append(Op(
             "add_sketch_entities",
             {"segments": [po.params for po in profile_ops]},
@@ -1244,6 +1248,8 @@ def lower_belt_chain(node, resolved_pulleys):
         params["belt_thickness"] = float(node["belt_thickness"])
     if node.get("belt_length") is not None:
         params["belt_length"] = float(node["belt_length"])
+    if node.get("preserve_pose") is True:
+        params["preserve_pose"] = True
     return [Op("create_belt_chain", params,
                "belt_chain pulleys=%d engage=%s" % (len(pulleys_payload), params["engage_belt"]))]
 

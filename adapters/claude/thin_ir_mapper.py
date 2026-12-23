@@ -309,6 +309,8 @@ def map_thin_graph(features: dict, read_sketch) -> dict:
                 node = _ruled_surface_node(feature, ruled_surface, feature_name_to_id)
             elif isinstance(delete_body, dict):
                 node = _delete_body_node(feature, delete_body, feature_name_to_id)
+            elif isinstance(feature.get("surface_cut"), dict):
+                node = _surface_cut_node(feature, feature["surface_cut"], feature_name_to_id)
             elif isinstance(loft, dict) and loft.get("is_surface") is True:
                 node = _surface_loft_node(feature, loft, _ensure_curve_or_sketch_id)
             elif isinstance(loft, dict) and loft.get("is_surface") is not True:
@@ -1273,6 +1275,24 @@ def _ruled_surface_node(feature: dict, block: dict, feature_name_to_id: dict[str
         node["trim_and_knit"] = True
     if block.get("connect_surface") is False:
         node["connect_surface"] = False
+    return node
+
+
+def _surface_cut_node(feature: dict, block: dict, feature_name_to_id: dict[str, str]) -> dict:
+    """v0.18.4 (P0-4): Map ISurfaceCutFeatureData (SurfCut) -> IR surface_cut node."""
+    name = feature.get("name")
+    surf_body = block.get("surface_body")
+    sid = feature_name_to_id.get(surf_body) if isinstance(surf_body, str) else None
+    if not sid:
+        pfs = [p for p in (block.get("parent_features") or []) if isinstance(p, str)]
+        sid = next((feature_name_to_id[p] for p in pfs if p in feature_name_to_id), None)
+    if not sid:
+        raise ThinIrMappingError(
+            "RESOLVER_GAP",
+            f"{name}: surface_cut lacks mapped parent surface node (surface_body={surf_body!r})")
+    node = {"type": "surface_cut", "surface": sid}
+    if block.get("flip") is True:
+        node["flip"] = True
     return node
 
 

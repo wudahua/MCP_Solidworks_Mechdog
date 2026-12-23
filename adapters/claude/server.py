@@ -710,6 +710,7 @@ def add_sketch_entity(
     points: str = "[]",
     closed: bool = False,
     construction: bool = False,
+    merge_endpoints: bool = False,
 ) -> str:
     """Add a sketch entity to the active sketch.
     entity_type='rectangle':  uses x1,y1 (first corner) and x2,y2 (opposite corner).
@@ -765,6 +766,7 @@ def add_sketch_entity(
             "points": json.loads(points) if points else [],
             "closed": closed,
             "construction": construction,
+            **({"merge_endpoints": True} if merge_endpoints else {}),
         },
     )
 
@@ -2840,8 +2842,9 @@ def capture_view(
 ) -> str:
     """Capture a viewport screenshot (.png or .bmp) of the active (or named) SolidWorks document (v0.18.1).
     Sets standard view orientation ('isometric'|'front'|'back'|'left'|'right'|'top'|'bottom'|'trimetric'|'dimetric'|'current'),
-    optionally hides sketches/planes/origins (hide_all_types=True), zooms to fit + zoom_factor, rotates about center
-    (rotate_x/rotate_y in radians), and writes the PNG/BMP image to file_path. Read-only (does not bump state_version)."""
+    temporarily applies hide_all_types (default True) and restores the previous user preference after capture (v0.18.4),
+    zooms to fit + zoom_factor, rotates about center (rotate_x/rotate_y in radians), and writes the PNG/BMP image to
+    file_path. Does not bump state_version; if document is specified, activates that open document first."""
     params: dict = {
         "file_path": file_path,
         "view": view,
@@ -5056,8 +5059,8 @@ def compare_assemblies(
         references are read back; same-title ambiguity and resolved A==B fail closed, never PASS.
         The result reports each resolved title, full path when saved, and file-hash prefix.
     name_map_json (optional): JSON object mapping rebuilt component basenames to source
-        basenames (e.g. '{"r1_shaft.sldprt":"shaft.sldprt"}'), or '{"strip_prefix":"R1_"}'
-        when rebuilt parts carry a uniform prefix.
+        basenames (e.g. '{"r1_shaft.sldprt":"shaft.sldprt"}'), or '{"strip_prefix":"R1_"}' /
+        '{"strip_suffix":"_rebuild"}' (v0.18.4) when rebuilt parts carry a uniform prefix or stem suffix.
     pos_tol_m / rot_tol_rad (optional, v0.9.13): configurable position (meters, default 1e-6) and
         rotation (radians, default 1e-6) tolerances for component transform checks.
     mate_detail (optional, v0.9.13): 'summary' (default) or 'full' (pairs mates between A and B and
@@ -5080,16 +5083,18 @@ def compare_assemblies(
 
     name_map: dict = {}
     strip_prefix = ""
+    strip_suffix = ""
     if name_map_json and name_map_json.strip():
         try:
             raw_map = json.loads(name_map_json)
             if not isinstance(raw_map, dict):
                 _fail("FAILED | INVALID_PARAMETER | name_map_json must be a JSON object")
             strip_prefix = str(raw_map.get("strip_prefix") or "")
+            strip_suffix = str(raw_map.get("strip_suffix") or "")
             name_map = {
                 str(k).strip().lower(): str(v).strip().lower()
                 for k, v in raw_map.items()
-                if k != "strip_prefix" and isinstance(v, str)
+                if k not in ("strip_prefix", "strip_suffix") and isinstance(v, str)
             }
         except Exception as ex:
             _fail(f"FAILED | INVALID_PARAMETER | name_map_json is invalid JSON: {ex}")
@@ -5115,8 +5120,13 @@ def compare_assemblies(
         if is_b:
             if base in name_map:
                 base = name_map[base]
-            elif strip_prefix and base.startswith(strip_prefix.lower()):
-                base = base[len(strip_prefix):]
+            else:
+                if strip_prefix and base.startswith(strip_prefix.lower()):
+                    base = base[len(strip_prefix):]
+                if strip_suffix:
+                    stem, ext = os.path.splitext(base)
+                    if stem.endswith(strip_suffix.lower()):
+                        base = stem[:-len(strip_suffix)] + ext
         return base
 
     def _group(comps, is_b: bool):
@@ -5253,7 +5263,24 @@ def compare_assemblies(
         else "transforms=SKIPPED (component set differs)"
     )
     mismatch_line = ""
-    if mismatch_pairs:
+    if not set_exact:
+        only_a = sorted(f"{k[0]}({len(groups_a[k])})" for k in set(groups_a) - set(groups_b))
+        only_b = sorted(f"{k[0]}({len(groups_b[k])})" for k in set(groups_b) - set(groups_a))
+        cnt_diff = sorted(
+            f"{k[0]}(A={len(groups_a[k])},B={len(groups_b[k])})"
+            for k in (set(groups_a) & set(groups_b))
+            if len(groups_a[k]) != len(groups_b[k])
+        )
+        parts_diff = []
+        if only_a:
+            parts_diff.append("only_in_A=" + ",".join(only_a[:12]))
+        if only_b:
+            parts_diff.append("only_in_B=" + ",".join(only_b[:12]))
+        if cnt_diff:
+            parts_diff.append("count_diff=" + ",".join(cnt_diff[:12]))
+        if parts_diff:
+            mismatch_line = "\nset_diff: " + " | ".join(parts_diff)
+    elif mismatch_pairs:
         mismatch_pairs.sort(key=lambda x: (x[0], x[1]), reverse=True)
         top_str = "; ".join(f"{na}<->{nb}(dpos={pos:.6g}m,drot={rot:.3g})" for pos, rot, na, nb in mismatch_pairs[:5])
         mismatch_line = f"\nmismatch_top: {top_str}"
@@ -6489,6 +6516,7 @@ def create_belt_chain(
     belt_length: float = 0.0,
     engage_belt: bool = True,
     create_belt_part: bool = False,
+    preserve_pose: bool = False,
 ) -> str:
     """Create a native SolidWorks Belt/Chain assembly feature (IBeltChainFeatureData).
 
@@ -6498,7 +6526,9 @@ def create_belt_chain(
     use_belt_thickness / belt_thickness (meters): optional belt thickness offset.
     driving_length / belt_length (meters): optional fixed driving belt length.
     engage_belt (default True): engage belt transmission (generates belt-derived gear mates).
-    create_belt_part (default False): create virtual belt part in the assembly."""
+    create_belt_part (default False): create virtual belt part in the assembly.
+    preserve_pose (default False, v0.18.4): snapshot top-level component transforms before creation and
+        restore after rebuild so SW's belt solver does not flip driven pulleys 180 deg."""
     params: dict[str, Any] = {
         "pulleys_json": pulleys_json,
         "use_belt_thickness": use_belt_thickness,
@@ -6510,6 +6540,8 @@ def create_belt_chain(
         params["belt_thickness"] = belt_thickness
     if belt_length > 0:
         params["belt_length"] = belt_length
+    if preserve_pose:
+        params["preserve_pose"] = True
     return _call("create_belt_chain", params)
 
 

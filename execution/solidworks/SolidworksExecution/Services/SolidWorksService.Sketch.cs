@@ -905,9 +905,12 @@ namespace SolidworksExecution.Services
                 ISketchSegment createdSeg;
                 object[] createdSegs;
                 string coreErr;
+                // v0.18.4 (P0-2): When merge_endpoints=true (e.g. curve_pattern / sweep multi-segment path sketches),
+                // disable AddToDB so SolidWorks automatically merges coincident endpoints into a continuous chain.
+                bool mergeEndpoints = p?.Value<bool?>("merge_endpoints") ?? false;
                 bool prevAddToDbAll = modelDoc.SketchManager.AddToDB;
                 bool prevDisplayWhenAddedAll = modelDoc.SketchManager.DisplayWhenAdded;
-                modelDoc.SketchManager.AddToDB = true;
+                modelDoc.SketchManager.AddToDB = !mergeEndpoints;
                 modelDoc.SketchManager.DisplayWhenAdded = false;
                 try
                 {
@@ -924,6 +927,55 @@ namespace SolidworksExecution.Services
                     var coreParts = coreErr.Split(new[] { '|' }, 2);
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         coreParts[0], coreParts.Length > 1 ? coreParts[1] : coreErr);
+                }
+
+                // v0.18.4 (P0-2): Also explicitly constrain coincident endpoints on newly added segment
+                // when merge_endpoints=true so continuous chains never depend on viewport zoom level.
+                if (mergeEndpoints && createdSeg != null)
+                {
+                    try
+                    {
+                        ISketchPoint newP1 = null, newP2 = null;
+                        if (createdSeg is ISketchLine nl) { newP1 = nl.IGetStartPoint2(); newP2 = nl.IGetEndPoint2(); }
+                        else if (createdSeg is ISketchArc na) { newP1 = na.IGetStartPoint2(); newP2 = na.IGetEndPoint2(); }
+                        var newPts = new List<ISketchPoint>();
+                        if (newP1 != null) newPts.Add(newP1);
+                        if (newP2 != null) newPts.Add(newP2);
+                        if (newPts.Count > 0)
+                        {
+                            var allSegs = activeSketch.GetSketchSegments() as object[];
+                            if (allSegs != null)
+                            {
+                                foreach (var np in newPts)
+                                {
+                                    bool matched = false;
+                                    foreach (var o in allSegs)
+                                    {
+                                        if (ReferenceEquals(o, createdSeg)) continue;
+                                        ISketchPoint ep1 = null, ep2 = null;
+                                        if (o is ISketchLine el) { ep1 = el.IGetStartPoint2(); ep2 = el.IGetEndPoint2(); }
+                                        else if (o is ISketchArc ea) { ep1 = ea.IGetStartPoint2(); ep2 = ea.IGetEndPoint2(); }
+                                        foreach (var ep in new[] { ep1, ep2 })
+                                        {
+                                            if (ep == null) continue;
+                                            double dx = np.X - ep.X, dy = np.Y - ep.Y;
+                                            if (dx * dx + dy * dy <= 1e-12) // 1e-6 m tolerance
+                                            {
+                                                modelDoc.ClearSelection2(true);
+                                                if (np.Select4(false, null) && ep.Select4(true, null))
+                                                    modelDoc.SketchAddConstraints("sgCOINCIDENT");
+                                                modelDoc.ClearSelection2(true);
+                                                matched = true;
+                                                break;
+                                            }
+                                        }
+                                        if (matched) break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    catch { }
                 }
 
                 string activeSketchName = (activeSketch as IFeature)?.Name ?? "Sketch";

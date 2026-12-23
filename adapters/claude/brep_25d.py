@@ -1071,7 +1071,64 @@ def _decompose_single_body(
     else:
         validation_errors = ["no_closed_25d_slabs"]
 
-    # Fail-closed status: never return bare "OK" when unsupported edges or open loops occurred!
+    # v0.18.4 (P0-5): Lightweight geometric feasibility self-check before returning status="OK".
+    # Catch degenerate sketch contours or low B-rep face coverage so callers are never misled by bare OK.
+    feasibility_warnings: List[str] = []
+    if ir_draft is not None:
+        for nd in ir_draft.get("nodes") or []:
+            if nd.get("type") != "sketch":
+                continue
+            prof = nd.get("profile") or []
+            if not prof:
+                feasibility_warnings.append(f"degenerate_sketch:{nd.get('id')}:empty_profile")
+                continue
+            xs: List[float] = []
+            ys: List[float] = []
+            for seg in prof:
+                if not isinstance(seg, dict):
+                    continue
+                kind = seg.get("kind")
+                if kind == "rectangle":
+                    w = float(seg.get("width", 0.0) or 0.0)
+                    h = float(seg.get("height", 0.0) or 0.0)
+                    cx = float(seg.get("cx", 0.0) or 0.0)
+                    cy = float(seg.get("cy", 0.0) or 0.0)
+                    if w > 0 and h > 0:
+                        xs.extend([cx - w / 2.0, cx + w / 2.0])
+                        ys.extend([cy - h / 2.0, cy + h / 2.0])
+                elif kind == "circle":
+                    r = float(seg.get("radius", 0.0) or 0.0) or (float(seg.get("diameter", 0.0) or 0.0) / 2.0)
+                    cx = float(seg.get("cx", 0.0) or 0.0)
+                    cy = float(seg.get("cy", 0.0) or 0.0)
+                    if r > 0:
+                        xs.extend([cx - r, cx + r])
+                        ys.extend([cy - r, cy + r])
+                elif kind == "spline":
+                    pts = seg.get("points") or seg.get("control_points") or []
+                    if isinstance(pts, list):
+                        if pts and isinstance(pts[0], (list, tuple)):
+                            for pt in pts:
+                                if len(pt) >= 2:
+                                    xs.append(float(pt[0])); ys.append(float(pt[1]))
+                        elif len(pts) >= 4:
+                            for idx in range(0, len(pts) - 1, 2):
+                                xs.append(float(pts[idx])); ys.append(float(pts[idx + 1]))
+                else:
+                    for kx, ky in (("x1", "y1"), ("x2", "y2"), ("xm", "ym"), ("cx", "cy")):
+                        if isinstance(seg.get(kx), (int, float)) and isinstance(seg.get(ky), (int, float)):
+                            xs.append(float(seg[kx]))
+                            ys.append(float(seg[ky]))
+            if not xs or (max(xs) - min(xs) < 1e-7 and max(ys) - min(ys) < 1e-7):
+                feasibility_warnings.append(f"degenerate_sketch:{nd.get('id')}:zero_extent")
+    if total_f >= 10 and face_accounting.get("explained_ratio", 0.0) < 0.70:
+        feasibility_warnings.append(
+            f"low_face_coverage:{face_accounting['explained_count']}/{total_f} "
+            f"({face_accounting['explained_ratio']:.1%} < 70%)"
+        )
+    if feasibility_warnings:
+        warnings.extend(feasibility_warnings)
+
+    # Fail-closed status: never return bare "OK" when unsupported edges, open loops, or feasibility issues occurred!
     if open_loops or unsupported_edges > 0:
         if ir_draft is None:
             status = "UNSUPPORTED_GEOMETRY"
@@ -1083,6 +1140,8 @@ def _decompose_single_body(
             )
     elif validation_errors:
         status = "DRAFT_WITH_WARNINGS"
+    elif feasibility_warnings:
+        status = "NEEDS_REVIEW"
     else:
         status = "OK"
 

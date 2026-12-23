@@ -278,7 +278,8 @@ separately).
   alignment from resulting positions, and never touch display names. `value` for distance
   (meters) / angle (radians) mates comes from the mate's own dimension (SI). A mate type outside
   the covered slice (coincident / concentric / perpendicular / parallel / tangent / distance /
-  angle / lock) is a `VOCABULARY_GAP`, stop (C5).
+  angle / lock / width / gear) is a `VOCABULARY_GAP`, stop (C5). Assembly-level `belt_chain`
+  features are also supported via the `belt_chain` node type (with optional `preserve_pose: true`).
   - **Component & assembly default datum planes (v0.8.4 A1/A2):** when a mate references a component's
     default Front/Top/Right Plane, use `anchor: {kind: "datum_plane", datum: "front"|"top"|"right"}`
     (no `near` needed). When a mate references the top-level assembly's own default datum plane, set

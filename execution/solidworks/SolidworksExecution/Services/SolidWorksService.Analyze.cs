@@ -5454,7 +5454,7 @@ namespace SolidworksExecution.Services
                 if (onExistingPlane) continue;
                 var cj = new JObject { ["point"] = Pt6(cf.Point), ["planar"] = cf.Planar };
                 if (cf.Normal != null) cj["normal"] = Pt6(cf.Normal);
-                cj["area"] = R6(cf.Area);
+                cj["area"] = Math.Round(cf.Area, Math.Max(9, _analysisPrecision));
                 created.Add(cj);
             }
             if (created.Count > 0) entry["created_faces"] = created;
@@ -5705,7 +5705,7 @@ namespace SolidworksExecution.Services
                                     {
                                         try { fj["surface_kind"] = SurfaceKindFromIdentity(sf.Identity()); } catch { }
                                     }
-                                    try { fj["area"] = R6(ff.GetArea()); } catch { }
+                                    try { fj["area"] = Math.Round(ff.GetArea(), Math.Max(9, _analysisPrecision)); } catch { }
                                     // v0.17.4 (M4): Use outward face.Normal + UV-midpoint on the trimmed face (never
                                     // unflipped PlaneParams normal or infinite-plane root origin), matching BuildFaceJson.
                                     if (isPl)

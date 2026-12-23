@@ -2201,6 +2201,7 @@ namespace SolidworksExecution.Services
                 double beltLength = p?.Value<double?>("belt_length") ?? 0.0;
                 bool engageBelt = p?.Value<bool?>("engage_belt") ?? true;
                 bool createBeltPart = p?.Value<bool?>("create_belt_part") ?? false;
+                bool preservePose = p?.Value<bool?>("preserve_pose") ?? false;
 
                 var modelDoc = _solidWorks.IActiveDoc2 as IModelDoc2;
                 var asm = modelDoc as IAssemblyDoc;
@@ -2208,11 +2209,31 @@ namespace SolidworksExecution.Services
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "WRONG_DOCUMENT_TYPE", "create_belt_chain requires an ASSEMBLY document to be active.");
 
+                // v0.18.4 (P0-6): Optionally snapshot all top-level component transforms before
+                // IBeltChainFeatureData creation so driven pulleys flipped by SW's solver can be
+                // restored deterministically in-band without external set_component_transform loops.
+                var savedTransforms = new List<KeyValuePair<IComponent2, MathTransform>>();
+                if (preservePose)
+                {
+                    try
+                    {
+                        var topComps = asm.GetComponents(true) as object[];
+                        if (topComps != null)
+                        {
+                            foreach (var co in topComps)
+                            {
+                                if (co is IComponent2 c2 && !c2.IsSuppressed() && c2.Transform2 != null)
+                                    savedTransforms.Add(new KeyValuePair<IComponent2, MathTransform>(c2, c2.Transform2));
+                            }
+                        }
+                    }
+                    catch { }
+                }
+
                 string asmTitle = modelDoc.GetTitle();
                 var compCache = new Dictionary<string, IComponent2>(StringComparer.OrdinalIgnoreCase);
                 var pulleyWrappers = new System.Runtime.InteropServices.DispatchWrapper[pulleysArr.Count];
                 var flipSides = new bool[pulleysArr.Count];
-                bool anyFlip = false;
 
                 for (int i = 0; i < pulleysArr.Count; i++)
                 {
@@ -2238,7 +2259,6 @@ namespace SolidworksExecution.Services
 
                     pulleyWrappers[i] = new System.Runtime.InteropServices.DispatchWrapper(ent);
                     flipSides[i] = flip;
-                    if (flip) anyFlip = true;
                 }
 
                 modelDoc.ClearSelection2(true);
@@ -2286,9 +2306,26 @@ namespace SolidworksExecution.Services
 
                 modelDoc.EditRebuild3();
 
+                int restoredPoseCount = 0;
+                if (preservePose && savedTransforms.Count > 0)
+                {
+                    foreach (var kv in savedTransforms)
+                    {
+                        try
+                        {
+                            kv.Key.Transform2 = kv.Value;
+                            restoredPoseCount++;
+                        }
+                        catch { }
+                    }
+                    modelDoc.EditRebuild3();
+                }
+
                 var features = new List<string> { feat.Name };
                 features.Add($"pulley_count={pulleysArr.Count}");
                 features.Add($"engage_belt={engageBelt.ToString().ToLowerInvariant()}");
+                if (preservePose)
+                    features.Add($"pose_restored={restoredPoseCount}");
                 if (drivingLength && beltLength > 0)
                     features.Add($"belt_length={beltLength.ToString(System.Globalization.CultureInfo.InvariantCulture)}");
 

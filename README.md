@@ -1,8 +1,8 @@
-# MCP_Solidworks_Mechdog 0.18.3
+# MCP_Solidworks_Mechdog 0.18.4
 
-![version](https://img.shields.io/badge/version-0.18.3-blue) ![license](https://img.shields.io/badge/license-AGPL--3.0-green) ![platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey) ![python](https://img.shields.io/badge/python-3.9%2B-blue) ![SolidWorks](https://img.shields.io/badge/SolidWorks-2024%20%2F%202025%20%2F%202026-orange) ![MCP](https://img.shields.io/badge/MCP-stdio-purple)
+![version](https://img.shields.io/badge/version-0.18.4-blue) ![license](https://img.shields.io/badge/license-AGPL--3.0-green) ![platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey) ![python](https://img.shields.io/badge/python-3.9%2B-blue) ![SolidWorks](https://img.shields.io/badge/SolidWorks-2024%20%2F%202025%20%2F%202026-orange) ![MCP](https://img.shields.io/badge/MCP-stdio-purple)
 
-当前正式版 **`v0.18.3`**（2026-12-23，公开工具 **82** / `search` 发现模式置顶 **5** 工具，14 个资源 + 2 个模板，预编译执行层严格 10 文件白名单、0 残留 Interop DLL、0 日志/XML 混入）。本版完成 **5 项单端工程体验与稳定性打磨**：**① 全链路体积/面积高精度序列化**（`BuildBodySummary` 体积/表面积 12 位小数、`BuildFaceJson` 面积 ≥9 位小数、`BuildFeatureMap` `volume_*` 12 位/`area_*` 9 位，消除小零件 `6e-6` 2 位有效数字截断）；**② `mirror_body` 输出确定性 `body_map`**（按源/镜像实体体积配对输出 `[{"source","mirrored","source_volume","mirrored_volume"}]`，避免多体镜像枚举逆序混淆）；**③ `add_sketch_constraint` 文档补齐**（明示 `auto_dimension` 保形 vs `fully_define` 偏移风险，以及样条留 2 DOF 时仅 `fix` 单 `SKETCHPOINT` 防 `over_defined`）；**④ `edit_feature(action="delete")` 与 `delete_feature` 对齐**（支持 `delete_absorbed` / `delete_children` 并返回删后 `result_geometry` 实体摘要）；**⑤ `compare_assemblies` / `compare_parts` 跳过对当前已激活同路径文档的冗余 `open_document` 调用**（避免保存后立即比对触发 SW 阻塞）。[实机冒烟基线](docs/LIVE_SMOKE_BASELINE.md) · [GitHub Release](https://github.com/wudahua/MCP_Solidworks_Mechdog/releases/tag/v0.18.3)
+当前正式版 **`v0.18.4`**（2026-12-24，公开工具 **82** / `search` 发现模式置顶 **5** 工具，14 个资源 + 2 个模板，预编译执行层严格 10 文件白名单、0 残留 Interop DLL、0 日志/XML 混入）。本版针对 7 份 SW2024/SW2026 回归报告完成 **6 项 P0 紧急闭环 + 4 项 P1 收口**：**① 修复 `surface_feature(revolve)` 构造中心线选轴回归**（改用枚举草图线段 `ISketch.GetSketchSegments()` + `Select4(Mark=16)` + 3D 变换兜底，全面支持 Front/Top/Right/偏置面）；**② 根治 `curve_pattern` 多段折线路径失败**（`add_sketch_entity` 新增 `merge_endpoints` 禁用 `AddToDB` 并自动添加端点重合约束，`lower_sketch(disable_batch=True)` 自动开启）；**③ 修复 `capture_view` `hide_all_types` 永久污染用户显示偏好**（截图前保存、结束后 `finally` 还原原偏好）；**④ 修复 `surface_cut` 完全贯穿静默假成功并补齐 `thin_ir_mapper` `SurfCut` 自动映射**；**⑤ `decompose_25d` 增加几何可行性自检**（退化轮廓或面覆盖率 `<85%` 时自动降级 `NEEDS_REVIEW`）；**⑥ `create_belt_chain` / IR `belt_chain` 新增 `preserve_pose` 防止求解器翻转从动轮**；同时 `compare_assemblies` 新增 `strip_suffix` 与 `set_diff` 差异清单、`feature_map.created_faces[].area` 补齐 9 位精度、`mapping_assembly` 同步 `gear`/`width`/`belt_chain`。[实机冒烟基线](docs/LIVE_SMOKE_BASELINE.md) · [GitHub Release](https://github.com/wudahua/MCP_Solidworks_Mechdog/releases/tag/v0.18.4)
 
 > 让 AI 客户端通过 MCP，直接在 SolidWorks 里创建与逆向重建**原生可编辑的参数化特征树**——不是死网格，也不是脚本录屏模拟。
 
@@ -29,7 +29,7 @@
 | **Feature Graph IR 与逆向回环** | 声明式零件/装配整图编译、断点续跑、分析工件生成与重建比较：`submit_feature_graph`、`save_analysis`、`validate_ir`、`attach_ir`、`rebuild_from_ir`、`compare_parts`、`compare_assemblies` |
 | **STEP / 哑实体反特征识别** | 单趟 STA 面/环/边提取、2.5D 半自动反特征（多台阶/圆孔/横孔/非圆通槽与盲腔/多实体/闭合性门禁）、**`quiddity 0.7.3` Rust 识别器融合（回转体 `revolve` + 圆角/倒角锚点）**、FeatureWorks 原生薄适配：`analyze_model(loops/decompose_25d/quiddity/step_fuse)`、`recognize_features` |
 | **草图与实体建模** | 2D/3D 参数化草图（直线/圆/三点弧/槽口/闭合样条/B-Spline 导出/跨基准面标注与 `FullyDefineSketch`）、拉伸/切除（含 `from_offset` / `region_anchors` / 薄壁 / 拔模）、旋转（多构造线自动轴回读）、扫描、放样、筋、异型孔向导（2D/3D）：`create_sketch`、`add_sketch_entities`、`add_dimension`、`extrude_feature`、`create_hole_wizard` |
-| **修饰、阵列与多实体** | 常半径/圆锥/完整圆角（`FullRound`）、倒角、抽壳、线性/圆周/曲线阵列（特征与多实体）、镜像、分割、组合、移动/复制实体：`add_edge_feature`、`shell_feature`、`create_pattern`、`mirror_feature`、`split_body`、`move_copy_body` |
+| **修饰、阵列与多实体** | 常半径/圆锥/完整圆角（`FullRound`）、倒角、抽壳、线性/圆周/曲线阵列（特征与多实体）、镜像、分割、组合、移动/复制实体：`add_edge_feature`、`shell_feature`、`create_pattern`、`surface_finish_feature(operation="mirror_body"\|"split_body"\|"combine"\|"move_copy_body")` |
 | **钣金与基础曲面** | 基体法兰、草图折弯、边线法兰、褶边（`hem`）、斜接法兰、闭合角、实体转钣金；曲面拉伸/旋转（含 `surface_revolve` IR）/放样/平面、缝合、加厚、修剪与镜像曲面：`sheet_metal_feature`、`surface_feature`、`surface_finish_feature` |
 | **大装配与配合** | 多层嵌套子装配自底向上重建、批插组件（多语言默认配置别名）、零部件阵列、标准配合 + `width` / `gear` / `set` / `origin` / `@assembly` 几何锚点配合、原生 `Belt/Chain` 皮带链特征、`add_mates` 批建、世界坐标面/边读取与 `pose_relaxed` 校验：`insert_components`、`add_mate`、`add_mates`、`create_belt_chain`、`analyze_assembly` |
 | **工程图、图纸分析与导出** | DXF/DWG 图纸分析（带 `UP/DOWN` 折弯标注钣金展开图直接构建）、工程图视图与标注、STEP/IGES/STL/PDF/DWG/DXF 批量导出：`analyze_drawing`、`export_document`、`batch_export` |
@@ -222,7 +222,7 @@ WorkBuddy / Claude / Cursor / Codex (MCP stdio)
 - `v0.1.8–v0.2.8`：原生曲面 Stage S1–S4（3D 草图、螺旋线、引导线扫描/放样、曲面加厚/缝合/修剪、`r9` 曲面持久引用）、钣金多边折边/褶边/斜接/闭合角、`create_hole_wizard`、曲线阵列。
 - `v0.1.0–v0.1.7`：跨版本 `SolidWorksInteropResolver` 动态解析、Stage 1–4 证据/持久引用/有界修复/能力注册表、`MECHDOG_MCP_DISCOVERY=search` 5 工具模式、`cad_doctor.py` 与 `register_mcp.ps1`。
 
-完整逐版本发布说明与二进制校验清单见 [GitHub Releases](https://github.com/wudahua/MCP_Solidworks_Mechdog/releases)。预编译 Release 的 `SHA256SUMS.txt` 同时包含执行层 ZIP、`MCP_Solidworks_Mechdog.exe` 单文件与 `test-summary.json` 的 SHA-256（升级脚本对 ZIP 与 EXE 执行强制 fail-closed 双校验；源码自编译因构建路径不同哈希会变化）。
+完整逐版本发布说明与二进制校验清单见 [GitHub Releases](https://github.com/wudahua/MCP_Solidworks_Mechdog/releases)。预编译 Release 的 `SHA256SUMS.txt` 同时包含执行层 ZIP 与 `MCP_Solidworks_Mechdog.exe` 单文件的 SHA-256（升级脚本对 ZIP 与 EXE 执行强制 fail-closed 双校验；源码自编译因构建路径不同哈希会变化）。
 
 </details>
 

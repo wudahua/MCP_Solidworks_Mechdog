@@ -516,6 +516,8 @@ namespace SolidworksExecution.Services
                 {
                     double angleDeg = p?.Value<double?>("angle") ?? 360.0;
                     double angleRad = angleDeg * Math.PI / 180.0;
+                    bool hasExplicitAxis = p?["axis_x1"] != null || p?["axis_y1"] != null
+                        || p?["axis_x2"] != null || p?["axis_y2"] != null;
                     double ax1 = p?.Value<double?>("axis_x1") ?? 0.0;
                     double ay1 = p?.Value<double?>("axis_y1") ?? 0.0;
                     double ax2 = p?.Value<double?>("axis_x2") ?? 0.0;
@@ -525,16 +527,123 @@ namespace SolidworksExecution.Services
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                             "PROFILE_NOT_FOUND", "surface_feature(revolve) requires an active sketch or sketch_name.");
 
+                    // v0.18.4 (P0-1): Plane-independent axis selection for surface_feature(revolve).
+                    // Enumerate ISketch.GetSketchSegments() on the target sketch (in 2D sketch coords),
+                    // match the construction centerline by endpoints (or auto-pick the unique construction
+                    // line when axis_x1..y2 are omitted), and select it via ISketchSegment.Select4(true, Mark=16)
+                    // with a true 3D-transformed SelectByID2 fallback. Works across Front/Top/Right/offset planes.
+                    IFeature skFeat = FindFeatureByName(modelDoc, sketchName, null);
+                    if (skFeat == null)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "SKETCH_NOT_FOUND", $"Sketch '{sketchName}' not found.");
+                    ISketch skObj = skFeat.GetSpecificFeature2() as ISketch;
+                    ISketchSegment matchedAxisSeg = null;
+                    double[] matchedMid3D = null;
+                    var candLines = new List<string>();
+                    if (skObj != null)
+                    {
+                        var skSegs = skObj.GetSketchSegments() as object[];
+                        if (skSegs != null)
+                        {
+                            double bestDist = 1e-3; // 1 mm tolerance
+                            bool bestIsCon = false;
+                            var conLines = new List<ISketchSegment>();
+                            foreach (var obj in skSegs)
+                            {
+                                var ln = obj as ISketchLine;
+                                if (ln == null) continue;
+                                var seg = obj as ISketchSegment;
+                                var lp1 = ln.IGetStartPoint2();
+                                var lp2 = ln.IGetEndPoint2();
+                                if (lp1 == null || lp2 == null) continue;
+                                bool isCon = seg != null && seg.ConstructionGeometry;
+                                if (isCon) conLines.Add(seg);
+                                if (candLines.Count < 8)
+                                    candLines.Add($"({lp1.X:G6},{lp1.Y:G6})-({lp2.X:G6},{lp2.Y:G6}){(isCon ? "[con]" : "")}");
+
+                                if (hasExplicitAxis)
+                                {
+                                    double dFwd = Math.Sqrt(Math.Pow(lp1.X - ax1, 2) + Math.Pow(lp1.Y - ay1, 2))
+                                                + Math.Sqrt(Math.Pow(lp2.X - ax2, 2) + Math.Pow(lp2.Y - ay2, 2));
+                                    double dRev = Math.Sqrt(Math.Pow(lp1.X - ax2, 2) + Math.Pow(lp1.Y - ay2, 2))
+                                                + Math.Sqrt(Math.Pow(lp2.X - ax1, 2) + Math.Pow(lp2.Y - ay1, 2));
+                                    double dMin = Math.Min(dFwd, dRev);
+                                    if (dMin < bestDist || (Math.Abs(dMin - bestDist) < 1e-9 && isCon && !bestIsCon))
+                                    {
+                                        bestDist = dMin;
+                                        bestIsCon = isCon;
+                                        matchedAxisSeg = seg;
+                                    }
+                                }
+                            }
+                            bool isDefaultAxisSentinel = hasExplicitAxis
+                                && Math.Abs(ax1) < 1e-9 && Math.Abs(ay1) < 1e-9
+                                && Math.Abs(ax2) < 1e-9 && Math.Abs(ay2 - 0.001) < 1e-9;
+                            if (matchedAxisSeg == null && (!hasExplicitAxis || isDefaultAxisSentinel) && conLines.Count == 1)
+                            {
+                                matchedAxisSeg = conLines[0];
+                            }
+                            if (matchedAxisSeg != null)
+                            {
+                                try
+                                {
+                                    var mln = matchedAxisSeg as ISketchLine;
+                                    var mp1 = mln?.IGetStartPoint2();
+                                    var mp2 = mln?.IGetEndPoint2();
+                                    if (mp1 != null && mp2 != null)
+                                    {
+                                        double mx = (mp1.X + mp2.X) / 2.0;
+                                        double my = (mp1.Y + mp2.Y) / 2.0;
+                                        var xform = skObj.ModelToSketchTransform as IMathTransform;
+                                        var invXform = xform?.Inverse() as IMathTransform;
+                                        var mathUtil = _solidWorks.IGetMathUtility();
+                                        if (invXform != null && mathUtil != null)
+                                        {
+                                            var mpt = mathUtil.CreatePoint(new double[] { mx, my, 0.0 }) as IMathPoint;
+                                            var mpt3 = mpt?.MultiplyTransform(invXform) as IMathPoint;
+                                            var arr3 = mpt3?.ArrayData as double[];
+                                            if (arr3 != null && arr3.Length >= 3)
+                                                matchedMid3D = arr3;
+                                        }
+                                        if (matchedMid3D == null)
+                                            matchedMid3D = new double[] { mx, my, 0.0 };
+                                    }
+                                }
+                                catch { }
+                            }
+                        }
+                    }
+
+                    if (matchedAxisSeg == null)
+                    {
+                        string avail = candLines.Count > 0 ? $" Available sketch lines: [{string.Join(", ", candLines)}]." : "";
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "SURFACE_CREATION_FAILED",
+                            $"surface_feature(revolve) could not find a matching axis segment in sketch '{sketchName}' " +
+                            (hasExplicitAxis ? $"at ({ax1:G6},{ay1:G6})-({ax2:G6},{ay2:G6})" : "(no unique construction centerline)") +
+                            $".{avail} Add a construction centerline and pass matching 2D sketch-frame axis_x1/y1..axis_x2/y2.");
+                    }
+
                     modelDoc.ClearSelection2(true);
                     if (!SelectFeatureOrSketchByName(modelDoc, sketchName, false, 0))
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                             "SKETCH_NOT_FOUND", $"Sketch '{sketchName}' not found.");
                     int sheetBefore = ((modelDoc as IPartDoc)?.GetBodies2((int)swBodyType_e.swSheetBody, true) as object[])?.Length ?? 0;
-                    bool axisSelected = modelDoc.Extension.SelectByID2("", "SKETCHSEGMENT", (ax1 + ax2) / 2.0, (ay1 + ay2) / 2.0, 0, true, 16, null, 0);
+
+                    var selMgrRev = modelDoc.SelectionManager as ISelectionMgr;
+                    var selDataAxis = selMgrRev?.CreateSelectData();
+                    if (selDataAxis != null) selDataAxis.Mark = 16;
+                    bool axisSelected = matchedAxisSeg.Select4(true, selDataAxis);
+                    if (!axisSelected && matchedMid3D != null)
+                    {
+                        axisSelected = modelDoc.Extension.SelectByID2(
+                            "", "SKETCHSEGMENT", matchedMid3D[0], matchedMid3D[1], matchedMid3D[2],
+                            true, 16, null, 0);
+                    }
                     if (!axisSelected)
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                             "SURFACE_CREATION_FAILED",
-                            $"surface_feature(revolve) could not select an axis segment in sketch '{sketchName}' at midpoint ({(ax1 + ax2) / 2.0:G6}, {(ay1 + ay2) / 2.0:G6}). Add a construction centerline and pass matching axis_x1/y1..axis_x2/y2.");
+                            $"surface_feature(revolve) found axis segment in sketch '{sketchName}' but could not select it with Mark=16.");
 
                     createdFeat = featureMgr.FeatureRevolve2(
                         true, false, false, false, false, false,
@@ -2235,11 +2344,21 @@ namespace SolidworksExecution.Services
                             "BODY_NOT_FOUND", $"Surface body '{surfBody}' not found for surface_cut.");
 
                     int cutErr = 0;
+                    string preCutLast = GetLastTopLevelFeature(modelDoc)?.Name ?? "";
                     createdFeat = featureMgr.InsertCutSurface(flip, keepPiece, false, true, null, out cutErr) as IFeature;
                     modelDoc.ClearSelection2(true);
                     if (createdFeat == null || cutErr != 0)
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                            "SURFACE_CUT_FAILED", $"InsertCutSurface failed for '{surfBody}' (error={cutErr}, feat={(createdFeat == null ? "null" : createdFeat.Name)}). Ensure the surface completely intersects the solid body.");
+                            "SURFACE_CUT_FAILED", $"InsertCutSurface failed for '{surfBody}' (error={cutErr}, feat={(createdFeat == null ? "null" : createdFeat.Name)}). Ensure the surface intersects the solid body.");
+                    // v0.18.4 (P0-4): SW2026 can return a non-null IFeature with cutErr=0 when a
+                    // fully-enclosing surface cut produces no valid remaining solid — the feature
+                    // never lands in the feature tree. Fail closed if the feature is not present.
+                    modelDoc.EditRebuild3();
+                    string cutFeatName = createdFeat.Name ?? "";
+                    string postCutLast = GetLastTopLevelFeature(modelDoc)?.Name ?? "";
+                    if (string.IsNullOrEmpty(cutFeatName) || FindFeatureByName(modelDoc, cutFeatName, null) == null || postCutLast == preCutLast)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "SURFACE_CUT_FAILED", $"InsertCutSurface returned '{cutFeatName}' with error=0, but the feature did not land in the feature tree (last_feature remained '{postCutLast}'). The cutting surface may completely enclose or miss the target solid body.");
                 }
                 else if (operation == "split_line")
                 {

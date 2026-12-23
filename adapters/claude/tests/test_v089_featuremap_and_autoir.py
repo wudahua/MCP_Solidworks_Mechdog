@@ -95,7 +95,7 @@ class TestV089FeatureMapAndAutoIR(unittest.TestCase):
         )
         with open(cs_path, encoding="utf-8") as fh:
             src = fh.read()
-        for token in ("budget_exceeded", "next_offset", "created_faces_truncated", 'fj["area"] = R6(ff.GetArea())'):
+        for token in ("budget_exceeded", "next_offset", "created_faces_truncated", 'fj["area"] = Math.Round(ff.GetArea(), Math.Max(9, _analysisPrecision))'):
             self.assertIn(token, src)
 
 
