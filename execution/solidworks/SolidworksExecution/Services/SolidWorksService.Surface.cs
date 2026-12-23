@@ -1020,9 +1020,15 @@ namespace SolidworksExecution.Services
                     short bStartTan = mapBoundTan(startTanStr);
                     short bEndTan = mapBoundTan(endTanStr);
                     if (bStartTan != 0)
-                        try { featureMgr.SetNetBlendCurveData(0, 0, bStartTan, startDraftRad, startTanLen, false); } catch { }
+                    {
+                        try { featureMgr.SetNetBlendCurveData(0, 0, bStartTan, startDraftRad, startTanLen, false); }
+                        catch (Exception exTan) { ExecLog.Write($"boundary: SetNetBlendCurveData(start={startTanStr}) warning: {exTan.Message}"); }
+                    }
                     if (bEndTan != 0)
-                        try { featureMgr.SetNetBlendCurveData(0, (short)(totalDir1 - 1), bEndTan, endDraftRad, endTanLen, false); } catch { }
+                    {
+                        try { featureMgr.SetNetBlendCurveData(0, (short)(totalDir1 - 1), bEndTan, endDraftRad, endTanLen, false); }
+                        catch (Exception exTan) { ExecLog.Write($"boundary: SetNetBlendCurveData(end={endTanStr}) warning: {exTan.Message}"); }
+                    }
 
                     // Safe non-crashing NetBlend surface call (all unused enum/thickness params = 0);
                     // falls back cleanly to InsertLoftRefSurface2 (same Mark=1/2 selection contract)
@@ -1049,12 +1055,28 @@ namespace SolidworksExecution.Services
                         0.0,
                         false,
                         wantsSolid) as IFeature;
+                    // Helper: verify a candidate feature is a genuine newly created boundary/loft feature
+                    // (not the pre-existing last feature, not a stray ProfileFeature sketch like "Sketch1<2>",
+                    // and not a hard-errored feature).
+                    Func<IFeature, bool> isValidNewBoundaryFeat = f =>
+                    {
+                        if (f == null) return false;
+                        if (string.Equals(f.Name, prevLastName, StringComparison.Ordinal)) return false;
+                        string tn = f.GetTypeName2() ?? "";
+                        if (tn.IndexOf("ProfileFeature", StringComparison.OrdinalIgnoreCase) >= 0) return false;
+                        bool isWarn = false;
+                        int errCode = f.GetErrorCode2(out isWarn);
+                        if (errCode != 0 && !isWarn) return false;
+                        return true;
+                    };
+                    if (createdFeat != null && !isValidNewBoundaryFeat(createdFeat))
+                        createdFeat = null;
                     // InsertNetBlend2 can succeed and add a NetBlend feature while returning null;
                     // check GetLastTopLevelFeature before falling back to InsertLoftRefSurface2.
                     if (createdFeat == null)
                     {
                         IFeature afterNb = GetLastTopLevelFeature(modelDoc);
-                        if (afterNb != null && !string.Equals(afterNb.Name, prevLastName, StringComparison.Ordinal))
+                        if (isValidNewBoundaryFeat(afterNb))
                             createdFeat = afterNb;
                     }
                     if (createdFeat == null && !wantsSolid)
@@ -1063,12 +1085,16 @@ namespace SolidworksExecution.Services
                         short fbStart = bStartTan == 1 ? (short)1 : (bStartTan >= 3 ? (short)3 : (short)0);
                         short fbEnd = bEndTan == 1 ? (short)1 : (bEndTan >= 3 ? (short)3 : (short)0);
                         modelDoc.InsertLoftRefSurface2(false, bStartTan >= 3 || bEndTan >= 3, false, 0.0, fbStart, fbEnd);
-                        createdFeat = GetLastTopLevelFeature(modelDoc);
+                        // v0.16.1 (P0-2): Strictly verify a NEW valid surface feature was created;
+                        // never treat pre-existing features or stray ProfileFeature clones as a boundary surface!
+                        IFeature afterLoft = GetLastTopLevelFeature(modelDoc);
+                        if (isValidNewBoundaryFeat(afterLoft))
+                            createdFeat = afterLoft;
                     }
                     modelDoc.ClearSelection2(true);
                     if (createdFeat == null)
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                            "BOUNDARY_SURFACE_FAILED", "InsertNetBlend2 returned null. Ensure Direction-1 profiles (and optional Direction-2 curves) are valid non-intersecting sketches/3D sketches.");
+                            "BOUNDARY_SURFACE_FAILED", "InsertNetBlend2 and InsertLoftRefSurface2 fallback created no new surface feature. Ensure Direction-1 profiles (and optional Direction-2 curves / tangency) are valid non-intersecting curves.");
                 }
                 else if (featureType == "projected_curve")
                 {
@@ -2193,7 +2219,18 @@ namespace SolidworksExecution.Services
                     bool singleDir = p?.Value<bool?>("single_direction") ?? false;
                     bool flipDir = p?.Value<bool?>("flip_direction") ?? false;
 
-                    if (string.IsNullOrEmpty(skName) || string.IsNullOrEmpty(fIdxRaw))
+                    string splitType = (p?.Value<string>("split_type") ?? "projection").Trim().ToLowerInvariant();
+                    string dirPlane = (p?.Value<string>("plane") ?? "").Trim();
+
+                    if (splitType == "silhouette")
+                    {
+                        // v0.16.1 (P1-5): Silhouette split line (IModelDoc2.InsertSplitLineSil) — no sketch required.
+                        // Pull direction plane selected at Mark=1, target curved faces selected at Mark=2.
+                        if (string.IsNullOrEmpty(dirPlane) || string.IsNullOrEmpty(fIdxRaw))
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "MISSING_PARAMETER", "surface_finish_feature(split_line, split_type='silhouette') requires 'plane' (pull direction) and 'face_indices'.");
+                    }
+                    else if (string.IsNullOrEmpty(skName) || string.IsNullOrEmpty(fIdxRaw))
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                             "MISSING_PARAMETER", "surface_finish_feature(split_line) requires 'sketch_name' and 'face_indices'.");
 
@@ -2214,30 +2251,51 @@ namespace SolidworksExecution.Services
 
                     string prevFeatName = GetLastTopLevelFeature(modelDoc)?.Name ?? "";
                     modelDoc.ClearSelection2(true);
-                    if (!SelectFeatureOrSketchByName(modelDoc, skName, false, 4))
-                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                            "SKETCH_NOT_FOUND", $"Sketch '{skName}' not found for split_line.");
-
                     var selMgr = modelDoc.SelectionManager as ISelectionMgr;
-                    var sd1 = selMgr?.CreateSelectData();
-                    if (sd1 != null) sd1.Mark = 1;
-                    int selFaces = 0;
-                    foreach (var tok in idxArr)
+                    if (splitType == "silhouette")
                     {
-                        int fi = tok.Value<int>();
-                        if (fi >= 0 && fi < allFaces.Count && ((IEntity)allFaces[fi]).Select4(true, sd1))
-                            selFaces++;
+                        // SW API IModelDoc2::InsertSplitLineSil: Mark=1 for target faces to split, Mark=2 for pull direction plane.
+                        var sd1 = selMgr?.CreateSelectData();
+                        if (sd1 != null) sd1.Mark = 1;
+                        int selFaces = 0;
+                        foreach (var tok in idxArr)
+                        {
+                            int fi = tok.Value<int>();
+                            if (fi >= 0 && fi < allFaces.Count && ((IEntity)allFaces[fi]).Select4(selFaces > 0, sd1))
+                                selFaces++;
+                        }
+                        if (selFaces == 0)
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "SELECTION_FAILED", $"silhouette split_line selected 0 faces from face_indices={fIdxRaw} (total={allFaces.Count}).");
+                        if (!SelectPlaneFlexible(modelDoc, dirPlane, true, 2))
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "PLANE_NOT_FOUND", $"Pull-direction plane '{dirPlane}' not found for silhouette split_line.");
+                        modelDoc.InsertSplitLineSil();
                     }
-                    if (selFaces == 0)
-                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                            "SELECTION_FAILED", $"split_line selected 0 faces from face_indices={fIdxRaw} (total={allFaces.Count}).");
-
-                    modelDoc.InsertSplitLineProject(singleDir, flipDir);
+                    else
+                    {
+                        if (!SelectFeatureOrSketchByName(modelDoc, skName, false, 4))
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "SKETCH_NOT_FOUND", $"Sketch '{skName}' not found for split_line.");
+                        var sd1 = selMgr?.CreateSelectData();
+                        if (sd1 != null) sd1.Mark = 1;
+                        int selFaces = 0;
+                        foreach (var tok in idxArr)
+                        {
+                            int fi = tok.Value<int>();
+                            if (fi >= 0 && fi < allFaces.Count && ((IEntity)allFaces[fi]).Select4(true, sd1))
+                                selFaces++;
+                        }
+                        if (selFaces == 0)
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "SELECTION_FAILED", $"split_line selected 0 faces from face_indices={fIdxRaw} (total={allFaces.Count}).");
+                        modelDoc.InsertSplitLineProject(singleDir, flipDir);
+                    }
                     modelDoc.ClearSelection2(true);
                     var afterFeat = GetLastTopLevelFeature(modelDoc);
                     if (afterFeat == null || string.Equals(afterFeat.Name, prevFeatName, StringComparison.Ordinal))
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                            "SPLIT_LINE_FAILED", $"InsertSplitLineProject did not create a split line feature for sketch '{skName}'.");
+                            "SPLIT_LINE_FAILED", $"split_line({splitType}) did not create a split line feature.");
                     createdFeat = afterFeat;
                 }
                 else if (operation == "move_face")

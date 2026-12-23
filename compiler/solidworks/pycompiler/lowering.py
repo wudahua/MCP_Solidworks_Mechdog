@@ -1349,16 +1349,21 @@ def lower_surface_cut(node, surface_body_name):
     return [Op("surface_finish_feature", params, "surface_cut %s flip=%s" % (surface_body_name, params["flip"]))]
 
 
-def lower_split_line(node, sketch_name):
-    """split_line -> surface_finish_feature(operation='split_line')."""
+def lower_split_line(node, sketch_name=None, plane_name=None):
+    """split_line -> surface_finish_feature(operation='split_line', split_type='projection'|'silhouette')."""
+    st = str(node.get("split_type", "projection"))
     params = {
         "operation": "split_line",
-        "sketch_name": sketch_name,
+        "split_type": st,
         "face_indices": json.dumps([int(i) for i in node["face_indices"]]),
         "single_direction": bool(node.get("single_direction", False)),
         "flip_direction": bool(node.get("flip_direction", False)),
     }
-    return [Op("surface_finish_feature", params, "split_line sketch=%s" % sketch_name)]
+    if sketch_name:
+        params["sketch_name"] = sketch_name
+    if plane_name:
+        params["plane"] = plane_name
+    return [Op("surface_finish_feature", params, "split_line(%s)" % st)]
 
 
 def lower_move_face(node):

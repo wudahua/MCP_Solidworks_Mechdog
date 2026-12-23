@@ -222,15 +222,22 @@ try {
     if (-not (Test-Path $ExePath)) {
         throw "Extracted MCP_Solidworks_Mechdog.exe not found at $ExePath"
     }
-    $exeKey = "execution/MCP_Solidworks_Mechdog.exe"
-    if ($sums.ContainsKey($exeKey)) {
-        $actualExeHash = (Get-FileHash -Path $ExePath -Algorithm SHA256).Hash.ToLowerInvariant()
-        $expectedExeHash = $sums[$exeKey]
-        if ($actualExeHash -ne $expectedExeHash) {
-            throw "Extracted EXE SHA-256 mismatch! expected=$expectedExeHash actual=$actualExeHash"
+    $exeKey = $null
+    foreach ($candKey in @("MCP_Solidworks_Mechdog.exe", "execution/MCP_Solidworks_Mechdog.exe")) {
+        if ($sums.ContainsKey($candKey)) {
+            $exeKey = $candKey
+            break
         }
-        Write-Host "EXE SHA-256 OK: $actualExeHash" -ForegroundColor Green
     }
+    if (-not $exeKey) {
+        throw "SHA256SUMS.txt is missing an EXE hash entry (expected 'MCP_Solidworks_Mechdog.exe' or 'execution/MCP_Solidworks_Mechdog.exe'); refusing to skip EXE integrity check (fail-closed)."
+    }
+    $actualExeHash = (Get-FileHash -Path $ExePath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $expectedExeHash = $sums[$exeKey]
+    if ($actualExeHash -ne $expectedExeHash) {
+        throw "Extracted EXE SHA-256 mismatch! expected=$expectedExeHash actual=$actualExeHash"
+    }
+    Write-Host "EXE SHA-256 OK ($exeKey): $actualExeHash" -ForegroundColor Green
 
     if (-not $SkipDoctor) {
         Write-Step "6/6 Running scripts\cad_doctor.py"

@@ -1947,6 +1947,9 @@ namespace SolidworksExecution.Services
                     // resolves to indices FIRST; the common loop below performs every actual selection via IEntity.Select4.
                     var partDoc = modelDoc as IPartDoc;
                     object[] bodies = partDoc?.GetBodies2((int)swBodyType_e.swSolidBody, true) as object[];
+                    // v0.16.1 (P0-1): Match ReadEdges sheet-body fallback on pure-surface parts (enables surface fillets).
+                    if (bodies == null || bodies.Length == 0)
+                        bodies = partDoc?.GetBodies2((int)swBodyType_e.swSheetBody, true) as object[];
                     if (bodies != null)
                         foreach (var b in bodies)
                         {

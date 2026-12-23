@@ -176,11 +176,18 @@ namespace SolidworksExecution.Services
 
                     object[] bodies = partDoc.GetBodies2((int)swBodyType_e.swSolidBody, true) as object[];
                     int bodyCount = bodies != null ? bodies.Length : 0;
-                    int totalFaces = 0, totalEdges = 0, totalVerts = 0;
+                    object[] sheetBodies = partDoc != null
+                        ? partDoc.GetBodies2((int)swBodyType_e.swSheetBody, true) as object[]
+                        : null;
+                    int sheetCount = sheetBodies?.Length ?? 0;
 
-                    if (bodies != null)
+                    int totalFaces = 0, totalEdges = 0, totalVerts = 0;
+                    // v0.16.1 (P0-1): When a part has 0 solid bodies and >= 1 surface bodies, count sheet-body
+                    // faces/edges/vertices so geometry, compare_parts, and surface-chain workflows see real topology.
+                    object[] countBodies = bodyCount > 0 ? bodies : sheetBodies;
+                    if (countBodies != null)
                     {
-                        foreach (var b in bodies)
+                        foreach (var b in countBodies)
                         {
                             var body = b as IBody2;
                             if (body == null) continue;
@@ -190,18 +197,13 @@ namespace SolidworksExecution.Services
                         }
                     }
 
-                    object[] sheetBodies = partDoc != null
-                        ? partDoc.GetBodies2((int)swBodyType_e.swSheetBody, true) as object[]
-                        : null;
-                    int sheetCount = sheetBodies?.Length ?? 0;
-
                     results.Add($"bodies={bodyCount}");
                     if (sheetCount > 0)
                         results.Add($"surface_bodies={sheetCount}");
                     results.Add($"faces={totalFaces}");
                     results.Add($"edges={totalEdges}");
                     results.Add($"vertices={totalVerts}");
-                    object[] bboxBodies = bodyCount > 0 ? bodies : sheetBodies;
+                    object[] bboxBodies = countBodies;
                     // v0.5.10: On large parts (>300 faces, e.g. 685-face Excavator / 761-face wheel03),
                     // 6-dir GetExtremePoint and per-face GetArea() census can exceed 120s COM timeout.
                     // Use fast GetBodyBox() and skip per-face census on >300 faces so save_analysis never times out.
@@ -1036,24 +1038,60 @@ namespace SolidworksExecution.Services
                         ["distance"] = R6(offDef.Distance),
                         ["flip"] = offDef.Flip
                     };
-                    string ps = FirstParentNonSketchName(feat);
-                    if (!string.IsNullOrEmpty(ps)) oj["parent_surface"] = ps;
+                    string ps = null;
                     try
                     {
                         var ents = offDef.Entities as object[];
-                        if (ents != null) oj["entity_count"] = ents.Length;
+                        if (ents != null)
+                        {
+                            oj["entity_count"] = ents.Length;
+                            foreach (var eo in ents)
+                            {
+                                var b2 = (eo as IFace2)?.GetBody() as IBody2 ?? eo as IBody2;
+                                if (b2 != null && !string.IsNullOrEmpty(b2.Name))
+                                {
+                                    ps = b2.Name;
+                                    break;
+                                }
+                            }
+                        }
                     }
                     catch { }
+                    if (string.IsNullOrEmpty(ps))
+                    {
+                        // Filter out non-surface modifier features (e.g. PLine / Split Line) when falling back to GetParents().
+                        try
+                        {
+                            var parents = feat.GetParents() as object[];
+                            if (parents != null)
+                            {
+                                foreach (var po in parents)
+                                {
+                                    var pf = po as IFeature;
+                                    if (pf == null || string.IsNullOrEmpty(pf.Name)) continue;
+                                    string pt = pf.GetTypeName2() ?? "";
+                                    if (pt == "ProfileFeature" || pt == "3DProfileFeature" || pt == "RefPlane" || pt == "RefAxis" || pt == "PLine")
+                                        continue;
+                                    ps = pf.Name;
+                                    break;
+                                }
+                            }
+                        }
+                        catch { }
+                    }
+                    if (!string.IsNullOrEmpty(ps)) oj["parent_surface"] = ps;
                     fj["surface_offset"] = oj;
                     return;
                 }
                 if (defObj is ISurfaceExtendFeatureData extDef)
                 {
+                    // v0.16.1 (P0-3): Empirical SW2024/SW2026 verification: InsertExtendSurface(Linear=true) sets
+                    // extDef.Type == 0 (swExtendSurfaceType_Linear), Linear=false sets extDef.Type == 1 (SameSurface).
                     var ej = new JObject
                     {
                         ["distance"] = R6(extDef.Distance),
                         ["end_condition"] = extDef.EndCondition,
-                        ["extend_linear"] = extDef.Type == 1
+                        ["extend_linear"] = extDef.Type == 0
                     };
                     string ps = FirstParentNonSketchName(feat);
                     if (!string.IsNullOrEmpty(ps)) ej["parent_surface"] = ps;
@@ -1138,8 +1176,10 @@ namespace SolidworksExecution.Services
                         ["merge_result"] = bdDef.MergeResult,
                         ["merge_tangent_faces"] = bdDef.MergeTangentFaces
                     };
-                    try { bj["d1_curves_count"] = bdDef.GetCurvesCount(1); } catch { }
-                    try { bj["d2_curves_count"] = bdDef.GetCurvesCount(2); } catch { }
+                    // v0.16.1 (P0-2): IBoundaryBossFeatureData.GetCurvesCount uses 0-based direction
+                    // (swDirection1=0, swDirection2=1); previously passing (1)/(2) shifted D1->D2.
+                    try { bj["d1_curves_count"] = bdDef.GetCurvesCount(0); } catch { }
+                    try { bj["d2_curves_count"] = bdDef.GetCurvesCount(1); } catch { }
                     var pcurves = ParentFeatureNames(feat, curvesOnly: true);
                     if (pcurves.Count > 0) bj["parent_curves"] = pcurves;
                     fj["surface_boundary"] = bj;
@@ -4298,6 +4338,9 @@ namespace SolidworksExecution.Services
             else
             {
                 object[] bodies = partDoc.GetBodies2((int)swBodyType_e.swSolidBody, true) as object[];
+                // v0.16.1 (P0-1): Fall back to sheet bodies when solid body count is 0 so surface fillets & edge anchors work.
+                if (bodies == null || bodies.Length == 0)
+                    bodies = partDoc.GetBodies2((int)swBodyType_e.swSheetBody, true) as object[];
                 if (bodies != null)
                 {
                     foreach (var b in bodies)
@@ -4394,6 +4437,9 @@ namespace SolidworksExecution.Services
             else
             {
                 object[] bodies = partDoc.GetBodies2((int)swBodyType_e.swSolidBody, true) as object[];
+                // v0.16.1 (P0-1): Fall back to sheet bodies when solid body count is 0 so surface face queries work.
+                if (bodies == null || bodies.Length == 0)
+                    bodies = partDoc.GetBodies2((int)swBodyType_e.swSheetBody, true) as object[];
                 if (bodies != null)
                 {
                     foreach (var b in bodies)

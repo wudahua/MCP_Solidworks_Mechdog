@@ -1036,12 +1036,18 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
                                code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
         return lowering.lower_surface_cut(node, s_nm)
     if ntype == "split_line":
+        st = node.get("split_type", "projection")
+        if st == "silhouette":
+            datum_map = {"front": "Front Plane", "top": "Top Plane", "right": "Right Plane"}
+            pl_raw = str(node["plane"]).strip()
+            pl_nm = datum_map.get(pl_raw.lower(), pl_raw)
+            return lowering.lower_split_line(node, plane_name=pl_nm)
         sk = node["sketch"]
         sk_nm = node_features.get(sk)
         if not sk_nm:
             raise FeatureError("split_line sketch '%s' has no recorded runtime sketch name" % sk,
                                code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
-        return lowering.lower_split_line(node, sk_nm)
+        return lowering.lower_split_line(node, sketch_name=sk_nm)
     if ntype == "move_face":
         return lowering.lower_move_face(node)
     if ntype == "var_fillet":

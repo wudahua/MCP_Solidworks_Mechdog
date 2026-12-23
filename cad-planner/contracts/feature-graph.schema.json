@@ -665,6 +665,119 @@
       "combine_type": "string (optional, default 'add') — 'add' | 'subtract' | 'common'",
       "main_body": "string — id of an earlier body-producing node",
       "tool_bodies": "array of >= 1 earlier body-producing node ids (distinct from main_body)"
+    },
+    "surface_offset": {
+      "description": "Offset/Copy Surface (Stage S5: InsertOffsetSurface).",
+      "distance": "number >= 0 — meters (0 = copy surface)",
+      "surface": "string (optional) — id of an earlier surface-producing node",
+      "face_indices": "array of non-negative ints (optional; alternative to surface)",
+      "reversed": "boolean (optional, default false)"
+    },
+    "surface_extend": {
+      "description": "Extend Surface (Stage S5: InsertExtendSurface).",
+      "distance": "number > 0 — meters",
+      "surface": "string (optional) — id of an earlier surface-producing node",
+      "edge_indices": "array of non-negative ints (optional; alternative to surface)",
+      "extend_linear": "boolean (optional, default false = SameSurface, true = Linear)"
+    },
+    "surface_fill": {
+      "description": "Filled Surface (Stage S5: InsertFillSurface2).",
+      "boundaries": "array of earlier sketch/sketch_3d/projected_curve/intersection_curve node ids (optional if edge_indices given)",
+      "edge_indices": "array of non-negative ints (optional)",
+      "resolution": "integer 1..5 (optional, default 3)",
+      "optimize_surface": "boolean (optional, default true)",
+      "try_to_form_solid": "boolean (optional, default false)",
+      "merge_result": "boolean (optional, default false)"
+    },
+    "surface_boundary": {
+      "description": "Boundary Surface / NetBlend (Stage S5 + S5-D + v0.16.0: InsertNetBlend2 + SetNetBlendCurveData). Supports mixing sketch/curve profiles and upstream surface edges.",
+      "profiles": "array of earlier sketch/sketch_3d/projected_curve/intersection_curve node ids (total Direction-1 with profile_edges/profile_edge_indices >= 2)",
+      "profile_edges": "array of {near:[x,y,z]} edge anchors (optional)",
+      "profile_edge_indices": "array of non-negative ints (optional)",
+      "direction2_curves": "array of earlier sketch/curve node ids (optional)",
+      "direction2_edges": "array of {near:[x,y,z]} edge anchors (optional)",
+      "dir2_edge_indices": "array of non-negative ints (optional)",
+      "start_tangency": "'none'|'normal_to_profile'|'direction_vector'|'tangent'|'g1'|'curvature'|'g2' (optional)",
+      "end_tangency": "'none'|'normal_to_profile'|'direction_vector'|'tangent'|'g1'|'curvature'|'g2' (optional)",
+      "start_tangent_length": "number > 0 (optional, default 1.0)",
+      "end_tangent_length": "number > 0 (optional, default 1.0)",
+      "wants_solid": "boolean (optional, default false)",
+      "merge_body": "boolean (optional, default true)"
+    },
+    "delete_face": {
+      "description": "Delete Face (Stage S5: InsertDeleteFace2).",
+      "face_indices": "non-empty array of non-negative ints",
+      "option": "'delete' | 'delete_and_patch' | 'delete_and_fill' (optional, default 'delete')"
+    },
+    "surface_cut": {
+      "description": "Cut With Surface (Wave S5-B: InsertCutSurface).",
+      "surface": "string — id of an earlier surface-producing node",
+      "flip": "boolean (optional, default false)",
+      "keep_piece_index": "integer (optional, default 0)"
+    },
+    "split_line": {
+      "description": "Split Line (Wave S5-B + v0.16.1: InsertSplitLineProject / InsertSplitLineSil).",
+      "split_type": "'projection' | 'silhouette' (optional, default 'projection')",
+      "sketch": "string — earlier sketch node id (required when split_type='projection')",
+      "plane": "string — pull-direction datum/plane name (required when split_type='silhouette')",
+      "face_indices": "non-empty array of non-negative ints",
+      "single_direction": "boolean (optional, default false)",
+      "flip_direction": "boolean (optional, default false)"
+    },
+    "move_face": {
+      "description": "Move Face (Wave S5-B: InsertMoveFace3).",
+      "face_indices": "non-empty array of non-negative ints",
+      "move_type": "'offset' | 'translate' | 'rotate' (optional, default 'offset')",
+      "distance": "number > 0 meters (required for offset)",
+      "angle": "number radians (optional, rotate)",
+      "translate": "[dx, dy, dz] meters (optional)",
+      "rot_origin": "[x, y, z] meters (optional)",
+      "rot_angles": "[rx, ry, rz] radians (optional)",
+      "reversed": "boolean (optional, default false)"
+    },
+    "var_fillet": {
+      "description": "Variable Radius Fillet (Wave S5-B: FeatureFillet3 Ftyp=1).",
+      "edge_indices": "non-empty array of non-negative ints",
+      "radii": "array of >= 2 positive numbers (meters)",
+      "propagate_tangent": "boolean (optional, default true)"
+    },
+    "projected_curve": {
+      "description": "3D Projected Curve (Wave S5-D: InsertProjectedSketch2).",
+      "sketches": "array of 2 earlier sketch node ids (Sketch-on-Sketch mode)",
+      "sketch": "earlier sketch node id (Sketch-on-Face mode, with surface or face_indices)",
+      "surface": "earlier surface node id (optional, Sketch-on-Face)",
+      "face_indices": "array of non-negative ints (optional, Sketch-on-Face)",
+      "reversed": "boolean (optional, default false)"
+    },
+    "intersection_curve": {
+      "description": "3D Intersection Curve (Wave S5-D: Sketch3DIntersections). Total refs across surfaces/planes/face_indices >= 2.",
+      "surfaces": "array of earlier surface/body node ids (optional)",
+      "planes": "array of plane names (optional)",
+      "face_indices": "array of non-negative ints (optional)"
+    },
+    "ruled_surface": {
+      "description": "Ruled Surface (Wave S5-E: InsertRuledSurfaceFromEdge2).",
+      "distance": "number > 0 meters",
+      "ruled_type": "'tangent' | 'normal' | 'tapered' | 'perpendicular' | 'sweep' (optional, default 'normal')",
+      "surface": "earlier surface node id (optional if edge_indices given)",
+      "edge_indices": "array of non-negative ints (optional)",
+      "reversed": "boolean (optional, default false)",
+      "flip_pull": "boolean (optional, default false)",
+      "trim_and_knit": "boolean (optional, default false)",
+      "connect_surface": "boolean (optional, default true)",
+      "angle_deg": "number degrees (optional, default 0.0)"
+    },
+    "dome": {
+      "description": "Dome (Wave S5-E: InsertDome).",
+      "face_indices": "non-empty array of non-negative ints",
+      "height": "number > 0 meters",
+      "reversed": "boolean (optional, default false)",
+      "elliptical": "boolean (optional, default false)"
+    },
+    "delete_body": {
+      "description": "Delete/Keep Body (Wave S5-E: InsertDeleteBody2).",
+      "bodies": "non-empty array of earlier solid/surface body-producing node ids",
+      "keep_bodies": "boolean (optional, default false)"
     }
   },
   "validation_split": {

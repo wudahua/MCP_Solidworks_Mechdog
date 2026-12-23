@@ -1396,10 +1396,18 @@ def validate(graph, *, require_sketch_frame=False):
                 errors.append("%s: 'flip' must be a boolean." % label)
 
         elif ntype == "split_line":
-            # Wave S5-B (v0.15.1): Projection Split Line (InsertSplitLineProject)
-            sk = node.get("sketch")
-            if not isinstance(sk, str) or seen.get(sk) != "sketch":
-                errors.append("%s: 'sketch' (%r) must reference an earlier sketch node." % (label, sk))
+            # Wave S5-B (v0.15.1) + v0.16.1 (P1-5): Projection OR Silhouette Split Line
+            st = node.get("split_type", "projection")
+            if st not in ("projection", "silhouette"):
+                errors.append("%s: 'split_type' must be 'projection' or 'silhouette' (got %r)." % (label, st))
+            if st == "silhouette":
+                pl = node.get("plane")
+                if not isinstance(pl, str) or not pl.strip():
+                    errors.append("%s: silhouette split_line requires 'plane' (e.g. 'front', 'top', 'right', or plane name)." % label)
+            else:
+                sk = node.get("sketch")
+                if not isinstance(sk, str) or seen.get(sk) != "sketch":
+                    errors.append("%s: 'sketch' (%r) must reference an earlier sketch node." % (label, sk))
             fidx = node.get("face_indices")
             if not isinstance(fidx, list) or not fidx or not all(isinstance(i, int) and not isinstance(i, bool) and i >= 0 for i in fidx):
                 errors.append("%s: 'face_indices' must be a non-empty array of non-negative integers." % label)

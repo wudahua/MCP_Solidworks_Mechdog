@@ -1391,6 +1391,7 @@ def surface_finish_feature(
     flip: bool = False,
     keep_piece_index: int = 0,
     sketch_name: str = "",
+    split_type: Literal["projection", "silhouette"] = "projection",
     single_direction: bool = False,
     flip_direction: bool = False,
     move_type: Literal["offset", "translate", "rotate"] = "offset",
@@ -1484,7 +1485,9 @@ def surface_finish_feature(
         })
     elif operation == "split_line":
         params.update({
+            "split_type": split_type,
             "sketch_name": sketch_name,
+            "plane": plane,
             "face_indices": face_indices,
             "single_direction": single_direction,
             "flip_direction": flip_direction,
@@ -4414,8 +4417,25 @@ def compare_parts(
             return None
         return (b - a) / a * 100.0
 
+    def _census_area(geo_d):
+        raw_c = geo_d.get("face_type_census")
+        if isinstance(raw_c, str):
+            try:
+                raw_c = json.loads(raw_c)
+            except Exception:
+                return None
+        if not isinstance(raw_c, dict) or not raw_c:
+            return None
+        tot = 0.0
+        for v in raw_c.values():
+            if isinstance(v, dict) and isinstance(v.get("area"), (int, float)):
+                tot += float(v["area"])
+        return tot if tot > 0.0 else None
+
+    area_a = mass_a.get("surface_area") if isinstance(mass_a.get("surface_area"), (int, float)) else _census_area(geo_a)
+    area_b = mass_b.get("surface_area") if isinstance(mass_b.get("surface_area"), (int, float)) else _census_area(geo_b)
     dv = _delta_pct(mass_a.get("volume"), mass_b.get("volume"))
-    da = _delta_pct(mass_a.get("surface_area"), mass_b.get("surface_area"))
+    da = _delta_pct(area_a, area_b)
     cg_dist = None
     if all(isinstance(mass_x.get(k), (int, float)) for mass_x in (mass_a, mass_b) for k in ("cx", "cy", "cz")):
         cg_dist = ((mass_a["cx"] - mass_b["cx"]) ** 2 + (mass_a["cy"] - mass_b["cy"]) ** 2
@@ -4431,7 +4451,8 @@ def compare_parts(
             if isinstance(va, (int, float)) and isinstance(vb, (int, float)) and va > 1e-9:
                 if abs(vb - va) / va > 0.01:
                     bbox_ok = False
-        verified = topology_exact and sb_a == sb_b and bbox_ok
+        area_ok = (da is None) or (abs(da) <= 1.0)
+        verified = topology_exact and sb_a == sb_b and bbox_ok and area_ok
         verdict_label = "PASS_SURFACE_ONLY" if verified else "FAIL"
     else:
         verified = (topology_exact and dv is not None and da is not None
@@ -4443,7 +4464,7 @@ def compare_parts(
             f"topology A={'-'.join(str(t) for t in topo_a)} B={'-'.join(str(t) for t in topo_b)} "
             f"{'EXACT' if topology_exact else 'DIFFER'} | "
             f"volume A={fmt(mass_a.get('volume'))} B={fmt(mass_b.get('volume'))} dV={fmt(dv, '.4f')}% | "
-            f"area A={fmt(mass_a.get('surface_area'))} B={fmt(mass_b.get('surface_area'))} dA={fmt(da, '.4f')}% | "
+            f"area A={fmt(area_a)} B={fmt(area_b)} dA={fmt(da, '.4f')}% | "
             f"cg_distance={fmt(cg_dist)} m | reference=A ({doc_a})\n"
             f"documents: {_compare_document_evidence(identity_a, identity_b)}")
 

@@ -1,8 +1,8 @@
-# MCP_Solidworks_Mechdog 0.16.0
+# MCP_Solidworks_Mechdog 0.16.1
 
-![version](https://img.shields.io/badge/version-0.16.0-blue) ![license](https://img.shields.io/badge/license-AGPL--3.0-green) ![platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey) ![python](https://img.shields.io/badge/python-3.9%2B-blue) ![SolidWorks](https://img.shields.io/badge/SolidWorks-2024%20%2F%202025%20%2F%202026-orange) ![MCP](https://img.shields.io/badge/MCP-stdio-purple)
+![version](https://img.shields.io/badge/version-0.16.1-blue) ![license](https://img.shields.io/badge/license-AGPL--3.0-green) ![platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey) ![python](https://img.shields.io/badge/python-3.9%2B-blue) ![SolidWorks](https://img.shields.io/badge/SolidWorks-2024%20%2F%202025%20%2F%202026-orange) ![MCP](https://img.shields.io/badge/MCP-stdio-purple)
 
-当前正式版 **`v0.16.0`**（2026-12-23，公开工具 **80** / `search` 发现模式置顶 **5** 工具，14 个资源 + 2 个模板，预编译执行层 0 残留 Interop DLL）。本版落地 **自由曲面自动 IR 逆向引擎**：**① `surface_boundary` 支持上游曲面边锚点**（`profile_edges` / `profile_edge_indices` / `direction2_edges` / `dir2_edge_indices`，可混合草图与曲面边生成边界曲面）、**② 3D 草图全量导出与自动映射**（`3DProfileFeature` 补齐 3D 圆弧中点 `xm/ym/zm` 并自动映射为 IR `sketch_3d`）、**③ `thin_ir_mapper` 全面接入高阶自由曲面特征**（`projected_curve` / `surface_boundary` / `surface_fill` / `knit_surface` / `thicken` / `ruled_surface` / `delete_body` + `SketchBitmap` 忽略），打通含 3D 草图、投影曲线、边界曲面与加厚实体的全自动逆向 IR 回环。[实机冒烟基线](docs/LIVE_SMOKE_BASELINE.md) · [GitHub Release](https://github.com/wudahua/MCP_Solidworks_Mechdog/releases/tag/v0.16.0)
+当前正式版 **`v0.16.1`**（2026-12-23，公开工具 **80** / `search` 发现模式置顶 **5** 工具，14 个资源 + 2 个模板，预编译执行层 0 残留 Interop DLL）。本版响应 4 份 SW2024/SW2026 一线实战反馈完成 **7 项精准质量加固**：**① 纯曲面体 `geometry`/`edges`/`faces` 及曲面圆角边枚举**（打通 `Sport Glasses` 曲面圆角链）、**② `surface_boundary` 回退失败 fail-closed + 方向计数 `GetCurvesCount(0)/(1)` 校准**、**③ 修复 `surface_extend.extend_linear` 回读取反**（`extDef.Type == 0`）、**④ 恢复 `SHA256SUMS.txt` 内 `MCP_Solidworks_Mechdog.exe` 单文件哈希并将 `upgrade_mechdog.ps1` EXE 校验改为 fail-closed**、**⑤ `split_line` 支持 `silhouette` 轮廓线模式 + `surface_offset.parent_surface` 过滤非曲面特征**、**⑥ `compare_parts` 纯曲面分支面积量化**、**⑦ 补齐 `feature-graph.schema.json` 全部 14 项新增节点文档**。[实机冒烟基线](docs/LIVE_SMOKE_BASELINE.md) · [GitHub Release](https://github.com/wudahua/MCP_Solidworks_Mechdog/releases/tag/v0.16.1)
 
 > 让 AI 客户端通过 MCP，直接在 SolidWorks 里创建与逆向重建**原生可编辑的参数化特征树**——不是死网格，也不是脚本录屏模拟。
 
@@ -78,7 +78,7 @@
    python -m venv .venv
    & .\.venv\Scripts\python.exe -m pip install -r .\adapters\claude\requirements.txt
    ```
-3. 从 [GitHub Releases](https://github.com/wudahua/MCP_Solidworks_Mechdog/releases) 下载对应版本的 `MCP_Solidworks_Mechdog-vX.Y.Z-win-x64.zip`，将压缩包内 `execution/` 目录中的全部 10 个文件解压到 `execution\solidworks\SolidworksExecution\bin\Release\`（若目录中存在旧版本残留的 `SolidWorks.Interop.*.dll`，请先删除）。
+3. 从 [GitHub Releases](https://github.com/wudahua/MCP_Solidworks_Mechdog/releases) 下载对应版本的 `MCP_Solidworks_Mechdog-vX.Y.Z-win-x64.zip`，将压缩包根目录中的全部 10 个运行时文件直接解压到 `execution\solidworks\SolidworksExecution\bin\Release\`（若目录中存在旧版本残留的 `SolidWorks.Interop.*.dll`，请先删除）。
 4. **后续一键安全升级（推荐）**：
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\scripts\upgrade_mechdog.ps1
@@ -222,7 +222,7 @@ WorkBuddy / Claude / Cursor / Codex (MCP stdio)
 - `v0.1.8–v0.2.8`：原生曲面 Stage S1–S4（3D 草图、螺旋线、引导线扫描/放样、曲面加厚/缝合/修剪、`r9` 曲面持久引用）、钣金多边折边/褶边/斜接/闭合角、`create_hole_wizard`、曲线阵列。
 - `v0.1.0–v0.1.7`：跨版本 `SolidWorksInteropResolver` 动态解析、Stage 1–4 证据/持久引用/有界修复/能力注册表、`MECHDOG_MCP_DISCOVERY=search` 5 工具模式、`cad_doctor.py` 与 `register_mcp.ps1`。
 
-完整逐版本发布说明与二进制校验清单见 [GitHub Releases](https://github.com/wudahua/MCP_Solidworks_Mechdog/releases)。预编译 Release 的 `SHA256SUMS.txt` 同时包含执行层 ZIP 与 `execution/MCP_Solidworks_Mechdog.exe` 单文件 SHA-256（仅对随附预编译二进制有效，源码自编译因构建路径不同哈希会变化）。
+完整逐版本发布说明与二进制校验清单见 [GitHub Releases](https://github.com/wudahua/MCP_Solidworks_Mechdog/releases)。预编译 Release 的 `SHA256SUMS.txt` 同时包含执行层 ZIP、`MCP_Solidworks_Mechdog.exe` 单文件与 `test-summary.json` 的 SHA-256（升级脚本对 ZIP 与 EXE 执行强制 fail-closed 双校验；源码自编译因构建路径不同哈希会变化）。
 
 </details>
 
