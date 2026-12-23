@@ -188,8 +188,45 @@ def _validate_edge_selection(node, label, errors):
                 errors.append("%s.edge_conditions.loop: must be one of %s." % (label, sorted(_EDGE_CONDITION_LOOPS)))
 
 
+SUPPORTED_EXTERNAL_SCHEMAS = frozenset((
+    "0.8.0-mechdog-draft",
+    "1.0.0",
+    "crosscad-ir/1.0",
+))
+
+
+def normalize_crosscad_ir(graph):
+    """S4 (v0.17.0): Lightweight adapter accepting crosscad-ir/1.0 (or native SW IR)
+    and normalizing cross-CAD conventions into SW pycompiler's canonical dict without
+    requiring any .analysis.json metadata.
+
+    Normalizations performed (pure, non-destructive copy):
+    - Accepts schema_version in ('crosscad-ir/1.0', '0.8.0-mechdog-draft', '1.0.0')
+    - Defaults units='meters' and document_type='part' for crosscad-ir/1.0
+    - Converts sketch circle `radius` -> `diameter = 2 * radius` when `diameter` is absent
+    - Preserves optional `extensions` metadata cleanly
+    """
+    if not isinstance(graph, dict):
+        return graph
+    import copy
+    out = copy.deepcopy(graph)
+    if out.get("schema_version") == "crosscad-ir/1.0":
+        out.setdefault("units", "meters")
+        out.setdefault("document_type", "part")
+    for node in out.get("nodes") or []:
+        if not isinstance(node, dict):
+            continue
+        if node.get("type") == "sketch" and isinstance(node.get("profile"), list):
+            for prim in node["profile"]:
+                if isinstance(prim, dict) and prim.get("kind") == "circle":
+                    if prim.get("diameter") is None and isinstance(prim.get("radius"), (int, float)):
+                        prim["diameter"] = float(prim["radius"]) * 2.0
+    return out
+
+
 def validate(graph, *, require_sketch_frame=False):
     """Return a list of human-readable error strings ([] == structurally valid)."""
+    graph = normalize_crosscad_ir(graph)
     errors = []
     if not isinstance(graph, dict):
         return ["graph must be a JSON object."]

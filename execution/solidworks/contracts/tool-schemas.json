@@ -829,7 +829,8 @@
         "close_previous": "boolean (optional, default false — when fresh_document=true, safely close previous active document ONLY if unsaved)",
         "checkpoint_path": "string (optional — file path to atomically persist node-level compile checkpoints for crash/disconnect recovery)",
         "resume": "boolean (optional, default false — resume from checkpoint_path in the active document, skipping already-completed nodes after verifying graph hash)",
-        "discard_on_failure": "boolean (optional, default false — when fresh_document=true and compilation fails, automatically close and discard the newly opened unsaved document to avoid partial geometry / naming pollution)"
+        "discard_on_failure": "boolean (optional, default false — when fresh_document=true and compilation fails, automatically close and discard the newly opened unsaved document to avoid partial geometry / naming pollution)",
+        "allow_unverified": "boolean (optional, default true — when false, fail-closed with UNVERIFIED_IR_BLOCKED if ir.verification.status != 'verified'; receipt always includes ir_verification_status)"
       }
     },
     "output": "The compiler's per-node summary string: COMPLETED n/n nodes (+ artifact name, + source_stale flag when the source file changed since analysis) or FAILED with the feature-level error and how far it got (partial geometry may remain — CAD ops are not transactional)."
@@ -879,7 +880,8 @@
         "target_doc": "string (optional — target .SLDPRT path or open-doc title; blank = active document)",
         "spec_json": "string (optional — Mode B: external expected specification JSON; mutually exclusive with source_artifact_path)",
         "verify_source_file": "boolean (optional, default true — Mode A: re-hash on-disk source CAD file against artifact identity)",
-        "report_path": "string (optional — atomically write full JSON validation report to this path)"
+        "report_path": "string (optional — atomically write full JSON validation report to this path)",
+        "baseline_path": "string (optional — Mode B external baseline: path to crosscad-package/1 *.baseline.json or verification_baseline.json with zero source .SLDPRT required; outputs 4-tier crosscad_verdict)"
       }
     },
     "output": "Structured summary: COMPLETED | mode=roundtrip|spec | verdict=PASS|FAIL|UNKNOWN | pass/fail/unknown counts and metric names."

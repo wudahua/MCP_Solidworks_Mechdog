@@ -1,8 +1,8 @@
-# MCP_Solidworks_Mechdog 0.16.2
+# MCP_Solidworks_Mechdog 0.17.0
 
-![version](https://img.shields.io/badge/version-0.16.2-blue) ![license](https://img.shields.io/badge/license-AGPL--3.0-green) ![platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey) ![python](https://img.shields.io/badge/python-3.9%2B-blue) ![SolidWorks](https://img.shields.io/badge/SolidWorks-2024%20%2F%202025%20%2F%202026-orange) ![MCP](https://img.shields.io/badge/MCP-stdio-purple)
+![version](https://img.shields.io/badge/version-0.17.0-blue) ![license](https://img.shields.io/badge/license-AGPL--3.0-green) ![platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey) ![python](https://img.shields.io/badge/python-3.9%2B-blue) ![SolidWorks](https://img.shields.io/badge/SolidWorks-2024%20%2F%202025%20%2F%202026-orange) ![MCP](https://img.shields.io/badge/MCP-stdio-purple)
 
-当前正式版 **`v0.16.2`**（2026-12-23，公开工具 **80** / `search` 发现模式置顶 **5** 工具，14 个资源 + 2 个模板，预编译执行层 0 残留 Interop DLL）。本版在 `v0.16.1` 基础上基于贴合式镜框太阳眼镜自由曲面实战完成 **4 项精准 MCP 加固**：**① `CreateArc` 6 位小数圆弧前置垂直平分线圆心吸附**（根治 SW 静默生成 3 孤立草图点且保持两端点不断口）、**② IR 全链路注册 `surface_sweep` 节点**（28 词表 / 204 tokens 同步）、**③ `surface_boundary` 支持 `d1=1, d2>=1` 扫描型边界曲面**、**④ `trim_surface` 预裁片体去重**（多 `pick_points` 命中同一片体不再取消选中）。[实机冒烟基线](docs/LIVE_SMOKE_BASELINE.md) · [GitHub Release](https://github.com/wudahua/MCP_Solidworks_Mechdog/releases/tag/v0.16.2)
+当前正式版 **`v0.17.0`**（2026-12-23，公开工具 **80** / `search` 发现模式置顶 **5** 工具，14 个资源 + 2 个模板，预编译执行层 0 残留 Interop DLL）。本版落地 **SW ↔ Creo 双向特征级互转第一批工作包（S7 + S4 + S5 + S6）与 M0 D5/D6 实机决议**：**① S7 `pycompiler` 草图批量合并**（≥4 图元草图自动合并为单次 `add_sketch_entities` 批量调用，失败回退逐条定位，40 段草图从 42 次 HTTP 降至 3 次）+ 大装配预检提示；**② S4 `crosscad-ir/1.0` 轻量归一化适配**（自动兼容 `circle.radius` 与外部 IR 根对象，补齐 `hem`/`trim_surface` 文档）；**③ S5 `rebuild_from_ir` 新增 `allow_unverified` 门禁与 `ir_verification_status` 显式回执**；**④ S6 `validate_part_reconstruction` 新增 `baseline_path` 无源件 Mode B 验收**（支持四级结论 `strict_topology_pass` / `geometry_equivalent` / `approximated_geometry` / `failed` 及惯量/多实体体积核验）；**⑤ M0 D5/D6 SW2024 实机标定闭环**。[实机冒烟基线](docs/LIVE_SMOKE_BASELINE.md) · [GitHub Release](https://github.com/wudahua/MCP_Solidworks_Mechdog/releases/tag/v0.17.0)
 
 > 让 AI 客户端通过 MCP，直接在 SolidWorks 里创建与逆向重建**原生可编辑的参数化特征树**——不是死网格，也不是脚本录屏模拟。
 

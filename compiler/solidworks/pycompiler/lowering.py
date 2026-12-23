@@ -117,8 +117,15 @@ def lower_sketch(node, face_index=None, auto_dimension_default=False, fully_defi
     else:
         plane = _PLANE[_datum(node)]
         ops.append(Op("create_sketch", {"plane": plane, "on_face": False}, "sketch on " + plane))
-    for prim in node.get("profile", []):
-        ops.append(_profile_op(prim))
+    profile_ops = [_profile_op(prim) for prim in node.get("profile", [])]
+    if len(profile_ops) >= 4:
+        ops.append(Op(
+            "add_sketch_entities",
+            {"segments": [po.params for po in profile_ops]},
+            "batch %d sketch entities" % len(profile_ops),
+        ))
+    else:
+        ops.extend(profile_ops)
     # v0.9.14: Explicit sketch constraints & dimensions + auto_dimension / fully_define authoring modes.
     for con in node.get("constraints") or []:
         if not isinstance(con, dict) or not con.get("type"):
@@ -695,8 +702,15 @@ def lower_edge_flange(node, edge_index):
         gen["flip"] = True
     ops = [Op("sheet_metal_feature", gen,
               "edge flange: generate+clear the profile sketch on edge #%d" % single_idx)]
-    for prim in node.get("profile", []):
-        ops.append(_profile_op(prim))
+    profile_ops = [_profile_op(prim) for prim in node.get("profile", [])]
+    if len(profile_ops) >= 4:
+        ops.append(Op(
+            "add_sketch_entities",
+            {"segments": [po.params for po in profile_ops]},
+            "batch %d sketch entities" % len(profile_ops),
+        ))
+    else:
+        ops.extend(profile_ops)
     fin = {"feature_type": "edge_flange_finish", "edge_index": single_idx,
            "angle": angle_deg}
     if node.get("radius") is not None:

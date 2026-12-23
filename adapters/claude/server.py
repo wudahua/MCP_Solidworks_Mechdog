@@ -4128,6 +4128,7 @@ def rebuild_from_ir(
     checkpoint_path: str = "",
     resume: bool = False,
     discard_on_failure: bool = False,
+    allow_unverified: bool = True,
 ) -> str:
     """Rebuild a part from its analysis artifact's Feature Graph IR — the verification half of
     the round-trip ("the LLM proposes, the round-trip decides", IR-ADR-006). Reads
@@ -4161,6 +4162,7 @@ def rebuild_from_ir(
 
     ir = artifact.get("ir") or {}
     graph = ir.get("graph")
+    ir_ver_status = (ir.get("verification") or {}).get("status") or ir.get("status") or "unverified"
     if not isinstance(graph, dict) or not graph.get("nodes"):
         status = (ir.get("verification") or {}).get("status")
         reason = ((ir.get("verification") or {}).get("detail") or {}).get("reason")
@@ -4168,6 +4170,8 @@ def rebuild_from_ir(
               f"{f' (verification: {status} | {reason})' if status else ''} — inspect "
               f"ir.verification.detail; graphs outside the deterministic thin slice still require "
               f"the AI/IR pass per cad-planner/recipe.md")
+    if not allow_unverified and ir_ver_status != "verified":
+        _fail(f"FAILED | UNVERIFIED_IR_BLOCKED | ir_verification_status={ir_ver_status} (pass allow_unverified=True to override)")
 
     # Stale-source signal (cache discipline, ADR-040): informative, not blocking — the graph
     # legitimately rebuilds the part AS-ANALYZED.
@@ -4189,7 +4193,8 @@ def rebuild_from_ir(
     )
     if not ok or text.startswith("FAILED"):
         _fail(text)
-    return text + f" | artifact={os.path.basename(path)}{source_stale}"
+    unver_warn = " | WARNING=UNVERIFIED_IR" if ir_ver_status != "verified" else ""
+    return text + f" | artifact={os.path.basename(path)} | ir_verification_status={ir_ver_status}{unver_warn}{source_stale}"
 
 
 # ---------------------------------------------------------------------------
@@ -5075,6 +5080,132 @@ def _load_validation_engine():
     return validation_engine
 
 
+def _baseline_to_validation_spec(baseline: dict) -> dict:
+    """S6 (v0.17.0): Convert a crosscad-package/1 baseline.json or verification_baseline.json
+    into a Mode B validation spec dict (no source .SLDPRT required)."""
+    expected = {}
+    topo = baseline.get("topology") or {}
+    for k in ("bodies", "faces", "edges", "vertices"):
+        if isinstance(topo.get(k), int):
+            expected[k] = topo[k]
+    if "bodies" not in expected and isinstance(baseline.get("solid_body_count"), int):
+        expected["bodies"] = baseline["solid_body_count"]
+    if "faces" not in expected and isinstance(baseline.get("face_count"), int):
+        expected["faces"] = baseline["face_count"]
+
+    mp = baseline.get("mass_properties") or {}
+    vol = mp.get("volume_m3") if mp.get("volume_m3") is not None else baseline.get("volume_m3")
+    area = mp.get("surface_area_m2") if mp.get("surface_area_m2") is not None else (
+        baseline.get("surface_area_m2") if baseline.get("surface_area_m2") is not None else baseline.get("area_m2")
+    )
+    if isinstance(vol, (int, float)):
+        expected["volume_m3"] = float(vol)
+    if isinstance(area, (int, float)):
+        expected["surface_area_m2"] = float(area)
+
+    cg_raw = mp.get("center_of_mass_m") or baseline.get("center_of_mass_m")
+    if isinstance(cg_raw, list) and len(cg_raw) >= 3:
+        expected["cg"] = {"x": float(cg_raw[0]), "y": float(cg_raw[1]), "z": float(cg_raw[2])}
+    elif isinstance(cg_raw, dict) and all(k in cg_raw for k in ("x", "y", "z")):
+        expected["cg"] = {"x": float(cg_raw["x"]), "y": float(cg_raw["y"]), "z": float(cg_raw["z"])}
+
+    bb = baseline.get("bbox_meters") or baseline.get("tight_bbox_m") or {}
+    bmin = bb.get("min")
+    bmax = bb.get("max")
+    if isinstance(bmin, list) and len(bmin) >= 3 and isinstance(bmax, list) and len(bmax) >= 3:
+        expected["bounding_box"] = {
+            "min_x": float(bmin[0]), "min_y": float(bmin[1]), "min_z": float(bmin[2]),
+            "max_x": float(bmax[0]), "max_y": float(bmax[1]), "max_z": float(bmax[2]),
+            "dx": float(bmax[0]) - float(bmin[0]),
+            "dy": float(bmax[1]) - float(bmin[1]),
+            "dz": float(bmax[2]) - float(bmin[2]),
+        }
+
+    th = baseline.get("acceptance_thresholds") or {}
+    tols = {
+        "volume_rel": float(th.get("volume_rel_diff_max", 0.01)),
+        "area_rel": float(th.get("area_rel_diff_max", 0.01)),
+        "cg_m": float(th.get("cg_m_max", 1e-4)),
+        "bbox_m": float(th.get("bbox_m_max", 1e-4)),
+    }
+    return {
+        "policy_version": "crosscad-baseline/1.0",
+        "expected": expected,
+        "tolerances": tols,
+        "_baseline_raw": baseline,
+    }
+
+
+def _evaluate_crosscad_tier(baseline: dict, report: dict, mass_kv: dict, bodies_data: dict | None) -> tuple[str, dict]:
+    """S6 (v0.17.0): Compute 4-tier Cross-CAD verdict (strict_topology_pass / geometry_equivalent /
+    approximated_geometry / failed) including inertia & per-body volume checks."""
+    th = baseline.get("acceptance_thresholds") or {}
+    diag_tol = float(th.get("inertia_diag_rel_diff_max", 0.01))
+    prod_tol = float(th.get("inertia_prod_abs_diff_max", 1e-4))
+    body_tol = float(th.get("per_body_volume_rel_diff_max", 0.01))
+
+    extra = {"inertia_diag_ok": True, "inertia_prod_ok": True, "body_volumes_ok": True}
+    mp = baseline.get("mass_properties") or {}
+    exp_in = mp.get("inertia_com_kg_m2") or baseline.get("inertia_com_kg_m2") or {}
+    if exp_in:
+        max_diag = 0.0
+        for k in ("Ixx", "Iyy", "Izz"):
+            ev = exp_in.get(k)
+            av = mass_kv.get(k)
+            if isinstance(ev, (int, float)) and abs(ev) > 1e-12:
+                if not isinstance(av, (int, float)):
+                    extra["inertia_diag_ok"] = False
+                else:
+                    rel = abs(av - ev) / abs(ev)
+                    max_diag = max(max_diag, rel)
+                    if rel > diag_tol:
+                        extra["inertia_diag_ok"] = False
+        extra["max_inertia_diag_rel"] = round(max_diag, 6)
+        max_prod = 0.0
+        for k in ("Ixy", "Ixz", "Iyz"):
+            ev = exp_in.get(k)
+            av = mass_kv.get(k)
+            if isinstance(ev, (int, float)):
+                if not isinstance(av, (int, float)):
+                    extra["inertia_prod_ok"] = False
+                else:
+                    diff = abs(av - ev)
+                    max_prod = max(max_prod, diff)
+                    if diff > prod_tol:
+                        extra["inertia_prod_ok"] = False
+        extra["max_inertia_prod_abs"] = max_prod
+
+    exp_bvols = baseline.get("per_body_volumes_m3_sorted")
+    if isinstance(exp_bvols, list) and exp_bvols and isinstance(bodies_data, dict):
+        act_bvols = sorted(
+            float(b.get("volume", 0.0)) for b in (bodies_data.get("bodies") or [])
+            if isinstance(b.get("volume"), (int, float))
+        )
+        if len(act_bvols) != len(exp_bvols):
+            extra["body_volumes_ok"] = False
+        else:
+            max_bv = 0.0
+            for ev, av in zip(sorted(float(v) for v in exp_bvols), act_bvols):
+                rel = abs(av - ev) / max(abs(ev), 1e-15)
+                max_bv = max(max_bv, rel)
+                if rel > body_tol:
+                    extra["body_volumes_ok"] = False
+            extra["max_body_vol_rel"] = round(max_bv, 6)
+
+    topo_metrics = {"bodies", "faces", "edges", "vertices"}
+    non_topo_fail = any(m["status"] == "FAIL" and m["metric"] not in topo_metrics for m in report.get("metrics", []))
+    topo_fail = any(m["status"] == "FAIL" and m["metric"] in topo_metrics for m in report.get("metrics", []))
+    any_unknown = any(m["status"] == "UNKNOWN" for m in report.get("metrics", []))
+    extra_ok = extra["inertia_diag_ok"] and extra["inertia_prod_ok"] and extra["body_volumes_ok"]
+    if non_topo_fail or any_unknown or not extra_ok:
+        return "failed", extra
+    if not topo_fail:
+        return "strict_topology_pass", extra
+    if baseline.get("approximated") is True:
+        return "approximated_geometry", extra
+    return "geometry_equivalent", extra
+
+
 @mcp.tool(structured_output=False)
 def validate_part_reconstruction(
     source_artifact_path: str = "",
@@ -5082,21 +5213,23 @@ def validate_part_reconstruction(
     spec_json: str = "",
     verify_source_file: bool = True,
     report_path: str = "",
+    baseline_path: str = "",
 ) -> str:
     """Run independent dual-mode validation on a live SolidWorks part document (PASS / FAIL / UNKNOWN).
 
     Mode A (roundtrip): pass `source_artifact_path` (an existing *.analysis.json from save_analysis)
-        and leave `spec_json` empty. Independently reads `target_doc` (or active document if blank)
-        and validates provenance (distinct document, operation IDs, server_instance, snapshot_sha256,
-        source_hash), topology, mass properties, centroid, per-axis bbox, and feature sequence/params.
-    Mode B (external spec): pass `spec_json` (JSON object with `expected` and optional `tolerances` /
-        `policy_version`) and leave `source_artifact_path` empty.
+        and leave `spec_json` and `baseline_path` empty.
+    Mode B (external spec / crosscad baseline): pass `spec_json` OR `baseline_path` (path to a
+        `verification_baseline.json` / `crosscad-package/1` `*.baseline.json` — zero source `.SLDPRT`
+        required). Evaluates topology, volume, area, CG, per-axis bbox, inertia, per-body volumes,
+        and 4-tier `crosscad_verdict` (strict_topology_pass / geometry_equivalent / approximated_geometry / failed).
     Optional `report_path`: atomically saves the full structured JSON validation report to disk.
     Never coerces missing readings to 0 or PASS; FAIL is never hidden by UNKNOWN."""
     has_artifact = bool(source_artifact_path and source_artifact_path.strip())
     has_spec = bool(spec_json and spec_json.strip())
-    if has_artifact == has_spec:
-        _fail("FAILED | INVALID_PARAMETER | provide exactly one of source_artifact_path (Mode A) or spec_json (Mode B)")
+    has_baseline = bool(baseline_path and baseline_path.strip())
+    if sum((has_artifact, has_spec, has_baseline)) != 1:
+        _fail("FAILED | INVALID_PARAMETER | provide exactly one of source_artifact_path (Mode A), spec_json (Mode B), or baseline_path (Mode B external baseline)")
 
     try:
         vengine = _load_validation_engine()
@@ -5105,6 +5238,7 @@ def validate_part_reconstruction(
 
     source_artifact = None
     spec_obj = None
+    baseline_raw = None
     if has_artifact:
         art_path = os.path.abspath(source_artifact_path)
         if not os.path.isfile(art_path):
@@ -5114,6 +5248,18 @@ def validate_part_reconstruction(
                 source_artifact = json.load(fh)
         except (OSError, ValueError) as ex:
             _fail(f"FAILED | ARTIFACT_UNREADABLE | {ex}")
+    elif has_baseline:
+        b_path = os.path.abspath(baseline_path)
+        if not os.path.isfile(b_path):
+            _fail(f"FAILED | BASELINE_NOT_FOUND | {b_path}")
+        try:
+            with open(b_path, "r", encoding="utf-8-sig") as fh:
+                baseline_raw = json.load(fh)
+        except (OSError, ValueError) as ex:
+            _fail(f"FAILED | BASELINE_UNREADABLE | {ex}")
+        if not isinstance(baseline_raw, dict):
+            _fail("FAILED | INVALID_BASELINE | baseline_path root must be a JSON object")
+        spec_obj = _baseline_to_validation_spec(baseline_raw)
     else:
         try:
             spec_obj = json.loads(spec_json)
@@ -5177,12 +5323,28 @@ def validate_part_reconstruction(
         "features": features_payload,
     }
 
+    bodies_data = None
+    if has_baseline:
+        try:
+            b_resp = _call_raw("analyze_model", {"analysis_type": "bodies", "name": ""})
+            b_items = _analysis_items(b_resp)
+            bodies_data = json.loads(b_items[0]) if b_items else None
+        except Exception:
+            bodies_data = None
+
     if has_artifact:
         report = vengine.validate_roundtrip_evidence(
             source_artifact, actual_evidence, verify_source_file=verify_source_file,
         )
     else:
         report = vengine.validate_against_spec(spec_obj, actual_evidence)
+
+    crosscad_note = ""
+    if baseline_raw is not None:
+        tier, extra_checks = _evaluate_crosscad_tier(baseline_raw, report, mass_kv, bodies_data)
+        report["crosscad_verdict"] = tier
+        report["crosscad_extra_checks"] = extra_checks
+        crosscad_note = f" | crosscad_verdict={tier}"
 
     saved_note = ""
     if report_path and report_path.strip():
@@ -5197,7 +5359,7 @@ def validate_part_reconstruction(
     failed_names = [m["metric"] for m in report["metrics"] if m["status"] == "FAIL"]
     unknown_names = [m["metric"] for m in report["metrics"] if m["status"] == "UNKNOWN"]
     return (
-        f"COMPLETED | mode={report['mode']} | verdict={report['verdict']} | "
+        f"COMPLETED | mode={report['mode']} | verdict={report['verdict']}{crosscad_note} | "
         f"policy={report['policy_version']} | "
         f"pass={counts['PASS']} fail={counts['FAIL']} unknown={counts['UNKNOWN']} | "
         f"failed={failed_names} | unknown_metrics={unknown_names}{saved_note}"

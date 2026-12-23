@@ -18,7 +18,7 @@ import time
 
 from . import lowering
 from .errors import FeatureError
-from .ir_schema import validate
+from .ir_schema import normalize_crosscad_ir, validate
 from .resolver import (resolve_center_on_face, resolve_component_entity_by_anchor,
                        resolve_edges_by_anchor, resolve_face_by_anchor, resolve_face_on_plane,
                        resolve_top_face)
@@ -206,6 +206,18 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                     _subassembly_cache=None, _depth=0):
     t_run_start = time.monotonic()
     result = CompileResult()
+    graph = normalize_crosscad_ir(graph)
+
+    # S7 (v0.17.0): Large-assembly preflight advisory (>=50 components or >=100 mates).
+    comp_cnt = sum(1 for n in graph.get("nodes", []) if n.get("type") == "component")
+    mate_cnt = sum(1 for n in graph.get("nodes", []) if n.get("type") == "mate")
+    if comp_cnt >= 50 or mate_cnt >= 100:
+        result.warnings = getattr(result, "warnings", [])
+        if not checkpoint_path:
+            result.warnings.append(
+                "LARGE_ASSEMBLY_ADVISORY: %d components / %d mates — recommend defer_mate_rebuild=True, checkpoint_path, and HTTP_TIMEOUT>=1800."
+                % (comp_cnt, mate_cnt)
+            )
 
     # 1) Structural validation. If it fails, NO execution call is made.
     errors = validate(graph, require_sketch_frame=require_sketch_frame)
@@ -316,6 +328,12 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                 params = _fill_placeholders(op, last_resp, node_features, nid, ntype)
                 if frame_fn is not None and op.tool == "add_sketch_entity":
                     params = _transform_entity_params(params, frame_fn, frame_mirror)
+                elif frame_fn is not None and op.tool == "add_sketch_entities" and isinstance(params.get("segments"), list):
+                    params = dict(params)
+                    params["segments"] = [
+                        _transform_entity_params(seg, frame_fn, frame_mirror)
+                        for seg in params["segments"]
+                    ]
                 # v0.9.16 (P8): Transform revolve axis coords through the preceding sketch's frame transform
                 # so custom-frame sketches (e.g. Right Plane custom xdir/ydir) match their transformed lines.
                 if (
@@ -352,15 +370,31 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                             "(set graph.auto_generated=true or compensate_flipped_face_normal=true to auto-flip)."
                         )
                         rec.setdefault("warnings", []).append(warn)
-                resp = port.execute(op.tool, params, sv)
-                result.exec_calls += 1
-                sv = _advance(resp, sv, nid, ntype, op)
-                last_resp = resp
+                if op.tool == "add_sketch_entities" and isinstance(params.get("segments"), list):
+                    resp = port.execute(op.tool, params, sv)
+                    result.exec_calls += 1
+                    if resp.get("status") != "COMPLETED":
+                        # S7 fallback: if batch failed (bad segment or mock port without batch support),
+                        # replay segments individually so the exact failing segment is diagnosed.
+                        for seg_idx, seg_params in enumerate(params["segments"]):
+                            seg_op = lowering.Op("add_sketch_entity", seg_params, "fallback segment #%d" % seg_idx)
+                            resp = port.execute("add_sketch_entity", seg_params, sv)
+                            result.exec_calls += 1
+                            sv = _advance(resp, sv, nid, ntype, seg_op)
+                            last_resp = resp
+                    else:
+                        sv = _advance(resp, sv, nid, ntype, op)
+                        last_resp = resp
+                else:
+                    resp = port.execute(op.tool, params, sv)
+                    result.exec_calls += 1
+                    sv = _advance(resp, sv, nid, ntype, op)
+                    last_resp = resp
                 cad_state = resp.get("cadState") or {}
                 if cad_state.get("activeDocument"):
                     result.active_document = cad_state["activeDocument"]
                 feats = cad_state.get("features") or []
-                if nid and feats and feats[0] and op.tool not in ("add_sketch_entity", "add_3d_sketch_entity"):
+                if nid and feats and feats[0] and op.tool not in ("add_sketch_entity", "add_sketch_entities", "add_3d_sketch_entity"):
                     node_features[nid] = feats[0]
                 if op.tool in ("create_sketch", "create_3d_sketch"):
                     # A sketch's runtime NAME (renumbered/localized on the rebuild) lives in

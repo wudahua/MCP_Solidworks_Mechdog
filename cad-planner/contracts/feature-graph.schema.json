@@ -675,6 +675,25 @@
       "main_body": "string — id of an earlier body-producing node",
       "tool_bodies": "array of >= 1 earlier body-producing node ids (distinct from main_body)"
     },
+    "hem": {
+      "description": "Sheet-metal hem along a sheet edge (sheet_metal_feature(operation='hem')).",
+      "hem_type": "'closed' | 'open' | 'tear_drop' | 'rolled'",
+      "length": "number (meters) — hem flange length (> 0)",
+      "gap": "number (meters, optional) — gap/radius for open/tear_drop/rolled hems",
+      "reverse": "boolean (optional, default false)",
+      "edge_indices": "array of int (optional) — 0-based edge indices",
+      "edges": "array of edge anchor dicts (optional) — resolved via analyze_model(edges)"
+    },
+    "trim_surface": {
+      "description": "Trim one or more sheet bodies using a sketch/plane/surface tool or mutual trim (surface_finish_feature(operation='trim')).",
+      "trim_tool": "string (required when mutual=false) — earlier sketch/surface node id or datum ('front'|'top'|'right')",
+      "mutual": "boolean (optional, default false) — true for mutual trim across surface_bodies",
+      "surface_bodies": "array of string (required when mutual=true) — earlier surface node ids",
+      "keep_or_remove": "'keep' | 'remove' (default 'keep')",
+      "pick_points": "array of [x, y, z] in meters — points on pre-trimmed regions to keep or remove",
+      "face_indices": "array of int (optional) — alternative to pick_points",
+      "sew_surface": "boolean (optional, default false)"
+    },
     "surface_offset": {
       "description": "Offset/Copy Surface (Stage S5: InsertOffsetSurface).",
       "distance": "number >= 0 — meters (0 = copy surface)",
