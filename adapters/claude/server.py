@@ -1375,7 +1375,7 @@ def surface_feature(
 # ---------------------------------------------------------------------------
 @mcp.tool(structured_output=False)
 def surface_finish_feature(
-    operation: Literal["knit", "thicken", "mirror_body", "combine", "trim", "move_copy_body", "split_body", "delete_face", "surface_cut", "split_line", "move_face", "var_fillet", "dome", "delete_body"],
+    operation: Literal["knit", "thicken", "mirror_body", "combine", "trim", "move_copy_body", "split_body", "delete_face", "surface_cut", "split_line", "move_face", "var_fillet", "dome", "delete_body", "untrim_surface", "draft"],
     surface_bodies: str = "",
     try_to_form_solid: bool = False,
     merge_entities: bool = True,
@@ -1444,7 +1444,9 @@ def surface_finish_feature(
       - 'move_face': InsertMoveFace3 (`move_type`: offset|translate|rotate, `face_indices`, `distance` m, `angle_deg`, `reverse`).
       - 'var_fillet': Variable-radius fillet across `edge_indices` and `radii` JSON arrays (`propagate_tangent`).
       - 'dome': InsertDome on `face_indices` with `distance` m (`elliptical`, `reverse`).
-      - 'delete_body': InsertDeleteBody deleting `bodies` JSON array (or keeping `keep_bodies=True`)."""
+      - 'delete_body': InsertDeleteBody deleting `bodies` JSON array (or keeping `keep_bodies=True`).
+      - 'untrim_surface' (v0.25.0): InsertUntrimSurface extending trimmed surface `face_indices` or `surface_body` (`distance` m, `merge_result`).
+      - 'draft' (v0.25.0): InsertMultiFaceDraft drafting `face_indices` relative to neutral `plane` by `angle_deg` (`reverse`)."""
     params: dict = {"operation": operation}
     if operation == "knit":
         params.update({
@@ -1559,6 +1561,20 @@ def surface_finish_feature(
         params.update({
             "bodies": bodies,
             "keep_bodies": keep_bodies,
+        })
+    elif operation == "untrim_surface":
+        params.update({
+            "face_indices": face_indices,
+            "surface_body": surface_body,
+            "distance": distance,
+            "merge_result": merge_result,
+        })
+    elif operation == "draft":
+        params.update({
+            "plane": plane,
+            "face_indices": face_indices,
+            "angle_deg": angle_deg,
+            "reverse": reverse,
         })
     return _call("surface_finish_feature", params)
 

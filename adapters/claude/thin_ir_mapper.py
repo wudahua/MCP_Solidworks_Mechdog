@@ -75,7 +75,9 @@ _MAPPABLE_BLOCKS = (
     "extrude", "revolve", "base_flange", "mirror", "fillet", "chamfer", "shell", "hole_wizard",
     "surface_extrude", "surface_revolve", "surface_offset", "surface_extend", "surface_cut",
     "trim_surface", "delete_face", "split_line", "move_face", "var_fillet",
-    "projected_curve", "surface_boundary", "surface_fill", "knit_surface", "thicken", "ruled_surface", "delete_body", "loft", "sweep", "rib",
+    "projected_curve", "surface_boundary", "surface_fill", "knit_surface", "thicken", "ruled_surface", "delete_body",
+    "loft", "sweep", "rib",
+    "planar_surface", "untrim_surface", "draft", "split_body", "move_copy_body",
 )
 
 
@@ -363,6 +365,18 @@ def map_thin_graph(features: dict, read_sketch) -> dict:
                 node = _solid_sweep_node(feature, feature["sweep"], _ensure_curve_or_sketch_id)
             elif isinstance(feature.get("rib"), dict):
                 node = _rib_node(feature, feature["rib"], _ensure_curve_or_sketch_id)
+            elif isinstance(feature.get("planar_surface"), dict) or feature_type == "PlanarSurface":
+                node = _surface_planar_node(feature, feature.get("planar_surface") or {}, _ensure_curve_or_sketch_id)
+            elif isinstance(feature.get("untrim_surface"), dict) or feature_type == "UnTrimRefSurf":
+                node = _untrim_surface_node(feature, feature.get("untrim_surface") or {}, feature_name_to_id)
+            elif isinstance(feature.get("draft"), dict) or feature_type == "Draft":
+                node = _draft_node(feature, feature.get("draft") or {})
+            elif isinstance(feature.get("split_body"), dict) or feature_type == "Split":
+                node = _split_body_node(feature, feature.get("split_body") or {}, feature_name_to_id)
+            elif isinstance(feature.get("move_copy_body"), dict) or feature_type == "MoveCopyBody":
+                node = _move_copy_body_node(feature, feature.get("move_copy_body") or {}, feature_name_to_id)
+            elif feature_type == "CirPattern" and isinstance(feature.get("instances"), int):
+                node = _circular_pattern_node(feature, feature, feature_name_to_id)
             else:
                 raise ThinIrMappingError(
                     "VOCABULARY_GAP",
@@ -1837,6 +1851,91 @@ def _failed_ir(reason: str, message: str, partial_nodes=None) -> dict:
     return _ir_block(None, "failed", "deterministic multi-feature mapping", detail)
 
 
+def _surface_planar_node(feature: dict, block: dict, ensure_curve_id) -> dict:
+    """v0.25.0: Map PlanarSurface -> IR surface_planar node."""
+    name = feature.get("name", "Surface-Plane")
+    pfs = [p for p in (block.get("parent_features") or []) if isinstance(p, str)]
+    sk_id = next((cid for pn in pfs for cid in (ensure_curve_id(pn),) if cid), None)
+    if not sk_id:
+        raise ThinIrMappingError("RESOLVER_GAP", f"{name}: surface_planar requires resolvable parent sketch (parents={pfs})")
+    return {"type": "surface_planar", "sketch": sk_id}
+
+
+def _untrim_surface_node(feature: dict, block: dict, feature_name_to_id: dict[str, str]) -> dict:
+    """v0.25.0: Map UnTrimRefSurf -> IR untrim_surface node."""
+    name = feature.get("name", "Surface-Untrim")
+    pfs = [p for p in (block.get("parent_features") or []) if isinstance(p, str)]
+    sid = next((feature_name_to_id[p] for p in pfs if p in feature_name_to_id), None)
+    if not sid:
+        raise ThinIrMappingError("RESOLVER_GAP", f"{name}: untrim_surface lacks mapped parent surface node (parents={pfs})")
+    node: dict = {"type": "untrim_surface", "surface": sid}
+    if isinstance(block.get("distance"), (int, float)) and float(block["distance"]) > 0:
+        node["distance"] = float(block["distance"])
+    if isinstance(block.get("merge_result"), bool):
+        node["merge_result"] = block["merge_result"]
+    return node
+
+
+def _draft_node(feature: dict, block: dict) -> dict:
+    """v0.25.0: Map Draft -> IR draft node (strict fail-closed without neutral plane & faces)."""
+    name = feature.get("name", "Draft")
+    ang = block.get("angle_deg")
+    plane = block.get("plane")
+    faces = block.get("faces") or block.get("face_indices")
+    if not (isinstance(ang, (int, float)) and 0 < float(ang) < 90.0 and isinstance(plane, str) and plane.strip() and faces):
+        raise ThinIrMappingError("RESOLVER_GAP", f"{name}: draft requires angle_deg, neutral plane, and face references")
+    node: dict = {"type": "draft", "plane": plane.strip(), "angle_deg": float(ang)}
+    if block.get("faces"):
+        node["faces"] = block["faces"]
+    else:
+        node["face_indices"] = block["face_indices"]
+    if block.get("reverse") is True:
+        node["reverse"] = True
+    return node
+
+
+def _split_body_node(feature: dict, block: dict, feature_name_to_id: dict[str, str]) -> dict:
+    """v0.25.0: Map Split -> IR split_body node."""
+    name = feature.get("name", "Split")
+    raw_tools = block.get("tools") or block.get("parent_features") or []
+    tools = [feature_name_to_id.get(t, t) for t in raw_tools if isinstance(t, str) and t.strip()]
+    if not tools:
+        raise ThinIrMappingError("RESOLVER_GAP", f"{name}: split_body requires >= 1 cutting tool/plane reference")
+    node: dict = {"type": "split_body", "tools": tools}
+    if block.get("consume_cut_bodies") is True:
+        node["consume_cut_bodies"] = True
+    return node
+
+
+def _move_copy_body_node(feature: dict, block: dict, feature_name_to_id: dict[str, str]) -> dict:
+    """v0.25.0: Map MoveCopyBody -> IR move_copy_body node."""
+    name = feature.get("name", "Body-Move/Copy")
+    raw_bodies = block.get("bodies") or []
+    bids = []
+    for b in raw_bodies:
+        if isinstance(b, str) and b.strip():
+            base = _strip_body_idx(b)
+            if base in feature_name_to_id:
+                bids.append(feature_name_to_id[base])
+    if not bids:
+        raise ThinIrMappingError("RESOLVER_GAP", f"{name}: move_copy_body lacks mapped parent body nodes (bodies={raw_bodies})")
+    node: dict = {"type": "move_copy_body", "bodies": bids}
+    t_type = block.get("transform_type")
+    xyz = block.get("transform_xyz")
+    if isinstance(xyz, list) and len(xyz) == 3:
+        if t_type == 2:
+            node["rotate"] = [float(v) for v in xyz]
+        else:
+            node["translate"] = [float(v) for v in xyz]
+    if isinstance(block.get("rot_origin"), list) and len(block["rot_origin"]) == 3:
+        node["rot_origin"] = [float(v) for v in block["rot_origin"]]
+    if block.get("copy") is True:
+        node["copy"] = True
+    if isinstance(block.get("num_copies"), int) and block["num_copies"] > 1:
+        node["num_copies"] = block["num_copies"]
+    return node
+
+
 def _strip_body_idx(name: str) -> str:
     """Strip SolidWorks body occurrence suffix like 'Body-Move/Copy3[2]' -> 'Body-Move/Copy3'."""
     s = str(name or "").strip()
@@ -1947,13 +2046,52 @@ def build_partial_ir_skeleton(source_features: list) -> dict:
             if isinstance(feat.get(blk), dict):
                 matched_block = blk
                 break
+        if matched_block is None:
+            # v0.25.0: Handle PS5 native types whose C# readback is top-level or freshly added
+            _TYPE_FALLBACK = {
+                "PlanarSurface": ("surface_planar", feat.get("planar_surface") or {}),
+                "UnTrimRefSurf": ("untrim_surface", feat.get("untrim_surface") or {}),
+                "Draft": ("draft", feat.get("draft") or {}),
+                "Split": ("split_body", feat.get("split_body") or {}),
+                "MoveCopyBody": ("move_copy_body", feat.get("move_copy_body") or {}),
+            }
+            if ftype in _TYPE_FALLBACK:
+                cat, params_blk = _TYPE_FALLBACK[ftype]
+                nid = f"n{len(mapped_nodes) + 1}"
+                mapped_nodes.append({
+                    "id": nid,
+                    "source_feature": fname,
+                    "source_type": ftype,
+                    "ir_category": cat,
+                    "params": params_blk,
+                })
+                feature_name_to_id[fname] = nid
+                continue
+            if ftype == "CirPattern" and isinstance(feat.get("instances"), int):
+                nid = f"n{len(mapped_nodes) + 1}"
+                mapped_nodes.append({
+                    "id": nid,
+                    "source_feature": fname,
+                    "source_type": ftype,
+                    "ir_category": "circular_pattern",
+                    "params": {
+                        k: feat[k] for k in ("instances", "equal_spacing", "spacing_deg", "total_angle_deg", "distinct_instances", "wraps")
+                        if k in feat
+                    },
+                })
+                feature_name_to_id[fname] = nid
+                continue
         if matched_block is not None:
             nid = f"n{len(mapped_nodes) + 1}"
+            ir_cat = (
+                "surface_sweep" if (matched_block == "sweep" and feat[matched_block].get("is_surface"))
+                else ("surface_planar" if matched_block == "planar_surface" else matched_block)
+            )
             rec: dict = {
                 "id": nid,
                 "source_feature": fname,
                 "source_type": ftype,
-                "ir_category": "surface_sweep" if (matched_block == "sweep" and feat[matched_block].get("is_surface")) else matched_block,
+                "ir_category": ir_cat,
                 "params": feat[matched_block],
             }
             if feat.get("parent_sketch"):

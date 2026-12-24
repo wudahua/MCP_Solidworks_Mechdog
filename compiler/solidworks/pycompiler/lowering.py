@@ -1489,3 +1489,45 @@ def lower_delete_body(node, body_names):
         "keep_bodies": bool(node.get("keep_bodies", False)),
     }
     return [Op("surface_finish_feature", params, "delete_body(%d)" % len(body_names))]
+
+
+def lower_split_body(node, tool_names):
+    """v0.25.0: split_body -> surface_finish_feature(operation='split_body')."""
+    resolved = [_PLANE.get(str(t).lower(), str(t)) for t in tool_names]
+    params = {
+        "operation": "split_body",
+        "tool_names": json.dumps(resolved),
+        "consume_cut_bodies": bool(node.get("consume_cut_bodies", False)),
+    }
+    return [Op("surface_finish_feature", params, "split_body(tools=%d)" % len(resolved))]
+
+
+def lower_untrim_surface(node, surface_name=None, face_indices=None):
+    """v0.25.0: untrim_surface -> surface_finish_feature(operation='untrim_surface')."""
+    params = {
+        "operation": "untrim_surface",
+        "distance": float(node.get("distance") or 0.0),
+        "merge_result": node.get("merge_result", True) is not False,
+    }
+    if face_indices is not None:
+        params["face_indices"] = json.dumps([int(i) for i in face_indices])
+    elif node.get("face_indices") is not None:
+        params["face_indices"] = json.dumps([int(i) for i in node["face_indices"]])
+    if surface_name:
+        params["surface_body"] = surface_name
+    return [Op("surface_finish_feature", params, "untrim_surface")]
+
+
+def lower_draft(node, face_indices=None):
+    """v0.25.0: draft -> surface_finish_feature(operation='draft')."""
+    raw_plane = str(node["plane"]).strip()
+    plane_name = _PLANE.get(raw_plane.lower(), raw_plane)
+    fidx = face_indices if face_indices is not None else node.get("face_indices", [])
+    params = {
+        "operation": "draft",
+        "plane": plane_name,
+        "face_indices": json.dumps([int(i) for i in fidx]),
+        "angle_deg": float(node["angle_deg"]),
+        "reverse": bool(node.get("reverse", False)),
+    }
+    return [Op("surface_finish_feature", params, "draft(%.3gdeg, %d faces)" % (float(node["angle_deg"]), len(fidx)))]

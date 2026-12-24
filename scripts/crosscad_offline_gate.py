@@ -111,6 +111,10 @@ COMMANDS: list[tuple[str, list[str]]] = [
         "large_freeform_ps5_v0240",
         [str(ROOT / "adapters/claude/tests/test_v0240_large_freeform_ps5.py")],
     ),
+    (
+        "ps5_full_ir_closure_v0250",
+        [str(ROOT / "adapters/claude/tests/test_v0250_ps5_full_ir_closure.py")],
+    ),
 ]
 
 

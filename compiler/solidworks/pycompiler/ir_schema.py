@@ -45,7 +45,8 @@ NODE_TYPES = frozenset(("box", "sketch", "sketch_3d", "helix", "projected_curve"
                         "surface_extrude", "surface_revolve", "surface_sweep", "surface_loft", "surface_planar",
                         "surface_offset", "surface_extend", "surface_fill", "surface_boundary", "ruled_surface",
                         "knit_surface", "thicken", "mirror_body", "combine", "trim_surface", "move_copy_body",
-                        "delete_face", "surface_cut", "split_line", "move_face", "var_fillet", "dome", "delete_body")) \
+                        "delete_face", "surface_cut", "split_line", "move_face", "var_fillet", "dome", "delete_body",
+                        "split_body", "untrim_surface", "draft")) \
     | ASSEMBLY_NODE_TYPES
 PROFILE_KINDS = frozenset(("rectangle", "circle", "line", "arc", "arc_3point", "ellipse", "spline", "slot", "slot_arc", "point"))
 SKETCH_3D_PROFILE_KINDS = frozenset(("line", "spline", "arc_3point", "point"))
@@ -66,10 +67,10 @@ THIN_TYPES = frozenset(("one_direction", "opposite_direction", "mid_plane", "two
 # Canonical model axes for linear_pattern's direction (the tool selects the default plane whose
 # normal is that axis; 'flip' patterns toward the negative axis).
 PATTERN_DIRECTIONS = frozenset(("x", "y", "z"))
-BODY_PRODUCERS = frozenset(("box", "extrude", "revolve", "sweep", "move_copy_body"))  # node types whose body a 'hole' may reference
+BODY_PRODUCERS = frozenset(("box", "extrude", "revolve", "sweep", "move_copy_body", "split_body"))  # node types whose body a 'hole' may reference
 SURFACE_PRODUCERS = frozenset(("surface_extrude", "surface_revolve", "surface_sweep", "surface_loft", "surface_planar",
                                "surface_offset", "surface_extend", "surface_fill", "surface_boundary", "ruled_surface",
-                               "knit_surface", "mirror_body", "trim_surface", "move_copy_body"))
+                               "knit_surface", "mirror_body", "trim_surface", "move_copy_body", "untrim_surface"))
 # Node types that CREATE a named feature — valid seeds for a linear/circular/curve pattern / mirror
 # (the compiler substitutes the seed's runtime-created feature name). Patterns themselves are
 # producers too: a grid composes as a pattern OF a pattern (the D2-less linear tool).
@@ -80,7 +81,8 @@ FEATURE_PRODUCERS = frozenset(("box", "extrude", "revolve", "sweep", "rib", "hol
                                "surface_extrude", "surface_revolve", "surface_sweep", "surface_loft", "surface_planar",
                                "surface_offset", "surface_extend", "surface_fill", "surface_boundary", "ruled_surface",
                                "knit_surface", "thicken", "mirror_body", "combine", "trim_surface", "move_copy_body",
-                               "delete_face", "surface_cut", "split_line", "move_face", "var_fillet", "dome", "delete_body"))
+                               "delete_face", "surface_cut", "split_line", "move_face", "var_fillet", "dome", "delete_body",
+                               "split_body", "untrim_surface", "draft"))
 CHAMFER_TYPES = frozenset(("distance_angle", "distance_distance"))
 BEND_POSITIONS = frozenset(("centerline", "material_inside", "material_outside", "bend_outside"))
 # Edge flange adds 'bend_sharp' (swFlangePositionTypes_e 5) to the shared position set.
@@ -1554,6 +1556,37 @@ def validate(graph, *, require_sketch_frame=False):
                         errors.append("%s: body '%s' must reference an earlier solid/surface body-producing node." % (label, bid))
             if node.get("keep_bodies") is not None and not isinstance(node.get("keep_bodies"), bool):
                 errors.append("%s: 'keep_bodies' must be a boolean." % label)
+
+        elif ntype == "split_body":
+            tools = node.get("tools")
+            if not isinstance(tools, list) or not tools:
+                errors.append("%s: 'tools' must be a non-empty array of datum/plane names or earlier surface node ids." % label)
+            if node.get("consume_cut_bodies") is not None and not isinstance(node.get("consume_cut_bodies"), bool):
+                errors.append("%s: 'consume_cut_bodies' must be a boolean." % label)
+
+        elif ntype == "untrim_surface":
+            fidx = node.get("face_indices")
+            faces_anc = node.get("faces")
+            sbody = node.get("surface")
+            has_fidx = isinstance(fidx, list) and len(fidx) > 0
+            has_anc = isinstance(faces_anc, list) and len(faces_anc) > 0
+            has_surf = isinstance(sbody, str) and bool(sbody.strip())
+            if not (has_fidx or has_anc or has_surf):
+                errors.append("%s: untrim_surface requires 'surface' (earlier surface node id), 'face_indices', or 'faces' anchors." % label)
+            if node.get("distance") is not None and (not _is_number(node.get("distance")) or float(node["distance"]) < 0):
+                errors.append("%s: 'distance' must be a number >= 0 (meters)." % label)
+
+        elif ntype == "draft":
+            plane = node.get("plane")
+            if not isinstance(plane, str) or not plane.strip():
+                errors.append("%s: draft requires non-empty 'plane' (neutral plane name or datum)." % label)
+            ang = node.get("angle_deg")
+            if not _is_pos_number(ang) or float(ang) >= 90.0:
+                errors.append("%s: draft requires 0 < 'angle_deg' < 90." % label)
+            fidx = node.get("face_indices")
+            faces_anc = node.get("faces")
+            if not ((isinstance(fidx, list) and len(fidx) > 0) or (isinstance(faces_anc, list) and len(faces_anc) > 0)):
+                errors.append("%s: draft requires non-empty 'face_indices' or 'faces' anchors." % label)
 
         elif ntype == "surface_loft":
             profiles = node.get("profiles")

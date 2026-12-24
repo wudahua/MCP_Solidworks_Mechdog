@@ -57,9 +57,9 @@ class TestV0240LargeFreeformPS5(unittest.TestCase):
         self.assertEqual(skel["status"], "PARTIAL_SKELETON")
         self.assertEqual(skel["skipped_system"], 1)
         self.assertEqual(skel["sketch_count"], 1)
-        self.assertEqual(skel["mapped_count"], 2)
-        self.assertEqual(skel["gap_count"], 2)
-        self.assertEqual(skel["coverage_pct"], 50.0)
+        self.assertEqual(skel["mapped_count"], 3)
+        self.assertEqual(skel["gap_count"], 1)
+        self.assertEqual(skel["coverage_pct"], 75.0)
         self.assertEqual(skel["nodes"][1]["ir_category"], "surface_sweep")
         self.assertEqual(skel["gaps"][0]["reason"], "IMPORTED_NON_PARAMETRIC")
 

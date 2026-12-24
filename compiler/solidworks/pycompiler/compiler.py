@@ -1475,6 +1475,26 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
                                    code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
             b_names.append(nm)
         return lowering.lower_delete_body(node, b_names)
+    if ntype == "split_body":
+        tool_names = [node_features.get(t, t) for t in node["tools"]]
+        return lowering.lower_split_body(node, tool_names)
+    if ntype == "untrim_surface":
+        fidx = None
+        if node.get("faces") and not node.get("face_indices"):
+            fidx = []
+            for fa in node["faces"]:
+                fi, _ = resolve_face_by_anchor(port, state_version, fa, node_id=node.get("id"))
+                fidx.append(fi)
+        sname = node_features.get(node["surface"]) if node.get("surface") else None
+        return lowering.lower_untrim_surface(node, surface_name=sname, face_indices=fidx)
+    if ntype == "draft":
+        fidx = None
+        if node.get("faces") and not node.get("face_indices"):
+            fidx = []
+            for fa in node["faces"]:
+                fi, _ = resolve_face_by_anchor(port, state_version, fa, node_id=node.get("id"))
+                fidx.append(fi)
+        return lowering.lower_draft(node, face_indices=fidx)
     if ntype == "trim_surface":
         if node.get("mutual") is True:
             snames = []

@@ -2658,10 +2658,141 @@ namespace SolidworksExecution.Services
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                             "DELETE_BODY_FAILED", $"InsertDeleteBody2(keep_bodies={keepBodies}) returned null.");
                 }
+                else if (operation == "untrim_surface")
+                {
+                    // v0.25.0: Surface-Untrim (IFeatureManager.InsertUntrimSurface)
+                    string fIdxRaw = (p?.Value<string>("face_indices") ?? "").Trim();
+                    string surfBody = (p?.Value<string>("surface_body") ?? "").Trim();
+                    double extDist = p?.Value<double?>("distance") ?? 0.0;
+                    bool mergeUntrim = p?.Value<bool?>("merge_result") ?? true;
+
+                    modelDoc.ClearSelection2(true);
+                    var selMgrU = modelDoc.SelectionManager as ISelectionMgr;
+                    var sd1 = selMgrU?.CreateSelectData();
+                    if (sd1 != null) sd1.Mark = 1;
+                    int selFaces = 0;
+
+                    if (!string.IsNullOrEmpty(fIdxRaw) && fIdxRaw != "[]")
+                    {
+                        var fArr = JArray.Parse(fIdxRaw);
+                        var allFaces = new List<IFace2>();
+                        foreach (int bt in new[] { (int)swBodyType_e.swSolidBody, (int)swBodyType_e.swSheetBody })
+                        {
+                            var bList = partDoc.GetBodies2(bt, true) as object[];
+                            if (bList == null) continue;
+                            foreach (var bObj in bList)
+                            {
+                                var bFaces = (bObj as IBody2)?.GetFaces() as object[];
+                                if (bFaces == null) continue;
+                                foreach (var fObj in bFaces)
+                                    if (fObj is IFace2 ff) allFaces.Add(ff);
+                            }
+                        }
+                        foreach (var tok in fArr)
+                        {
+                            int fi = tok.Value<int>();
+                            if (fi >= 0 && fi < allFaces.Count && ((IEntity)allFaces[fi]).Select4(selFaces > 0, sd1))
+                                selFaces++;
+                        }
+                    }
+                    else if (!string.IsNullOrEmpty(surfBody))
+                    {
+                        var sbList = partDoc.GetBodies2((int)swBodyType_e.swSheetBody, false) as object[];
+                        IBody2 sb = null;
+                        if (sbList != null)
+                        {
+                            foreach (var bo in sbList)
+                            {
+                                if (bo is IBody2 b2 && string.Equals(b2.Name, surfBody, StringComparison.OrdinalIgnoreCase))
+                                {
+                                    sb = b2;
+                                    break;
+                                }
+                            }
+                        }
+                        if (sb != null)
+                        {
+                            var bFaces = sb.GetFaces() as object[];
+                            if (bFaces != null)
+                            {
+                                foreach (var fo in bFaces)
+                                {
+                                    var ent = fo as IEntity;
+                                    if (ent != null && ent.Select4(selFaces > 0, sd1)) selFaces++;
+                                }
+                            }
+                        }
+                    }
+
+                    if (selFaces == 0)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "SELECTION_FAILED", $"untrim_surface selected 0 faces (face_indices='{fIdxRaw}', surface_body='{surfBody}').");
+
+                    // faceType=0 (swUntrimSurfaceType_All), edgeType=0 (swUntrimSurfaceEdgeType_Extend)
+                    createdFeat = featureMgr.InsertUntrimSurface(0, 0, extDist, mergeUntrim) as IFeature;
+                    modelDoc.ClearSelection2(true);
+                    if (createdFeat == null)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "UNTRIM_SURFACE_FAILED", $"InsertUntrimSurface(distance={extDist}, merge={mergeUntrim}) returned null.");
+                }
+                else if (operation == "draft")
+                {
+                    // v0.25.0: Neutral-plane Draft (IFeatureManager.InsertMultiFaceDraft)
+                    string neutralPlane = (p?.Value<string>("plane") ?? "").Trim();
+                    string fIdxRaw = (p?.Value<string>("face_indices") ?? "[]").Trim();
+                    double angleDeg = p?.Value<double?>("angle_deg") ?? 0.0;
+                    bool rev = p?.Value<bool?>("reverse") ?? false;
+                    if (string.IsNullOrEmpty(neutralPlane))
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "MISSING_PARAMETER", "surface_finish_feature(draft) requires 'plane' (neutral plane name, e.g. 'Top Plane').");
+                    if (angleDeg <= 0.0 || angleDeg >= 90.0)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "INVALID_PARAMETER", $"surface_finish_feature(draft) requires 0 < angle_deg < 90 (got {angleDeg}).");
+
+                    modelDoc.ClearSelection2(true);
+                    if (!SelectPlaneFlexible(modelDoc, neutralPlane, false, 1))
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "PLANE_NOT_FOUND", $"Neutral plane '{neutralPlane}' not found for draft.");
+
+                    var fArr = JArray.Parse(fIdxRaw);
+                    var allFaces = new List<IFace2>();
+                    foreach (int bt in new[] { (int)swBodyType_e.swSolidBody, (int)swBodyType_e.swSheetBody })
+                    {
+                        var bList = partDoc.GetBodies2(bt, true) as object[];
+                        if (bList == null) continue;
+                        foreach (var bObj in bList)
+                        {
+                            var bFaces = (bObj as IBody2)?.GetFaces() as object[];
+                            if (bFaces == null) continue;
+                            foreach (var fObj in bFaces)
+                                if (fObj is IFace2 ff) allFaces.Add(ff);
+                        }
+                    }
+                    var selMgrD = modelDoc.SelectionManager as ISelectionMgr;
+                    var sd2 = selMgrD?.CreateSelectData();
+                    if (sd2 != null) sd2.Mark = 2;
+                    int selFaces = 0;
+                    foreach (var tok in fArr)
+                    {
+                        int fi = tok.Value<int>();
+                        if (fi >= 0 && fi < allFaces.Count && ((IEntity)allFaces[fi]).Select4(true, sd2))
+                            selFaces++;
+                    }
+                    if (selFaces == 0)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "SELECTION_FAILED", $"draft selected 0 faces from face_indices={fIdxRaw} (total={allFaces.Count}).");
+
+                    double angleRad = angleDeg * Math.PI / 180.0;
+                    createdFeat = featureMgr.InsertMultiFaceDraft(angleRad, rev, false, 0, false, false) as IFeature;
+                    modelDoc.ClearSelection2(true);
+                    if (createdFeat == null)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "DRAFT_FAILED", $"InsertMultiFaceDraft(angle_deg={angleDeg}, reverse={rev}) returned null.");
+                }
                 else
                 {
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                        "INVALID_PARAMETER", $"Unsupported surface finish operation '{operation}'. Expected: knit, thicken, mirror_body, combine, trim, move_copy_body, split_body, delete_face, surface_cut, split_line, move_face, var_fillet, dome, delete_body.");
+                        "INVALID_PARAMETER", $"Unsupported surface finish operation '{operation}'. Expected: knit, thicken, mirror_body, combine, trim, move_copy_body, split_body, delete_face, surface_cut, split_line, move_face, var_fillet, dome, delete_body, untrim_surface, draft.");
                 }
 
                 if (createdFeat == null)
