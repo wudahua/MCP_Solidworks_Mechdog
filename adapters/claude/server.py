@@ -4576,6 +4576,7 @@ def compare_parts(
     verification_policy: Literal["strict", "geometry_equivalent", "strict_extended", "feature_level_strict"] = "strict",
     geometry_equiv_tol_pct: float = 0.5,
     check_feature_level: bool = False,
+    congruence_check: Literal["none", "coincidence_transform"] = "none",
 ) -> str:
     """Objectively diff two part documents — the round-trip verifier behind the artifact's
     `verified` label (and a general-purpose "are these the same part?" check).
@@ -4613,7 +4614,14 @@ def compare_parts(
           (5) inertia products max_prod <= 1e-4 kg*m^2, (6) per-body sorted volume set relative diff <= 1%.
           Returns verified_criteria=PASS_STRICT_EXTENDED or FAIL with per-criterion breakdown.
     geometry_equiv_tol_pct (optional, default 0.5): percentage threshold for unmatched_area_ratio /
-        agg_area_diff when evaluating geometry_equivalent=true(face_segmentation_only)."""
+        agg_area_diff when evaluating geometry_equivalent=true(face_segmentation_only).
+    congruence_check (optional, default 'none', v0.21.0):
+        - 'none': skip Parasolid kernel body congruence check.
+        - 'coincidence_transform': invokes IBody2.GetCoincidenceTransform2 across solid bodies of doc_a and doc_b
+          (requires both documents simultaneously open). Reports `congruence: coincidence_transform=CONGRUENT(...)`
+          or `NOT_CONGRUENT(...)`. When congruent in identity pose with matching bodies/faces/edges and |dV|<=1%
+          and |dA|<=1% (differing only in periodic seam vertices, e.g. 1-11-10-10 vs 1-11-10-0), appends
+          `seam_vertex_only_congruent=true` and upgrades FAIL to PASS_CONGRUENT."""
     def _read(ref: dict, label: str, want_faces: bool, want_bodies: bool):
         identity = _read_compare_identity(ref, label)
         geo = _kv_dict(_analysis_items(_call_raw("analyze_model", {"analysis_type": "geometry", "name": ""})))
@@ -4984,6 +4992,52 @@ def compare_parts(
         if extra:
             line += "\n  EXTRA:   " + _list(extra)
 
+    # v0.21.0 (P1-3b/c): Optional Parasolid kernel congruence check via IBody2.GetCoincidenceTransform2.
+    if congruence_check == "coincidence_transform":
+        if sequential_same_stem:
+            line += "\ncongruence: coincidence_transform=SKIPPED(sequential_same_stem_not_both_open)"
+        else:
+            cc_resp = _call_raw("check_coincidence", {
+                "doc_a": identity_a["title"],
+                "doc_b": identity_b["title"],
+            })
+            if cc_resp.get("status") == "COMPLETED":
+                cc_items = _analysis_items(cc_resp)
+                cc_data = json.loads(cc_items[0]) if cc_items else {}
+                is_cong = bool(cc_data.get("congruent"))
+                matched_b = cc_data.get("matched_bodies", 0)
+                total_b = cc_data.get("total_bodies", 0)
+                max_tr = cc_data.get("max_translation_m")
+                all_id = bool(cc_data.get("all_identity_pose"))
+                tr_str = f"{float(max_tr):.6f}m" if isinstance(max_tr, (int, float)) else "?"
+                status_tok = "CONGRUENT" if is_cong else "NOT_CONGRUENT"
+                extra_tok = ""
+                seam_only = (
+                    is_cong
+                    and all_id
+                    and not verified
+                    and topo_a[:3] == topo_b[:3]
+                    and None not in topo_a[:3]
+                    and dv is not None and abs(dv) <= 1.0
+                    and da is not None and abs(da) <= 1.0
+                )
+                if seam_only:
+                    extra_tok = " seam_vertex_only_congruent=true"
+                    if "verified_criteria=FAIL" in line:
+                        line = line.replace("verified_criteria=FAIL", "verified_criteria=PASS_CONGRUENT", 1)
+                reason_tok = f" reason={cc_data['reason']}" if cc_data.get("reason") else ""
+                line += (
+                    f"\ncongruence: coincidence_transform={status_tok}"
+                    f"(matched={matched_b}/{total_b}, max_trans={tr_str}, identity={str(all_id).lower()})"
+                    f"{reason_tok}{extra_tok}"
+                )
+            else:
+                cc_err = cc_resp.get("error") or {}
+                line += (
+                    f"\ncongruence: coincidence_transform=ERROR"
+                    f"({cc_err.get('code', 'UNKNOWN')}: {cc_err.get('message', '')})"
+                )
+
     # v0.19.0: Optional feature-level compliance gate (closes BaseBody dumb-solid loophole).
     if want_feature_level:
         _SYSTEM_TYPES = frozenset({
@@ -5024,7 +5078,8 @@ def compare_parts(
         )
         if base_body_only:
             for pass_tok in ("verified_criteria=PASS_STRICT_EXTENDED", "verified_criteria=PASS_GEOMETRY_EQUIVALENT",
-                             "verified_criteria=PASS_SURFACE_ONLY", "verified_criteria=PASS"):
+                             "verified_criteria=PASS_CONGRUENT", "verified_criteria=PASS_SURFACE_ONLY",
+                             "verified_criteria=PASS"):
                 if pass_tok in line:
                     line = line.replace(pass_tok, "verified_criteria=COMPLIANCE_FAIL(base_body_only)", 1)
                     break

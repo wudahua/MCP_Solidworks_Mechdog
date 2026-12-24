@@ -5864,5 +5864,205 @@ namespace SolidworksExecution.Services
             catch { }
             return arr;
         }
+
+        // -----------------------------------------------------------------------
+        // v0.21.0 (P1-3b/c): Parasolid kernel body congruence via IBody2.GetCoincidenceTransform2
+        // -----------------------------------------------------------------------
+        public ExecutionResponse CheckCoincidence(ToolRequest request)
+        {
+            if (_guard.IsDuplicate(request.OperationId))
+                return _guard.GetDuplicate(request.OperationId);
+
+            if (!_guard.IsStateVersionValid(request.StateVersion))
+                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                    "INVALID_STATE_VERSION", "Incoming state_version does not match current state.");
+
+            if (!EnsureConnected())
+                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                    "COM_ATTACH_FAILED", "SolidWorks process not found or COM not registered.");
+
+            try
+            {
+                var p = request.Params as JObject;
+                string docARef = p?.Value<string>("doc_a") ?? "";
+                string docBRef = p?.Value<string>("doc_b") ?? "";
+                double transTolM = p?.Value<double?>("trans_tol_m") ?? 1e-4;
+                if (string.IsNullOrWhiteSpace(docARef) || string.IsNullOrWhiteSpace(docBRef))
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "INVALID_PARAMETER", "check_coincidence requires both doc_a and doc_b.");
+
+                string fcA, fmA, fcB, fmB;
+                IModelDoc2 docA = FindOpenDocument(docARef, out fcA, out fmA);
+                if (docA == null)
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        fcA, fmA, stage: "resolve_doc_a");
+                IModelDoc2 docB = FindOpenDocument(docBRef, out fcB, out fmB);
+                if (docB == null)
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        fcB, fmB, stage: "resolve_doc_b");
+
+                var partA = docA as IPartDoc;
+                var partB = docB as IPartDoc;
+                if (partA == null || partB == null)
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "NOT_PART_DOCUMENT", "check_coincidence requires two open PART documents.");
+
+                var rawA = partA.GetBodies2((int)swBodyType_e.swSolidBody, false) as object[];
+                var rawB = partB.GetBodies2((int)swBodyType_e.swSolidBody, false) as object[];
+                var bodiesA = new List<Body2>();
+                var bodiesB = new List<Body2>();
+                if (rawA != null)
+                {
+                    foreach (var o in rawA)
+                    {
+                        var b = o as Body2;
+                        if (b != null) bodiesA.Add(b);
+                    }
+                }
+                if (rawB != null)
+                {
+                    foreach (var o in rawB)
+                    {
+                        var b = o as Body2;
+                        if (b != null) bodiesB.Add(b);
+                    }
+                }
+
+                var root = new JObject
+                {
+                    ["doc_a"] = docA.GetTitle(),
+                    ["doc_b"] = docB.GetTitle(),
+                    ["body_count_a"] = bodiesA.Count,
+                    ["body_count_b"] = bodiesB.Count,
+                    ["total_bodies"] = Math.Max(bodiesA.Count, bodiesB.Count),
+                };
+
+                if (bodiesA.Count == 0 || bodiesA.Count != bodiesB.Count)
+                {
+                    root["congruent"] = false;
+                    root["matched_bodies"] = 0;
+                    root["all_identity_pose"] = false;
+                    root["reason"] = bodiesA.Count == 0
+                        ? "no_solid_bodies"
+                        : $"body_count_mismatch({bodiesA.Count}_vs_{bodiesB.Count})";
+                    return new ExecutionResponse
+                    {
+                        OperationId = request.OperationId,
+                        Status = "COMPLETED",
+                        Verified = true,
+                        StateVersion = _guard.GetCurrentStateVersion(),
+                        CadState = new CadState
+                        {
+                            StateVersion = _guard.GetCurrentStateVersion(),
+                            ActiveDocument = docB.GetTitle(),
+                            DocumentType = "PART",
+                            ActiveSketch = null,
+                            Features = new List<string> { root.ToString(Newtonsoft.Json.Formatting.None) },
+                            Dimensions = new List<string>(),
+                        },
+                        Error = null,
+                    };
+                }
+
+                var usedB = new bool[bodiesB.Count];
+                int matched = 0;
+                double maxTrans = 0.0;
+                bool allIdentity = true;
+                var pairs = new JArray();
+
+                for (int ia = 0; ia < bodiesA.Count; ia++)
+                {
+                    Body2 bA = bodiesA[ia];
+                    int bestIdx = -1;
+                    double bestTrans = double.MaxValue;
+                    bool bestIdent = false;
+
+                    for (int ib = 0; ib < bodiesB.Count; ib++)
+                    {
+                        if (usedB[ib]) continue;
+                        Body2 bB = bodiesB[ib];
+                        MathTransform xf = null;
+                        bool ok = false;
+                        try
+                        {
+                            ok = bA.GetCoincidenceTransform2(bB, out xf);
+                        }
+                        catch
+                        {
+                            ok = false;
+                        }
+                        if (!ok) continue;
+
+                        double trans = 0.0;
+                        bool isIdent = true;
+                        if (xf != null)
+                        {
+                            var arr = xf.ArrayData as double[];
+                            if (arr != null && arr.Length >= 12)
+                            {
+                                trans = Math.Sqrt(arr[9] * arr[9] + arr[10] * arr[10] + arr[11] * arr[11]);
+                                double maxRotErr = 0.0;
+                                double[] id3 = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
+                                for (int k = 0; k < 9; k++)
+                                    maxRotErr = Math.Max(maxRotErr, Math.Abs(arr[k] - id3[k]));
+                                isIdent = (trans <= transTolM && maxRotErr <= 1e-3);
+                            }
+                        }
+                        if (bestIdx < 0 || trans < bestTrans)
+                        {
+                            bestIdx = ib;
+                            bestTrans = trans;
+                            bestIdent = isIdent;
+                        }
+                        if (isIdent) break;
+                    }
+
+                    if (bestIdx >= 0)
+                    {
+                        usedB[bestIdx] = true;
+                        matched++;
+                        if (bestTrans > maxTrans) maxTrans = bestTrans;
+                        if (!bestIdent) allIdentity = false;
+                        pairs.Add(new JObject
+                        {
+                            ["body_a"] = ia,
+                            ["body_b"] = bestIdx,
+                            ["translation_m"] = Math.Round(bestTrans, 9),
+                            ["is_identity"] = bestIdent,
+                        });
+                    }
+                }
+
+                bool congruent = (matched == bodiesA.Count);
+                root["congruent"] = congruent;
+                root["matched_bodies"] = matched;
+                root["max_translation_m"] = Math.Round(maxTrans, 9);
+                root["all_identity_pose"] = congruent && allIdentity;
+                root["pairs"] = pairs;
+
+                return new ExecutionResponse
+                {
+                    OperationId = request.OperationId,
+                    Status = "COMPLETED",
+                    Verified = true,
+                    StateVersion = _guard.GetCurrentStateVersion(),
+                    CadState = new CadState
+                    {
+                        StateVersion = _guard.GetCurrentStateVersion(),
+                        ActiveDocument = docB.GetTitle(),
+                        DocumentType = "PART",
+                        ActiveSketch = null,
+                        Features = new List<string> { root.ToString(Newtonsoft.Json.Formatting.None) },
+                        Dimensions = new List<string>(),
+                    },
+                    Error = null,
+                };
+            }
+            catch (Exception ex)
+            {
+                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                    "CHECK_COINCIDENCE_ERROR", ex.Message);
+            }
+        }
     }
 }

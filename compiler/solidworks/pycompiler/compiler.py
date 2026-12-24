@@ -403,12 +403,103 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
     defer_mate_rebuild = bool(graph.get("defer_mate_rebuild"))
     last_mate_idx = max((i for i, n in enumerate(nodes) if isinstance(n, dict) and n.get("type") == "mate"), default=-1)
 
+    # v0.21.0 (P1-10): When resuming an assembly graph from checkpoint, query live components
+    # already present in the active assembly so any component inserted right before a connection
+    # drop (before the checkpoint was flushed) is reconciled idempotently instead of duplicated.
+    unclaimed_existing_comps = []
+    if resume and start_idx < len(nodes) and any(
+        isinstance(n, dict) and n.get("type") == "component" for n in nodes[start_idx:]
+    ):
+        try:
+            _comp_resp = port.execute("analyze_assembly", {"analysis_type": "components"}, sv)
+            if isinstance(_comp_resp, dict) and _comp_resp.get("status") == "COMPLETED":
+                _feats = (_comp_resp.get("cadState") or {}).get("features") or []
+                if _feats:
+                    _payload = json.loads(_feats[0])
+                    _claimed_names = {str(v) for v in node_features.values() if v}
+                    for _c in (_payload.get("components") or []):
+                        if isinstance(_c, dict) and _c.get("name") and str(_c["name"]) not in _claimed_names:
+                            unclaimed_existing_comps.append(_c)
+        except Exception:
+            unclaimed_existing_comps = []
+
+    def _comp_stem(raw_path_or_name):
+        if not raw_path_or_name:
+            return ""
+        base = os.path.basename(str(raw_path_or_name).replace("\\", "/"))
+        stem = os.path.splitext(base)[0]
+        # Strip SW occurrence suffix "-1", "-2" when falling back to component name
+        if "-" in stem and stem.rsplit("-", 1)[-1].isdigit():
+            stem = stem.rsplit("-", 1)[0]
+        return stem.lower()
+
+    def _match_existing_component(cnode):
+        if not unclaimed_existing_comps:
+            return None
+        src = cnode.get("source") if isinstance(cnode.get("source"), dict) else {}
+        target_stem = _comp_stem(src.get("path") or cnode.get("subassembly_artifact") or "")
+        if not target_stem:
+            return None
+        xf = cnode.get("transform")
+        pos = cnode.get("position")
+        if isinstance(xf, (list, tuple)) and len(xf) >= 12:
+            tx, ty, tz = float(xf[9]), float(xf[10]), float(xf[11])
+            rot = [float(xf[k]) for k in range(9)]
+        elif isinstance(pos, (list, tuple)) and len(pos) >= 3:
+            tx, ty, tz = float(pos[0]), float(pos[1]), float(pos[2])
+            rot = None
+        else:
+            tx, ty, tz = 0.0, 0.0, 0.0
+            rot = None
+        for ci, existing in enumerate(unclaimed_existing_comps):
+            ex_stem = _comp_stem(existing.get("path") or existing.get("name") or "")
+            if ex_stem != target_stem:
+                continue
+            ex_xf = existing.get("transform")
+            if isinstance(ex_xf, (list, tuple)) and len(ex_xf) >= 12:
+                dist = (
+                    (float(ex_xf[9]) - tx) ** 2
+                    + (float(ex_xf[10]) - ty) ** 2
+                    + (float(ex_xf[11]) - tz) ** 2
+                ) ** 0.5
+                if dist > 1e-4:
+                    continue
+                if rot is not None:
+                    max_r = max(abs(float(ex_xf[k]) - rot[k]) for k in range(9))
+                    if max_r > 1e-3:
+                        continue
+            return unclaimed_existing_comps.pop(ci)
+        return None
+
     for idx_node in range(start_idx, len(nodes)):
         node = nodes[idx_node]
         nid = node.get("id")
         ntype = node.get("type")
         if nid:
             node_defs[nid] = node
+        if ntype == "component" and unclaimed_existing_comps:
+            matched_existing = _match_existing_component(node)
+            if matched_existing is not None:
+                existing_name = str(matched_existing["name"])
+                if nid:
+                    node_features[nid] = existing_name
+                result.node_log.append({
+                    "id": nid,
+                    "type": ntype,
+                    "status": "SKIPPED_IDEMPOTENT",
+                    "feature_name": existing_name,
+                    "ops": [],
+                })
+                result.nodes_completed += 1
+                if ckpt_file:
+                    _save_checkpoint(ckpt_file, {
+                        "graph_sha256": graph_sha,
+                        "active_document": result.active_document,
+                        "completed_nodes": result.nodes_completed,
+                        "nodes_total": result.nodes_total,
+                        "node_features": node_features,
+                    })
+                continue
         # v0.18.2: Sketches used as curve_pattern.curve or sweep.path MUST NOT use AddToDB batching
         # (add_sketch_entities), because SolidWorks AddToDB skips automatic endpoint merging and breaks
         # continuous path chains for ICurveDrivenPatternFeatureData (fixes Belt3/Belt4 regression).

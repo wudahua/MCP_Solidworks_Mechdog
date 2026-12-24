@@ -818,9 +818,17 @@ def resolve_edges_by_anchor(port, state_version, anchors, node_id=None):
                 f"i={i}({ekind or '?'}, mid={[round(v, 6) for v in m[:3]]}, len={round(ln, 6) if ln is not None else '?'}, dist={d:.6f})"
                 for d, i, ekind, m, ln in ranked[:3]
             )
+            snap_note = ""
+            if _is_num(snap_tol) and float(snap_tol) > _EDGE_TOL and not (
+                anchor.get("kind") or anchor.get("length") is not None or anchor.get("radius") is not None
+            ):
+                snap_note = (
+                    " [NOTE: snap_tol=%g was ignored because no geometric discriminator "
+                    "(kind/length/radius) was supplied]" % float(snap_tol)
+                )
             raise FeatureError(
                 "edge anchor %d %s matched no edge midpoint within %g m "
-                "(nearest was %.6f m away; nearest_3=[%s])" % (k, list(near), _EDGE_TOL, nearest, top3),
+                "(nearest was %.6f m away; nearest_3=[%s])%s" % (k, list(near), _EDGE_TOL, nearest, top3, snap_note),
                 code="REFERENCE_UNRESOLVED", node_id=node_id, step=step)
         if len(in_ball) > 1 and anchor.get("kind"):
             ak = str(anchor["kind"]).lower()

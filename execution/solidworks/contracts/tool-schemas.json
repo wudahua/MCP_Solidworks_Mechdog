@@ -870,7 +870,8 @@
         "detail": "string (optional — 'faces' also lists EXTRA (in doc_b only) / MISSING (in doc_a only) surfaces, matched by supporting plane or cylinder axis+radius; blank = summary only)",
         "verification_policy": "string (optional — 'strict' (default: topology EXACT & |dV|<=1% & |dA|<=1%), 'geometry_equivalent' (requires detail='faces'; upgrades to PASS_GEOMETRY_EQUIVALENT when |dV|<=1%, |dA|<=1%, and unmatched_area_ratio or agg_area_diff <= geometry_equiv_tol_pct; NOT topology EXACT), 'strict_extended' (v0.9.13 six-criteria gate), or 'feature_level_strict' (v0.19.0 — adds feature_tree_summary & fails BaseBody-only dumb solids with COMPLIANCE_FAIL(base_body_only)))",
         "geometry_equiv_tol_pct": "number (optional, default 0.5 — percentage tolerance for unmatched_area_ratio / agg_area_diff in geometry_equivalent checks)",
-        "check_feature_level": "boolean (optional, default false, v0.19.0 — inspect doc_b feature tree, emit feature_tree_summary, and fail BaseBody-only dumb solids with COMPLIANCE_FAIL(base_body_only))"
+        "check_feature_level": "boolean (optional, default false, v0.19.0 — inspect doc_b feature tree, emit feature_tree_summary, and fail BaseBody-only dumb solids with COMPLIANCE_FAIL(base_body_only))",
+        "congruence_check": "string (optional, default 'none', v0.21.0 — 'none' or 'coincidence_transform' to run Parasolid IBody2.GetCoincidenceTransform2 across solid bodies and upgrade periodic-seam-vertex-only diffs to PASS_CONGRUENT)"
       }
     },
     "output": "One-line report: verified_criteria PASS/FAIL | topology A/B (EXACT|DIFFER) | volume A/B + dV% | area A/B + dA% | cg_distance. With detail='faces', a trailing faces: matched/MISSING/EXTRA breakdown."

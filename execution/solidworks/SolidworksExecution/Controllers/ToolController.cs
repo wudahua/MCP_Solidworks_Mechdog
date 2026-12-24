@@ -276,6 +276,7 @@ namespace SolidworksExecution.Controllers
                 case "capture_view":           return _service.CaptureView(request);
                 case "set_body_appearance":    return _service.SetBodyAppearance(request);
                 case "set_component_appearance": return _service.SetComponentAppearance(request);
+                case "check_coincidence":      return _service.CheckCoincidence(request);
                 default:                       return null;
             }
         }

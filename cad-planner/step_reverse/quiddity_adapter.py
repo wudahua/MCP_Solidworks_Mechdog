@@ -261,7 +261,11 @@ def _extract_fillet_chamfer_nodes(
                     "snap_tol": round(max(rad_m * 0.75, 0.002), 6),
                     "hint": f"quiddity fillet R={rad_mm:.3g}mm ({fl.get('side', 'convex')})",
                 }
-                if fl.get("turned") is False:
+                # v0.21.0 (P1-2): Always attach a geometric discriminator whenever snap_tol is set
+                # so pycompiler/resolver.py activates geometric_snap instead of ignoring snap_tol.
+                if fl.get("turned") is True:
+                    anc["kind"] = "circle"
+                else:
                     anc["kind"] = "line"
                 anchors.append(anc)
                 used_fillet_indices.add(idx)
@@ -288,7 +292,9 @@ def _extract_fillet_chamfer_nodes(
             "snap_tol": round(max(rad_m * 0.75, 0.002), 6),
             "hint": f"quiddity fillet R={rad_mm:.3g}mm ({fl.get('side', 'convex')})",
         }
-        if fl.get("turned") is False:
+        if fl.get("turned") is True:
+            anc_u["kind"] = "circle"
+        else:
             anc_u["kind"] = "line"
         fillet_nodes.append({
             "id": f"qf{f_counter}",
@@ -317,6 +323,7 @@ def _extract_fillet_chamfer_nodes(
         }
         if not used_corner:
             anchor["snap_tol"] = round(max(d1_m * 1.2, 0.002), 6)
+            anchor["kind"] = "circle" if ch.get("turned") is True else "line"
         if abs(d1_m - d2_m) <= 1e-7:
             chamfer_nodes.append({
                 "id": f"qch{c_counter}",
@@ -554,6 +561,15 @@ def _build_prismatic_ir_nodes(
         seq += 1
 
     # 4. Circular holes (axial Z or transverse X/Y)
+    # v0.21.0 (P1-2): Emit explicit canonical sketch `frame` matching the datum plane so 2D (u, v)
+    # coordinates never drift on top/right planes, and deduplicate identical holes so duplicate
+    # through_all_both cuts never fail on empty space.
+    _DATUM_FRAMES = {
+        "front": ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+        "top":   ([1.0, 0.0, 0.0], [0.0, 0.0, -1.0]),
+        "right": ([0.0, 0.0, -1.0], [0.0, 1.0, 0.0]),
+    }
+    seen_holes = set()
     for h in rec.get("holes") or []:
         ax_vec = h.get("axis")
         loc = h.get("location")
@@ -583,16 +599,38 @@ def _build_prismatic_ir_nodes(
             warnings.append(f"skipping non-axis-aligned hole axis={ax_vec}")
             continue
 
+        diam_m = _mm_to_m(diam)
+        dedup_key = (
+            datum,
+            round(u_m, 4),
+            round(v_m, 4),
+            round(diam_m, 4),
+            is_through,
+            0.0 if is_through else round(off_m, 4),
+        )
+        if dedup_key in seen_holes:
+            continue
+        seen_holes.add(dedup_key)
+
         sk_ref: Dict[str, Any] = {"datum": datum, "prefer_plane": True}
+        origin_3d = [0.0, 0.0, 0.0]
         if is_through:
             # Place through-hole sketch cleanly on the canonical datum plane (offset 0)
             pass
         elif abs(off_m) > 1e-7:
             sk_ref["offset"] = off_m
+            if datum == "front":
+                origin_3d = [0.0, 0.0, off_m]
+            elif datum == "top":
+                origin_3d = [0.0, off_m, 0.0]
+            elif datum == "right":
+                origin_3d = [off_m, 0.0, 0.0]
+        xdir, ydir = _DATUM_FRAMES[datum]
         nodes.append({
             "id": f"qsk{seq}", "type": "sketch",
             "ref": sk_ref,
-            "profile": [{"kind": "circle", "cx": u_m, "cy": v_m, "diameter": _mm_to_m(diam)}],
+            "frame": {"origin": origin_3d, "xdir": xdir, "ydir": ydir},
+            "profile": [{"kind": "circle", "cx": u_m, "cy": v_m, "diameter": diam_m}],
         })
         h_cut: Dict[str, Any] = {
             "id": f"qc{seq}", "type": "extrude", "sketch": f"qsk{seq}",

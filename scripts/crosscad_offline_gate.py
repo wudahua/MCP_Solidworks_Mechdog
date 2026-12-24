@@ -95,6 +95,10 @@ COMMANDS: list[tuple[str, list[str]]] = [
         "large_asm_and_multibody_v0202",
         [str(ROOT / "adapters/claude/tests/test_v0202_large_asm_and_multibody.py")],
     ),
+    (
+        "congruence_resume_quiddity_v0210",
+        [str(ROOT / "adapters/claude/tests/test_v0210_congruence_resume_quiddity.py")],
+    ),
 ]
 
 
