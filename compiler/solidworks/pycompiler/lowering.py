@@ -313,6 +313,9 @@ def lower_extrude(node, up_to_face_index=None):
         extra["depth2"] = float(node["depth2"])
     if node.get("merge_result") is False:
         extra["merge_result"] = False
+    tb = node.get("target_bodies")
+    if isinstance(tb, list) and len(tb) > 0:
+        extra["target_bodies"] = [str(b) for b in tb if isinstance(b, str) and b.strip()]
     if node.get("from_offset") is not None and float(node["from_offset"]) > 0:
         extra["from_offset"] = float(node["from_offset"])
         if node.get("from_offset_reverse") is True:

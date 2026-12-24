@@ -1023,6 +1023,7 @@ def extrude_feature(
     region_indices: str = "",
     twist_ctrl: str = "",
     twist_angle: float = 0.0,
+    target_bodies: str = "",
 ) -> str:
     """Extrude/feature the active sketch profile.
     feature_type='boss' (default): solid extrusion, requires depth.
@@ -1127,6 +1128,8 @@ def extrude_feature(
             params["guide_curves"] = guide_curves.strip()
     if feature_type in ("boss", "cut") and region_indices and region_indices.strip():
         params["region_indices"] = region_indices.strip()
+    if feature_type == "cut" and target_bodies and target_bodies.strip():
+        params["target_bodies"] = target_bodies.strip()
     if feature_type == "revolve" and axis_name and axis_name.strip():
         params["axis_name"] = axis_name.strip()
     if feature_type in ("boss", "revolve", "sweep", "loft") and not merge_result:
@@ -4769,7 +4772,9 @@ def compare_parts(
         c_diag = max_diag is not None and max_diag <= 1.0
         c_prod = max_prod is not None and max_prod <= 1e-4
         max_body_dv = None
-        if isinstance(geo_a.get("bodies"), (int, float)) and int(geo_a["bodies"]) <= 1 and c_topo:
+        n_bodies_a = int(geo_a["bodies"]) if isinstance(geo_a.get("bodies"), (int, float)) else None
+        n_bodies_b = int(geo_b["bodies"]) if isinstance(geo_b.get("bodies"), (int, float)) else None
+        if n_bodies_a == 1 and n_bodies_b == 1:
             c_bodies = c_vol
             max_body_dv = abs(dv) if dv is not None else None
         elif isinstance(bodies_a, list) and isinstance(bodies_b, list) and len(bodies_a) == len(bodies_b) and len(bodies_a) > 0:
@@ -5184,6 +5189,7 @@ def compare_assemblies(
     rot_tol_rad: float = 1e-6,
     mate_detail: Literal["summary", "full"] = "summary",
     verification_policy: Literal["strict", "pose_relaxed"] = "strict",
+    flat_components: bool = False,
 ) -> str:
     """Objectively diff two ASSEMBLY documents against the RATIFIED verified criteria
     (ADR-047): component set EXACT (source file + config + instance counts) AND every
@@ -5213,7 +5219,8 @@ def compare_assemblies(
     The verdict is a REPORT; writing ir.verification into the artifact stays the caller's job."""
     def _read(ref: dict, label: str):
         identity = _read_compare_identity(ref, label, skip_open_if_active=True)
-        comps = json.loads(_analysis_items(_call_raw("analyze_assembly", {"analysis_type": "components"}))[0])
+        comp_mode = "components_flat" if flat_components else "components"
+        comps = json.loads(_analysis_items(_call_raw("analyze_assembly", {"analysis_type": comp_mode}))[0])
         mates = json.loads(_analysis_items(_call_raw("analyze_assembly", {"analysis_type": "mates"}))[0])
         mass = _kv_dict(_analysis_items(_call_raw("analyze_model", {"analysis_type": "mass_properties", "name": ""})))
         return comps.get("components", []), mates.get("mates", []), mass, identity
@@ -6533,6 +6540,14 @@ def _run_graph(graph_obj, fresh_document, *, close_previous: bool = False,
             f"active_document drifted during compile: opened='{opened_doc_title}', final='{result.active_document}'"
         )
     summary = result.summary()
+    if result.status == "COMPLETED" and isinstance(getattr(result, "node_log", None), list):
+        nf = {
+            e["id"]: (e.get("feature_name") or e.get("feature"))
+            for e in result.node_log
+            if isinstance(e, dict) and e.get("id") and (e.get("feature_name") or e.get("feature"))
+        }
+        if nf and len(nf) <= 40:
+            summary += " | node_features=" + json.dumps(nf, ensure_ascii=False, separators=(",", ":"))
     if discard_on_failure and fresh_document and opened_doc_title and result.status != "COMPLETED":
         try:
             _call_raw("close_document", {"title": opened_doc_title})

@@ -263,7 +263,8 @@
         "merge_result": "boolean (optional, boss/sweep/loft — default true)",
         "region_indices": "string (optional, boss/cut — 'all', JSON int array '[0,1,...]', or JSON geometric region_anchors array '[{\"center\":[x,y,z],\"edge_count\":4,\"perimeter\":0.12},...]' for ISketchRegion::Select2 on multi-contour / self-tangent sketches)",
         "twist_ctrl": "string (optional, v0.13.0 sweep — 'follow_path'|'keep_normal_constant'|'constant_twist_along_path'|'normal_constant_twist_along_path')",
-        "twist_angle": "number (optional, v0.13.0 sweep — twist angle in RADIANS along the sweep path)"
+        "twist_angle": "number (optional, v0.13.0 sweep — twist angle in RADIANS along the sweep path)",
+        "target_bodies": "string (optional, v0.20.2 cut only — JSON array of solid body names e.g. '[\"Boss-Extrude1\"]' to restrict FeatureCut4 Feature Scope via Mark=8 + UseAutoSelect=false so adjacent touching bodies are untouched)"
       }
     },
     "output": "→ see execution-response.json"
@@ -1139,7 +1140,8 @@
         "pos_tol_m": "number (optional, default 1e-6 meters - v0.9.13 configurable position tolerance for component transform verification)",
         "rot_tol_rad": "number (optional, default 1e-6 radians - v0.9.13 configurable rotation tolerance for component transform verification)",
         "mate_detail": "string (optional, default 'summary' - 'summary' or 'full'; 'full' pairs mates between A and B and reports alignment matches, value max diff, and entity-kind mismatches)",
-        "verification_policy": "string (optional, v0.9.17, default 'strict' - 'strict' requires mates match, or 'pose_relaxed' upgrades pose-locked skeletons with exact components/transforms/mass to POSE_VERIFIED_RELAXED)"
+        "verification_policy": "string (optional, v0.9.17, default 'strict' - 'strict' requires mates match, or 'pose_relaxed' upgrades pose-locked skeletons with exact components/transforms/mass to POSE_VERIFIED_RELAXED)",
+        "flat_components": "boolean (optional, v0.20.2, default false - when true, flattens nested subassemblies and 3D Interconnect STEP wrapper assemblies via analyze_assembly('components_flat') to compare leaf instances in root coordinates)"
       }
     },
     "output": "one line: verified_criteria=PASS/FAIL | components/set | transforms max deltas | mates | dV/dA"

@@ -98,19 +98,38 @@ namespace SolidworksExecution.Services
             return Connect();
         }
 
-        // The PIDs of every running SolidWorks, regardless of whether COM can see them. This is the
-        // check that makes single-instance discipline possible: the ROT and the process list disagree
-        // exactly in the cases that used to spawn a duplicate (KNOWN-LIMITATIONS #14).
+        // The PIDs of every LIVE running SolidWorks, regardless of whether COM can see them.
+        // v0.20.2 (P0-1): Filter out dead/zombie kernel process objects (HasExited or HandleCount == 0
+        // or Threads.Count == 0) that Windows keeps around until handles close — otherwise a terminated
+        // zombie PID permanently blocks EnsureReady() from launching a healthy SolidWorks instance.
         private static List<int> SolidWorksProcesses()
         {
+            var alive = new List<int>();
             try
             {
-                return Process.GetProcessesByName("SLDWORKS").Select(p => p.Id).ToList();
+                foreach (var p in Process.GetProcessesByName("SLDWORKS"))
+                {
+                    try
+                    {
+                        if (p.HasExited) continue;
+                        if (p.HandleCount <= 0) continue;
+                        if (p.Threads.Count <= 0) continue;
+                        alive.Add(p.Id);
+                    }
+                    catch
+                    {
+                        // Access-denied on an elevated or zombie process: check MainWindowHandle fallback;
+                        // a dead zombie has MainWindowHandle == 0 and 0 handles, so skip if inaccessible & windowless.
+                        try
+                        {
+                            if (p.MainWindowHandle != IntPtr.Zero) alive.Add(p.Id);
+                        }
+                        catch { }
+                    }
+                }
             }
-            catch
-            {
-                return new List<int>(); // never let a diagnostic break the lifecycle path
-            }
+            catch { }
+            return alive;
         }
 
         // Poll for a FRESH ROT attach until `timeout`. Used both after launching (the app needs time
@@ -166,10 +185,18 @@ namespace SolidworksExecution.Services
             // spawn another. windowless>0 names the specific bad case: an instance with no window.
             try
             {
-                var procs = Process.GetProcessesByName("SLDWORKS");
-                result["solidworksProcessCount"] = procs.Length;
-                result["solidworksPids"] = procs.Select(p => p.Id).ToArray();
-                result["solidworksWindowless"] = procs.Count(p => p.MainWindowHandle == IntPtr.Zero);
+                var allProcs = Process.GetProcessesByName("SLDWORKS");
+                var liveIds = new HashSet<int>(SolidWorksProcesses());
+                var liveProcs = allProcs.Where(p => liveIds.Contains(p.Id)).ToArray();
+                var zombiePids = allProcs.Where(p => !liveIds.Contains(p.Id)).Select(p => p.Id).ToArray();
+                result["solidworksProcessCount"] = liveProcs.Length;
+                result["solidworksPids"] = liveProcs.Select(p => p.Id).ToArray();
+                result["solidworksWindowless"] = liveProcs.Count(p =>
+                {
+                    try { return p.MainWindowHandle == IntPtr.Zero; } catch { return true; }
+                });
+                if (zombiePids.Length > 0)
+                    result["zombieProcessPids"] = zombiePids;
             }
             catch { /* diagnostic only — never fail /health over it */ }
             return result;
@@ -461,39 +488,51 @@ namespace SolidworksExecution.Services
                 // assembly with components. Enable the toggle just for this open and RESTORE it
                 // after, so foreign PART opens elsewhere keep their proven classic-import behavior.
                 bool asAssembly = p.Value<bool?>("as_assembly") ?? false;
-                if (modelDoc == null && foreign && asAssembly)
+                if (modelDoc == null && foreign)
                 {
-                    bool prior = _solidWorks.GetUserPreferenceToggle(691); // swMultiCAD_Enable3DInterconnect
-                    bool onlyParts = _solidWorks.GetUserPreferenceToggle(758); // swMultiCAD_ApplyOnlyToParts — excludes assemblies from Interconnect when ON
+                    // v0.20.2 (P0-2): Wrap the entire foreign-format import flow in a single try/finally
+                    // so user preferences 691 (3D Interconnect) and 758 (ApplyOnlyToParts) are ALWAYS
+                    // restored on both success and failure (never permanently mutated on OPEN_FAILED).
+                    bool prior691 = false;
+                    bool prior758 = false;
+                    try { prior691 = _solidWorks.GetUserPreferenceToggle(691); } catch { }
+                    try { prior758 = _solidWorks.GetUserPreferenceToggle(758); } catch { }
                     try
                     {
-                        if (!prior) _solidWorks.SetUserPreferenceToggle(691, true);
-                        if (onlyParts) _solidWorks.SetUserPreferenceToggle(758, false);
-                        errors = 0; warnings = 0;
-                        modelDoc = _solidWorks.OpenDoc6(filePath, (int)swDocumentTypes_e.swDocASSEMBLY,
-                            (int)swOpenDocOptions_e.swOpenDocOptions_Silent, "", ref errors, ref warnings) as IModelDoc2;
-                        openPath = "OpenDoc6+3DInterconnect(as_assembly)";
-                        ExecLog.Write($"open_document(as_assembly): prior691={prior} onlyParts758={onlyParts} errors={errors} warnings={warnings} null={modelDoc == null}");
+                        if (asAssembly)
+                        {
+                            if (!prior691) _solidWorks.SetUserPreferenceToggle(691, true);
+                            if (prior758) _solidWorks.SetUserPreferenceToggle(758, false);
+                            errors = 0; warnings = 0;
+                            modelDoc = _solidWorks.OpenDoc6(filePath, (int)swDocumentTypes_e.swDocASSEMBLY,
+                                (int)swOpenDocOptions_e.swOpenDocOptions_Silent, "", ref errors, ref warnings) as IModelDoc2;
+                            openPath = "OpenDoc6+3DInterconnect(as_assembly)";
+                            ExecLog.Write($"open_document(as_assembly): prior691={prior691} onlyParts758={prior758} errors={errors} warnings={warnings} null={modelDoc == null}");
+                        }
+                        if (modelDoc == null)
+                        {
+                            // Classic translator path (restore 691 temporarily if we toggled it for asAssembly)
+                            if (asAssembly && !prior691) _solidWorks.SetUserPreferenceToggle(691, false);
+                            int lfErrors = 0;
+                            modelDoc = _solidWorks.LoadFile4(filePath, "r", null, ref lfErrors) as IModelDoc2;
+                            openPath = "LoadFile4";
+                            if (modelDoc == null)
+                            {
+                                _solidWorks.SetUserPreferenceToggle(691, true);
+                                if (asAssembly && prior758) _solidWorks.SetUserPreferenceToggle(758, false);
+                                ExecLog.Write("open_document: enabled 3D Interconnect (toggle 691) for foreign-format import retry");
+                                errors = 0; warnings = 0;
+                                int retryType = asAssembly ? (int)swDocumentTypes_e.swDocASSEMBLY : docType;
+                                modelDoc = _solidWorks.OpenDoc6(filePath, retryType,
+                                    (int)swOpenDocOptions_e.swOpenDocOptions_Silent, "", ref errors, ref warnings) as IModelDoc2;
+                                openPath = asAssembly ? "OpenDoc6+3DInterconnect(as_assembly_retry)" : "OpenDoc6+3DInterconnect";
+                            }
+                        }
                     }
                     finally
                     {
-                        if (!prior) _solidWorks.SetUserPreferenceToggle(691, false);
-                        if (onlyParts) _solidWorks.SetUserPreferenceToggle(758, true);
-                    }
-                }
-                if (modelDoc == null && foreign)
-                {
-                    int lfErrors = 0;
-                    modelDoc = _solidWorks.LoadFile4(filePath, "r", null, ref lfErrors) as IModelDoc2;
-                    openPath = "LoadFile4";
-                    if (modelDoc == null && !_solidWorks.GetUserPreferenceToggle(691))
-                    {
-                        _solidWorks.SetUserPreferenceToggle(691, true);
-                        ExecLog.Write("open_document: enabled 3D Interconnect (toggle 691) for foreign-format import");
-                        errors = 0; warnings = 0;
-                        modelDoc = _solidWorks.OpenDoc6(filePath, docType,
-                            (int)swOpenDocOptions_e.swOpenDocOptions_Silent, "", ref errors, ref warnings) as IModelDoc2;
-                        openPath = "OpenDoc6+3DInterconnect";
+                        try { _solidWorks.SetUserPreferenceToggle(691, prior691); } catch { }
+                        try { _solidWorks.SetUserPreferenceToggle(758, prior758); } catch { }
                     }
                 }
 
@@ -508,11 +547,12 @@ namespace SolidworksExecution.Services
                             "OPEN_FAILED",
                             $"Could not open native SOLIDWORKS file '{filePath}' (OpenDoc6 errors={errors}, warnings={warnings}). {hint}");
                     }
+                    string foreignHint = (ext == ".step" || ext == ".stp")
+                        ? "Check SolidWorks 3D Interconnect / STEP translator settings or open once via UI and save as .SLDPRT/.SLDASM."
+                        : "For foreign files this usually means no usable translator; convert to STEP or open via UI.";
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "OPEN_FAILED",
-                        $"Could not open '{filePath}' (OpenDoc6 errors={errors}, then LoadFile4 also null for foreign formats). " +
-                        "errors=2097152 is swFileRequiresRepairError — for foreign files this usually means no usable " +
-                        "translator; convert to STEP or defer this sample.");
+                        $"Could not open '{filePath}' (OpenDoc6 errors={errors}, then LoadFile4 also null for foreign formats). {foreignHint}");
                 }
                 ExecLog.Write($"open_document: '{System.IO.Path.GetFileName(filePath)}' via {openPath}");
 

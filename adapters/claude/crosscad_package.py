@@ -210,7 +210,7 @@ def export_crosscad_package(
     parts: list[dict[str, Any]] | None = None,
     assemblies: list[dict[str, Any]] | None = None,
     source_version: str = "",
-    generator_version: str = "0.20.1",
+    generator_version: str = "0.20.2",
 ) -> dict[str, Any]:
     """Export parts and/or assemblies into a self-contained `crosscad-package/1` directory.
 

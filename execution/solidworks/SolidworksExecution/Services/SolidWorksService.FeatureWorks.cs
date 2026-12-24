@@ -180,6 +180,50 @@ namespace SolidworksExecution.Services
                 bool allowWizardHoles = p?.Value<bool?>("allow_wizard_holes") ?? true;
                 bool allowFailCreation = p?.Value<bool?>("allow_fail_creation") ?? false;
 
+                // v0.20.2 (P1-5): Fail-fast guard before enabling FeatureWorks wizard holes — if the
+                // Toolbox database (swbrowser.sldedb) is missing, SolidWorks pops a blocking modal #32770
+                // dialog on the STA thread and hangs the server indefinitely.
+                if (allowWizardHoles)
+                {
+                    string tbDir = "";
+                    try
+                    {
+                        tbDir = _solidWorks.GetUserPreferenceStringValue(
+                            (int)swUserPreferenceStringValue_e.swHoleWizardToolBoxFolder) ?? "";
+                    }
+                    catch { }
+                    bool dbFound = false;
+                    if (!string.IsNullOrWhiteSpace(tbDir) && Directory.Exists(tbDir))
+                    {
+                        try
+                        {
+                            string langDir = Path.Combine(tbDir, "lang");
+                            if (Directory.Exists(langDir))
+                            {
+                                foreach (var sub in Directory.GetDirectories(langDir))
+                                {
+                                    if (File.Exists(Path.Combine(sub, "swbrowser.sldedb")))
+                                    {
+                                        dbFound = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            if (!dbFound && File.Exists(Path.Combine(tbDir, "swbrowser.sldedb")))
+                                dbFound = true;
+                        }
+                        catch { }
+                    }
+                    if (!dbFound)
+                    {
+                        return BuildFailed(request.OperationId, currentVersion,
+                            "TOOLBOX_DB_MISSING",
+                            $"SolidWorks Toolbox database 'swbrowser.sldedb' not found under '{tbDir}'. " +
+                            "Enabling allow_wizard_holes would trigger a blocking modal dialog. " +
+                            "Retry with allow_wizard_holes=false or fix the Hole Wizard/Toolbox path in SolidWorks Options.");
+                    }
+                }
+
                 short advOpts = 0;
                 if (addConstraints) advOpts |= FwAdvAddConstraints;
                 if (allowWizardHoles) advOpts |= FwAdvAllowWizardHoles;

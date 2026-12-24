@@ -873,6 +873,36 @@ namespace SolidworksExecution.Services
                     // OPPOSITE default direction (the sketch sits on a sheet FACE, like ADR-019's face cut),
                     // i.e. dir = reverse instead of !reverse. We then add a flipped-direction retry so the
                     // through-all works regardless of which face the profile was sketched on.
+                    // v0.20.2 (P1-6): Optional multibody Feature Scope (target_bodies): when non-empty,
+                    // select each named SOLIDBODY at Mark=8 and pass useAutoSelect=false so adjacent
+                    // touching bodies are never sliced by the cut.
+                    var targetBodyNames = new List<string>();
+                    try
+                    {
+                        var tbTok = p?["target_bodies"];
+                        if (tbTok is JArray tbArr)
+                        {
+                            foreach (var t in tbArr) { var s = t?.Value<string>()?.Trim(); if (!string.IsNullOrEmpty(s)) targetBodyNames.Add(s); }
+                        }
+                        else if (tbTok != null && tbTok.Type == JTokenType.String)
+                        {
+                            var rawTb = tbTok.Value<string>()?.Trim();
+                            if (!string.IsNullOrEmpty(rawTb) && rawTb.StartsWith("["))
+                                foreach (var t in JArray.Parse(rawTb)) { var s = t?.Value<string>()?.Trim(); if (!string.IsNullOrEmpty(s)) targetBodyNames.Add(s); }
+                        }
+                    }
+                    catch { }
+                    bool useAutoSelectCut = targetBodyNames.Count == 0;
+                    if (!useAutoSelectCut)
+                    {
+                        foreach (var bName in targetBodyNames)
+                        {
+                            if (!modelDoc.Extension.SelectByID2(bName, "SOLIDBODY", 0, 0, 0, true, 8, null, 0))
+                                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                    "BODY_NOT_FOUND", $"target_bodies: solid body '{bName}' could not be selected at Mark=8.");
+                        }
+                    }
+
                     bool isSheetMetal = (flatPat != null);
                     bool normalCut = isSheetMetal;
                     bool dir = isSheetMetal ? reverse : !reverse;
@@ -883,7 +913,8 @@ namespace SolidworksExecution.Services
                             startCond: startCond, startOffset: fromOffset, flipStartOffset: fromOffsetReverse)
                         : FeatureCutOnce(featureMgr, dir, singleDir, flipSideToCut, endCond, endCond2,
                             depthVal, depth2Val, draftEnable, draftOutward, draftRad, normalCut,
-                            offsetReverse, translateSurface, startCond, fromOffset, fromOffsetReverse);
+                            offsetReverse, translateSurface, startCond, fromOffset, fromOffsetReverse,
+                            useAutoSelect: useAutoSelectCut);
                     if (feature == null && offsetFromSurface && !thin && !offsetReverseParam.HasValue && !string.IsNullOrEmpty(activeProfileSketchName))
                     {
                         modelDoc.ClearSelection2(true);
@@ -1186,6 +1217,32 @@ namespace SolidworksExecution.Services
                                         sMinX = Math.Min(sMinX, arr[0]); sMaxX = Math.Max(sMaxX, arr[0]);
                                         sMinY = Math.Min(sMinY, arr[1]); sMaxY = Math.Max(sMaxY, arr[1]);
                                         sMinZ = Math.Min(sMinZ, arr[2]); sMaxZ = Math.Max(sMaxZ, arr[2]);
+                                    }
+                                    // v0.20.2 (P1-4): Expand sketch_bbox for circles/arcs using radius (otherwise
+                                    // a single-circle sketch collapses to its center point).
+                                    var skSegsDiag = skObj.GetSketchSegments() as object[];
+                                    if (skSegsDiag != null)
+                                    {
+                                        foreach (var segObj in skSegsDiag)
+                                        {
+                                            var arcSeg = segObj as ISketchArc;
+                                            if (arcSeg == null) continue;
+                                            var cp = arcSeg.IGetCenterPoint2();
+                                            double rad = 0.0;
+                                            try { rad = arcSeg.GetRadius(); } catch { }
+                                            if (cp == null || rad <= 0) continue;
+                                            double[,] cardinals = { { cp.X - rad, cp.Y }, { cp.X + rad, cp.Y }, { cp.X, cp.Y - rad }, { cp.X, cp.Y + rad } };
+                                            for (int ci = 0; ci < 4; ci++)
+                                            {
+                                                var mp = mathUtil.CreatePoint(new double[] { cardinals[ci, 0], cardinals[ci, 1], cp.Z }) as MathPoint;
+                                                mp = mp?.MultiplyTransform(invXf) as MathPoint;
+                                                var arr = mp?.ArrayData as double[];
+                                                if (arr == null || arr.Length < 3) continue;
+                                                sMinX = Math.Min(sMinX, arr[0]); sMaxX = Math.Max(sMaxX, arr[0]);
+                                                sMinY = Math.Min(sMinY, arr[1]); sMaxY = Math.Max(sMaxY, arr[1]);
+                                                sMinZ = Math.Min(sMinZ, arr[2]); sMaxZ = Math.Max(sMaxZ, arr[2]);
+                                            }
+                                        }
                                     }
                                     if (sMinX <= sMaxX)
                                     {
@@ -4492,7 +4549,8 @@ namespace SolidworksExecution.Services
             int endCond, int endCond2, double depthVal, double depth2Val,
             bool draftEnable, bool draftOutward, double draftRad, bool normalCut,
             bool offsetReverse = false, bool translateSurface = false,
-            int startCond = (int)swStartConditions_e.swStartSketchPlane, double startOffset = 0.0, bool flipStartOffset = false)
+            int startCond = (int)swStartConditions_e.swStartSketchPlane, double startOffset = 0.0, bool flipStartOffset = false,
+            bool useAutoSelect = true)
         {
             return featureMgr.FeatureCut4(
                 singleDir, flipSideToCut, dir,
@@ -4502,7 +4560,7 @@ namespace SolidworksExecution.Services
                 draftOutward, draftOutward,
                 draftRad, (!singleDir && draftEnable) ? draftRad : 0.0,
                 offsetReverse, false, translateSurface, false,
-                normalCut, true, true,
+                normalCut, true, useAutoSelect,
                 false, false, false,
                 startCond, startOffset,
                 flipStartOffset, false) as IFeature;
