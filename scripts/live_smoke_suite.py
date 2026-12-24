@@ -722,6 +722,68 @@ def t18_circular_surface_sweep_and_extend_edge_anchor() -> dict:
                 pass
 
 
+def t19_intersection_split_delete_face_and_chained_knit() -> dict:
+    """v0.26.5: Intersection split_line (Mark=32/16) + non-planar delete_face + chained knit (GetFeatures) + delete_body."""
+    g = {
+        "ir_version": "0.1", "units": "meters", "kind": "part",
+        "nodes": [
+            {
+                "id": "n1", "type": "sketch", "ref": {"datum": "front"},
+                "frame": {"origin": [0.0, 0.0, 0.0], "xdir": [1.0, 0.0, 0.0], "ydir": [0.0, 1.0, 0.0]},
+                "profile": [{"kind": "spline", "points": [0.0, 0.0, 0.03, 0.015, 0.06, 0.0]}],
+            },
+            {"id": "n2", "type": "surface_extrude", "sketch": "n1", "depth": 0.04},
+            {
+                "id": "n3", "type": "sketch", "ref": {"datum": "front"},
+                "frame": {"origin": [0.0, 0.0, 0.0], "xdir": [1.0, 0.0, 0.0], "ydir": [0.0, 1.0, 0.0]},
+                "profile": [{"kind": "spline", "points": [0.06, 0.0, 0.08, -0.008, 0.10, 0.0]}],
+            },
+            {"id": "n4", "type": "surface_extrude", "sketch": "n3", "depth": 0.04},
+            {"id": "n5", "type": "knit_surface", "surfaces": ["n2", "n4"]},
+            {
+                "id": "n6", "type": "sketch", "ref": {"datum": "front"},
+                "frame": {"origin": [0.0, 0.0, 0.0], "xdir": [1.0, 0.0, 0.0], "ydir": [0.0, 1.0, 0.0]},
+                "profile": [{"kind": "spline", "points": [0.03, -0.01, 0.032, 0.004, 0.03, 0.015, 0.032, 0.03]}],
+            },
+            {"id": "n7", "type": "surface_extrude", "sketch": "n6", "depth": 0.05},
+            {
+                "id": "n8", "type": "split_line", "split_type": "intersection",
+                "split_tools": ["n7"],
+                "faces": [{"near": [0.03, 0.015, 0.02]}],
+            },
+            {
+                "id": "n9", "type": "delete_face", "option": "delete",
+                "faces": [{"near": [0.015, 0.01125, 0.02]}],
+            },
+            {
+                "id": "n10", "type": "sketch", "ref": {"datum": "front"},
+                "frame": {"origin": [0.0, 0.0, 0.0], "xdir": [1.0, 0.0, 0.0], "ydir": [0.0, 1.0, 0.0]},
+                "profile": [{"kind": "line", "x1": 0.0, "y1": 0.0, "x2": 0.03, "y2": 0.015}],
+            },
+            {"id": "n11", "type": "surface_extrude", "sketch": "n10", "depth": 0.04},
+            {"id": "n12", "type": "knit_surface", "surfaces": ["n5", "n11"]},
+            {"id": "n13", "type": "delete_body", "bodies": ["n7"]},
+        ],
+    }
+    doc_title = ""
+    try:
+        out = server.submit_feature_graph(json.dumps(g), fresh_document=True, close_previous=True, discard_on_failure=True)
+        assert "COMPLETED | IR built 13/13" in out, out
+        doc_title = server._call_raw("list_documents", {})["cadState"]["activeDocument"]
+        bodies_raw = server.analyze_model("bodies")
+        bodies = json.JSONDecoder().raw_decode(bodies_raw, bodies_raw.index("{"))[0]
+        sheet_bodies = bodies.get("surface_bodies") or []
+        assert len(sheet_bodies) == 1, bodies
+        assert sheet_bodies[0].get("face_count") == 3, sheet_bodies[0]
+        return {"nodes_built": 13, "sheet_bodies": len(sheet_bodies), "faces": sheet_bodies[0]["face_count"]}
+    finally:
+        if doc_title:
+            try:
+                server._call_raw("close_document", {"document": doc_title, "save": False})
+            except Exception:
+                pass
+
+
 TESTS = [
     ("T1", "split_body", t1_split_body),
     ("T2", "convert_to_sheet_metal", t2_convert_to_sheet_metal),
@@ -741,6 +803,7 @@ TESTS = [
     ("T16", "batched_assembly_and_quad_view", t16_batched_assembly_and_quad_view),
     ("T17", "tilted_plane_conic_boundary_surface", t17_tilted_plane_conic_boundary_surface),
     ("T18", "circular_surface_sweep_and_extend_edge_anchor", t18_circular_surface_sweep_and_extend_edge_anchor),
+    ("T19", "intersection_split_delete_face_and_chained_knit", t19_intersection_split_delete_face_and_chained_knit),
 ]
 
 
