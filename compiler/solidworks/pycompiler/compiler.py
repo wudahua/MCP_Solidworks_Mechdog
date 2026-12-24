@@ -189,6 +189,119 @@ def _build_subassembly(port, node, sv, subassembly_cache, depth, require_sketch_
     return save_path, sv, exec_calls
 
 
+def _build_ir_component(port, node, ir_path, sv, subassembly_cache, depth, require_sketch_frame, rec):
+    """v0.20.1 (Direction B): Package-aware compiler for crosscad-package/1 component references.
+    When a component's source.path points to a .ir.json/.json IR file, builds it into a
+    content-hash-cached .SLDPRT (part IR) or .SLDASM (nested assembly IR), closes the child
+    document, reactivates the parent assembly, and returns (saved_path, refreshed_sv, extra_exec_calls)."""
+    nid = node.get("id") or "comp_ir"
+    abs_ir = os.path.abspath(str(ir_path))
+    if not os.path.isfile(abs_ir):
+        raise FeatureError(
+            "component IR file not found: %s" % abs_ir,
+            code="COMPONENT_IR_NOT_FOUND", node_id=nid, step="build_ir_component",
+        )
+    try:
+        with open(abs_ir, "r", encoding="utf-8-sig") as fh:
+            comp_graph = json.load(fh)
+    except Exception as ex:
+        raise FeatureError(
+            "failed to parse component IR '%s': %s" % (abs_ir, ex),
+            code="COMPONENT_IR_INVALID", node_id=nid, step="build_ir_component",
+        )
+    if not isinstance(comp_graph, dict) or not isinstance(comp_graph.get("nodes"), list):
+        raise FeatureError(
+            "component IR '%s' is not a valid Feature Graph object" % abs_ir,
+            code="COMPONENT_IR_INVALID", node_id=nid, step="build_ir_component",
+        )
+
+    # Detect whether this IR is a nested assembly or a leaf part
+    is_asm = (
+        comp_graph.get("kind") == "assembly"
+        or comp_graph.get("document_type") == "assembly"
+        or any(isinstance(n, dict) and n.get("type") in ("component", "mate", "belt_chain") for n in comp_graph["nodes"])
+    )
+    if is_asm:
+        # Resolve relative paths inside nested package assembly IR against package root (or its own dir)
+        gdir = os.path.dirname(abs_ir)
+        parent_dir = os.path.dirname(gdir)
+        pkg_root = parent_dir if (os.path.basename(gdir).lower() == "assemblies" and os.path.isfile(os.path.join(parent_dir, "manifest.json"))) else gdir
+        resolved_nodes = []
+        for cn in comp_graph["nodes"]:
+            if isinstance(cn, dict) and cn.get("type") == "component" and isinstance(cn.get("source"), dict):
+                cn2 = dict(cn)
+                src2 = dict(cn["source"])
+                sp = str(src2.get("path") or "").strip()
+                if sp and not os.path.isabs(sp):
+                    src2["path"] = os.path.normpath(os.path.join(pkg_root, sp))
+                    cn2["source"] = src2
+                resolved_nodes.append(cn2)
+            else:
+                resolved_nodes.append(cn)
+        sub_node = dict(node, subassembly_graph=dict(comp_graph, nodes=resolved_nodes))
+        return _build_subassembly(port, sub_node, sv, subassembly_cache, depth, require_sketch_frame, rec)
+
+    canonical = json.dumps(comp_graph, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    cache_key = "part:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    if cache_key in subassembly_cache:
+        cached_path = subassembly_cache[cache_key]
+        if rec is not None:
+            rec["ir_part_reused"] = cached_path
+        return cached_path, sv, 0
+
+    exec_calls = 0
+    vs = port.execute("verify_state", {}, sv)
+    exec_calls += 1
+    parent_doc = (vs.get("cadState") or {}).get("activeDocument")
+
+    opened = port.execute("open_new_part", {"close_previous": False}, sv)
+    exec_calls += 1
+    sv = _advance(opened, sv, nid, "component", lowering.Op("open_new_part", {}, "open leaf part for package IR"))
+    child_doc = (opened.get("cadState") or {}).get("activeDocument")
+
+    part_res = compile_and_run(
+        port, comp_graph,
+        require_sketch_frame=require_sketch_frame,
+        _subassembly_cache=subassembly_cache,
+        _depth=depth + 1,
+    )
+    exec_calls += part_res.exec_calls
+    if part_res.status != "COMPLETED":
+        err = part_res.error or {}
+        raise FeatureError(
+            "package part IR '%s' build failed: %s: %s" % (os.path.basename(abs_ir), err.get("code"), err.get("message")),
+            code="COMPONENT_IR_BUILD_FAILED", node_id=nid, step="build_ir_component",
+        )
+    sv = port.get_state()
+
+    part_dir = os.path.join(tempfile.gettempdir(), "mechdog_pkg_parts")
+    os.makedirs(part_dir, exist_ok=True)
+    stem = re.sub(r"\.ir$", "", os.path.splitext(os.path.basename(abs_ir))[0], flags=re.IGNORECASE)
+    safe_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", stem)[:40] or "part"
+    save_path = os.path.join(part_dir, "%s_%s.SLDPRT" % (safe_stem, cache_key.split(":", 1)[1][:10]))
+
+    saved = port.execute("save_document", {"file_path": save_path}, sv)
+    exec_calls += 1
+    sv = _advance(saved, sv, nid, "component", lowering.Op("save_document", {"file_path": save_path}, "save built package part"))
+    saved_doc = (saved.get("cadState") or {}).get("activeDocument") or child_doc
+
+    if saved_doc and saved_doc != parent_doc:
+        closed = port.execute("close_document", {"title": saved_doc}, sv)
+        exec_calls += 1
+        if closed.get("status") == "COMPLETED":
+            sv = _advance(closed, sv, nid, "component", lowering.Op("close_document", {"title": saved_doc}, "close built package part"))
+    if parent_doc:
+        act = port.execute("activate_document", {"title": parent_doc}, sv)
+        exec_calls += 1
+        sv = _advance(act, sv, nid, "component", lowering.Op("activate_document", {"title": parent_doc}, "reactivate parent assembly"))
+    sv = port.get_state()
+
+    subassembly_cache[cache_key] = save_path
+    if rec is not None:
+        rec["ir_part_built"] = save_path
+    return save_path, sv, exec_calls
+
+
 def _save_checkpoint(ckpt_path, payload):
     """Atomically persist node-level compile checkpoint to disk (v0.5.2 Track B3)."""
     full = os.path.abspath(ckpt_path)
@@ -313,6 +426,16 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                     port, node, sv, subassembly_cache, _depth, require_sketch_frame, rec
                 )
                 result.exec_calls += sub_calls
+            elif (
+                ntype == "component"
+                and isinstance(node.get("source"), dict)
+                and isinstance(node["source"].get("path"), str)
+                and node["source"]["path"].strip().lower().endswith(".json")
+            ):
+                resolved_subasm_path, sv, part_calls = _build_ir_component(
+                    port, node, node["source"]["path"].strip(), sv, subassembly_cache, _depth, require_sketch_frame, rec
+                )
+                result.exec_calls += part_calls
             ops = _plan_node(port, node, sv, node_features, rec,
                              component_entity_cache=component_entity_cache,
                              node_defs=node_defs,

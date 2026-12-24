@@ -87,6 +87,10 @@ COMMANDS: list[tuple[str, list[str]]] = [
         "freeform_auto_ir_v0200",
         [str(ROOT / "adapters/claude/tests/test_v0200_freeform_auto_ir.py")],
     ),
+    (
+        "crosscad_p3_v0201",
+        [str(ROOT / "adapters/claude/tests/test_v0201_crosscad_package_replay.py")],
+    ),
 ]
 
 

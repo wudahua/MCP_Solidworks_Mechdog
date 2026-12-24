@@ -3551,22 +3551,48 @@ def _ir_validation_errors(graph_obj) -> list:
 
 
 def _resolve_relative_component_paths(graph_obj: dict, base_dir: str) -> dict:
-    """Resolve relative component source.path entries against base_dir (non-mutating copy)."""
+    """Resolve relative component source.path (and crosscad-package/1 part_key via manifest.json)
+    against base_dir (non-mutating copy)."""
     if not base_dir or not isinstance(graph_obj, dict):
         return graph_obj
     nodes = graph_obj.get("nodes")
     if not isinstance(nodes, list):
         return graph_obj
     abs_base = os.path.abspath(base_dir)
+    # v0.20.1 (Direction B): Load optional crosscad-package/1 manifest.json so part_key-only
+    # components (including nested subassemblies) resolve directly to their package IR files.
+    pkg_key_map: dict[str, str] = {}
+    manifest_path = os.path.join(abs_base, "manifest.json")
+    if os.path.isfile(manifest_path):
+        try:
+            with open(manifest_path, "r", encoding="utf-8-sig") as mfh:
+                mobj = json.load(mfh)
+            if isinstance(mobj, dict):
+                for rec in (mobj.get("parts") or []):
+                    if isinstance(rec, dict) and rec.get("part_key") and rec.get("ir_path"):
+                        pkg_key_map[str(rec["part_key"]).casefold()] = str(rec["ir_path"])
+                for rec in (mobj.get("assemblies") or []):
+                    if isinstance(rec, dict) and rec.get("asm_key") and rec.get("ir_path"):
+                        pkg_key_map[str(rec["asm_key"]).casefold()] = str(rec["ir_path"])
+        except Exception:
+            pkg_key_map = {}
+
     changed = False
     new_nodes = []
     for n in nodes:
         if isinstance(n, dict) and n.get("type") == "component":
             n2 = dict(n)
             src = n2.get("source")
-            if isinstance(src, dict) and isinstance(src.get("path"), str) and src["path"].strip():
-                p = src["path"].strip()
-                if not os.path.isabs(p):
+            if isinstance(src, dict):
+                p = str(src.get("path") or "").strip()
+                if not p and src.get("part_key") and pkg_key_map:
+                    rel_ir = pkg_key_map.get(str(src["part_key"]).strip().casefold())
+                    if rel_ir:
+                        src2 = dict(src)
+                        src2["path"] = os.path.normpath(os.path.join(abs_base, rel_ir))
+                        n2["source"] = src2
+                        changed = True
+                elif p and not os.path.isabs(p):
                     src2 = dict(src)
                     src2["path"] = os.path.normpath(os.path.join(abs_base, p))
                     n2["source"] = src2
@@ -3606,7 +3632,17 @@ def _load_graph_input(graph: str = "", graph_file: str = "", base_dir: str = "")
         except Exception as ex:
             return {}, f"INVALID_JSON | failed to parse graph_file '{gpath}': {ex}"
         if not resolved_base:
-            resolved_base = os.path.dirname(gpath)
+            gdir = os.path.dirname(gpath)
+            parent_dir = os.path.dirname(gdir)
+            # v0.20.1 (Direction B): When loading <pkg>/assemblies/<asm>.ir.json without explicit
+            # base_dir, anchor relative paths (e.g. parts/<key>.ir.json) at the crosscad-package/1 root.
+            if (
+                os.path.basename(gdir).lower() == "assemblies"
+                and os.path.isfile(os.path.join(parent_dir, "manifest.json"))
+            ):
+                resolved_base = parent_dir
+            else:
+                resolved_base = gdir
     else:
         try:
             graph_obj = json.loads(graph)
@@ -5620,7 +5656,12 @@ def _evaluate_crosscad_tier(baseline: dict, report: dict, mass_kv: dict, bodies_
                     extra["body_volumes_ok"] = False
             extra["max_body_vol_rel"] = round(max_bv, 6)
 
-    topo_metrics = {"bodies", "faces", "edges", "vertices"}
+    # v0.20.1 (BUG-SW-P3-2): validation.engine emits metric names with the "topology." prefix
+    # (e.g. "topology.faces"). Accept bare names too so legacy/external callers remain compatible.
+    topo_metrics = {
+        "topology.bodies", "topology.faces", "topology.edges", "topology.vertices",
+        "bodies", "faces", "edges", "vertices",
+    }
     non_topo_fail = any(m["status"] == "FAIL" and m["metric"] not in topo_metrics for m in report.get("metrics", []))
     topo_fail = any(m["status"] == "FAIL" and m["metric"] in topo_metrics for m in report.get("metrics", []))
     any_unknown = any(m["status"] == "UNKNOWN" for m in report.get("metrics", []))

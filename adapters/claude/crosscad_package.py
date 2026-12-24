@@ -210,7 +210,7 @@ def export_crosscad_package(
     parts: list[dict[str, Any]] | None = None,
     assemblies: list[dict[str, Any]] | None = None,
     source_version: str = "",
-    generator_version: str = "0.20.0",
+    generator_version: str = "0.20.1",
 ) -> dict[str, Any]:
     """Export parts and/or assemblies into a self-contained `crosscad-package/1` directory.
 
@@ -303,16 +303,26 @@ def export_crosscad_package(
         for node in ir_graph.get("nodes") or []:
             if isinstance(node, dict) and node.get("type") == "component":
                 src = node.get("source")
-                if isinstance(src, dict) and src.get("path"):
-                    base_nm = os.path.basename(str(src["path"]))
+                if not isinstance(src, dict):
+                    continue
+                pk_in = str(src.get("part_key") or "").strip()
+                known_pk = source_to_part_key.get(pk_in.casefold()) if pk_in else None
+                if src.get("path"):
+                    base_nm = os.path.basename(str(src["path"]).replace("\\", "/"))
                     stem_nm = os.path.splitext(base_nm)[0]
                     matched_key = (
                         source_to_part_key.get(base_nm.casefold())
                         or source_to_part_key.get(stem_nm.casefold())
+                        or known_pk
                         or sanitize_part_key(stem_nm)
                     )
                     src["part_key"] = matched_key
                     src["path"] = f"parts/{matched_key}.ir.json"
+                elif known_pk:
+                    # part_key references a known exported leaf part: supply package-relative path too.
+                    # Subassembly part_key references are intentionally left untouched (not leaf parts).
+                    src["part_key"] = known_pk
+                    src["path"] = f"parts/{known_pk}.ir.json"
 
         baseline = copy.deepcopy(item.get("baseline")) if isinstance(item.get("baseline"), dict) else (
             extract_baseline_from_artifact(art) if art else {}
