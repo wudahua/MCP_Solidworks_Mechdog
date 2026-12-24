@@ -1007,7 +1007,17 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
     if ntype == "rib":
         return lowering.lower_rib(node)
     if ntype == "linear_pattern":
-        return lowering.lower_linear_pattern(node)
+        feature_names = None
+        if node.get("features") is not None:
+            feature_names = []
+            for fid in node["features"]:
+                nm = node_features.get(fid)
+                if not nm:
+                    raise FeatureError("linear_pattern seed '%s' has no recorded runtime feature name "
+                                       "(it must be an earlier feature-producing node)" % fid,
+                                       code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
+                feature_names.append(nm)
+        return lowering.lower_linear_pattern(node, feature_names=feature_names)
     if ntype == "circular_pattern":
         feature_names = None
         if node.get("features") is not None:

@@ -641,10 +641,12 @@ def validate(graph, *, require_sketch_frame=False):
             # design (the tool's documented count2/spacing2 second direction is unwired in C# —
             # a grid composes as a pattern OF a pattern instead).
             tgt = node.get("feature")
+            seeds = node.get("features")
             bodies = node.get("bodies")
-            if bodies is not None:
-                if tgt is not None:
-                    errors.append("%s: 'feature' and 'bodies' are mutually exclusive." % label)
+            seed_modes = sum(1 for x in (tgt, seeds, bodies) if x is not None)
+            if seed_modes > 1:
+                errors.append("%s: 'feature', 'features', and 'bodies' are mutually exclusive." % label)
+            elif bodies is not None:
                 if not isinstance(bodies, list) or not bodies:
                     errors.append("%s: 'bodies' must be a non-empty array of body indices (>=0) or body names." % label)
                 else:
@@ -652,8 +654,18 @@ def validate(graph, *, require_sketch_frame=False):
                         ok_b = (isinstance(b, int) and not isinstance(b, bool) and b >= 0) or (isinstance(b, str) and bool(b.strip()))
                         if not ok_b:
                             errors.append("%s.bodies[%d]: must be an integer >= 0 or non-empty body name." % (label, bi))
+            elif seeds is not None:
+                if not isinstance(seeds, list) or not seeds:
+                    errors.append("%s: 'features' must be a non-empty array of earlier feature-node ids." % label)
+                else:
+                    for seed in seeds:
+                        if not isinstance(seed, str) or not seed:
+                            errors.append("%s: every entry in 'features' must be a node id." % label)
+                        elif seen.get(seed) not in FEATURE_PRODUCERS:
+                            errors.append("%s: seed '%s' must reference an earlier feature-producing node."
+                                          % (label, seed))
             elif not isinstance(tgt, str) or not tgt:
-                errors.append("%s: 'feature' (or 'bodies') is required." % label)
+                errors.append("%s: 'feature' (one seed), 'features' (multiple seeds), or 'bodies' is required." % label)
             elif seen.get(tgt) not in FEATURE_PRODUCERS:
                 errors.append("%s: 'feature' must reference an earlier %s node (got '%s')."
                               % (label, "/".join(sorted(FEATURE_PRODUCERS)), tgt))

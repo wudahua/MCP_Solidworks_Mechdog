@@ -932,8 +932,8 @@ namespace SolidworksExecution.Services
             // Stage S1-S3 + v0.3.0 reverse extraction: Helix, Sweep, Loft, Surface-Extrude, Knit, Thicken, Combine,
             // Hem, CurvePattern, SurfaceTrim, MoveCopyBody.
             TryReadHelix(feat, fj);
-            TryReadSweep(feat, type, fj);
-            TryReadLoft(feat, type, fj);
+            TryReadSweep(feat, modelDoc, fj);
+            TryReadLoft(feat, modelDoc, fj);
             TryReadRib(feat, fj);
             TryReadSurfaceExtrude(feat, fj);
             TryReadSurfaceRevolve(feat, type, fj);
@@ -1583,10 +1583,31 @@ namespace SolidworksExecution.Services
             catch { }
         }
 
-        private void TryReadSweep(IFeature feat, string type, JObject fj)
+        // Resolve a curve/profile selection object (IFeature sketch, ISketch, or ISketchSegment)
+        // to its owning feature/sketch name in model space.
+        private static string CurveFeatureName(object obj)
         {
             try
             {
+                if (obj is IFeature feat && !string.IsNullOrEmpty(feat.Name)) return feat.Name;
+                if (obj is ISketch segSketch && ((object)segSketch) is IFeature skFeat && !string.IsNullOrEmpty(skFeat.Name))
+                    return skFeat.Name;
+                if (obj is ISketchSegment ss)
+                {
+                    var sk = ss.GetSketch() as ISketch;
+                    if (sk != null && ((object)sk) is IFeature owner && !string.IsNullOrEmpty(owner.Name))
+                        return owner.Name;
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        private void TryReadSweep(IFeature feat, IModelDoc2 modelDoc, JObject fj)
+        {
+            try
+            {
+                string type = feat.GetTypeName2() ?? "";
                 var def = feat.GetDefinition() as ISweepFeatureData;
                 if (def == null) return;
                 var sj = new JObject
@@ -1602,18 +1623,46 @@ namespace SolidworksExecution.Services
                 }
                 if (def.ThinFeature)
                     sj["thin"] = true;
+                // Profile/Path/GuideCurves on ISweepFeatureData are only reliably populated while
+                // selection access is held (reading without AccessSelections left path_sketch empty
+                // after save/reload). Release in finally, mirroring TryReadMirror discipline.
+                bool acc = false;
+                try { acc = modelDoc != null && !_skipAccessSelections && def.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
                 try
                 {
-                    if (def.Profile is IFeature profFeat && !string.IsNullOrEmpty(profFeat.Name))
-                        sj["profile_sketch"] = profFeat.Name;
+                    try
+                    {
+                        string pName = CurveFeatureName(def.Profile);
+                        if (!string.IsNullOrEmpty(pName)) sj["profile_sketch"] = pName;
+                    }
+                    catch { }
+                    try
+                    {
+                        string pathName = CurveFeatureName(def.Path);
+                        if (!string.IsNullOrEmpty(pathName)) sj["path_sketch"] = pathName;
+                    }
+                    catch { }
+                    try
+                    {
+                        var guides = def.GuideCurves as object[];
+                        if (guides != null)
+                        {
+                            var garr = new JArray();
+                            foreach (var g in guides)
+                            {
+                                string gn = CurveFeatureName(g);
+                                if (!string.IsNullOrEmpty(gn)) garr.Add(gn);
+                            }
+                            if (garr.Count > 0) sj["guide_curves"] = garr;
+                            sj["guide_curve_count"] = guides.Length;
+                        }
+                    }
+                    catch { }
                 }
-                catch { }
-                try
+                finally
                 {
-                    if (def.Path is IFeature pathFeat && !string.IsNullOrEmpty(pathFeat.Name))
-                        sj["path_sketch"] = pathFeat.Name;
+                    if (acc) { try { def.ReleaseSelectionAccess(); } catch { } }
                 }
-                catch { }
                 fj["sweep"] = sj;
             }
             catch { }
@@ -1678,10 +1727,11 @@ namespace SolidworksExecution.Services
             }
         }
 
-        private void TryReadLoft(IFeature feat, string type, JObject fj)
+        private void TryReadLoft(IFeature feat, IModelDoc2 modelDoc, JObject fj)
         {
             try
             {
+                string type = feat.GetTypeName2() ?? "";
                 // Imported/dummy reference surfaces (type == "RefSurface") have no loft definition;
                 // tag them explicitly as imported_surface instead of misclassifying them as loft.
                 if (string.Equals(type, "RefSurface", StringComparison.OrdinalIgnoreCase))
@@ -1739,6 +1789,58 @@ namespace SolidworksExecution.Services
                 try { lj["reverse_start_tangent"] = def.ReverseStartTangentDirection; } catch { }
                 try { lj["reverse_end_tangent"] = def.ReverseEndTangentDirection; } catch { }
                 if (!isSurf) { try { lj["merge_result"] = def.Merge; } catch { } }
+                // def.Profiles is the ordered section list (IGetProfiles(i) returns profile 1 for
+                // every index on SW2026 and must NOT be used). Requires AccessSelections.
+                bool lacc = false;
+                try { lacc = modelDoc != null && !_skipAccessSelections && def.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
+                try
+                {
+                    try
+                    {
+                        var profs = def.Profiles as object[];
+                        var names = new JArray();
+                        if (profs != null)
+                        {
+                            foreach (var po in profs)
+                            {
+                                string pn = CurveFeatureName(po);
+                                if (!string.IsNullOrEmpty(pn)) names.Add(pn);
+                            }
+                        }
+                        if (names.Count == 0)
+                        {
+                            foreach (var t in ParentFeatureNames(feat, curvesOnly: true))
+                                names.Add(t);
+                        }
+                        if (names.Count > 0)
+                        {
+                            lj["parent_curves"] = names;
+                            lj["profiles"] = names;
+                            lj["profile_count"] = names.Count;
+                        }
+                    }
+                    catch { }
+                    try
+                    {
+                        var guides = def.GuideCurves as object[];
+                        if (guides != null)
+                        {
+                            var garr = new JArray();
+                            foreach (var g in guides)
+                            {
+                                string gn = CurveFeatureName(g);
+                                if (!string.IsNullOrEmpty(gn)) garr.Add(gn);
+                            }
+                            if (garr.Count > 0) lj["guide_curves"] = garr;
+                            lj["guide_curve_count"] = guides.Length;
+                        }
+                    }
+                    catch { }
+                }
+                finally
+                {
+                    if (lacc) { try { def.ReleaseSelectionAccess(); } catch { } }
+                }
                 fj["loft"] = lj;
             }
             catch { }
@@ -2122,13 +2224,23 @@ namespace SolidworksExecution.Services
             {
                 var def = feat.GetDefinition() as IMoveCopyBodyFeatureData;
                 if (def == null) return;
+                // IMoveCopyBodyFeatureData semantics (verified live on SW2026):
+                //   TransformType 1 (Translation): TransformX/Y/Z = translation in meters.
+                //   TransformType 2 (Rotation):    TransformX/Y/Z = rotation angles (Rx,Ry,Rz) in radians.
+                // Use 12 decimals so small translations / angles are not truncated to 1e-6.
                 var mj = new JObject
                 {
                     ["copy"] = def.Copy,
                     ["num_copies"] = def.NumberOfCopies,
                     ["transform_type"] = def.TransformType,
-                    ["transform_xyz"] = new JArray { R6(def.TransformX), R6(def.TransformY), R6(def.TransformZ) },
-                    ["rot_origin"] = new JArray { R6(def.RotationOriginX), R6(def.RotationOriginY), R6(def.RotationOriginZ) },
+                    ["transform_xyz"] = new JArray {
+                        PatternDirectionMath.CleanZero(def.TransformX, 12),
+                        PatternDirectionMath.CleanZero(def.TransformY, 12),
+                        PatternDirectionMath.CleanZero(def.TransformZ, 12) },
+                    ["rot_origin"] = new JArray {
+                        PatternDirectionMath.CleanZero(def.RotationOriginX, 12),
+                        PatternDirectionMath.CleanZero(def.RotationOriginY, 12),
+                        PatternDirectionMath.CleanZero(def.RotationOriginZ, 12) },
                 };
                 bool acc = false;
                 try { acc = !_skipAccessSelections && def.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
@@ -2140,9 +2252,33 @@ namespace SolidworksExecution.Services
                         if (bodies != null)
                         {
                             var arr = new JArray();
+                            var sources = new JObject();
                             foreach (var o in bodies)
-                                if (o is IBody2 b && !string.IsNullOrEmpty(b.Name)) arr.Add(b.Name);
+                            {
+                                if (!(o is IBody2 b) || string.IsNullOrEmpty(b.Name)) continue;
+                                arr.Add(b.Name);
+                                // Map body name -> creating/source feature name (excluding this
+                                // move/copy feature itself) so replay can resolve a runtime feature.
+                                try
+                                {
+                                    var bfeats = b.GetFeatures() as object[];
+                                    string srcName = null;
+                                    if (bfeats != null)
+                                    {
+                                        foreach (var fo in bfeats)
+                                        {
+                                            var bf = fo as IFeature;
+                                            if (bf != null && !string.IsNullOrEmpty(bf.Name)
+                                                && !string.Equals(bf.Name, feat.Name, StringComparison.OrdinalIgnoreCase))
+                                                srcName = bf.Name;
+                                        }
+                                    }
+                                    if (srcName != null) sources[b.Name] = srcName;
+                                }
+                                catch { }
+                            }
                             if (arr.Count > 0) mj["bodies"] = arr;
+                            if (sources.Count > 0) mj["body_sources"] = sources;
                         }
                     }
                     finally
@@ -4050,7 +4186,7 @@ namespace SolidworksExecution.Services
                             var lp = new JObject
                             {
                                 ["count"] = ld.D1TotalInstances,
-                                ["spacing"] = R6(ld.D1Spacing),
+                                ["spacing"] = PatternDirectionMath.CleanZero(ld.D1Spacing, 12),
                             };
                             bool rev = false;
                             try { rev = ld.D1ReverseDirection; } catch { }
@@ -4074,23 +4210,35 @@ namespace SolidworksExecution.Services
                                     }
                                     if (farr.Count > 0) lp["features"] = farr;
                                 }
+
+                                // Authoritative first-instance displacement: GetTransform(i) for
+                                // i >= 1 is the transform of non-seed instance i relative to the seed
+                                // (GetTransform(0) is identity). Its translation already includes
+                                // D1ReverseDirection and exact pattern spacing direction.
+                                double[] instDir = null;
+                                try
+                                {
+                                    var mt1 = ld.GetTransform(1) as MathTransform;
+                                    instDir = PatternDirectionMath.TranslationOf(mt1?.ArrayData as double[]);
+                                }
+                                catch { }
+
                                 double[] dirVec = null;
                                 object d1Obj = null;
                                 try { d1Obj = ld.D1Axis; } catch { }
                                 if (d1Obj is IEdge de)
                                 {
-                                    var dej = BuildEdgeJson(de, -1);
-                                    var av = dej["axis"] as JArray;
-                                    if (av != null && av.Count >= 3)
+                                    // Prefer unrounded model-space endpoints; BuildEdgeJson rounds to R6.
+                                    double[] sp, ep; double uMin, uMax; int ctype;
+                                    if (TryExtractCurveParamsFast(de, out sp, out ep, out uMin, out uMax, out ctype)
+                                        && sp != null && ep != null)
+                                        dirVec = PatternDirectionMath.NormalizeUnit(ep[0] - sp[0], ep[1] - sp[1], ep[2] - sp[2]);
+                                    if (dirVec == null)
                                     {
-                                        dirVec = new[] { (double)av[0], (double)av[1], (double)av[2] };
-                                    }
-                                    else
-                                    {
-                                        var sp = dej["start"] as JArray;
-                                        var ep = dej["end"] as JArray;
-                                        if (sp != null && ep != null && sp.Count >= 3 && ep.Count >= 3)
-                                            dirVec = new[] { (double)ep[0] - (double)sp[0], (double)ep[1] - (double)sp[1], (double)ep[2] - (double)sp[2] };
+                                        var dej = BuildEdgeJson(de, -1);
+                                        var av = dej["axis"] as JArray;
+                                        if (av != null && av.Count >= 3)
+                                            dirVec = PatternDirectionMath.NormalizeUnit((double)av[0], (double)av[1], (double)av[2]);
                                     }
                                 }
                                 else if (d1Obj is IFace2 df)
@@ -4098,14 +4246,78 @@ namespace SolidworksExecution.Services
                                     var dfj = BuildFaceJson(df, -1);
                                     var av = (dfj["axis"] ?? dfj["normal"]) as JArray;
                                     if (av != null && av.Count >= 3)
-                                        dirVec = new[] { (double)av[0], (double)av[1], (double)av[2] };
+                                        dirVec = PatternDirectionMath.NormalizeUnit((double)av[0], (double)av[1], (double)av[2]);
                                 }
-                                if (dirVec != null)
+                                else if (d1Obj is ISketchSegment ss)
                                 {
-                                    string pa = PrincipalAxis(dirVec[0], dirVec[1], dirVec[2]);
-                                    if (pa != null)
-                                        lp["direction"] = pa.ToLowerInvariant();
+                                    // Sketch line / segment reference: IGetStartPoint2/EndPoint2 are in
+                                    // SKETCH space; rotate (no translation) by sketch->model transform.
+                                    try
+                                    {
+                                        var sl = ss as ISketchLine;
+                                        if (sl != null)
+                                        {
+                                            var p0 = sl.IGetStartPoint2();
+                                            var p1 = sl.IGetEndPoint2();
+                                            var skObj = ss.GetSketch() as ISketch;
+                                            var s2m = skObj?.ModelToSketchTransform?.IInverse() as MathTransform;
+                                            if (p0 != null && p1 != null && s2m != null)
+                                                dirVec = PatternDirectionMath.RotateVector(
+                                                    s2m.ArrayData as double[],
+                                                    p1.X - p0.X, p1.Y - p0.Y, p1.Z - p0.Z);
+                                        }
+                                    }
+                                    catch { }
                                 }
+                                else if (d1Obj is IFeature d1Feat)
+                                {
+                                    // Datum plane direction reference (14lu / 3lu): plane normal is
+                                    // local Z = d[6..8] of RefPlane.Transform.ArrayData.
+                                    try
+                                    {
+                                        if (d1Feat.GetSpecificFeature2() is IRefPlane rp)
+                                        {
+                                            double[] td = rp.Transform?.ArrayData as double[];
+                                            if (td != null && td.Length >= 9)
+                                                dirVec = PatternDirectionMath.NormalizeUnit(td[6], td[7], td[8]);
+                                        }
+                                    }
+                                    catch { }
+                                }
+
+                                double[] effDir = PatternDirectionMath.ResolveEffectiveDirection(dirVec, instDir);
+                                if (effDir != null)
+                                {
+                                    effDir = PatternDirectionMath.CleanAndRound(effDir, 12);
+                                    lp["direction_vec"] = new JArray { effDir[0], effDir[1], effDir[2] };
+                                    int sgn;
+                                    string pa = PatternDirectionMath.PrincipalAxisWithSign(effDir[0], effDir[1], effDir[2], out sgn);
+                                    if (pa != null)
+                                    {
+                                        // Canonical axis letter + explicit negative-axis sign via flip.
+                                        lp["direction"] = pa;
+                                        if (sgn < 0) lp["flip"] = true; else lp.Remove("flip");
+                                    }
+                                }
+
+                                // Last instance (index count-1) offset relative to seed, in meters.
+                                try
+                                {
+                                    int nInst = ld.D1TotalInstances;
+                                    if (nInst > 1)
+                                    {
+                                        var mtLast = ld.GetTransform(nInst - 1) as MathTransform;
+                                        double[] ad = mtLast?.ArrayData as double[];
+                                        if (ad != null && ad.Length >= 12)
+                                        {
+                                            lp["last_instance_offset"] = new JArray {
+                                                PatternDirectionMath.CleanZero(ad[9], 12),
+                                                PatternDirectionMath.CleanZero(ad[10], 12),
+                                                PatternDirectionMath.CleanZero(ad[11], 12) };
+                                        }
+                                    }
+                                }
+                                catch { }
                             }
                             catch { }
                             finally

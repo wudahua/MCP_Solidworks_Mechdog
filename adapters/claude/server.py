@@ -2758,7 +2758,8 @@ def create_pattern(
     """Create a linear, circular, mirror, or curve-driven feature pattern.
     UNSUPPORTED: component_pattern is NOT supported by this tool (only
         'linear', 'circular', 'mirror', and 'curve' are accepted).
-    pattern_type='linear': repeats feature_name along direction ('X', 'Y', or 'Z') with spacing (meters) and count instances.
+    pattern_type='linear': repeats feature_name (or multiple seeds in features_json, all selected at mark=4)
+        along direction ('X', 'Y', or 'Z') with spacing (meters) and count instances.
         flip=True patterns toward the NEGATIVE axis (default False = positive).
         Direction maps to default planes: X→Right Plane normal, Y→Top Plane normal, Z→Front Plane normal.
         KNOWN LIMIT: count2/spacing2 are kept for schema compatibility only — passing count2 > 1 fails

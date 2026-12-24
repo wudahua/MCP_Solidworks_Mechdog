@@ -57,6 +57,7 @@ _MAPPABLE_BLOCKS = (
     "surface_extrude", "surface_revolve", "surface_offset", "surface_extend", "surface_cut",
     "trim_surface", "delete_face", "split_line", "move_face", "var_fillet",
     "projected_curve", "surface_boundary", "surface_fill", "knit_surface", "thicken", "ruled_surface", "delete_body", "loft", "sweep", "rib",
+    "move_copy_body",
 )
 
 
@@ -177,6 +178,7 @@ def map_thin_graph(features: dict, read_sketch) -> dict:
             hole_wizard_names.add(_f["name"])
 
     skipped_suppressed_features: list[str] = []
+    unrecovered: list[dict] = []
     try:
         for feature in source_features:
             if not isinstance(feature, dict):
@@ -332,9 +334,11 @@ def map_thin_graph(features: dict, read_sketch) -> dict:
             elif isinstance(loft, dict) and loft.get("is_surface") is True:
                 node = _surface_loft_node(feature, loft, _ensure_curve_or_sketch_id)
             elif isinstance(loft, dict) and loft.get("is_surface") is not True:
-                node = _solid_loft_node(feature, loft, _ensure_curve_or_sketch_id)
+                node = _solid_loft_node(feature, loft, _ensure_curve_or_sketch_id, unrecovered)
             elif isinstance(feature.get("sweep"), dict):
-                node = _solid_sweep_node(feature, feature["sweep"], _ensure_curve_or_sketch_id)
+                node = _solid_sweep_node(feature, feature["sweep"], _ensure_curve_or_sketch_id, unrecovered)
+            elif isinstance(feature.get("move_copy_body"), dict):
+                node = _move_copy_body_node(feature, feature["move_copy_body"], feature_name_to_id)
             elif isinstance(feature.get("rib"), dict):
                 node = _rib_node(feature, feature["rib"], _ensure_curve_or_sketch_id)
             else:
@@ -383,6 +387,8 @@ def map_thin_graph(features: dict, read_sketch) -> dict:
         out_graph["ignored_sketches"] = ignored_sketches
     if skipped_suppressed_features:
         out_graph["skipped_suppressed_features"] = skipped_suppressed_features
+    if unrecovered:
+        out_graph["unrecovered_fields"] = unrecovered
     return out_graph
 
 
@@ -646,9 +652,40 @@ def _linear_pattern_node(feature: dict, block: dict, feature_name_to_id: dict[st
     seed_names = block.get("features")
     if not isinstance(count, int) or isinstance(count, bool) or count < 2:
         raise ThinIrMappingError("RESOLVER_GAP", f"{name}: linear_pattern requires integer count >= 2")
-    if not isinstance(spacing, (int, float)) or spacing <= 0:
+    if not isinstance(spacing, (int, float)) or isinstance(spacing, bool) or spacing <= 0:
         raise ThinIrMappingError("RESOLVER_GAP", f"{name}: linear_pattern requires positive spacing")
-    if direction not in ("x", "y", "z"):
+    flip = block.get("flip") is True
+    dvec_raw = block.get("direction_vec")
+    if dvec_raw is not None:
+        # C# direction_vec is already the EFFECTIVE model-space unit vector (includes reverse /
+        # negative axis). Do NOT apply block["flip"] on top of it.
+        if not _is_valid_3d_point(dvec_raw):
+            raise ThinIrMappingError(
+                "VOCABULARY_GAP", f"{name}: linear_pattern direction_vec must be 3 finite numbers (got {dvec_raw!r})")
+        dx, dy, dz = (float(dvec_raw[0]), float(dvec_raw[1]), float(dvec_raw[2]))
+        norm = math.sqrt(dx * dx + dy * dy + dz * dz)
+        if norm <= 1e-12:
+            raise ThinIrMappingError(
+                "VOCABULARY_GAP", f"{name}: linear_pattern direction_vec has zero magnitude {dvec_raw!r}")
+        ux, uy, uz = dx / norm, dy / norm, dz / norm
+        principal = None
+        pflip = False
+        for idx, val in enumerate((ux, uy, uz)):
+            others = [abs(ux), abs(uy), abs(uz)]
+            others.pop(idx)
+            if abs(val) >= 0.999 and others[0] <= 0.01 and others[1] <= 0.01:
+                principal = "xyz"[idx]
+                pflip = val < 0
+                break
+        if principal is None:
+            raise ThinIrMappingError(
+                "VOCABULARY_GAP",
+                f"{name}: linear_pattern non-principal unit direction vector {ux, uy, uz} "
+                f"(components=({ux:.12g}, {uy:.12g}, {uz:.12g})) is not supported by canonical x/y/z IR; "
+                "refusing to silently snap to a principal axis")
+        direction = principal
+        flip = pflip
+    elif direction not in ("x", "y", "z"):
         raise ThinIrMappingError("RESOLVER_GAP", f"{name}: linear_pattern requires principal direction x/y/z (got {direction!r})")
     if not isinstance(seed_names, list) or not seed_names:
         raise ThinIrMappingError("RESOLVER_GAP", f"{name}: linear_pattern requires non-empty features list")
@@ -659,18 +696,84 @@ def _linear_pattern_node(feature: dict, block: dict, feature_name_to_id: dict[st
             raise ThinIrMappingError(
                 "RESOLVER_GAP", f"{name}: patterned seed feature {sn!r} was not mapped to an earlier node")
         mapped_ids.append(nid)
-    if len(mapped_ids) != 1:
-        raise ThinIrMappingError(
-            "VOCABULARY_GAP", f"{name}: linear_pattern IR currently supports 1 seed feature (got {len(mapped_ids)})")
     node = {
         "type": "linear_pattern",
-        "feature": mapped_ids[0],
         "direction": direction,
         "spacing": float(spacing),
         "count": count,
     }
-    if block.get("flip") is True:
+    if len(mapped_ids) == 1:
+        node["feature"] = mapped_ids[0]
+    else:
+        node["features"] = mapped_ids
+    if flip:
         node["flip"] = True
+    return node
+
+
+def _move_copy_body_node(feature: dict, block: dict, feature_name_to_id: dict[str, str]) -> dict:
+    """Map MoveCopyBody (IMoveCopyBodyFeatureData) -> IR move_copy_body node.
+
+    Supported replay slice: pure translation (transform_type=1) and single-axis rotation
+    (transform_type=2, rotate radians + rot_origin in meters), with copy flag preserving source
+    body (copy=True) or moving it in place (copy=False). Multi-axis rotation fails closed.
+    """
+    name = feature.get("name")
+    bodies = block.get("bodies")
+    if not isinstance(bodies, list) or not bodies:
+        raise ThinIrMappingError("RESOLVER_GAP", f"{name}: move_copy_body requires non-empty bodies list")
+    body_sources = block.get("body_sources") or {}
+    if not isinstance(body_sources, dict):
+        body_sources = {}
+    body_ids: list[str] = []
+    for bn in bodies:
+        if not isinstance(bn, str) or not bn:
+            raise ThinIrMappingError("RESOLVER_GAP", f"{name}: move_copy_body body name must be a non-empty string")
+        nid = feature_name_to_id.get(bn)
+        if not nid:
+            src_feat = body_sources.get(bn)
+            if isinstance(src_feat, str) and src_feat:
+                nid = feature_name_to_id.get(src_feat)
+        if not nid:
+            raise ThinIrMappingError(
+                "RESOLVER_GAP",
+                f"{name}: move_copy_body target body {bn!r} could not be resolved to an earlier mapped body feature")
+        if nid not in body_ids:
+            body_ids.append(nid)
+
+    tt = block.get("transform_type")
+    xyz = block.get("transform_xyz")
+    if not _is_valid_3d_point(xyz):
+        raise ThinIrMappingError("RESOLVER_GAP", f"{name}: move_copy_body transform_xyz must be [x,y,z] finite numbers")
+    ro = block.get("rot_origin")
+    if ro is None:
+        ro = [0.0, 0.0, 0.0]
+    if not _is_valid_3d_point(ro):
+        raise ThinIrMappingError("RESOLVER_GAP", f"{name}: move_copy_body rot_origin must be [x,y,z] finite numbers")
+
+    node: dict[str, Any] = {
+        "type": "move_copy_body",
+        "bodies": body_ids,
+        "copy": block.get("copy") is True,
+    }
+    nc = block.get("num_copies")
+    if isinstance(nc, int) and not isinstance(nc, bool) and nc >= 1:
+        node["num_copies"] = nc
+
+    if tt == 2:
+        rot = [float(v) for v in xyz]
+        nonzero_axes = sum(1 for v in rot if abs(v) > 1e-9)
+        if nonzero_axes > 1:
+            raise ThinIrMappingError(
+                "VOCABULARY_GAP",
+                f"{name}: move_copy_body multi-axis rotation {rot!r} (rad) is not supported by single-axis replay")
+        node["rotate"] = rot
+        node["rot_origin"] = [float(v) for v in ro]
+    elif tt in (0, 1, None):
+        node["translate"] = [float(v) for v in xyz]
+    else:
+        raise ThinIrMappingError(
+            "VOCABULARY_GAP", f"{name}: move_copy_body unsupported transform_type {tt!r}")
     return node
 
 
@@ -1140,7 +1243,18 @@ def _surface_boundary_node(feature: dict, block: dict, ensure_curve_id) -> dict:
     return node
 
 
-def _solid_loft_node(feature: dict, block: dict, ensure_curve_id) -> dict:
+def _record_unrecovered(unrecovered, feature_name: str, ftype: str, fields: list, reason: str) -> None:
+    if unrecovered is None or not fields:
+        return
+    unrecovered.append({
+        "feature": feature_name,
+        "type": ftype,
+        "fields": list(fields),
+        "reason": reason,
+    })
+
+
+def _solid_loft_node(feature: dict, block: dict, ensure_curve_id, unrecovered=None) -> dict:
     """S1 (v0.17.1) + v0.23.0: Map solid loft (Blend) -> IR loft node with guide_curves & G1/G2 tangency."""
     name = feature.get("name", "Loft")
     pcurves = block.get("parent_curves") or block.get("profiles") or []
@@ -1167,14 +1281,32 @@ def _solid_loft_node(feature: dict, block: dict, ensure_curve_id) -> dict:
     for tkey in ("start_tangency", "end_tangency"):
         if block.get(tkey) not in (None, "", "none"):
             node[tkey] = block[tkey]
-    for lkey in ("start_tangent_length", "end_tangent_length"):
-        val = block.get(lkey)
-        if isinstance(val, (int, float)) and not isinstance(val, bool) and float(val) > 0:
-            node[lkey] = float(val)
+    for tkey, lkey in (("start_tangency", "start_tangent_length"), ("end_tangency", "end_tangent_length")):
+        # Tangent lengths only affect tangency-controlled ends (C# passes 1.0 default otherwise).
+        if block.get(tkey) in ("normal_to_profile", "default"):
+            val = block.get(lkey)
+            if isinstance(val, (int, float)) and not isinstance(val, bool) and float(val) > 0:
+                node[lkey] = float(val)
+    for rkey in ("reverse_start_tangent", "reverse_end_tangent"):
+        if block.get(rkey) is True:
+            node[rkey] = True
+
+    lost = []
+    gcount = block.get("guide_curve_count")
+    if isinstance(gcount, int) and not isinstance(gcount, bool) and gcount > len(gids):
+        lost.append("guide_curves")
+    for tkey in ("start_tangency", "end_tangency"):
+        # CreateExtrude (Features.cs) only maps none / normal_to_profile / default to non-zero codes.
+        if block.get(tkey) not in (None, "", "none", "normal_to_profile", "default"):
+            lost.append(tkey)
+    _record_unrecovered(
+        unrecovered, name, "loft", lost,
+        "loft replay cannot fully restore guide curves (non-sketch or unresolved) or tangency modes "
+        "other than none/normal_to_profile/default (tangency_to_face, direction_vector, g1/g2 etc.)")
     return node
 
 
-def _solid_sweep_node(feature: dict, block: dict, ensure_curve_id) -> dict:
+def _solid_sweep_node(feature: dict, block: dict, ensure_curve_id, unrecovered=None) -> dict:
     """S1 (v0.17.1) + v0.23.0: Map solid sweep (Sweep) -> IR sweep node with guide_curves & verified twist."""
     name = feature.get("name", "Sweep")
     prof_name = block.get("profile_sketch")
@@ -1183,15 +1315,21 @@ def _solid_sweep_node(feature: dict, block: dict, ensure_curve_id) -> dict:
     if (not prof_name or not path_name) and len(pcurves) >= 2:
         prof_name = prof_name or pcurves[0]
         path_name = path_name or pcurves[1]
-    prof_id = ensure_curve_id(prof_name) if prof_name else None
+    # Resolve guides and path FIRST and the profile LAST: ensure_curve_id emits sketch nodes into
+    # `nodes` on first encounter, and sweep replay requires the profile sketch to be the LAST
+    # created sketch (activeProfileSketchName) and immediately precede the sweep node in IR.
+    gcurves = block.get("guide_curves") or []
+    gids = [cid for g in gcurves if isinstance(g, str) for cid in (ensure_curve_id(g),) if cid]
     path_id = ensure_curve_id(path_name) if path_name else None
+    prof_id = ensure_curve_id(prof_name) if prof_name else None
     if not prof_id or not path_id:
         raise ThinIrMappingError(
             "VOCABULARY_GAP",
             f"{name}: solid sweep requires resolvable profile ({prof_name}) and path ({path_name}) sketches")
+    if prof_id == path_id:
+        raise ThinIrMappingError(
+            "VOCABULARY_GAP", f"{name}: sweep profile and path must reference different sketches")
     node: dict[str, Any] = {"type": "sweep", "sketch": prof_id, "path": path_id}
-    gcurves = block.get("guide_curves") or []
-    gids = [cid for g in gcurves if isinstance(g, str) for cid in (ensure_curve_id(g),) if cid]
     if gids:
         node["guide_curves"] = gids
     if block.get("merge_result") is False:
@@ -1210,6 +1348,18 @@ def _solid_sweep_node(feature: dict, block: dict, ensure_curve_id) -> dict:
             if not (block.get("twist_verified") is True or block.get("twist_control_type")):
                 raise ThinIrMappingError("VOCABULARY_GAP", f"{name}: twisted sweep not auto-mapped without verified twist params")
             node["twist_turns"] = float(block["twist_turns"])
+
+    lost = []
+    if block.get("maintain_tangency") is True:
+        lost.append("maintain_tangency")
+    gcount = block.get("guide_curve_count")
+    if (isinstance(gcount, int) and not isinstance(gcount, bool) and gcount > len(gids)) or (
+        len(gcurves) > len(gids)
+    ):
+        lost.append("guide_curves")
+    _record_unrecovered(
+        unrecovered, name, "sweep", lost,
+        "sweep replay (lower_sweep) does not replay maintain_tangency or unresolvable/non-sketch guide curves")
     return node
 
 

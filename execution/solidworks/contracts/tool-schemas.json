@@ -625,7 +625,7 @@
     "output": "→ see execution-response.json — created feature name in CadState.Features[0] (e.g. 'Plane1', 'Axis1')"
   },
   "create_pattern": {
-    "description": "Creates a linear, circular, or mirror feature pattern. pattern_type='linear': repeats feature along X/Y/Z direction. pattern_type='circular': repeats feature around a named axis. pattern_type='mirror': mirrors one or more FEATURES about a plane (InsertMirrorFeature2; selection marks features=1, plane=2 per the local CHM). Seed feature must be a solid feature (e.g. 'Boss-Extrude1'). Circular pattern requires a reference axis created with add_reference_geometry.",
+    "description": "Creates a linear, circular, mirror, or curve feature pattern. pattern_type='linear': repeats feature (feature_name or multiple seed features in features_json at mark=4) along X/Y/Z direction. pattern_type='circular': repeats feature around a named axis. pattern_type='mirror': mirrors one or more FEATURES about a plane (InsertMirrorFeature2; selection marks features=1, plane=2 per the local CHM). Seed feature must be a solid feature (e.g. 'Boss-Extrude1'). Circular pattern requires a reference axis created with add_reference_geometry.",
     "input": {
       "operation_id": "string (required, unique idempotency key)",
       "state_version": "integer (required, must match current execution state)",
@@ -641,7 +641,7 @@
         "axis_name": "string (circular only — reference axis name, e.g. 'Axis1')",
         "angle": "number (circular only — degrees; with equal_spacing=true this is the TOTAL spread (use 360 for a full ring), with equal_spacing=false it is the angle BETWEEN adjacent instances)",
         "equal_spacing": "boolean (circular only, default true — true: angle=total spread, evenly divided; false: angle=per-instance spacing, may wrap/overlap)",
-        "features_json": "string (mirror/circular/curve — JSON array of feature tree names, e.g. '[\"Edge-Flange1\",\"Sketched Bend2\"]'; ADR-022 JSON-string idiom)",
+        "features_json": "string (linear/circular/mirror/curve — JSON array of seed feature tree names, e.g. '[\"Edge-Flange1\",\"Sketched Bend2\"]'; linear multi-seed selects all seeds at mark=4; ADR-022 JSON-string idiom)",
         "bodies_json": "string (linear/circular/mirror, optional — JSON array of 0-based solid body indices or body names for multi-body patterns/body mirror, e.g. '[0]' or '[\"Boss-Extrude2\"]')",
         "plane": "string (mirror only — mirror plane name; canonical English default-plane names resolve on any localization; default 'Right Plane')",
         "geometry_pattern": "boolean (mirror/circular, default false — true mirrors/patterns geometry without solving each feature)",
