@@ -423,6 +423,191 @@ def t12_feature_map_pagination() -> dict:
     return {"total_features": total, "page1_count": fm1.get("feature_count"), "page2_count": fm2.get("feature_count"), "created_faces_checked": cf_checked}
 
 
+def t13_target_bodies_multibody_cut() -> dict:
+    """Verify v0.20.2 extrude_feature(cut, target_bodies=[body0_name]) cuts ONLY the targeted body."""
+    graph_base = {
+        "ir_version": "0.1",
+        "units": "meters",
+        "kind": "part",
+        "nodes": [
+            {"id": "s1", "type": "sketch", "ref": {"datum": "front"},
+             "profile": [{"kind": "rectangle", "cx": -0.02, "cy": 0.0, "width": 0.02, "height": 0.02}]},
+            {"id": "b1", "type": "extrude", "sketch": "s1", "operation": "boss", "end": "blind", "depth": 0.02},
+            {"id": "s2", "type": "sketch", "ref": {"datum": "front"},
+             "profile": [{"kind": "rectangle", "cx": 0.02, "cy": 0.0, "width": 0.02, "height": 0.02}]},
+            {"id": "b2", "type": "extrude", "sketch": "s2", "operation": "boss", "end": "blind", "depth": 0.02, "merge_result": False},
+        ],
+    }
+    r0 = server.submit_feature_graph(json.dumps(graph_base), fresh_document=True, close_previous=True, discard_on_failure=True)
+    assert "COMPLETED" in r0, r0
+    bodies_pre = _parse_json_feature(server.analyze_model("bodies")).get("bodies", [])
+    assert len(bodies_pre) == 2, f"Expected 2 bodies before cut, got {len(bodies_pre)}"
+    target_name = bodies_pre[0]["name"]
+
+    # Cut rectangle spans across BOTH cubes (x in [-0.03, +0.03], y in [-0.004, +0.004], depth=0.01)
+    # but target_bodies=[target_name] restricts Feature Scope to body 0 ONLY.
+    graph_cut = {
+        "ir_version": "0.1",
+        "units": "meters",
+        "kind": "part",
+        "nodes": [
+            {"id": "s3", "type": "sketch", "ref": {"datum": "front"},
+             "profile": [{"kind": "rectangle", "cx": 0.0, "cy": 0.0, "width": 0.06, "height": 0.008}]},
+            {"id": "c1", "type": "extrude", "sketch": "s3", "operation": "cut", "end": "blind", "depth": 0.01, "target_bodies": [target_name]},
+        ],
+    }
+    r1 = server.submit_feature_graph(json.dumps(graph_cut), fresh_document=False, close_previous=False, discard_on_failure=False)
+    assert "COMPLETED" in r1, r1
+    bodies_post = _parse_json_feature(server.analyze_model("bodies")).get("bodies", [])
+    assert len(bodies_post) == 2, f"Expected 2 bodies after scoped cut, got {len(bodies_post)}"
+    vols = sorted(float(b.get("volume") or 0.0) for b in bodies_post)
+    # Untouched cube: 0.02^3 = 8.0e-6; scoped-cut cube: 8.0e-6 - (0.02*0.008*0.01) = 6.4e-6
+    assert abs(vols[1] - 8.0e-6) < 2e-7, f"Expected untouched body ~8.0e-6, got {vols}"
+    assert abs(vols[0] - 6.4e-6) < 2e-7, f"Expected cut body ~6.4e-6, got {vols}"
+    try:
+        server.close_document(save=False)
+    except Exception:
+        pass
+    return {"target_body": target_name, "body_volumes": [round(v, 9) for v in vols]}
+
+
+def t14_kernel_coincidence_congruence() -> dict:
+    """Verify v0.21.0 compare_parts(congruence_check='coincidence_transform') across extrude vs revolve."""
+    g_a = {
+        "ir_version": "0.1", "units": "meters", "kind": "part",
+        "nodes": [
+            {"id": "s1", "type": "sketch", "ref": {"datum": "front"},
+             "profile": [{"kind": "circle", "cx": 0.0, "cy": 0.0, "diameter": 0.02}]},
+            {"id": "e1", "type": "extrude", "sketch": "s1", "operation": "boss", "end": "blind", "depth": 0.03},
+        ],
+    }
+    server.submit_feature_graph(json.dumps(g_a), fresh_document=True, close_previous=True, discard_on_failure=True)
+    title_a = server._call_raw("list_documents", {})["cadState"]["activeDocument"]
+
+    g_b = {
+        "ir_version": "0.1", "units": "meters", "kind": "part",
+        "nodes": [
+            {
+                "id": "s1", "type": "sketch",
+                "ref": {"datum": "right"},
+                "frame": {"origin": [0.0, 0.0, 0.0], "xdir": [0.0, 0.0, -1.0], "ydir": [0.0, 1.0, 0.0]},
+                "profile": [
+                    {"kind": "line", "x1": 0.0, "y1": 0.0, "x2": -0.03, "y2": 0.0},
+                    {"kind": "line", "x1": -0.03, "y1": 0.0, "x2": -0.03, "y2": 0.01},
+                    {"kind": "line", "x1": -0.03, "y1": 0.01, "x2": 0.0, "y2": 0.01},
+                    {"kind": "line", "x1": 0.0, "y1": 0.01, "x2": 0.0, "y2": 0.0},
+                ],
+            },
+            {
+                "id": "r1", "type": "revolve", "sketch": "s1", "operation": "boss",
+                "angle_deg": 360.0,
+                "axis": {"x1": 0.0, "y1": 0.0, "x2": -0.03, "y2": 0.0},
+            },
+        ],
+    }
+    server.submit_feature_graph(json.dumps(g_b), fresh_document=True, close_previous=False, discard_on_failure=True)
+    title_b = server._call_raw("list_documents", {})["cadState"]["activeDocument"]
+    try:
+        cmp_out = server.compare_parts(title_a, title_b, congruence_check="coincidence_transform")
+        assert "coincidence_transform=CONGRUENT(matched=1/1" in cmp_out, cmp_out
+        assert "identity=true" in cmp_out, cmp_out
+        return {"doc_a": title_a, "doc_b": title_b, "congruence": "CONGRUENT(1/1, identity=true)"}
+    finally:
+        for fn in (title_b, title_a):
+            try:
+                server._call_raw("close_document", {"document": fn, "save": False})
+            except Exception:
+                pass
+
+
+def t15_step_to_sldprt_l5_roundtrip() -> dict:
+    """Verify v0.22.0 step_to_sldprt achieves L5 + PASS_STRICT_EXTENDED + Gate D/E/F PASS."""
+    cad_planner_dir = str(REPO_ROOT / "cad-planner")
+    if cad_planner_dir not in sys.path:
+        sys.path.insert(0, cad_planner_dir)
+    from step_reverse.corpus import BENCHMARK_PARTS
+
+    spec = next(p for p in BENCHMARK_PARTS if p["id"] == "s05_turned_shaft_bore")
+    with tempfile.TemporaryDirectory(prefix="mechdog_smoke_step_", ignore_cleanup_errors=True) as tmp:
+        ref_prt = str(Path(tmp) / "smoke_s05_ref.SLDPRT")
+        src_stp = str(Path(tmp) / "smoke_s05.STEP")
+        out_prt = str(Path(tmp) / "smoke_s05_rebuilt.SLDPRT")
+        try:
+            server.submit_feature_graph(json.dumps(spec["ir"]), fresh_document=True, close_previous=True, discard_on_failure=True)
+            server.save_document(ref_prt)
+            server.export_document("STEP", src_stp)
+            server._call_raw("close_document", {"document": Path(ref_prt).name, "save": False})
+
+            out = server.step_to_sldprt(
+                src_stp,
+                out_sldprt=out_prt,
+                sketch_mode="fully_defined",
+                verify_gates=True,
+                reference_sldprt=ref_prt,
+            )
+            rep = json.loads(out[out.index("{"):])
+            assert rep.get("achieved_level") == "L5", rep
+            assert rep.get("geometry", {}).get("verdict") == "PASS_STRICT_EXTENDED", rep.get("geometry")
+            assert rep.get("native_tree", {}).get("imported_body_count") == 0, rep.get("native_tree")
+            assert rep.get("editability", {}).get("status") == "PASS", rep.get("editability")
+            assert rep.get("reload", {}).get("status") == "PASS", rep.get("reload")
+            return {
+                "level": rep["achieved_level"],
+                "verdict": rep["geometry"]["verdict"],
+                "dV": rep["geometry"].get("dV"),
+                "native_features": rep["native_tree"].get("native_feature_count"),
+            }
+        finally:
+            for fn in (Path(out_prt).name, Path(ref_prt).name):
+                try:
+                    server._call_raw("close_document", {"document": fn, "save": False})
+                except Exception:
+                    pass
+
+
+def t16_batched_assembly_and_quad_view() -> dict:
+    """Verify v0.23.0 consecutive component batching (exec_calls=1) + quad capture_view(return_image=True)."""
+    with tempfile.TemporaryDirectory(prefix="mechdog_smoke_batch_", ignore_cleanup_errors=True) as tmp:
+        cube_path = str(Path(tmp) / "smoke_batch_cube.SLDPRT")
+        g_part = {
+            "ir_version": "0.1", "units": "meters", "kind": "part",
+            "nodes": [
+                {"id": "s1", "type": "sketch", "ref": {"datum": "front"},
+                 "profile": [{"kind": "rectangle", "cx": 0.0, "cy": 0.0, "width": 0.02, "height": 0.02}]},
+                {"id": "e1", "type": "extrude", "sketch": "s1", "operation": "boss", "end": "blind", "depth": 0.02},
+            ],
+        }
+        asm_title = ""
+        try:
+            server.submit_feature_graph(json.dumps(g_part), fresh_document=True, close_previous=True, discard_on_failure=True)
+            server.save_document(cube_path)
+            server._call_raw("close_document", {"document": Path(cube_path).name, "save": False})
+
+            g_asm = {
+                "ir_version": "0.1", "units": "meters", "kind": "assembly",
+                "nodes": [
+                    {"id": f"c{i}", "type": "component", "source": {"path": cube_path},
+                     "transform": [1, 0, 0, 0, 1, 0, 0, 0, 1, 0.04 * (i - 1), 0.0, 0.0, 1.0], "fixed": True}
+                    for i in range(1, 5)
+                ],
+            }
+            asm_out = server.submit_feature_graph(json.dumps(g_asm), fresh_document=True, close_previous=True, discard_on_failure=True)
+            assert "exec_calls=1" in asm_out, asm_out
+            asm_title = server._call_raw("list_documents", {})["cadState"]["activeDocument"]
+
+            quad_base = str(Path(tmp) / "quad_smoke.png")
+            qv = server.capture_view(quad_base, views="quad", width=320, height=240, return_image=True)
+            assert isinstance(qv, list) and len(qv) == 5, f"Expected 5 MCP blocks, got {type(qv)}"
+            return {"batched_exec_calls": 1, "quad_images": len(qv) - 1}
+        finally:
+            for fn in (asm_title, Path(cube_path).name):
+                if fn:
+                    try:
+                        server._call_raw("close_document", {"document": fn, "save": False})
+                    except Exception:
+                        pass
+
+
 TESTS = [
     ("T1", "split_body", t1_split_body),
     ("T2", "convert_to_sheet_metal", t2_convert_to_sheet_metal),
@@ -436,6 +621,10 @@ TESTS = [
     ("T10", "ir_face_loop_outer_fillet", t10_ir_face_loop_outer_fillet),
     ("T11", "edges_length_zero_com", t11_edges_length_zero_com),
     ("T12", "feature_map_pagination", t12_feature_map_pagination),
+    ("T13", "target_bodies_multibody_cut", t13_target_bodies_multibody_cut),
+    ("T14", "kernel_coincidence_congruence", t14_kernel_coincidence_congruence),
+    ("T15", "step_to_sldprt_l5_roundtrip", t15_step_to_sldprt_l5_roundtrip),
+    ("T16", "batched_assembly_and_quad_view", t16_batched_assembly_and_quad_view),
 ]
 
 
