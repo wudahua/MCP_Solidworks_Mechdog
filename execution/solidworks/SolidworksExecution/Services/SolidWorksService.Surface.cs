@@ -2101,6 +2101,23 @@ namespace SolidworksExecution.Services
                         if (!sel)
                             sel = SelectBodyByName(modelDoc, bn, i > 0, 1, (int)swBodyType_e.swSheetBody);
                         if (!sel)
+                        {
+                            // Fallback: bn is a source feature name (body was renamed by an earlier
+                            // move/copy or differs from feature name) — select the feature's body faces.
+                            var bfeat = FindFeatureByName(modelDoc, bn, null);
+                            var mFaces = bfeat?.GetFaces() as object[];
+                            if (mFaces != null)
+                            {
+                                var selData = modelDoc.ISelectionManager.CreateSelectData();
+                                selData.Mark = 1;
+                                foreach (var fo in mFaces)
+                                {
+                                    var mb = (fo as IFace2)?.GetBody() as IBody2;
+                                    if (mb != null && mb.Select2(i > 0, selData)) { sel = true; break; }
+                                }
+                            }
+                        }
+                        if (!sel)
                             return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                                 "BODY_NOT_FOUND", $"Body '{bn}' not found (neither solid nor surface body).");
                     }

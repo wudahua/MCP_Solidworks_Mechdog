@@ -469,9 +469,10 @@ def lower_sweep(node, guide_names=None):
     return [Op("extrude_feature", params, "sweep along path node %s" % node["path"])]
 
 
-def lower_linear_pattern(node):
-    """linear_pattern -> ONE create_pattern(linear). The seed feature's RUNTIME name flows via
-    node_feature (circular_pattern's mechanism). direction is the canonical axis letter (the
+def lower_linear_pattern(node, feature_names=None):
+    """linear_pattern -> ONE create_pattern(linear). Single seed's RUNTIME name flows via
+    node_feature (circular_pattern's mechanism); multi-seed `features` passes compiled runtime
+    names via features_json (Mark=4). direction is the canonical axis letter (the
     tool selects the default plane whose normal is that axis); 'flip' (v0.7.0 tool extension)
     patterns toward the NEGATIVE axis. Single direction by design — the tool's documented D2 is
     unwired in C# (recorded gap); grids compose as a pattern OF a pattern."""
@@ -482,6 +483,9 @@ def lower_linear_pattern(node):
     if node.get("bodies") is not None:
         params["bodies_json"] = json.dumps(node["bodies"])
         seed_desc = "bodies=%s" % (node["bodies"],)
+    elif node.get("features") is not None:
+        params["features_json"] = json.dumps(feature_names or [])
+        seed_desc = "features=%s" % (node["features"],)
     else:
         params["feature_name"] = node_feature(node["feature"])
         seed_desc = "seed = node %s" % (node["feature"],)

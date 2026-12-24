@@ -485,13 +485,14 @@
       "is_norm_to_sketch": "boolean (optional, default false — false = extrusion parallel to the sketch, the classic line rib)"
     },
     "linear_pattern": {
-      "description": "Linear feature or solid-body pattern along a canonical axis. Lowers to create_pattern(linear); feature mode resolves the seed's RUNTIME feature name (node_feature), while body mode (v0.5.0 `bodies`, Mark=256) patterns solid bodies directly for merge_result=false multi-body parts. SINGLE direction by design; a GRID composes as a pattern OF a pattern.",
-      "feature": "string (mutually exclusive with bodies) — id of an earlier feature-producing node: the pattern seed",
-      "bodies": "array of >= 1 non-negative integers (0-based body indices) or body name strings (optional, v0.5.0, mutually exclusive with feature — patterns solid bodies at Mark=256)",
-      "direction": "string — 'x' | 'y' | 'z' (canonical model axis; the tool selects the default plane whose normal is that axis)",
+      "description": "Linear feature or solid-body pattern along a canonical axis. Lowers to create_pattern(linear); feature mode resolves the seed's RUNTIME feature name (node_feature), multi-seed `features` resolves every seed's runtime feature name into features_json (mark=4), while body mode (v0.5.0 `bodies`, Mark=256) patterns solid bodies directly for merge_result=false multi-body parts. SINGLE direction by design; a GRID composes as a pattern OF a pattern.",
+      "feature": "string (mutually exclusive with features and bodies) — id of an earlier feature-producing node: the single pattern seed",
+      "features": "array of >= 1 earlier feature-producing node ids (mutually exclusive with feature and bodies) — multi-seed form; runtime names are compiled into features_json (Mark=4)",
+      "bodies": "array of >= 1 non-negative integers (0-based body indices) or body name strings (optional, v0.5.0, mutually exclusive with feature/features — patterns solid bodies at Mark=256)",
+      "direction": "string — 'x' | 'y' | 'z' (canonical model axis; positive axis direction letter, tool selects the default plane whose normal is that axis)",
       "spacing": "number — meters (> 0): distance between adjacent instances",
       "count": "integer >= 2 — total instances incl. the seed",
-      "flip": "boolean (optional, default false — pattern toward the NEGATIVE axis; exposed v0.7.0 via FeatureLinearPattern3's FlipDir1)"
+      "flip": "boolean (optional, default false — pattern toward the NEGATIVE axis; combined with direction gives signed direction sign = flip ? -1 : +1, matching direction_vec[axis])"
     },
     "circular_pattern": {
       "description": "Circular feature or solid-body pattern with one/multiple feature seeds or solid bodies (v0.5.0 `bodies`, Mark=256). MechDog 0.8.0+ supports features[], geometry_pattern, and bodies[]; the compiler resolves runtime seed names and creates the axis from two datum planes.",

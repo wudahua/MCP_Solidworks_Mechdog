@@ -165,11 +165,14 @@ class TestV091ThinIrMapper(unittest.TestCase):
             "flip": True,
         })
 
-    def test_linear_pattern_multi_seed_rejected_honestly(self):
+    def test_linear_pattern_multi_seed_maps_features_list(self):
         feat = {"name": "LPattern2"}
         blk = {"count": 3, "spacing": 0.01, "direction": "y", "features": ["F1", "F2"]}
-        with self.assertRaises(thin_ir_mapper.ThinIrMappingError):
-            thin_ir_mapper._linear_pattern_node(feat, blk, {"F1": "n1", "F2": "n2"})
+        nd = thin_ir_mapper._linear_pattern_node(feat, blk, {"F1": "n1", "F2": "n2"})
+        self.assertEqual(nd["features"], ["n1", "n2"])
+        self.assertNotIn("feature", nd)
+        self.assertEqual(nd["direction"], "y")
+        self.assertNotIn("flip", nd)
 
 
 class TestV091ServerForwarding(unittest.TestCase):

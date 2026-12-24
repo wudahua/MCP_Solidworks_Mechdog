@@ -3724,10 +3724,10 @@ namespace SolidworksExecution.Services
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "MISSING_PARAMETER",
                         "pattern_type is required: 'linear', 'circular', 'mirror', or 'curve'.");
-                if (string.IsNullOrEmpty(featureName) && patternType == "linear" && !hasBodyArray)
+                if (string.IsNullOrEmpty(featureName) && patternType == "linear" && !hasBodyArray && !hasFeatureArray)
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "MISSING_PARAMETER",
-                        "linear requires feature_name or bodies_json (the pattern seed).");
+                        "linear requires feature_name, features_json, or bodies_json (the pattern seed).");
                 if (string.IsNullOrEmpty(featureName) && (patternType == "circular" || patternType == "curve") && !hasFeatureArray && !hasBodyArray)
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "MISSING_PARAMETER",
@@ -3767,6 +3767,40 @@ namespace SolidworksExecution.Services
                         if (!SelectSolidBodiesForPattern(modelDoc, patternBodiesJson, 256, out bodyCount, out bodyErr))
                             return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                                 "BODY_NOT_FOUND", bodyErr, stage: "select_bodies");
+                    }
+                    else if (hasFeatureArray)
+                    {
+                        // Multi-seed linear pattern: all seed features selected at mark=4 (same
+                        // selection convention as circular_pattern and FeatureLinearPattern3).
+                        List<string> seedNames = new List<string>();
+                        try
+                        {
+                            var arr = JArray.Parse(patternFeaturesJson);
+                            foreach (var t in arr) seedNames.Add(t.ToString());
+                        }
+                        catch
+                        {
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "INVALID_PARAMETER", "features_json must be a valid JSON array of feature names.",
+                                stage: "select_seeds");
+                        }
+                        if (seedNames.Count == 0 || seedNames.Any(string.IsNullOrWhiteSpace))
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "MISSING_PARAMETER", "linear pattern seed names must be non-empty.", stage: "select_seeds");
+                        for (int i = 0; i < seedNames.Count; i++)
+                        {
+                            string seed = seedNames[i];
+                            bool featSel = modelDoc.Extension.SelectByID2(seed, "BODYFEATURE", 0, 0, 0, i > 0, 4, null, 0);
+                            if (!featSel)
+                            {
+                                var fallback = FindFeatureByName(modelDoc, seed, null);
+                                featSel = fallback != null && fallback.Select2(i > 0, 4);
+                            }
+                            if (!featSel)
+                                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                    "FEATURE_NOT_FOUND", $"Seed feature '{seed}' not found at mark=4.",
+                                    stage: "select_seeds", selectedCount: i, requiredCount: seedNames.Count);
+                        }
                     }
                     else
                     {
