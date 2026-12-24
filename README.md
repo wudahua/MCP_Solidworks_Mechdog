@@ -1,8 +1,8 @@
-# MCP_Solidworks_Mechdog 0.26.3
+# MCP_Solidworks_Mechdog 0.26.4
 
-![version](https://img.shields.io/badge/version-0.26.3-blue) ![license](https://img.shields.io/badge/license-AGPL--3.0-green) ![platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey) ![python](https://img.shields.io/badge/python-3.9%2B-blue) ![SolidWorks](https://img.shields.io/badge/SolidWorks-2024%20%2F%202025%20%2F%202026-orange) ![MCP](https://img.shields.io/badge/MCP-stdio-purple)
+![version](https://img.shields.io/badge/version-0.26.4-blue) ![license](https://img.shields.io/badge/license-AGPL--3.0-green) ![platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey) ![python](https://img.shields.io/badge/python-3.9%2B-blue) ![SolidWorks](https://img.shields.io/badge/SolidWorks-2024%20%2F%202025%20%2F%202026-orange) ![MCP](https://img.shields.io/badge/MCP-stdio-purple)
 
-当前正式版 **`v0.26.3`**（2026-12-24，公开工具 **84** / `search` 发现模式置顶 **5** 工具，14 个资源 + 2 个模板，离线门禁 **30/30 PASS**，实机冒烟 **16/16 PASS**，预编译执行层严格 10 文件白名单）。本版打穿 **PS5 游戏手柄 `middlePanel + outerTopPanel` 完整 18 节点纯 IR 从零实机重建**：**① Style Spline 离曲线控制多边形自动检测与 33 点真实 `ICurve` 采样**（消除 2D/3D 样式样条 1~2mm 曲线漂移）；**② `NetBlend`（`IBoundaryBossFeatureData`）SelectionManager 空槽位父曲面边几何自动恢复**（通过反方向草图端点贴合度找回被 SW COM 返回 `null` 的上游曲面边）；**③ `surface_boundary` 全链透传 `profile_edges_first` 保持 D1 混合边+曲线几何顺序**。[实机冒烟基线](docs/LIVE_SMOKE_BASELINE.md) · [GitHub Release](https://github.com/wudahua/MCP_Solidworks_Mechdog/releases/tag/v0.26.3)
+当前正式版 **`v0.26.4`**（2026-12-24，公开工具 **84** / `search` 发现模式置顶 **5** 工具，14 个资源 + 2 个模板，离线门禁 **31/31 PASS**，实机冒烟 **16/16 PASS**，预编译执行层严格 10 文件白名单）。本版将 **PS5 游戏手柄实机纯 IR 重建推进至前 51 特征 / 26 节点 26/26 COMPLETED**：**① 圆形轮廓曲面扫描全链打通**（`InsertSweepSurface3` + `circular_profile`/`circular_diameter` + `<N>` 派生路径基名回退 + `TryReadSweep` 父曲线兜底）；**② `surface_trim` `pick_points` 多层容错回退**（隔离 `PiecesToKeep` COM 异常，支持自由曲面 UV 求值与片体特征回读）；**③ `surface_extend` 精确 `edge_anchors` 提取、`fallback_surface_body` 缝合片体回退与凹面线性切向重试**；**④ `ISurfExtrudeFeatureData` 几何母线边方向检测**。[实机冒烟基线](docs/LIVE_SMOKE_BASELINE.md) · [GitHub Release](https://github.com/wudahua/MCP_Solidworks_Mechdog/releases/tag/v0.26.4)
 
 > 让 AI 客户端通过 MCP，直接在 SolidWorks 里创建与逆向重建**原生可编辑的参数化特征树**——不是死网格，也不是脚本录屏模拟。
 

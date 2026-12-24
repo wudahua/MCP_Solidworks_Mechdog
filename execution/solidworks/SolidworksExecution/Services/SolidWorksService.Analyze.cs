@@ -1130,30 +1130,74 @@ namespace SolidworksExecution.Services
                         }
                     }
                     catch { }
-                    // v0.26.2: Detect explicit direction reference plane (required when extruding a 3D sketch).
+                    // v0.26.2 + v0.26.4: Detect explicit direction reference plane (required when extruding a 3D sketch).
+                    // Prefer geometric ruling-edge direction from feat.GetFaces() (length ~= depth) so we never pick
+                    // an unrelated RefPlane parent (e.g. Front Plane vs Top Plane on PS5 Surface-Extrude1).
                     try
                     {
-                        object[] seParents = feat.GetParents() as object[];
-                        if (seParents != null)
+                        string geomDirPlane = null;
+                        if (depth > 1e-6)
                         {
-                            foreach (var po in seParents)
+                            var seFaces = feat.GetFaces() as object[];
+                            if (seFaces != null)
                             {
-                                var pf = po as IFeature;
-                                if (pf == null) continue;
-                                if (string.Equals(pf.GetTypeName2(), "RefPlane", StringComparison.OrdinalIgnoreCase))
+                                foreach (var fo in seFaces)
                                 {
-                                    var rp = pf.GetSpecificFeature2() as IRefPlane;
-                                    if (rp != null && rp.Transform != null)
+                                    var face = fo as IFace2;
+                                    var fEdges = face?.GetEdges() as object[];
+                                    if (fEdges == null) continue;
+                                    foreach (var eo in fEdges)
                                     {
-                                        double[] ad = rp.Transform.ArrayData as double[];
-                                        if (ad != null && ad.Length >= 9)
+                                        var ed = eo as IEdge;
+                                        if (ed == null) continue;
+                                        var ejTmp = BuildEdgeJson(ed, -1);
+                                        var sArr = ejTmp["start"] as JArray;
+                                        var eArr = ejTmp["end"] as JArray;
+                                        if (sArr == null || eArr == null || sArr.Count < 3 || eArr.Count < 3) continue;
+                                        double dx = eArr[0].Value<double>() - sArr[0].Value<double>();
+                                        double dy = eArr[1].Value<double>() - sArr[1].Value<double>();
+                                        double dz = eArr[2].Value<double>() - sArr[2].Value<double>();
+                                        double clen = Math.Sqrt(dx * dx + dy * dy + dz * dz);
+                                        if (clen > 0.7 * depth && clen < 1.35 * depth)
                                         {
-                                            string ax = PrincipalAxis(ad[6], ad[7], ad[8]);
-                                            string dp = DefaultPlaneForAxis(ax);
-                                            if (dp != null)
+                                            double ax = Math.Abs(dx) / clen, ay = Math.Abs(dy) / clen, az = Math.Abs(dz) / clen;
+                                            if (az >= 0.9) { geomDirPlane = "Front Plane"; break; }
+                                            if (ay >= 0.9) { geomDirPlane = "Top Plane"; break; }
+                                            if (ax >= 0.9) { geomDirPlane = "Right Plane"; break; }
+                                        }
+                                    }
+                                    if (geomDirPlane != null) break;
+                                }
+                            }
+                        }
+                        if (geomDirPlane != null)
+                        {
+                            sej["direction_plane"] = geomDirPlane;
+                        }
+                        else
+                        {
+                            object[] seParents = feat.GetParents() as object[];
+                            if (seParents != null)
+                            {
+                                foreach (var po in seParents)
+                                {
+                                    var pf = po as IFeature;
+                                    if (pf == null) continue;
+                                    if (string.Equals(pf.GetTypeName2(), "RefPlane", StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        var rp = pf.GetSpecificFeature2() as IRefPlane;
+                                        if (rp != null && rp.Transform != null)
+                                        {
+                                            double[] ad = rp.Transform.ArrayData as double[];
+                                            if (ad != null && ad.Length >= 9)
                                             {
-                                                sej["direction_plane"] = dp;
-                                                break;
+                                                string ax = PrincipalAxis(ad[6], ad[7], ad[8]);
+                                                string dp = DefaultPlaneForAxis(ax);
+                                                if (dp != null)
+                                                {
+                                                    sej["direction_plane"] = dp;
+                                                    break;
+                                                }
                                             }
                                         }
                                     }
@@ -1229,6 +1273,36 @@ namespace SolidworksExecution.Services
                     };
                     string ps = FirstParentNonSketchName(feat);
                     if (!string.IsNullOrEmpty(ps)) ej["parent_surface"] = ps;
+                    // v0.26.4: Extract exact extended edge anchors via AccessSelections -> extDef.Items.
+                    bool extAcc = false;
+                    try { extAcc = !_skipAccessSelections && extDef.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
+                    if (extAcc)
+                    {
+                        try
+                        {
+                            var extEdges = new JArray();
+                            var seenKeys = new HashSet<string>();
+                            var items = extDef.Items as object[];
+                            if (items != null)
+                            {
+                                foreach (var itRaw in items)
+                                {
+                                    object it = itRaw is System.Runtime.InteropServices.DispatchWrapper dw ? dw.WrappedObject : itRaw;
+                                    IEdge ed = it as IEdge ?? (it is ICoEdge co ? co.GetEdge() as IEdge : null);
+                                    if (ed != null)
+                                    {
+                                        var ejTmp = BuildEdgeJson(ed, -1);
+                                        var mid = ejTmp["mid"] as JArray;
+                                        string k = mid != null ? $"{mid[0]},{mid[1]},{mid[2]}" : Guid.NewGuid().ToString();
+                                        if (seenKeys.Add(k)) extEdges.Add(ejTmp);
+                                    }
+                                }
+                            }
+                            if (extEdges.Count > 0) ej["edge_anchors"] = extEdges;
+                        }
+                        catch { }
+                        finally { try { extDef.ReleaseSelectionAccess(); } catch { } }
+                    }
                     fj["surface_extend"] = ej;
                     return;
                 }
@@ -1918,6 +1992,15 @@ namespace SolidworksExecution.Services
                 {
                     if (acc) { try { def.ReleaseSelectionAccess(); } catch { } }
                 }
+                if (sj["path_sketch"] == null)
+                {
+                    var pcurves = ParentFeatureNames(feat, curvesOnly: true);
+                    if (pcurves.Count > 0)
+                    {
+                        sj["parent_curves"] = pcurves;
+                        if (def.CircularProfile) sj["path_sketch"] = pcurves[0].Value<string>();
+                    }
+                }
                 fj["sweep"] = sj;
             }
             catch { }
@@ -2428,45 +2511,185 @@ namespace SolidworksExecution.Services
                         if (pfs.Count > 0) toolArr = pfs;
                     }
                     if (toolArr.Count > 0) tj["trim_tools"] = toolArr;
-                    // v0.18.0 + v0.18.2 (R3): Extract PiecesToKeep face/body UV-midpoints as pick_points.
+                    // v0.18.0 + v0.18.2 + v0.26.4: Extract PiecesToKeep face/body UV-midpoints as pick_points,
+                    // supporting both planar ("point") and freeform B-spline ("near" / UV-Evaluate) faces.
+                    Func<IFace2, JArray> facePickPt = (IFace2 f2) =>
+                    {
+                        if (f2 == null) return null;
+                        var j = BuildFaceJson(f2, -1);
+                        if (j["point"] is JArray pa && pa.Count >= 3) return (JArray)pa.DeepClone();
+                        if (j["near"] is JArray na && na.Count >= 3) return (JArray)na.DeepClone();
+                        try
+                        {
+                            var sf = f2.IGetSurface();
+                            var uv = f2.GetUVBounds() as double[];
+                            if (sf != null && uv != null && uv.Length >= 4)
+                            {
+                                var ev = sf.Evaluate(0.5 * (uv[0] + uv[1]), 0.5 * (uv[2] + uv[3]), 0, 0) as double[];
+                                if (ev != null && ev.Length >= 3)
+                                    return new JArray { R6(ev[0]), R6(ev[1]), R6(ev[2]) };
+                            }
+                        }
+                        catch { }
+                        return null;
+                    };
+                    var pts = new JArray();
+                    var pAnchors = new JArray();
+                    var parentFallbackPts = new JArray();
                     try
                     {
                         var pieces = def.PiecesToKeep as object[];
                         if (pieces != null && pieces.Length > 0)
                         {
-                            var pts = new JArray();
-                            var pAnchors = new JArray();
-                            foreach (var po in pieces)
+                            foreach (var poRaw in pieces)
                             {
+                                object po = poRaw is System.Runtime.InteropServices.DispatchWrapper dw ? dw.WrappedObject : poRaw;
                                 if (po is IFace2 pf)
                                 {
-                                    var pfj = BuildFaceJson(pf, -1);
-                                    pAnchors.Add(pfj);
-                                    if (pfj["point"] is JArray pArr && pArr.Count >= 3)
-                                        pts.Add(pArr.DeepClone());
+                                    pAnchors.Add(BuildFaceJson(pf, -1));
+                                    var fp = facePickPt(pf);
+                                    if (fp != null) pts.Add(fp);
                                 }
                                 else if (po is IBody2 pb)
                                 {
                                     var bFaces = pb.GetFaces() as object[];
                                     if (bFaces != null && bFaces.Length > 0 && bFaces[0] is IFace2 bf)
                                     {
-                                        var bfj = BuildFaceJson(bf, -1);
-                                        pAnchors.Add(bfj);
-                                        if (bfj["point"] is JArray bArr && bArr.Count >= 3)
-                                            pts.Add(bArr.DeepClone());
+                                        pAnchors.Add(BuildFaceJson(bf, -1));
+                                        var fp = facePickPt(bf);
+                                        if (fp != null) pts.Add(fp);
                                     }
                                 }
                             }
-                            if (pts.Count > 0) tj["pick_points"] = pts;
-                            if (pAnchors.Count > 0) tj["piece_face_anchors"] = pAnchors;
                         }
                     }
                     catch { }
+                    try
+                    {
+                        if (pts.Count == 0)
+                        {
+                            var toolNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                            foreach (var tok in toolArr) { var s = tok.Value<string>(); if (!string.IsNullOrEmpty(s)) toolNames.Add(s); }
+                            var allParents = feat.GetParents() as object[];
+                            if (allParents != null)
+                            {
+                                var parentNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                                foreach (var po in allParents)
+                                {
+                                    var pf = po as IFeature;
+                                    if (pf == null || string.IsNullOrEmpty(pf.Name) || toolNames.Contains(pf.Name)) continue;
+                                    parentNames.Add(pf.Name);
+                                    try
+                                    {
+                                        var pKids = pf.GetChildren() as object[];
+                                        if (pKids != null)
+                                        {
+                                            foreach (var ko in pKids)
+                                                if (ko is IFeature kf && !string.IsNullOrEmpty(kf.Name) && !toolNames.Contains(kf.Name) && kf.Name != feat.Name)
+                                                    parentNames.Add(kf.Name);
+                                        }
+                                    }
+                                    catch { }
+                                    var pfaces = pf.GetFaces() as object[];
+                                    if (pfaces != null && pfaces.Length > 0 && pfaces[0] is IFace2 pface)
+                                    {
+                                        var fp = facePickPt(pface);
+                                        if (fp != null) { parentFallbackPts.Add(fp); break; }
+                                    }
+                                }
+                                if (parentFallbackPts.Count == 0 && parentNames.Count > 0 && modelDoc is IPartDoc pd)
+                                {
+                                    var sBodies = pd.GetBodies2((int)swBodyType_e.swSheetBody, false) as object[];
+                                    if (sBodies != null)
+                                    {
+                                        foreach (var bo in sBodies)
+                                        {
+                                            var sb = bo as IBody2;
+                                            if (sb == null) continue;
+                                            bool bodyNameHit = !string.IsNullOrEmpty(sb.Name) && parentNames.Contains(sb.Name);
+                                            var bFaces = sb.GetFaces() as object[];
+                                            if (bFaces == null) continue;
+                                            foreach (var fo in bFaces)
+                                            {
+                                                var bf2 = fo as IFace2;
+                                                if (bf2 == null) continue;
+                                                string fOwner = "";
+                                                try { fOwner = (bf2.GetFeature() as IFeature)?.Name ?? ""; } catch { }
+                                                if (!bodyNameHit && (string.IsNullOrEmpty(fOwner) || !parentNames.Contains(fOwner)))
+                                                    continue;
+                                                var fp = facePickPt(bf2);
+                                                if (fp != null) { parentFallbackPts.Add(fp); break; }
+                                            }
+                                            if (parentFallbackPts.Count > 0) break;
+                                        }
+                                        // Fallback 3: any non-trim-tool sheet body present right before this trim.
+                                        if (parentFallbackPts.Count == 0)
+                                        {
+                                            foreach (var bo in sBodies)
+                                            {
+                                                var sb = bo as IBody2;
+                                                if (sb == null || (!string.IsNullOrEmpty(sb.Name) && toolNames.Contains(sb.Name))) continue;
+                                                var bFaces = sb.GetFaces() as object[];
+                                                if (bFaces != null && bFaces.Length > 0 && bFaces[0] is IFace2 bf2)
+                                                {
+                                                    var fp = facePickPt(bf2);
+                                                    if (fp != null) { parentFallbackPts.Add(fp); break; }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    catch { }
+                    if (pts.Count > 0) tj["pick_points"] = pts;
+                    if (pAnchors.Count > 0) tj["piece_face_anchors"] = pAnchors;
+                    if (pts.Count == 0 && parentFallbackPts.Count > 0) tj["parent_fallback_pick_points"] = parentFallbackPts;
                 }
                 finally
                 {
                     if (acc) { try { def.ReleaseSelectionAccess(); } catch { } }
                 }
+                if (tj["pick_points"] == null)
+                {
+                    try
+                    {
+                        var postPts = new JArray();
+                        var postFaces = feat.GetFaces() as object[];
+                        if (postFaces != null)
+                        {
+                            foreach (var fo in postFaces)
+                            {
+                                if (fo is IFace2 sf)
+                                {
+                                    var sfj = BuildFaceJson(sf, -1);
+                                    var sArr = (sfj["point"] as JArray) ?? (sfj["near"] as JArray);
+                                    if (sArr != null && sArr.Count >= 3)
+                                    {
+                                        postPts.Add(sArr.DeepClone());
+                                        break;
+                                    }
+                                    var surf2 = sf.IGetSurface();
+                                    var uv2 = sf.GetUVBounds() as double[];
+                                    if (surf2 != null && uv2 != null && uv2.Length >= 4)
+                                    {
+                                        var ev2 = surf2.Evaluate(0.5 * (uv2[0] + uv2[1]), 0.5 * (uv2[2] + uv2[3]), 0, 0) as double[];
+                                        if (ev2 != null && ev2.Length >= 3)
+                                        {
+                                            postPts.Add(new JArray { R6(ev2[0]), R6(ev2[1]), R6(ev2[2]) });
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (postPts.Count > 0) tj["pick_points"] = postPts;
+                        else if (tj["parent_fallback_pick_points"] != null) tj["pick_points"] = tj["parent_fallback_pick_points"];
+                    }
+                    catch { }
+                }
+                tj.Remove("parent_fallback_pick_points");
                 fj["trim_surface"] = tj;
             }
             catch { }

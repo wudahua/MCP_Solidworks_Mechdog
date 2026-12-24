@@ -1351,8 +1351,13 @@ def validate(graph, *, require_sketch_frame=False):
         elif ntype == "surface_sweep":
             sk = node.get("sketch")
             pth = node.get("path")
-            if not isinstance(sk, str) or seen.get(sk) not in ("sketch", "sketch_3d"):
-                errors.append("%s: 'sketch' must reference an earlier sketch or sketch_3d node." % label)
+            circ = node.get("circular_profile") is True
+            if circ:
+                if not _is_pos_number(node.get("circular_diameter")):
+                    errors.append("%s: 'circular_diameter' must be a positive number when circular_profile=true." % label)
+            else:
+                if not isinstance(sk, str) or seen.get(sk) not in ("sketch", "sketch_3d"):
+                    errors.append("%s: 'sketch' must reference an earlier sketch or sketch_3d node." % label)
             if not isinstance(pth, str) or seen.get(pth) not in ("sketch", "sketch_3d", "helix", "projected_curve", "intersection_curve"):
                 errors.append("%s: 'path' must reference an earlier sketch, sketch_3d, helix, or curve node." % label)
             guides = node.get("guide_curves")

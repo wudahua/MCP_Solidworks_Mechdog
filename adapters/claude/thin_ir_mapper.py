@@ -168,12 +168,17 @@ def map_thin_graph(features: dict, read_sketch, *, allow_unconsumed_sketches: bo
         """Resolve an already-mapped node ID or emit a 2D/3D sketch node on demand."""
         if cname in feature_name_to_id:
             return feature_name_to_id[cname]
-        if cname in all_sketches_3d:
-            sk3_feat = all_sketches_3d[cname]
-            unconsumed_sketches.pop(cname, None)
-            preconsumed_sketches.add(cname)
+        base_cname = _sketch_base_name(cname)
+        if base_cname != cname and base_cname in feature_name_to_id:
+            return feature_name_to_id[base_cname]
+        if cname in all_sketches_3d or base_cname in all_sketches_3d:
+            key3 = cname if cname in all_sketches_3d else base_cname
+            sk3_feat = all_sketches_3d[key3]
+            unconsumed_sketches.pop(key3, None)
+            preconsumed_sketches.add(key3)
             sid = "n%d" % (len(nodes) + 1)
             nodes.append(_sketch_3d_node(sk3_feat, sid, read_sketch))
+            feature_name_to_id[key3] = sid
             feature_name_to_id[cname] = sid
             return sid
         if cname in unconsumed_sketches:
@@ -1150,6 +1155,17 @@ def _surface_extend_node(feature: dict, block: dict, feature_name_to_id: dict[st
     node = {"type": "surface_extend", "surface": sid, "distance": float(dist)}
     if block.get("extend_linear") is True:
         node["extend_linear"] = True
+    ea_raw = block.get("edge_anchors")
+    if isinstance(ea_raw, list) and ea_raw:
+        anchors = []
+        for e in ea_raw:
+            if isinstance(e, dict) and isinstance(e.get("mid"), list) and len(e["mid"]) == 3:
+                anc: dict[str, Any] = {"near": [float(e["mid"][0]), float(e["mid"][1]), float(e["mid"][2])]}
+                if isinstance(e.get("kind"), str) and e["kind"] not in ("", "other"):
+                    anc["kind"] = e["kind"]
+                anchors.append(anc)
+        if anchors:
+            node["edge_anchors"] = anchors
     return node
 
 

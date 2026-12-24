@@ -135,6 +135,10 @@ COMMANDS: list[tuple[str, list[str]]] = [
         "style_spline_and_netblend_edge_v0263",
         [str(ROOT / "adapters/claude/tests/test_v0263_style_spline_and_netblend_edge.py")],
     ),
+    (
+        "trim_extend_circular_sweep_v0264",
+        [str(ROOT / "adapters/claude/tests/test_v0264_trim_extend_circular_sweep.py")],
+    ),
 ]
 
 

@@ -1157,12 +1157,16 @@ def lower_surface_sweep(node, sketch_name, path_name, guide_names=None):
     """surface_sweep -> surface_feature(feature_type='sweep')."""
     params = {
         "feature_type": "sweep",
-        "sketch_name": sketch_name,
         "path_sketch": path_name,
     }
+    if node.get("circular_profile") is True:
+        params["circular_profile"] = True
+        params["circular_diameter"] = float(node["circular_diameter"])
+    elif sketch_name:
+        params["sketch_name"] = sketch_name
     if guide_names:
         params["guide_curves"] = json.dumps(list(guide_names))
-    return [Op("surface_feature", params, "surface_sweep profile=%s path=%s" % (sketch_name, path_name))]
+    return [Op("surface_feature", params, "surface_sweep profile=%s path=%s" % (sketch_name or "circular", path_name))]
 
 
 def lower_surface_loft(node, profile_names, guide_names=None):
@@ -1291,7 +1295,7 @@ def lower_surface_offset(node, surface_body_name=None):
     return [Op("surface_feature", params, "surface_offset d=%g" % params["distance"])]
 
 
-def lower_surface_extend(node, surface_body_name=None):
+def lower_surface_extend(node, surface_body_name=None, fallback_surface_body=None, edge_indices=None):
     """surface_extend -> surface_feature(feature_type='extend')."""
     params = {
         "feature_type": "extend",
@@ -1300,8 +1304,11 @@ def lower_surface_extend(node, surface_body_name=None):
     }
     if surface_body_name:
         params["surface_body"] = surface_body_name
-    if node.get("edge_indices") is not None:
-        params["edge_indices"] = json.dumps([int(i) for i in node["edge_indices"]])
+    if fallback_surface_body and fallback_surface_body != surface_body_name:
+        params["fallback_surface_body"] = fallback_surface_body
+    e_idx = edge_indices if edge_indices is not None else node.get("edge_indices")
+    if e_idx is not None:
+        params["edge_indices"] = json.dumps([int(i) for i in e_idx])
     return [Op("surface_feature", params, "surface_extend d=%g" % params["distance"])]
 
 

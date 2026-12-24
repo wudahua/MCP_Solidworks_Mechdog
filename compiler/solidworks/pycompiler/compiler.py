@@ -1276,9 +1276,10 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
         sk_name = node_features.get(sk) if sk else None
         return lowering.lower_surface_revolve(node, sketch_name=sk_name)
     if ntype == "surface_sweep":
-        sk_name = node_features.get(node["sketch"])
+        circ = node.get("circular_profile") is True
+        sk_name = None if circ else node_features.get(node["sketch"])
         path_name = node_features.get(node["path"])
-        if not sk_name:
+        if not circ and not sk_name:
             raise FeatureError("surface_sweep profile '%s' has no recorded runtime sketch name" % node["sketch"],
                                code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
         if not path_name:
@@ -1330,13 +1331,40 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
         return lowering.lower_surface_offset(node, surface_body_name=s_nm)
     if ntype == "surface_extend":
         s_nm = None
+        fallback_s_nm = None
         if node.get("surface"):
             sid = node["surface"]
             s_nm = node_features.get(sid)
             if not s_nm:
                 raise FeatureError("surface_extend target '%s' has no recorded runtime surface name" % sid,
                                    code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
-        return lowering.lower_surface_extend(node, surface_body_name=s_nm)
+            # v0.26.4: If target surface was knitted/modified in-place (e.g. ruled_surface with trim_and_knit=True),
+            # pass its parent surface body as fallback in case SW retained the parent body's name.
+            if isinstance(node_defs, dict):
+                cur = sid
+                seen_sids = {cur}
+                while cur in node_defs:
+                    ps = node_defs[cur].get("surface")
+                    if isinstance(ps, str) and ps not in seen_sids and node_features.get(ps):
+                        fallback_s_nm = node_features[ps]
+                        seen_sids.add(ps)
+                        cur = ps
+                    else:
+                        break
+        resolved_ext_edges = None
+        if isinstance(node.get("edge_anchors"), list) and node["edge_anchors"]:
+            try:
+                resolved_ext_edges, _ev = resolve_edges_by_anchor(
+                    port, state_version, node["edge_anchors"], node_id=node.get("id")
+                )
+            except FeatureError:
+                resolved_ext_edges = None
+        return lowering.lower_surface_extend(
+            node,
+            surface_body_name=s_nm,
+            fallback_surface_body=fallback_s_nm,
+            edge_indices=resolved_ext_edges,
+        )
     if ntype == "surface_fill":
         b_names = None
         if node.get("boundaries"):

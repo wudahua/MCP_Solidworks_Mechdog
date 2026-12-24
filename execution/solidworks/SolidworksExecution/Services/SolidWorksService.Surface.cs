@@ -737,6 +737,23 @@ namespace SolidworksExecution.Services
                 {
                     string pathSketch = (p?.Value<string>("path_sketch") ?? "").Trim();
                     string profSketch = (p?.Value<string>("sketch_name") ?? activeSketchName ?? "").Trim();
+                    bool circularProfile = p?.Value<bool?>("circular_profile") ?? false;
+                    double circularDiameter = p?.Value<double?>("circular_diameter") ?? 0.0;
+                    if (circularProfile && circularDiameter > 0)
+                    {
+                        if (string.IsNullOrEmpty(pathSketch))
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "MISSING_PARAMETER", "surface_feature(sweep, circular_profile=true) requires path_sketch.");
+                        modelDoc.ClearSelection2(true);
+                        if (!SelectFeatureOrSketchByName(modelDoc, pathSketch, false, 4))
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "SKETCH_NOT_FOUND", $"Path sketch/curve '{pathSketch}' not found.");
+                        createdFeat = featureMgr.InsertSweepSurface3(
+                            false, 0, false, false, 0, 0, 0, false, true, 0.0, false,
+                            true, circularDiameter, 0) as IFeature;
+                    }
+                    else
+                    {
                     if (string.IsNullOrEmpty(pathSketch) || string.IsNullOrEmpty(profSketch))
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                             "MISSING_PARAMETER", "surface_feature(sweep) requires active profile sketch (or sketch_name) and path_sketch.");
@@ -773,6 +790,7 @@ namespace SolidworksExecution.Services
 
                     createdFeat = featureMgr.InsertSweepSurface2(
                         false, 0, false, false, 0, 0, 0, false, true, 0.0, false) as IFeature;
+                    }
                 }
                 else if (featureType == "planar")
                 {
@@ -886,10 +904,34 @@ namespace SolidworksExecution.Services
                     if (sd1 != null) sd1.Mark = 1;
                     int selCount = 0;
 
-                    if (!string.IsNullOrEmpty(surfBody))
+                    if (!string.IsNullOrEmpty(eIdxRaw))
                     {
-                        var bodies = partDoc.GetBodies2((int)swBodyType_e.swSheetBody, true) as object[];
+                        var idxArr = JArray.Parse(eIdxRaw);
+                        var allEdges = new List<IEdge>();
+                        foreach (int bt in new[] { (int)swBodyType_e.swSolidBody, (int)swBodyType_e.swSheetBody })
+                        {
+                            var bodies = partDoc.GetBodies2(bt, true) as object[];
+                            if (bodies == null) continue;
+                            foreach (var bObj in bodies)
+                            {
+                                var bEdges = (bObj as IBody2)?.GetEdges() as object[];
+                                if (bEdges == null) continue;
+                                foreach (var eObj in bEdges)
+                                    if (eObj is IEdge ee) allEdges.Add(ee);
+                            }
+                        }
+                        foreach (var tok in idxArr)
+                        {
+                            int ei = tok.Value<int>();
+                            if (ei >= 0 && ei < allEdges.Count && ((IEntity)allEdges[ei]).Select4(selCount > 0, sd1))
+                                selCount++;
+                        }
+                    }
+                    else if (!string.IsNullOrEmpty(surfBody))
+                    {
+                        var bodies = partDoc.GetBodies2((int)swBodyType_e.swSheetBody, false) as object[];
                         IBody2 targetBody = null;
+                        var ownerFaces = new List<IFace2>();
                         if (bodies != null)
                         {
                             foreach (var bObj in bodies)
@@ -901,19 +943,98 @@ namespace SolidworksExecution.Services
                                     break;
                                 }
                             }
+                            // v0.26.4: When a surface feature (e.g. Ruled Surface with trim_and_knit=true) was knitted/merged
+                            // into another body, b.Name reflects the latest feature — fall back to faces owned by surfBody.
+                            if (targetBody == null)
+                            {
+                                var featLookupNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { surfBody };
+                                string fbBody = (p?.Value<string>("fallback_surface_body") ?? "").Trim();
+                                if (!string.IsNullOrEmpty(fbBody)) featLookupNames.Add(fbBody);
+                                try
+                                {
+                                    var sfFeat = partDoc.FeatureByName(surfBody) as IFeature;
+                                    if (sfFeat != null)
+                                    {
+                                        var sfFaces = sfFeat.GetFaces() as object[];
+                                        if (sfFaces != null)
+                                            foreach (var fo in sfFaces)
+                                                if (fo is IFace2 f2) { ownerFaces.Add(f2); if (targetBody == null) targetBody = f2.GetBody() as IBody2; }
+                                        if (targetBody == null)
+                                        {
+                                            var pArr = sfFeat.GetParents() as object[];
+                                            if (pArr != null)
+                                                foreach (var po in pArr)
+                                                    if (po is IFeature pf && !string.IsNullOrEmpty(pf.Name))
+                                                        featLookupNames.Add(pf.Name);
+                                        }
+                                    }
+                                }
+                                catch { }
+                                if (targetBody == null)
+                                {
+                                    foreach (var bObj in bodies)
+                                    {
+                                        var b = bObj as IBody2;
+                                        if (b != null && !string.IsNullOrEmpty(b.Name) && featLookupNames.Contains(b.Name))
+                                        {
+                                            targetBody = b;
+                                            break;
+                                        }
+                                        var bFaces = b?.GetFaces() as object[];
+                                        if (bFaces == null) continue;
+                                        foreach (var fo in bFaces)
+                                        {
+                                            var f2 = fo as IFace2;
+                                            if (f2 == null) continue;
+                                            string fOwner = "";
+                                            try { fOwner = (f2.GetFeature() as IFeature)?.Name ?? ""; } catch { }
+                                            if (featLookupNames.Contains(fOwner))
+                                            {
+                                                ownerFaces.Add(f2);
+                                                if (targetBody == null) targetBody = b;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                         if (targetBody == null)
-                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                                "BODY_NOT_FOUND", $"Surface body '{surfBody}' not found for surface_extend.");
-                        var bEdges = targetBody.GetEdges() as object[];
-                        if (bEdges != null)
                         {
-                            foreach (var eObj in bEdges)
+                            var availBodies = new List<string>();
+                            if (bodies != null) foreach (var bObj in bodies) if (bObj is IBody2 b && !string.IsNullOrEmpty(b.Name)) availBodies.Add(b.Name);
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "BODY_NOT_FOUND", $"Surface body '{surfBody}' not found for surface_extend. Available sheet bodies: [{string.Join(", ", availBodies)}]");
+                        }
+                        var edgesToSelect = new List<IEdge>();
+                        if (ownerFaces.Count > 0)
+                        {
+                            foreach (var f2 in ownerFaces)
                             {
-                                var ent = eObj as IEntity;
-                                if (ent != null && ent.Select4(selCount > 0, sd1))
-                                    selCount++;
+                                var fEdges = f2.GetEdges() as object[];
+                                if (fEdges == null) continue;
+                                foreach (var eo in fEdges)
+                                {
+                                    var ed = eo as IEdge;
+                                    if (ed == null) continue;
+                                    var adj = ed.GetTwoAdjacentFaces2() as object[];
+                                    int adjCnt = 0;
+                                    if (adj != null) foreach (var ao in adj) if (ao != null) adjCnt++;
+                                    if (adjCnt <= 1) edgesToSelect.Add(ed);
+                                }
                             }
+                        }
+                        if (edgesToSelect.Count == 0)
+                        {
+                            var bEdges = targetBody.GetEdges() as object[];
+                            if (bEdges != null)
+                                foreach (var eObj in bEdges)
+                                    if (eObj is IEdge ed) edgesToSelect.Add(ed);
+                        }
+                        foreach (var ed in edgesToSelect)
+                        {
+                            var ent = ed as IEntity;
+                            if (ent != null && ent.Select4(selCount > 0, sd1))
+                                selCount++;
                         }
                     }
                     else if (!string.IsNullOrEmpty(eIdxRaw))
@@ -944,7 +1065,15 @@ namespace SolidworksExecution.Services
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                             "SELECTION_FAILED", "surface_feature(extend) selected 0 edges. Pass 'surface_body' or valid 'edge_indices'.");
 
+                    string extPrevFeat = (modelDoc.Extension.GetLastFeatureAdded() as IFeature)?.Name ?? "";
                     modelDoc.InsertExtendSurface(extendLinear, 0 /* swExtendSurfaceDistance */, dist);
+                    // v0.26.4: SameSurface extension on concave multi-edge strips can self-intersect and silently
+                    // create no feature; retry once with Linear tangent extension (true) on the same target.
+                    string extAfterFeat = (modelDoc.Extension.GetLastFeatureAdded() as IFeature)?.Name ?? "";
+                    if (!extendLinear && string.Equals(extAfterFeat, extPrevFeat, StringComparison.Ordinal))
+                    {
+                        modelDoc.InsertExtendSurface(true, 0 /* swExtendSurfaceDistance */, dist);
+                    }
                     modelDoc.ClearSelection2(true);
                 }
                 else if (featureType == "fill")
