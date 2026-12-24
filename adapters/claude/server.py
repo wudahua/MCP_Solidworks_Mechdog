@@ -6757,6 +6757,78 @@ def create_belt_chain(
     return _call("create_belt_chain", params)
 
 
+@mcp.tool(structured_output=False)
+def step_to_sldprt(
+    step_path: str,
+    out_sldprt: str = "",
+    sketch_mode: Literal["frozen", "auto_dimension", "fully_defined"] = "fully_defined",
+    verify_gates: bool = True,
+    reference_sldprt: str = "",
+    inspect_assembly: bool = False,
+) -> str:
+    """One-click STEP -> native editable SolidWorks .SLDPRT reverse pipeline (v0.22.0 Phase 4, L4/L5).
+
+    Runs pure-Rust quiddity 0.7.3 (zero LoadFile4 COM instability) to recognize turned bodies
+    (revolve), prismatic plates/steps/pockets/slots/polygonal sockets, circular/counterbore/
+    countersink holes, fillets, and chamfers, then compiles the Feature Graph IR natively via
+    submit_feature_graph (default sketch_mode='fully_defined' for L5 driving sketch dimensions)
+    and optionally audits Gate D (native tree), Gate E (dimension editability), and Gate F (reload).
+
+    For multi-part STEP assemblies (or when inspect_assembly=True), inspects quiddity.parts()
+    with zero COM calls and returns the portable assembly_ir_skeleton (13-element MCP transforms
+    in meters) + per-part manifest instead of forcing a single-part build.
+
+    step_path: absolute path to a .STEP/.STP file.
+    out_sldprt (optional): output .SLDPRT path; blank builds in an unsaved SolidWorks part.
+    sketch_mode (default 'fully_defined'): 'fully_defined' (L5), 'auto_dimension', or 'frozen' (L4).
+    verify_gates (default True): run Gate D/E/F verification after build.
+    reference_sldprt (optional): reference .SLDPRT for strict_extended + coincidence_transform compare.
+    inspect_assembly (default False): force multi-part assembly skeleton inspection without building."""
+    if not step_path or not os.path.isfile(step_path):
+        _fail(f"FAILED | FILE_NOT_FOUND | STEP file not found: {step_path}")
+
+    cad_planner_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "cad-planner"))
+    if cad_planner_dir not in sys.path:
+        sys.path.insert(0, cad_planner_dir)
+
+    from step_reverse.pipeline import run_step_to_sldprt as _run_step_pipeline
+    from step_reverse.quiddity_adapter import extract_step_assembly_skeleton as _extract_asm_skel
+
+    if inspect_assembly:
+        skel = _extract_asm_skel(step_path)
+        if skel.get("error"):
+            _fail(f"FAILED | STEP_ASSEMBLY_INSPECT_FAILED | {skel['error']}")
+        return "COMPLETED | mode=assembly_skeleton | " + json.dumps(skel, ensure_ascii=False)
+
+    # Auto-detect multi-part STEP assemblies before single-part build to avoid mixing bodies.
+    try:
+        skel_probe = _extract_asm_skel(step_path)
+        if skel_probe.get("available") and skel_probe.get("is_multi_part"):
+            return (
+                "COMPLETED | mode=multi_part_assembly_skeleton | "
+                "Multi-part STEP detected; use per-part reverse or save_body_as_part with this assembly_ir_skeleton | "
+                + json.dumps(skel_probe, ensure_ascii=False)
+            )
+    except Exception:
+        pass
+
+    report = _run_step_pipeline(
+        sys.modules[__name__],
+        step_path,
+        out_sldprt=out_sldprt,
+        reference_sldprt=reference_sldprt or None,
+        sketch_mode=sketch_mode,
+        verify_gates=verify_gates,
+    )
+    if not report.get("supported", True) and not report.get("ir_draft"):
+        _fail("FAILED | STEP_UNSUPPORTED | " + json.dumps(report, ensure_ascii=False))
+    verdict = (report.get("geometry") or {}).get("verdict") or "UNVERIFIED"
+    level = report.get("achieved_level") or "UNVERIFIED"
+    if verdict == "FAIL" and (report.get("geometry") or {}).get("error"):
+        _fail("FAILED | STEP_BUILD_FAILED | " + json.dumps(report, ensure_ascii=False))
+    return f"COMPLETED | level={level} | verdict={verdict} | " + json.dumps(report, ensure_ascii=False)
+
+
 # ---------------------------------------------------------------------------
 # Tool-surface normalisation (prompt cost)
 # ---------------------------------------------------------------------------

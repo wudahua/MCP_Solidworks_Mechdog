@@ -1431,5 +1431,21 @@
       }
     },
     "output": "-> see execution-response.json - cadState.features[0] = JSON {component_name?, material_property_values?, visible?, hide_all_types?}"
+  },
+  "step_to_sldprt": {
+    "description": "ADAPTER-ONLY orchestration (v0.22.0 Phase 4) — one-click STEP -> native editable SolidWorks .SLDPRT L4/L5 reverse pipeline powered by pure-Rust quiddity 0.7.3 + pycompiler + Gate D/E/F verification. Auto-detects multi-part STEP assemblies and returns a portable assembly_ir_skeleton (13-element MCP transforms in meters) without COM crashes.",
+    "input": {
+      "operation_id": "n/a at this level — underlying build/verify calls carry their own operation_id",
+      "state_version": "n/a at this level — underlying calls thread tracked state_version",
+      "params": {
+        "step_path": "string (required — absolute path to .STEP/.STP file)",
+        "out_sldprt": "string (optional — output .SLDPRT path; blank builds in an unsaved SolidWorks part)",
+        "sketch_mode": "string (optional, default 'fully_defined' — 'fully_defined' (L5) | 'auto_dimension' | 'frozen' (L4))",
+        "verify_gates": "boolean (optional, default true — run Gate D native tree, Gate E dimension editability, and Gate F save/close/reload)",
+        "reference_sldprt": "string (optional — reference .SLDPRT for strict_extended + coincidence_transform comparison)",
+        "inspect_assembly": "boolean (optional, default false — force multi-part assembly_ir_skeleton inspection without building)"
+      }
+    },
+    "output": "COMPLETED | level=L5|L4|... | verdict=... | <JSON STEP reverse report or multi-part assembly_ir_skeleton>"
   }
 }

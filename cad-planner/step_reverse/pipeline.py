@@ -9,9 +9,22 @@ import time
 from typing import Any, Dict, Optional
 
 from .corpus import sha256_file
-from .quiddity_adapter import analyze_step_with_quiddity, fuse_brep_and_quiddity
+from .quiddity_adapter import (
+    analyze_step_with_quiddity,
+    extract_step_assembly_skeleton,
+    fuse_brep_and_quiddity,
+)
 from .report import build_step_reverse_report
 from .verifier import audit_native_tree, verify_gate_e_editability, verify_gate_f_reload
+
+
+def _repo_version() -> str:
+    try:
+        vpath = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "VERSION"))
+        with open(vpath, "r", encoding="utf-8") as fh:
+            return fh.read().strip() or "0.22.0"
+    except Exception:
+        return "0.22.0"
 
 
 def _extract_verdict(cmp_out: str) -> str:
@@ -27,20 +40,22 @@ def _extract_dv(cmp_out: str) -> Optional[str]:
 def run_step_to_sldprt(
     server_mod: Any,
     step_path: str,
-    out_sldprt: str,
+    out_sldprt: str = "",
     *,
     reference_sldprt: Optional[str] = None,
-    sketch_mode: str = "frozen",
+    sketch_mode: str = "fully_defined",
     verify_gates: bool = True,
     sw_version: str = "32.4.0",
-    mcp_version: str = "0.14.1",
+    mcp_version: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Convert a STEP file into a verified native SolidWorks .SLDPRT with L4 Gate D/E/F report.
+    """Convert a STEP file into a verified native SolidWorks .SLDPRT with L4/L5 Gate D/E/F report.
 
     Uses pure-Rust quiddity 0.7.3 first (zero LoadFile4 COM instability), falling back to
-    brep_25d when needed, then builds via submit_feature_graph and audits Gates D/E/F.
+    brep_25d when needed, then builds via submit_feature_graph (default sketch_mode='fully_defined'
+    for L5 native parametric editability) and audits Gates D/E/F.
     """
     t0 = time.monotonic()
+    eff_mcp_ver = mcp_version or _repo_version()
     src_sha = sha256_file(step_path) if os.path.isfile(step_path) else ""
     q_res = analyze_step_with_quiddity(step_path)
     fused = fuse_brep_and_quiddity(step_path, brep_25d_result=None, quiddity_result=q_res)
@@ -52,7 +67,7 @@ def run_step_to_sldprt(
             source_sha256=src_sha,
             engine=fused.get("route") or "quiddity_fuse",
             sw_version=sw_version,
-            mcp_version=mcp_version,
+            mcp_version=eff_mcp_ver,
             supported=False,
             limitations=fused.get("warnings") or ["no_ir_draft_generated"],
         )
@@ -71,19 +86,29 @@ def run_step_to_sldprt(
             source_sha256=src_sha,
             engine=fused["route"],
             sw_version=sw_version,
-            mcp_version=mcp_version,
+            mcp_version=eff_mcp_ver,
             geometry={"verdict": "FAIL", "error": str(ex)},
             limitations=[f"build_failed: {ex}"],
         )
 
-    os.makedirs(os.path.dirname(os.path.abspath(out_sldprt)), exist_ok=True)
-    server_mod.save_document(out_sldprt)
+    if out_sldprt:
+        os.makedirs(os.path.dirname(os.path.abspath(out_sldprt)), exist_ok=True)
+        server_mod.save_document(out_sldprt)
     tree = audit_native_tree(server_mod)
 
-    geometry: Dict[str, Any] = {"verdict": "UNVERIFIED", "build_summary": build_out[:160]}
+    geometry: Dict[str, Any] = {"verdict": "UNVERIFIED", "build_summary": build_out[:200]}
     if reference_sldprt and os.path.isfile(reference_sldprt):
         try:
-            cmp_out = server_mod.compare_parts(reference_sldprt, out_sldprt, verification_policy="strict_extended")
+            target_b = out_sldprt if (out_sldprt and os.path.isfile(out_sldprt)) else ""
+            if not target_b:
+                docs_raw = server_mod._call_raw("list_documents", {})
+                target_b = ((docs_raw.get("cadState") or {}).get("activeDocument")) or ""
+            cmp_out = server_mod.compare_parts(
+                reference_sldprt,
+                target_b,
+                verification_policy="strict_extended",
+                congruence_check="coincidence_transform",
+            )
             geometry["verdict"] = _extract_verdict(cmp_out)
             geometry["dV"] = _extract_dv(cmp_out)
         except Exception as ex:
@@ -91,7 +116,11 @@ def run_step_to_sldprt(
             geometry["compare_error"] = str(ex)
 
     gate_e = verify_gate_e_editability(server_mod, tree.get("first_editable_dim")) if verify_gates else {"status": "UNVERIFIED"}
-    gate_f = verify_gate_f_reload(server_mod, out_sldprt) if verify_gates else {"status": "UNVERIFIED"}
+    gate_f = (
+        verify_gate_f_reload(server_mod, out_sldprt)
+        if (verify_gates and out_sldprt and os.path.isfile(out_sldprt))
+        else {"status": "UNVERIFIED"}
+    )
 
     fa_raw = q_res.get("face_accounting")
     total_f = int(q_res.get("face_count") or 0)
@@ -112,9 +141,9 @@ def run_step_to_sldprt(
         source_sha256=src_sha,
         engine=fused["route"],
         sw_version=sw_version,
-        mcp_version=mcp_version,
-        candidate_sldprt=out_sldprt,
-        candidate_sha256=sha256_file(out_sldprt) if os.path.isfile(out_sldprt) else None,
+        mcp_version=eff_mcp_ver,
+        candidate_sldprt=out_sldprt or None,
+        candidate_sha256=sha256_file(out_sldprt) if (out_sldprt and os.path.isfile(out_sldprt)) else None,
         geometry=geometry,
         native_tree=tree,
         editability=gate_e,
@@ -124,4 +153,16 @@ def run_step_to_sldprt(
     )
     report["elapsed_s"] = round(time.monotonic() - t0, 2)
     report["node_count"] = fused.get("node_count", 0)
+    report["sketch_mode"] = sketch_mode
+    gates_ok = (
+        tree.get("native_feature_count", 0) > 0
+        and tree.get("imported_body_count", 0) == 0
+        and gate_e.get("status") == "PASS"
+        and (gate_f.get("status") == "PASS" or not out_sldprt)
+    )
+    report["achieved_level"] = (
+        "L5" if (gates_ok and sketch_mode == "fully_defined")
+        else ("L4" if gates_ok else "L3_OR_PARTIAL")
+    )
+    report["ir_draft"] = ir_draft
     return report

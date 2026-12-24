@@ -58,6 +58,7 @@ TOOL_CATEGORIES: dict[str, str] = {
     "build_run_record": "ir_primary",
     "compare_replay_runs": "ir_primary",
     "get_recipe": "ir_primary",
+    "step_to_sldprt": "ir_primary",
     # sketch (10)
     "create_sketch": "sketch",
     "create_3d_sketch": "sketch",

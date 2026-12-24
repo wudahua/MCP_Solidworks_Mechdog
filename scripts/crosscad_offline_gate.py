@@ -99,6 +99,10 @@ COMMANDS: list[tuple[str, list[str]]] = [
         "congruence_resume_quiddity_v0210",
         [str(ROOT / "adapters/claude/tests/test_v0210_congruence_resume_quiddity.py")],
     ),
+    (
+        "step_phase4_v0220",
+        [str(ROOT / "adapters/claude/tests/test_v0220_step_phase4.py")],
+    ),
 ]
 
 

@@ -644,6 +644,104 @@ def _build_prismatic_ir_nodes(
         nodes.append(h_cut)
         seq += 1
 
+        # v0.22.0 (Phase 4): Counterbore (cbore) stepped cut support
+        cbore = h.get("cbore")
+        if isinstance(cbore, dict):
+            cb_d = float(cbore.get("diameter") or 0.0)
+            cb_h = float(cbore.get("depth") or 0.0)
+            if cb_d > diam and cb_h > 0:
+                cb_ref: Dict[str, Any] = {"datum": datum, "prefer_plane": True}
+                cb_orig = [0.0, 0.0, 0.0]
+                if abs(off_m) > 1e-7:
+                    cb_ref["offset"] = off_m
+                    if datum == "front":
+                        cb_orig = [0.0, 0.0, off_m]
+                    elif datum == "top":
+                        cb_orig = [0.0, off_m, 0.0]
+                    elif datum == "right":
+                        cb_orig = [off_m, 0.0, 0.0]
+                nodes.append({
+                    "id": f"qsk{seq}", "type": "sketch",
+                    "ref": cb_ref,
+                    "frame": {"origin": cb_orig, "xdir": xdir, "ydir": ydir},
+                    "profile": [{"kind": "circle", "cx": u_m, "cy": v_m, "diameter": _mm_to_m(cb_d)}],
+                })
+                cb_cut: Dict[str, Any] = {
+                    "id": f"qc{seq}", "type": "extrude", "sketch": f"qsk{seq}",
+                    "operation": "cut",
+                    "end": "blind",
+                    "depth": _mm_to_m(cb_h),
+                }
+                if ax_sign < 0:
+                    cb_cut["reversed"] = True
+                nodes.append(cb_cut)
+                seq += 1
+
+        # v0.22.0 (Phase 4): Countersink (csink) chamfer modifier on hole entry rim
+        csink = h.get("csink")
+        if isinstance(csink, dict):
+            cs_d = float(csink.get("diameter") or 0.0)
+            cs_ang = float(csink.get("angle") or 90.0)
+            leg_mm = (cs_d - diam) / 2.0 if cs_d > diam else float(csink.get("depth") or 0.0)
+            if leg_mm > 1e-3:
+                rim_pt = [_mm_to_m(lx), _mm_to_m(ly), _mm_to_m(lz)]
+                chamfer_nodes.append({
+                    "id": f"qch_cs{seq}",
+                    "type": "chamfer",
+                    "chamfer_type": "distance_angle",
+                    "distance": _mm_to_m(leg_mm),
+                    "angle": round(math.radians(cs_ang / 2.0), 9),
+                    "edges": [{
+                        "near": rim_pt,
+                        "kind": "circle",
+                        "radius": _mm_to_m(diam / 2.0),
+                        "snap_tol": round(max(_mm_to_m(diam * 0.6), 0.002), 6),
+                        "hint": f"quiddity csink D={cs_d:.3g}mm x {cs_ang:.3g}deg",
+                    }],
+                })
+
+    # 4b. v0.22.0 (Phase 4): Polygonal prismatic_pockets (e.g. hex sockets)
+    for pp in rec.get("prismatic_pockets") or []:
+        ax_label = _normalize_axis_label(pp.get("axis"))
+        sec = pp.get("section") or []
+        p_depth = float(pp.get("depth") or 0.0)
+        at = pp.get("at") or [0.0, 0.0, 0.0]
+        if ax_label != "z" or len(sec) < 3 or p_depth <= 0:
+            continue
+        open_sign = float(pp.get("open_sign") or 1.0)
+        z_entry = float(at[2])
+        prof_lines: List[Dict[str, Any]] = []
+        for idx_p in range(len(sec)):
+            p1 = sec[idx_p]
+            p2 = sec[(idx_p + 1) % len(sec)]
+            if len(p1) >= 2 and len(p2) >= 2:
+                prof_lines.append({
+                    "kind": "line",
+                    "x1": _mm_to_m(p1[0]), "y1": _mm_to_m(p1[1]),
+                    "x2": _mm_to_m(p2[0]), "y2": _mm_to_m(p2[1]),
+                })
+        if len(prof_lines) >= 3:
+            pp_ref: Dict[str, Any] = {"datum": "front", "prefer_plane": True}
+            z_entry_m = _mm_to_m(z_entry)
+            if abs(z_entry_m) > 1e-7:
+                pp_ref["offset"] = z_entry_m
+            nodes.append({
+                "id": f"qsk{seq}", "type": "sketch",
+                "ref": pp_ref,
+                "frame": {"origin": [0.0, 0.0, z_entry_m], "xdir": [1.0, 0.0, 0.0], "ydir": [0.0, 1.0, 0.0]},
+                "profile": prof_lines,
+            })
+            pp_cut: Dict[str, Any] = {
+                "id": f"qc{seq}", "type": "extrude", "sketch": f"qsk{seq}",
+                "operation": "cut",
+                "end": "blind",
+                "depth": _mm_to_m(p_depth),
+            }
+            if open_sign > 0:
+                pp_cut["reversed"] = True
+            nodes.append(pp_cut)
+            seq += 1
+
     # 5. Fillets & chamfers
     nodes.extend(copy.deepcopy(fillet_nodes))
     nodes.extend(copy.deepcopy(chamfer_nodes))
@@ -676,9 +774,14 @@ def analyze_step_with_quiddity(step_path: str) -> Dict[str, Any]:
     fillets = rec.get("fillets") or []
     chamfers = rec.get("chamfers") or []
     holes = rec.get("holes") or []
+    hole_patterns = rec.get("hole_patterns") or []
     pockets = rec.get("pockets") or []
+    prismatic_pockets = rec.get("prismatic_pockets") or []
     slots = rec.get("slots") or []
     bosses = rec.get("bosses") or []
+    gusset_ribs = rec.get("gusset_ribs") or []
+    thin_wall_bodies = rec.get("thin_wall_bodies") or []
+    sheet_metal_bodies = rec.get("sheet_metal_bodies") or []
 
     obs_i = 1
     for tb in turned_bodies:
@@ -734,9 +837,46 @@ def analyze_step_with_quiddity(step_path: str) -> Dict[str, Any]:
                 "bottom": h.get("bottom"),
                 "axis": h.get("axis"),
                 "location_mm": h.get("location"),
+                "cbore": h.get("cbore"),
+                "csink": h.get("csink"),
             },
             source_engine="quiddity",
             face_indices=list(h.get("bore_faces") or []),
+        ).to_dict())
+        obs_i += 1
+    for hp in hole_patterns:
+        observations.append(Observation(
+            id=f"q_obs_{obs_i}",
+            kind="hole_pattern",
+            measurements={
+                "count": len(hp.get("holes") or []),
+                "center_mm": hp.get("center"),
+                "angle_deg": hp.get("angle"),
+                "height_mm": hp.get("height"),
+            },
+            source_engine="quiddity",
+        ).to_dict())
+        obs_i += 1
+    for rb in gusset_ribs:
+        observations.append(Observation(
+            id=f"q_obs_{obs_i}",
+            kind="gusset_rib",
+            measurements=dict(rb) if isinstance(rb, dict) else {"raw": rb},
+            source_engine="quiddity",
+        ).to_dict())
+        obs_i += 1
+    for tw in thin_wall_bodies:
+        pairs = tw.get("face_pairs") or []
+        thk = pairs[0].get("thickness") if pairs and isinstance(pairs[0], dict) else None
+        observations.append(Observation(
+            id=f"q_obs_{obs_i}",
+            kind="thin_wall_body",
+            measurements={
+                "body_index": tw.get("body_index"),
+                "thickness_mm": thk,
+                "face_pair_count": len(pairs),
+            },
+            source_engine="quiddity",
         ).to_dict())
         obs_i += 1
 
@@ -804,9 +944,14 @@ def analyze_step_with_quiddity(step_path: str) -> Dict[str, Any]:
             "fillet_groups": len(rec.get("fillet_groups") or []),
             "chamfers": len(chamfers),
             "holes": len(holes),
+            "hole_patterns": len(hole_patterns),
             "pockets": len(pockets),
+            "prismatic_pockets": len(prismatic_pockets),
             "slots": len(slots),
             "bosses": len(bosses),
+            "gusset_ribs": len(gusset_ribs),
+            "thin_wall_bodies": len(thin_wall_bodies),
+            "sheet_metal_bodies": len(sheet_metal_bodies),
         },
         "face_count": doc.get("face_count"),
         "face_accounting": fa,
@@ -919,4 +1064,94 @@ def fuse_brep_and_quiddity(
         "quiddity_summary": q_res.get("feature_counts") if q_ok else None,
         "brep_25d_status": (brep_25d_result or {}).get("status"),
         "warnings": warnings,
+    }
+
+
+def _placement_3x4_mm_to_mcp13(mat: Any) -> Optional[List[float]]:
+    """Convert quiddity 3x4 rigid transform (mm translation) to MCP 13-element row-major meters."""
+    if not (isinstance(mat, (list, tuple)) and len(mat) == 3):
+        return None
+    if not all(isinstance(row, (list, tuple)) and len(row) >= 4 for row in mat):
+        return None
+    r00, r01, r02, tx = [float(v) for v in mat[0][:4]]
+    r10, r11, r12, ty = [float(v) for v in mat[1][:4]]
+    r20, r21, r22, tz = [float(v) for v in mat[2][:4]]
+    return [
+        round(r00, 9), round(r01, 9), round(r02, 9),
+        round(r10, 9), round(r11, 9), round(r12, 9),
+        round(r20, 9), round(r21, 9), round(r22, 9),
+        _mm_to_m(tx), _mm_to_m(ty), _mm_to_m(tz),
+        1.0,
+    ]
+
+
+def extract_step_assembly_skeleton(step_path: str) -> Dict[str, Any]:
+    """v0.22.0 (Phase 4): Inspect multi-part STEP via quiddity.parts() and synthesize an assembly IR skeleton.
+
+    Zero SolidWorks COM calls. Converts each part placement (3x4 mm) into MCP 13-element meters
+    and emits portable relative `parts/<safe_key>.ir.json` component nodes ready for per-part reverse.
+    """
+    if _quiddity is None:
+        return {"available": False, "error": "quiddity package not installed"}
+    if not os.path.isfile(step_path):
+        return {"available": True, "error": f"STEP file not found: {step_path}"}
+
+    raw = _quiddity.parts(step_path)
+    parts_list = (raw.get("parts") or []) if isinstance(raw, dict) else []
+    part_summaries: List[Dict[str, Any]] = []
+    comp_nodes: List[Dict[str, Any]] = []
+    seq = 1
+    used_keys: Dict[str, int] = {}
+
+    for idx, pt in enumerate(parts_list):
+        if not isinstance(pt, dict):
+            continue
+        raw_name = str(pt.get("name") or f"part_{idx}")
+        safe_base = "".join(ch if (ch.isalnum() or ch in ("_", "-")) else "_" for ch in raw_name).strip("_") or f"part_{idx}"
+        cnt = used_keys.get(safe_base, 0)
+        used_keys[safe_base] = cnt + 1
+        part_key = safe_base if cnt == 0 else f"{safe_base}_{cnt + 1}"
+        placements = pt.get("placements") or []
+        part_summaries.append({
+            "part_index": int(pt.get("part", idx)),
+            "part_key": part_key,
+            "name": raw_name,
+            "faces": int(pt.get("faces") or 0),
+            "edges": int(pt.get("edges") or 0),
+            "instance_count": len(placements) if placements else 1,
+        })
+        if not placements:
+            comp_nodes.append({
+                "id": f"c{seq}",
+                "type": "component",
+                "source": {"path": f"parts/{part_key}.ir.json"},
+                "transform": [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+                "fixed": True,
+            })
+            seq += 1
+        else:
+            for pl in placements:
+                xf = _placement_3x4_mm_to_mcp13(pl) or [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+                comp_nodes.append({
+                    "id": f"c{seq}",
+                    "type": "component",
+                    "source": {"path": f"parts/{part_key}.ir.json"},
+                    "transform": xf,
+                    "fixed": True,
+                })
+                seq += 1
+
+    return {
+        "available": True,
+        "step_path": step_path,
+        "part_count": len(part_summaries),
+        "instance_count": len(comp_nodes),
+        "is_multi_part": len(part_summaries) > 1 or len(comp_nodes) > 1,
+        "parts": part_summaries,
+        "assembly_ir_skeleton": {
+            "ir_version": "0.1",
+            "kind": "assembly",
+            "units": "meters",
+            "nodes": comp_nodes,
+        },
     }
