@@ -1775,12 +1775,55 @@ namespace SolidworksExecution.Services
                     requestedKnitTol = knitTol;
 
                     modelDoc.ClearSelection2(true);
+                    var knitSelectedBodies = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    int knitSelCnt = 0;
                     for (int i = 0; i < bodyArr.Count; i++)
                     {
                         string bName = bodyArr[i].Value<string>();
-                        if (!SelectBodyByName(modelDoc, bName, i > 0, 1, (int)swBodyType_e.swSheetBody))
+                        string resolvedName = bName;
+                        bool selOk = false;
+                        if (!knitSelectedBodies.Contains(bName))
+                            selOk = SelectBodyByName(modelDoc, bName, knitSelCnt > 0, 1, (int)swBodyType_e.swSheetBody);
+                        else
+                            selOk = true;
+                        // v0.26.5: Chained knit support — if bName was already knitted into an earlier Knit body
+                        // (e.g. Boundary-Surface3 -> Surface-Knit3), locate the live sheet body owning bName's faces.
+                        if (!selOk)
+                        {
+                            var allSheet = partDoc.GetBodies2((int)swBodyType_e.swSheetBody, false) as object[];
+                            if (allSheet != null)
+                            {
+                                foreach (var bo in allSheet)
+                                {
+                                    var sb = bo as IBody2;
+                                    var bFaces = sb?.GetFaces() as object[];
+                                    if (bFaces == null) continue;
+                                    bool ownerHit = false;
+                                    foreach (var fo in bFaces)
+                                    {
+                                        if (fo is IFace2 f2)
+                                        {
+                                            string fOwner = "";
+                                            try { fOwner = (f2.GetFeature() as IFeature)?.Name ?? ""; } catch { }
+                                            if (string.Equals(fOwner, bName, StringComparison.OrdinalIgnoreCase))
+                                            { ownerHit = true; break; }
+                                        }
+                                    }
+                                    if (ownerHit && !string.IsNullOrEmpty(sb.Name))
+                                    {
+                                        resolvedName = sb.Name;
+                                        selOk = knitSelectedBodies.Contains(resolvedName)
+                                            || SelectBodyByName(modelDoc, resolvedName, knitSelCnt > 0, 1, (int)swBodyType_e.swSheetBody);
+                                        if (selOk) break;
+                                    }
+                                }
+                            }
+                        }
+                        if (!selOk)
                             return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                                 "BODY_NOT_FOUND", $"Surface body '{bName}' not found for knit.");
+                        if (knitSelectedBodies.Add(resolvedName))
+                            knitSelCnt++;
                     }
 
                     createdFeat = featureMgr.InsertSewRefSurface(gapCtrl, trySolid, mergeEnt, knitTol, knitTol) as IFeature;
