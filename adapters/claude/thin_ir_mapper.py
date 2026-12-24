@@ -24,10 +24,29 @@ from typing import Optional
 IR_SCHEMA_VERSION = "0.8.0-mechdog-draft"
 RECIPE_VERSION = "0.28.0-mechdog"
 
-# Non-geometric template/configuration records observed in the real feature-tree reader.
+# Non-geometric template/configuration/folder records observed in the real feature-tree reader.
 _IGNORED_TYPES = frozenset({
     "AnnotationViewFeat",
     "FtrFolder",
+    "MeshBodyFeatureFolder",
+    "SolidBodyFolder",
+    "SurfaceBodyFolder",
+    "MaterialFolder",
+    "HistoryFolder",
+    "EnvFolder",
+    "DocFolder",
+    "CommentsFolder",
+    "SensorFolder",
+    "FavoriteFolder",
+    "SelectionSetFolder",
+    "DetailCabinet",
+    "NotesAreaFtrFolder",
+    "AmbientLight",
+    "DirectionLight",
+    "EqnFolder",
+    "TableFolder",
+    "DesignTableFolder",
+    "SurfaceFolder",
     "RefPlane",
     "RefAxis",
     "RefPoint",
@@ -333,6 +352,8 @@ def map_thin_graph(features: dict, read_sketch) -> dict:
                 node = _surface_loft_node(feature, loft, _ensure_curve_or_sketch_id)
             elif isinstance(loft, dict) and loft.get("is_surface") is not True:
                 node = _solid_loft_node(feature, loft, _ensure_curve_or_sketch_id)
+            elif isinstance(feature.get("sweep"), dict) and feature["sweep"].get("is_surface") is True:
+                node = _surface_sweep_node(feature, feature["sweep"], _ensure_curve_or_sketch_id)
             elif isinstance(feature.get("sweep"), dict):
                 node = _solid_sweep_node(feature, feature["sweep"], _ensure_curve_or_sketch_id)
             elif isinstance(feature.get("rib"), dict):
@@ -1166,6 +1187,41 @@ def _solid_loft_node(feature: dict, block: dict, ensure_curve_id) -> dict:
     return node
 
 
+def _surface_sweep_node(feature: dict, block: dict, ensure_curve_id) -> dict:
+    """v0.24.0: Map SweepRefSurface (sweep with is_surface=True) -> IR surface_sweep node."""
+    name = feature.get("name", "Surface-Sweep")
+    prof_name = block.get("profile_sketch")
+    path_name = block.get("path_sketch")
+    pcurves = block.get("parent_curves") or []
+    if (not prof_name or not path_name) and len(pcurves) >= 2:
+        prof_name = prof_name or pcurves[0]
+        path_name = path_name or pcurves[1]
+    elif not path_name and len(pcurves) == 1 and block.get("circular_profile") is True:
+        path_name = pcurves[0]
+    prof_id = ensure_curve_id(prof_name) if prof_name else None
+    path_id = ensure_curve_id(path_name) if path_name else None
+    if block.get("circular_profile") is True and path_id:
+        node: dict[str, Any] = {
+            "type": "surface_sweep",
+            "path": path_id,
+            "circular_profile": True,
+            "circular_diameter": float(block.get("circular_diameter") or 0.0),
+        }
+    elif prof_id and path_id:
+        node = {"type": "surface_sweep", "sketch": prof_id, "path": path_id}
+    else:
+        raise ThinIrMappingError(
+            "VOCABULARY_GAP",
+            f"{name}: surface_sweep requires resolvable profile ({prof_name}) and path ({path_name}) sketches")
+    gcurves = block.get("guide_curves") or []
+    gids = [cid for g in gcurves if isinstance(g, str) for cid in (ensure_curve_id(g),) if cid]
+    if gids:
+        node["guide_curves"] = gids
+    if block.get("merge_tangent_faces") is True:
+        node["merge_tangent_faces"] = True
+    return node
+
+
 def _solid_sweep_node(feature: dict, block: dict, ensure_curve_id) -> dict:
     """S1 (v0.17.1) + v0.23.0: Map solid sweep (Sweep) -> IR sweep node with guide_curves & verified twist."""
     name = feature.get("name", "Sweep")
@@ -1772,3 +1828,79 @@ def _failed_ir(reason: str, message: str, partial_nodes=None) -> dict:
             "nodes": copy.deepcopy(pnodes),
         }
     return _ir_block(None, "failed", "deterministic multi-feature mapping", detail)
+
+
+def build_partial_ir_skeleton(source_features: list) -> dict:
+    """v0.24.0: Non-aborting full-tree IR skeleton & gap audit for mega A-class models (e.g. 1,000+ features).
+
+    Walks every non-system feature in order: records deterministically mapped IR nodes alongside
+    structured gap entries for any unmapped/imported features so complex models never die silently
+    at feature #1 with 0 mapped nodes. Does NOT mark the result as verified.
+    """
+    mapped_nodes: list[dict] = []
+    gaps: list[dict] = []
+    gaps_by_type: dict[str, int] = {}
+    feature_name_to_id: dict[str, str] = {}
+    sketches_by_name: dict[str, dict] = {}
+    skipped_system = 0
+    skipped_suppressed = 0
+
+    for feat in (source_features or []):
+        if not isinstance(feat, dict):
+            continue
+        fname = feat.get("name") or "<unnamed>"
+        ftype = feat.get("type") or "<missing>"
+        if ftype in _IGNORED_TYPES:
+            skipped_system += 1
+            continue
+        if feat.get("suppressed") is True:
+            skipped_suppressed += 1
+            continue
+        if ftype in ("ProfileFeature", "BeltProfileFeature", "3DProfileFeature"):
+            sketches_by_name[fname] = feat
+            continue
+
+        matched_block = None
+        for blk in _MAPPABLE_BLOCKS:
+            if isinstance(feat.get(blk), dict):
+                matched_block = blk
+                break
+        if matched_block is not None:
+            nid = f"n{len(mapped_nodes) + 1}"
+            rec: dict = {
+                "id": nid,
+                "source_feature": fname,
+                "source_type": ftype,
+                "ir_category": "surface_sweep" if (matched_block == "sweep" and feat[matched_block].get("is_surface")) else matched_block,
+                "params": feat[matched_block],
+            }
+            if feat.get("parent_sketch"):
+                rec["parent_sketch"] = feat["parent_sketch"]
+            mapped_nodes.append(rec)
+            feature_name_to_id[fname] = nid
+        else:
+            gaps_by_type[ftype] = gaps_by_type.get(ftype, 0) + 1
+            gaps.append({
+                "source_feature": fname,
+                "source_type": ftype,
+                "reason": "IMPORTED_NON_PARAMETRIC" if ftype == "RefSurface" else "VOCABULARY_GAP",
+                "available_keys": [k for k in feat.keys() if k not in ("name", "type", "suppressed", "dimensions", "in_folder")],
+            })
+
+    total_geom = len(mapped_nodes) + len(gaps)
+    cov_pct = round((len(mapped_nodes) / total_geom * 100.0), 2) if total_geom > 0 else 0.0
+    return {
+        "schema_version": IR_SCHEMA_VERSION,
+        "status": "PARTIAL_SKELETON" if gaps else "FULL_COVERAGE",
+        "total_features": len(source_features or []),
+        "skipped_system": skipped_system,
+        "skipped_suppressed": skipped_suppressed,
+        "sketch_count": len(sketches_by_name),
+        "geometric_features_total": total_geom,
+        "mapped_count": len(mapped_nodes),
+        "gap_count": len(gaps),
+        "coverage_pct": cov_pct,
+        "gaps_by_type": gaps_by_type,
+        "nodes": mapped_nodes,
+        "gaps": gaps,
+    }

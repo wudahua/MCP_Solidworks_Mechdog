@@ -107,6 +107,10 @@ COMMANDS: list[tuple[str, list[str]]] = [
         "batch_freeform_multiview_v0230",
         [str(ROOT / "adapters/claude/tests/test_v0230_batch_freeform_multiview.py")],
     ),
+    (
+        "large_freeform_ps5_v0240",
+        [str(ROOT / "adapters/claude/tests/test_v0240_large_freeform_ps5.py")],
+    ),
 ]
 
 

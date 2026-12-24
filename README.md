@@ -1,8 +1,8 @@
-# MCP_Solidworks_Mechdog 0.23.1
+# MCP_Solidworks_Mechdog 0.24.0
 
-![version](https://img.shields.io/badge/version-0.23.1-blue) ![license](https://img.shields.io/badge/license-AGPL--3.0-green) ![platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey) ![python](https://img.shields.io/badge/python-3.9%2B-blue) ![SolidWorks](https://img.shields.io/badge/SolidWorks-2024%20%2F%202025%20%2F%202026-orange) ![MCP](https://img.shields.io/badge/MCP-stdio-purple)
+![version](https://img.shields.io/badge/version-0.24.0-blue) ![license](https://img.shields.io/badge/license-AGPL--3.0-green) ![platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey) ![python](https://img.shields.io/badge/python-3.9%2B-blue) ![SolidWorks](https://img.shields.io/badge/SolidWorks-2024%20%2F%202025%20%2F%202026-orange) ![MCP](https://img.shields.io/badge/MCP-stdio-purple)
 
-当前正式版 **`v0.23.1`**（2026-12-24，公开工具 **84** / `search` 发现模式置顶 **5** 工具，14 个资源 + 2 个模板，离线门禁 **23/23 PASS**，实机冒烟 **16/16 PASS**，预编译执行层严格 10 文件白名单）。本版精准修复 SW2026 验收发现的 **`surface_revolve` 全周 360° 角度 6 位小数截断（`6.283185` → `359.999982°`）导致 `Surface-Revolve + Thicken` 自动 IR 回环加厚失败**：在 C# `Analyze.cs`（`TryReadSurfaceRevolve` / `ReadRevolve`）、`thin_ir_mapper.py` 与 `pycompiler/lowering.py` 三层统一对 `|ang - 2π| < 1e-5` 吸附为精确 `2π` / `360.0°`（非全周保留 12 位小数），并顺手修复 `surface_revolve.reverse` 透传。[实机冒烟基线](docs/LIVE_SMOKE_BASELINE.md) · [GitHub Release](https://github.com/wudahua/MCP_Solidworks_Mechdog/releases/tag/v0.23.1)
+当前正式版 **`v0.24.0`**（2026-12-24，公开工具 **84** / `search` 发现模式置顶 **5** 工具，14 个资源 + 2 个模板，离线门禁 **24/24 PASS**，实机冒烟 **16/16 PASS**，预编译执行层严格 10 文件白名单）。本版由 **1,066 特征 / 32.9 MB PlayStation 5 DualSense 游戏手柄** A 级外观件逆向实战驱动，落地 4 项大型自由曲面件加固：**① `save_analysis` 自适应分页起始 `page_limit` 从 16 提升至 128**（1,000+ 特征模型分析提速 >10×，超限时仍自动二分回退）；**② C# 零回滚读回补齐 `PlanarSurface`、`UnTrimRefSurf` 与 `Draft`**（PS5 手柄 35 类特征 100% 结构化读回）；**③ `thin_ir_mapper.py` 补全 `MeshBodyFeatureFolder` 等系统文件夹忽略集并新增 `SweepRefSurface` → `surface_sweep` 映射**；**④ 新增 `build_partial_ir_skeleton` 非中断全树覆盖审计与骨架导出**（PS5 手柄 558 个几何特征达成 **533/558 = 95.52%** 确定性映射覆盖并精确列示 25 个缺口）。[实机冒烟基线](docs/LIVE_SMOKE_BASELINE.md) · [GitHub Release](https://github.com/wudahua/MCP_Solidworks_Mechdog/releases/tag/v0.24.0)
 
 > 让 AI 客户端通过 MCP，直接在 SolidWorks 里创建与逆向重建**原生可编辑的参数化特征树**——不是死网格，也不是脚本录屏模拟。
 

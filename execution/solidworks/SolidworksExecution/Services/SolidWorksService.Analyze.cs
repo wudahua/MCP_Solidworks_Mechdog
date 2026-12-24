@@ -952,6 +952,7 @@ namespace SolidworksExecution.Services
             TryReadConvertToSheetMetal(feat, fj);
             TryReadSplitBody(feat, fj);
             TryReadStageS5Features(feat, type, modelDoc, fj);
+            TryReadPlanarUntrimDraft(feat, type, fj);
 
             return fj;
         }
@@ -986,6 +987,56 @@ namespace SolidworksExecution.Services
                     ["reverse"] = revDir,
                 };
                 fj["surface_revolve"] = sr;
+            }
+            catch { }
+        }
+
+        private static void TryReadPlanarUntrimDraft(IFeature feat, string type, JObject fj)
+        {
+            // v0.24.0: Zero-AccessSelections readback for PlanarSurface, UnTrimRefSurf, and Draft
+            // (discovered on 1,066-feature PlayStation 5 DualSense controller benchmark).
+            try
+            {
+                if (type == "PlanarSurface")
+                {
+                    var parents = new JArray();
+                    var pArr = feat.GetParents() as object[];
+                    if (pArr != null)
+                    {
+                        foreach (var po in pArr)
+                        {
+                            var pf = po as IFeature;
+                            if (pf != null && !string.IsNullOrEmpty(pf.Name)) parents.Add(pf.Name);
+                        }
+                    }
+                    fj["planar_surface"] = new JObject { ["parent_features"] = parents };
+                }
+                else if (type == "UnTrimRefSurf")
+                {
+                    var parents = new JArray();
+                    var pArr = feat.GetParents() as object[];
+                    if (pArr != null)
+                    {
+                        foreach (var po in pArr)
+                        {
+                            var pf = po as IFeature;
+                            if (pf != null && !string.IsNullOrEmpty(pf.Name)) parents.Add(pf.Name);
+                        }
+                    }
+                    fj["untrim_surface"] = new JObject { ["parent_features"] = parents };
+                }
+                else if (type == "Draft")
+                {
+                    var dj = new JObject();
+                    var dd = feat.GetDefinition() as IDraftFeatureData2;
+                    if (dd != null)
+                    {
+                        try { dj["angle_deg"] = Math.Round(dd.Angle * 180.0 / Math.PI, 6); } catch { }
+                        try { dj["reverse"] = dd.ReverseDirection; } catch { }
+                        try { dj["draft_type"] = dd.Type; } catch { }
+                    }
+                    fj["draft"] = dj;
+                }
             }
             catch { }
         }

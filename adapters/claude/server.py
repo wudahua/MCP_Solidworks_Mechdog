@@ -3959,9 +3959,11 @@ def save_analysis(file_path: str, auto_exit_sketch: bool = True, recursive: bool
             notes.append(f"auto_exited_sketch={active_sk}")
             verify_resp = _call_raw("verify_state", {})
 
-        # v0.5.9 + v0.8.1: Adaptive feature pagination — start at limit=16 (fast on 80-feature parts)
-        # and automatically halve (16 -> 8 -> 4) if a heavy ICE/pattern page hits a timeout.
-        page_limit = 16
+        # v0.5.9 + v0.8.1 + v0.24.0: Adaptive feature pagination — start at limit=128
+        # (cuts 1,000+ feature A-class model analysis from ~26 min to ~2 min while C#'s 55s soft
+        # budget protects every page) and automatically halve (128 -> 64 -> 32 -> 16 -> 8 -> 4)
+        # if a heavy ICE/pattern page hits a timeout.
+        page_limit = 128
         page_offset = 0
         merged_features: list = []
         merged_equations: list = []

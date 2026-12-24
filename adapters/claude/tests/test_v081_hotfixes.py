@@ -56,7 +56,7 @@ class TestV081Hotfixes(unittest.TestCase):
                     if atype == "features":
                         lim = params.get("limit")
                         seen.append((params.get("offset"), lim))
-                        if lim == 16:
+                        if lim == 128:
                             raise RuntimeError("HTTP timeout after 120s")
                         return {"status": "COMPLETED", "cadState": {"features": [
                             json.dumps({"feature_count": 1, "features": [{"name": "F1", "type": "ICE"}], "equations": [], "has_more": False})
@@ -74,7 +74,7 @@ class TestV081Hotfixes(unittest.TestCase):
             with patch.object(server, "_call_raw", side_effect=fake_call_raw):
                 out = server.save_analysis(src)
             self.assertIn("COMPLETED", out)
-            self.assertEqual(seen, [(0, 16), (0, 8)])
+            self.assertEqual(seen, [(0, 128), (0, 64)])
 
     def test_cad_doctor_d4_displays_busy_telemetry(self):
         fake_probe = {
