@@ -1493,12 +1493,20 @@ def validate(graph, *, require_sketch_frame=False):
         elif ntype == "split_line":
             # Wave S5-B (v0.15.1) + v0.16.1 (P1-5) + v0.20.0 (face anchors): Projection OR Silhouette Split Line
             st = node.get("split_type", "projection")
-            if st not in ("projection", "silhouette"):
-                errors.append("%s: 'split_type' must be 'projection' or 'silhouette' (got %r)." % (label, st))
+            if st not in ("projection", "silhouette", "intersection"):
+                errors.append("%s: 'split_type' must be 'projection', 'silhouette', or 'intersection' (got %r)." % (label, st))
             if st == "silhouette":
                 pl = node.get("plane")
                 if not isinstance(pl, str) or not pl.strip():
                     errors.append("%s: silhouette split_line requires 'plane' (e.g. 'front', 'top', 'right', or plane name)." % label)
+            elif st == "intersection":
+                stools = node.get("split_tools")
+                if not isinstance(stools, list) or not stools:
+                    errors.append("%s: intersection split_line requires non-empty 'split_tools' array." % label)
+                else:
+                    for tid in stools:
+                        if not isinstance(tid, str) or seen.get(tid) not in SURFACE_PRODUCERS:
+                            errors.append("%s: split_tools entry %r must reference an earlier surface node." % (label, tid))
             else:
                 sk = node.get("sketch")
                 if not isinstance(sk, str) or seen.get(sk) != "sketch":

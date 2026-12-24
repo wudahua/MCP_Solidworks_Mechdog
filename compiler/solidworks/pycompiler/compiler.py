@@ -1377,8 +1377,56 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
                 b_names.append(nm)
         return lowering.lower_surface_fill(node, boundary_names=b_names)
     if ntype == "surface_boundary":
+        raw_pids = list(node.get("profiles") or [])
+        # v0.26.5: When >= 3 sketch profiles are supplied in FeatureManager creation order
+        # and zig-zag spatially (bowtie self-intersection), monotonically sort them along
+        # the start->end centroid chord while preserving start->end orientation.
+        if len(raw_pids) >= 3 and isinstance(node_defs, dict):
+            def _profile_centroid_3d(pid):
+                nd = node_defs.get(pid)
+                if not isinstance(nd, dict):
+                    return None
+                nt = nd.get("type")
+                ents = [e for e in (nd.get("profile") or []) if isinstance(e, dict) and not e.get("construction")]
+                if not ents:
+                    return None
+                pts3 = []
+                if nt == "sketch_3d":
+                    for e in ents:
+                        arr = e.get("points") or e.get("control_points") or []
+                        if isinstance(arr, list) and len(arr) >= 6 and len(arr) % 3 == 0:
+                            pts3.extend([(float(arr[i]), float(arr[i + 1]), float(arr[i + 2])) for i in range(0, len(arr), 3)])
+                elif nt == "sketch" and isinstance(nd.get("frame"), dict):
+                    fr = nd["frame"]
+                    o, xd, yd = fr.get("origin"), fr.get("xdir"), fr.get("ydir")
+                    if o and xd and yd:
+                        for e in ents:
+                            arr = e.get("control_points") or e.get("points") or []
+                            if isinstance(arr, list) and len(arr) >= 4 and len(arr) % 2 == 0:
+                                for i in range(0, len(arr), 2):
+                                    u, v = float(arr[i]), float(arr[i + 1])
+                                    pts3.append((o[0] + u * xd[0] + v * yd[0], o[1] + u * xd[1] + v * yd[1], o[2] + u * xd[2] + v * yd[2]))
+                            elif "x1" in e and "y1" in e and "x2" in e and "y2" in e:
+                                for u, v in ((float(e["x1"]), float(e["y1"])), (float(e["x2"]), float(e["y2"]))):
+                                    pts3.append((o[0] + u * xd[0] + v * yd[0], o[1] + u * xd[1] + v * yd[1], o[2] + u * xd[2] + v * yd[2]))
+                if not pts3:
+                    return None
+                n_p = float(len(pts3))
+                return (sum(p[0] for p in pts3) / n_p, sum(p[1] for p in pts3) / n_p, sum(p[2] for p in pts3) / n_p)
+
+            cents = [_profile_centroid_3d(pid) for pid in raw_pids]
+            if all(c is not None for c in cents):
+                c0, c1 = cents[0], cents[-1]
+                vx, vy, vz = c1[0] - c0[0], c1[1] - c0[1], c1[2] - c0[2]
+                vlen2 = vx * vx + vy * vy + vz * vz
+                if vlen2 > 1e-8:
+                    proj = [((c[0] - c0[0]) * vx + (c[1] - c0[1]) * vy + (c[2] - c0[2]) * vz) for c in cents]
+                    if any(proj[i] > proj[i + 1] + 1e-9 for i in range(len(proj) - 1)):
+                        order = sorted(range(len(raw_pids)), key=lambda i: proj[i])
+                        raw_pids = [raw_pids[i] for i in order]
+
         p_names = []
-        for pid in (node.get("profiles") or []):
+        for pid in raw_pids:
             nm = node_features.get(pid)
             if not nm:
                 raise FeatureError("surface_boundary profile '%s' has no recorded runtime sketch name" % pid,
@@ -1521,6 +1569,15 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
             pl_raw = str(node["plane"]).strip()
             pl_nm = datum_map.get(pl_raw.lower(), pl_raw)
             return lowering.lower_split_line(node, plane_name=pl_nm)
+        if st == "intersection":
+            t_names = []
+            for tid in (node.get("split_tools") or []):
+                tnm = node_features.get(tid)
+                if not tnm:
+                    raise FeatureError("split_line tool '%s' has no recorded runtime surface name" % tid,
+                                       code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
+                t_names.append(tnm)
+            return lowering.lower_split_line(node, split_tools=t_names)
         sk = node["sketch"]
         sk_nm = node_features.get(sk)
         if not sk_nm:

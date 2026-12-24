@@ -139,6 +139,10 @@ COMMANDS: list[tuple[str, list[str]]] = [
         "trim_extend_circular_sweep_v0264",
         [str(ROOT / "adapters/claude/tests/test_v0264_trim_extend_circular_sweep.py")],
     ),
+    (
+        "intersection_split_and_chained_knit_v0265",
+        [str(ROOT / "adapters/claude/tests/test_v0265_intersection_split_and_chained_knit.py")],
+    ),
 ]
 
 

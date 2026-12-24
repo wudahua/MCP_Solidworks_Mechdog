@@ -1413,8 +1413,8 @@ def lower_surface_cut(node, surface_body_name):
     return [Op("surface_finish_feature", params, "surface_cut %s flip=%s" % (surface_body_name, params["flip"]))]
 
 
-def lower_split_line(node, sketch_name=None, plane_name=None):
-    """split_line -> surface_finish_feature(operation='split_line', split_type='projection'|'silhouette')."""
+def lower_split_line(node, sketch_name=None, plane_name=None, split_tools=None):
+    """split_line -> surface_finish_feature(operation='split_line', split_type='projection'|'silhouette'|'intersection')."""
     st = str(node.get("split_type", "projection"))
     params = {
         "operation": "split_line",
@@ -1427,6 +1427,8 @@ def lower_split_line(node, sketch_name=None, plane_name=None):
         params["sketch_name"] = sketch_name
     if plane_name:
         params["plane"] = plane_name
+    if split_tools:
+        params["split_tools"] = json.dumps(list(split_tools))
     return [Op("surface_finish_feature", params, "split_line(%s)" % st)]
 
 

@@ -1357,6 +1357,38 @@ namespace SolidworksExecution.Services
                         if (isValidNewBoundaryFeat(afterLoft))
                             createdFeat = afterLoft;
                     }
+                    // v0.26.5: If Direction-2 surface edges only cover a partial chain (not spanning all D1 profiles),
+                    // retry InsertNetBlend2 with Direction-1 profiles only (which already interpolate the boundary endpoints).
+                    if (createdFeat == null && !wantsSolid && totalDir1 >= 2 && dir2EdgeIdx.Count > 0)
+                    {
+                        modelDoc.ClearSelection2(true);
+                        var sd1Fb = (modelDoc.SelectionManager as ISelectionMgr)?.CreateSelectData();
+                        if (sd1Fb != null) sd1Fb.Mark = 1;
+                        int c1 = 0;
+                        foreach (var nm in dir1)
+                        {
+                            if (SelectFeatureOrSketchByName(modelDoc, nm, c1 > 0, 1)) c1++;
+                        }
+                        foreach (int ei in dir1EdgeIdx)
+                        {
+                            if (bAllEdges != null && ei >= 0 && ei < bAllEdges.Count && ((IEntity)bAllEdges[ei]).Select4(c1 > 0, sd1Fb)) c1++;
+                        }
+                        if (c1 >= 2)
+                        {
+                            createdFeat = featureMgr.InsertNetBlend2(
+                                2, (short)c1, 0,
+                                false, 1.0, false, mergeBody, false, true, false,
+                                0.0, 0.0, false, 0, false, false, 0.0, false, 0.0, false, false) as IFeature;
+                            if (createdFeat != null && !isValidNewBoundaryFeat(createdFeat))
+                                createdFeat = null;
+                            if (createdFeat == null)
+                            {
+                                IFeature afterD1Only = GetLastTopLevelFeature(modelDoc);
+                                if (isValidNewBoundaryFeat(afterD1Only))
+                                    createdFeat = afterD1Only;
+                            }
+                        }
+                    }
                     modelDoc.ClearSelection2(true);
                     if (createdFeat == null)
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
@@ -1796,17 +1828,30 @@ namespace SolidworksExecution.Services
                                 foreach (var bo in allSheet)
                                 {
                                     var sb = bo as IBody2;
-                                    var bFaces = sb?.GetFaces() as object[];
-                                    if (bFaces == null) continue;
+                                    if (sb == null) continue;
                                     bool ownerHit = false;
-                                    foreach (var fo in bFaces)
+                                    // Check full body feature history (catches Knit -> SplitLine -> DeleteFace -> Extend renames)
+                                    var bFeats = sb.GetFeatures() as object[];
+                                    if (bFeats != null)
                                     {
-                                        if (fo is IFace2 f2)
+                                        foreach (var fObj in bFeats)
                                         {
-                                            string fOwner = "";
-                                            try { fOwner = (f2.GetFeature() as IFeature)?.Name ?? ""; } catch { }
-                                            if (string.Equals(fOwner, bName, StringComparison.OrdinalIgnoreCase))
+                                            if (fObj is IFeature bf && string.Equals(bf.Name, bName, StringComparison.OrdinalIgnoreCase))
                                             { ownerHit = true; break; }
+                                        }
+                                    }
+                                    var bFaces = !ownerHit ? sb.GetFaces() as object[] : null;
+                                    if (!ownerHit && bFaces != null)
+                                    {
+                                        foreach (var fo in bFaces)
+                                        {
+                                            if (fo is IFace2 f2)
+                                            {
+                                                string fOwner = "";
+                                                try { fOwner = (f2.GetFeature() as IFeature)?.Name ?? ""; } catch { }
+                                                if (string.Equals(fOwner, bName, StringComparison.OrdinalIgnoreCase))
+                                                { ownerHit = true; break; }
+                                            }
                                         }
                                     }
                                     if (ownerHit && !string.IsNullOrEmpty(sb.Name))
@@ -2588,6 +2633,7 @@ namespace SolidworksExecution.Services
                     string splitType = (p?.Value<string>("split_type") ?? "projection").Trim().ToLowerInvariant();
                     string dirPlane = (p?.Value<string>("plane") ?? "").Trim();
 
+                    string splitToolsRaw = (p?.Value<string>("split_tools") ?? "").Trim();
                     if (splitType == "silhouette")
                     {
                         // v0.16.1 (P1-5): Silhouette split line (IModelDoc2.InsertSplitLineSil) — no sketch required.
@@ -2595,6 +2641,12 @@ namespace SolidworksExecution.Services
                         if (string.IsNullOrEmpty(dirPlane) || string.IsNullOrEmpty(fIdxRaw))
                             return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                                 "MISSING_PARAMETER", "surface_finish_feature(split_line, split_type='silhouette') requires 'plane' (pull direction) and 'face_indices'.");
+                    }
+                    else if (splitType == "intersection")
+                    {
+                        if (string.IsNullOrEmpty(splitToolsRaw) || string.IsNullOrEmpty(fIdxRaw))
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "MISSING_PARAMETER", "surface_finish_feature(split_line, split_type='intersection') requires 'split_tools' and 'face_indices'.");
                     }
                     else if (string.IsNullOrEmpty(skName) || string.IsNullOrEmpty(fIdxRaw))
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
@@ -2637,6 +2689,106 @@ namespace SolidworksExecution.Services
                             return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                                 "PLANE_NOT_FOUND", $"Pull-direction plane '{dirPlane}' not found for silhouette split_line.");
                         modelDoc.InsertSplitLineSil();
+                    }
+                    else if (splitType == "intersection")
+                    {
+                        // v0.26.5: Intersection Split Line (IFeatureManager.InsertSplitLineIntersect):
+                        // Resolve splitting tool surface bodies & faces (matching body name OR face owning feature).
+                        var toolArr = JArray.Parse(splitToolsRaw);
+                        var toolBodies = new List<IBody2>();
+                        var toolFaces = new List<IFace2>();
+                        var sheetBodies = partDoc.GetBodies2((int)swBodyType_e.swSheetBody, false) as object[];
+                        foreach (var tok in toolArr)
+                        {
+                            string tName = (tok.Value<string>() ?? "").Trim();
+                            if (string.IsNullOrEmpty(tName) || sheetBodies == null) continue;
+                            foreach (var bo in sheetBodies)
+                            {
+                                var sb = bo as IBody2;
+                                if (sb == null) continue;
+                                bool hit = string.Equals(sb.Name, tName, StringComparison.OrdinalIgnoreCase);
+                                var bFaces = sb.GetFaces() as object[];
+                                if (bFaces == null) continue;
+                                if (!hit)
+                                {
+                                    foreach (var fo in bFaces)
+                                    {
+                                        if (fo is IFace2 f2)
+                                        {
+                                            string fOwner = "";
+                                            try { fOwner = (f2.GetFeature() as IFeature)?.Name ?? ""; } catch { }
+                                            if (string.Equals(fOwner, tName, StringComparison.OrdinalIgnoreCase)) { hit = true; break; }
+                                        }
+                                    }
+                                }
+                                if (hit)
+                                {
+                                    toolBodies.Add(sb);
+                                    foreach (var fo in bFaces)
+                                        if (fo is IFace2 tf) toolFaces.Add(tf);
+                                    break;
+                                }
+                            }
+                        }
+                        if (toolBodies.Count == 0 && toolFaces.Count == 0)
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "BODY_NOT_FOUND", $"intersection split_line found 0 tool bodies/faces from {splitToolsRaw}.");
+
+                        var targetFaces = new List<IFace2>();
+                        foreach (var tok in idxArr)
+                        {
+                            int fi = tok.Value<int>();
+                            if (fi >= 0 && fi < allFaces.Count) targetFaces.Add(allFaces[fi]);
+                        }
+                        if (targetFaces.Count == 0)
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "SELECTION_FAILED", $"intersection split_line selected 0 faces from face_indices={fIdxRaw} (total={allFaces.Count}).");
+
+                        // SW API InsertSplitLineIntersect(CompleteOption):
+                        // Empirically verified on SW2024 SP4:
+                        //   Target faces to split = Mark 32, Splitting tool (SURFACEBODY/FACE) = Mark 16, CompleteOption = 1 (Linear).
+                        // Keep fallback order (32,16) -> (16,32) -> (1,2) -> (2,1) across SURFACEBODY and IFace2.
+                        Func<bool, int, int, int, bool> tryIntersect = (bool useToolBodies, int targetMark, int toolMark, int completeOpt) =>
+                        {
+                            modelDoc.ClearSelection2(true);
+                            var sdF = selMgr?.CreateSelectData();
+                            if (sdF != null) sdF.Mark = targetMark;
+                            var sdT = selMgr?.CreateSelectData();
+                            if (sdT != null) sdT.Mark = toolMark;
+                            int sc = 0;
+                            foreach (var ff in targetFaces)
+                                if (((IEntity)ff).Select4(sc > 0, sdF)) sc++;
+                            if (useToolBodies)
+                            {
+                                foreach (var tb in toolBodies)
+                                    if (modelDoc.Extension.SelectByID2(tb.Name, "SURFACEBODY", 0, 0, 0, sc > 0, toolMark, null, 0)) sc++;
+                            }
+                            else
+                            {
+                                foreach (var tf in toolFaces)
+                                    if (((IEntity)tf).Select4(sc > 0, sdT)) sc++;
+                            }
+                            featureMgr.InsertSplitLineIntersect(completeOpt);
+                            string afterTry = GetLastTopLevelFeature(modelDoc)?.Name ?? "";
+                            return !string.Equals(afterTry, prevFeatName, StringComparison.Ordinal);
+                        };
+
+                        var markPairs = new[] { (32, 16), (16, 32), (1, 2), (2, 1) };
+                        var completeOpts = new[] { 1, 7 };
+                        bool splitOk = false;
+                        foreach (int opt in completeOpts)
+                        {
+                            foreach (var (tm, sm) in markPairs)
+                            {
+                                if (tryIntersect(true, tm, sm, opt) || tryIntersect(false, tm, sm, opt))
+                                {
+                                    splitOk = true;
+                                    break;
+                                }
+                            }
+                            if (splitOk) break;
+                        }
+                        _ = splitOk;
                     }
                     else
                     {
@@ -2858,12 +3010,68 @@ namespace SolidworksExecution.Services
                     var bArr = JArray.Parse(bodiesJson);
                     modelDoc.ClearSelection2(true);
                     int selBodies = 0;
+                    var selectedBodyNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                     for (int i = 0; i < bArr.Count; i++)
                     {
                         string bn = (bArr[i].Value<string>() ?? "").Trim();
                         bool sel = SelectBodyByName(modelDoc, bn, selBodies > 0, 1, (int)swBodyType_e.swSolidBody);
                         if (!sel)
                             sel = SelectBodyByName(modelDoc, bn, selBodies > 0, 1, (int)swBodyType_e.swSheetBody);
+                        if (!sel && modelDoc is IPartDoc delPartDoc)
+                        {
+                            // v0.26.5: Fallback for bodies modified in-place by subsequent Extend/Trim/Split features:
+                            // match any sheet/solid body that still contains a face owned by feature `bn`.
+                            foreach (int bt in new[] { (int)swBodyType_e.swSheetBody, (int)swBodyType_e.swSolidBody })
+                            {
+                                var allB = delPartDoc.GetBodies2(bt, false) as object[];
+                                if (allB == null) continue;
+                                foreach (var bo in allB)
+                                {
+                                    var b2 = bo as IBody2;
+                                    if (b2 == null) continue;
+                                    bool ownerMatch = false;
+                                    var bFeats = b2.GetFeatures() as object[];
+                                    if (bFeats != null)
+                                    {
+                                        foreach (var fObj in bFeats)
+                                        {
+                                            if (fObj is IFeature bf && string.Equals(bf.Name, bn, StringComparison.OrdinalIgnoreCase))
+                                            { ownerMatch = true; break; }
+                                        }
+                                    }
+                                    var bFaces = !ownerMatch ? b2.GetFaces() as object[] : null;
+                                    if (!ownerMatch && bFaces != null)
+                                    {
+                                        foreach (var fo in bFaces)
+                                        {
+                                            if (fo is IFace2 f2)
+                                            {
+                                                string fOwner = "";
+                                                try { fOwner = (f2.GetFeature() as IFeature)?.Name ?? ""; } catch { }
+                                                if (string.Equals(fOwner, bn, StringComparison.OrdinalIgnoreCase))
+                                                {
+                                                    ownerMatch = true;
+                                                    break;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if (ownerMatch)
+                                    {
+                                        if (selectedBodyNames.Contains(b2.Name))
+                                        {
+                                            sel = true;
+                                            break;
+                                        }
+                                        string selType = bt == (int)swBodyType_e.swSheetBody ? "SURFACEBODY" : "SOLIDBODY";
+                                        sel = modelDoc.Extension.SelectByID2(b2.Name, selType, 0, 0, 0, selBodies > 0, 1, null, 0);
+                                        if (sel) selectedBodyNames.Add(b2.Name);
+                                        break;
+                                    }
+                                }
+                                if (sel) break;
+                            }
+                        }
                         if (!sel)
                             return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                                 "BODY_NOT_FOUND", $"Body '{bn}' not found for delete_body.");

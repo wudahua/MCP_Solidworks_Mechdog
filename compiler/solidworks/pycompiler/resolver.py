@@ -144,7 +144,7 @@ def _face_resolution(face, resolution, near=None, plane_distance=None, coplanar_
         "face_index": int(face["i"]),
         "normal": n,
         "point": p,
-        "d": sum(n[i] * p[i] for i in range(3)),
+        "d": sum(n[i] * p[i] for i in range(3)) if (isinstance(n, list) and isinstance(p, list) and len(n) >= 3 and len(p) >= 3) else None,
         "area": face.get("area"),
     }
     if near is not None:
@@ -283,6 +283,26 @@ def resolve_face_by_anchor(port, state_version, anchor, node_id=None):
             cyl_hits = _match_cylinders()
             if cyl_hits:
                 return _pick_cylinder_hit(cyl_hits)
+        # v0.26.5: Fallback for non-planar freeform faces (bspline/cone/torus/sphere, e.g. split_line / delete_face)
+        if want_kind not in ("plane", "cylinder"):
+            np_hits = []
+            for f in faces:
+                if f.get("planar"):
+                    continue
+                p = f.get("point")
+                if not (isinstance(p, list) and len(p) >= 3):
+                    continue
+                d = _dist3(near, p)
+                if d <= 0.005:
+                    np_hits.append((d, int(f.get("i", -1)), f))
+            if np_hits:
+                np_hits.sort(key=lambda x: x[0])
+                best_np = np_hits[0]
+                if best_np[1] >= 0:
+                    return best_np[1], _face_resolution(
+                        best_np[2], "near_non_planar", near=near, plane_distance=best_np[0],
+                        coplanar_candidates=len(np_hits),
+                    )
         raise FeatureError("no planar face's plane contains the anchor point %s — the up-to face "
                            "could not be resolved" % (list(near),),
                            code="REFERENCE_UNRESOLVED", node_id=node_id, step=step)
@@ -808,6 +828,29 @@ def resolve_edges_by_anchor(port, state_version, anchors, node_id=None):
                     "edge_index": snap_cands[0][1],
                     "dist": round(snap_cands[0][0], 6),
                     "disambiguated_by": "geometric_snap",
+                })
+        # v0.26.5: Freeform / intersection-curve edge midpoint fallback.
+        # Surface-surface intersection edges (SPCurve / B-spline) are reported as kind="other"
+        # by ICurve.Identity() and their parametric midpoint can drift 0.1-1.5 mm after split/knit.
+        # Accept uniquely separated freeform candidates within 2.0 mm.
+        if not in_ball and str(anchor.get("kind") or "").lower() in ("spline", "other", "bspline", "spcurve"):
+            _ff_kinds = {"spline", "other", "bspline", "spcurve"}
+            ff_cands = [
+                (d, i, clen, alen, ekind)
+                for (i, m, clen, alen, ekind, _c, _r, _ax) in mids
+                if str(ekind or "").lower() in _ff_kinds
+                for d in (_dist3(near, m),) if d <= 2.0e-3
+            ]
+            ff_cands.sort(key=lambda x: x[0])
+            if len(ff_cands) == 1 or (
+                len(ff_cands) > 1 and ff_cands[1][0] >= max(3.0 * ff_cands[0][0], ff_cands[0][0] + 1.0e-3)
+            ):
+                in_ball = [ff_cands[0]]
+                snaps.append({
+                    "anchor": k,
+                    "edge_index": ff_cands[0][1],
+                    "dist": round(ff_cands[0][0], 6),
+                    "disambiguated_by": "freeform_edge_midpoint_fallback",
                 })
         if not in_ball:
             ranked = sorted(((_dist3(near, m), i, ekind, m, alen if alen is not None else clen)

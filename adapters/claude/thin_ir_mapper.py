@@ -359,7 +359,7 @@ def map_thin_graph(features: dict, read_sketch, *, allow_unconsumed_sketches: bo
             elif isinstance(feature.get("delete_face"), dict):
                 node = _delete_face_node(feature, feature["delete_face"])
             elif isinstance(feature.get("split_line"), dict):
-                node = _split_line_node(feature, feature["split_line"], _ensure_curve_or_sketch_id)
+                node = _split_line_node(feature, feature["split_line"], _ensure_curve_or_sketch_id, feature_name_to_id)
             elif isinstance(feature.get("move_face"), dict):
                 node = _move_face_node(feature, feature["move_face"])
             elif isinstance(feature.get("var_fillet"), dict):
@@ -1693,8 +1693,8 @@ def _delete_face_node(feature: dict, block: dict) -> dict:
     return {"type": "delete_face", "faces": faces, "option": opt}
 
 
-def _split_line_node(feature: dict, block: dict, ensure_curve_id) -> dict:
-    """v0.20.0: Map ISplitLineFeatureData (split_line) -> IR split_line node."""
+def _split_line_node(feature: dict, block: dict, ensure_curve_id, feature_name_to_id: Optional[dict[str, str]] = None) -> dict:
+    """v0.20.0 + v0.26.5: Map ISplitLineFeatureData (projection / silhouette / intersection) -> IR split_line node."""
     name = feature.get("name")
     faces = _extract_face_anchor_list(block.get("face_anchors"))
     if not faces:
@@ -1706,6 +1706,17 @@ def _split_line_node(feature: dict, block: dict, ensure_curve_id) -> dict:
         if not isinstance(pl, str) or not pl.strip():
             raise ThinIrMappingError("RESOLVER_GAP", f"{name}: silhouette split_line lacks pull plane")
         node["plane"] = _DATUMS.get(pl.strip(), pl.strip())
+    elif st == "intersection":
+        raw_tools = block.get("split_tools") or []
+        fmap = feature_name_to_id or {}
+        tids = []
+        for tn in raw_tools:
+            if isinstance(tn, str) and tn in fmap and fmap[tn] not in tids:
+                tids.append(fmap[tn])
+        if not tids:
+            raise ThinIrMappingError(
+                "RESOLVER_GAP", f"{name}: intersection split_line lacks mapped split_tools ({raw_tools!r})")
+        node["split_tools"] = tids
     else:
         sk_name = block.get("sketch") or feature.get("parent_sketch")
         sk_id = ensure_curve_id(sk_name) if isinstance(sk_name, str) and sk_name.strip() else None

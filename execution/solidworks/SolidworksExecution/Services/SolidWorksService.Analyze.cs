@@ -1605,8 +1605,24 @@ namespace SolidworksExecution.Services
                                             if (hits > 0) scored.Add(Tuple.Create(hits, len, ed));
                                         }
                                         scored.Sort((a, b) => b.Item1 != a.Item1 ? b.Item1.CompareTo(a.Item1) : b.Item2.CompareTo(a.Item2));
-                                        for (int k = 0; k < Math.Min(needed, scored.Count); k++)
-                                            targetEdges.Add(BuildEdgeJson(scored[k].Item3, -1));
+                                        var existingKeys = new HashSet<string>();
+                                        foreach (var existing in targetEdges)
+                                        {
+                                            var em = existing["mid"] as JArray;
+                                            if (em != null && em.Count >= 3) existingKeys.Add($"{em[0]},{em[1]},{em[2]}");
+                                        }
+                                        int added = 0;
+                                        for (int k = 0; k < scored.Count && added < needed; k++)
+                                        {
+                                            var ejNew = BuildEdgeJson(scored[k].Item3, -1);
+                                            var em = ejNew["mid"] as JArray;
+                                            string ek = em != null && em.Count >= 3 ? $"{em[0]},{em[1]},{em[2]}" : Guid.NewGuid().ToString();
+                                            if (existingKeys.Add(ek))
+                                            {
+                                                targetEdges.Add(ejNew);
+                                                added++;
+                                            }
+                                        }
                                     };
                                     recoverNullEdges(d1NullSlots, d2Curves, d1Edges);
                                     recoverNullEdges(d2NullSlots, d1Curves, d2Edges);
@@ -1736,6 +1752,38 @@ namespace SolidworksExecution.Services
                                 slj["split_type"] = "silhouette";
                             else if (hasSketch)
                                 slj["split_type"] = "projection";
+                            // v0.26.5: Extract SplitTools for Intersection Split Line (swSplitLineType_Intersection).
+                            try
+                            {
+                                var toolArr = new JArray();
+                                var seenTools = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                                var rawTools = slDef.SplitTools as object[];
+                                if (rawTools != null)
+                                {
+                                    foreach (var toRaw in rawTools)
+                                    {
+                                        object to = toRaw is System.Runtime.InteropServices.DispatchWrapper dw ? dw.WrappedObject : toRaw;
+                                        string tName = null;
+                                        if (to is IBody2 tb && !string.IsNullOrEmpty(tb.Name)) tName = tb.Name;
+                                        else if (to is IFeature tf && !string.IsNullOrEmpty(tf.Name)) tName = tf.Name;
+                                        else if (to is IFace2 tface)
+                                        {
+                                            try { tName = (tface.GetBody() as IBody2)?.Name; } catch { }
+                                            if (string.IsNullOrEmpty(tName))
+                                                try { tName = (tface.GetFeature() as IFeature)?.Name; } catch { }
+                                        }
+                                        if (!string.IsNullOrEmpty(tName) && seenTools.Add(tName))
+                                            toolArr.Add(tName);
+                                    }
+                                }
+                                if (toolArr.Count > 0)
+                                {
+                                    slj["split_tools"] = toolArr;
+                                    if (!hasPull && !hasSketch)
+                                        slj["split_type"] = "intersection";
+                                }
+                            }
+                            catch { }
                             try
                             {
                                 var splitFaces = slDef.Faces as object[] ?? slDef.SplitTargets as object[];
