@@ -1393,16 +1393,61 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
                     raise FeatureError("surface_boundary direction2_curve '%s' has no recorded runtime sketch name" % gid,
                                        code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
                 d2_names.append(nm)
+        def _match_colocated_sketch_3d(anchor):
+            near = anchor.get("near") if isinstance(anchor, dict) else None
+            if not (isinstance(near, list) and len(near) == 3 and isinstance(node_defs, dict)):
+                return None
+            nx, ny, nz = float(near[0]), float(near[1]), float(near[2])
+            best = None
+            for cand_id, cand_def in node_defs.items():
+                if not isinstance(cand_def, dict) or cand_def.get("type") != "sketch_3d":
+                    continue
+                cand_nm = node_features.get(cand_id)
+                if not cand_nm:
+                    continue
+                for ent in (cand_def.get("profile") or []):
+                    if not isinstance(ent, dict) or ent.get("construction") is True:
+                        continue
+                    pts = ent.get("points")
+                    if isinstance(pts, list) and len(pts) >= 6 and len(pts) % 3 == 0:
+                        mid_i = (len(pts) // 3 // 2) * 3
+                        dx, dy, dz = pts[mid_i] - nx, pts[mid_i + 1] - ny, pts[mid_i + 2] - nz
+                        d = (dx * dx + dy * dy + dz * dz) ** 0.5
+                        if d <= 0.002 and (best is None or d < best[0]):
+                            best = (d, cand_nm)
+            return best[1] if best is not None else None
+
         p_eidx = [int(i) for i in (node.get("profile_edge_indices") or [])]
         d2_eidx = [int(i) for i in (node.get("dir2_edge_indices") or [])]
         if node.get("profile_edges"):
-            resolved_p, _ = resolve_edges_by_anchor(
-                port, state_version, node["profile_edges"], node_id=node.get("id"))
-            p_eidx.extend(resolved_p)
+            for anc in node["profile_edges"]:
+                try:
+                    resolved_p, _ = resolve_edges_by_anchor(
+                        port, state_version, [anc], node_id=node.get("id"))
+                    p_eidx.extend(resolved_p)
+                except FeatureError:
+                    sk3_nm = _match_colocated_sketch_3d(anc)
+                    if sk3_nm:
+                        if node.get("profile_edges_first"):
+                            p_names.insert(0, sk3_nm)
+                        else:
+                            p_names.append(sk3_nm)
+                    else:
+                        raise
         if node.get("direction2_edges"):
-            resolved_d2, _ = resolve_edges_by_anchor(
-                port, state_version, node["direction2_edges"], node_id=node.get("id"))
-            d2_eidx.extend(resolved_d2)
+            for anc in node["direction2_edges"]:
+                try:
+                    resolved_d2, _ = resolve_edges_by_anchor(
+                        port, state_version, [anc], node_id=node.get("id"))
+                    d2_eidx.extend(resolved_d2)
+                except FeatureError:
+                    sk3_nm = _match_colocated_sketch_3d(anc)
+                    if sk3_nm:
+                        if d2_names is None:
+                            d2_names = []
+                        d2_names.append(sk3_nm)
+                    else:
+                        raise
         return lowering.lower_surface_boundary(
             node, p_names, dir2_names=d2_names,
             profile_edge_indices=p_eidx or None,
