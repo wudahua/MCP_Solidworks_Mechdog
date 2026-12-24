@@ -608,6 +608,120 @@ def t16_batched_assembly_and_quad_view() -> dict:
                         pass
 
 
+def t17_tilted_plane_conic_boundary_surface() -> dict:
+    """Verify v0.26.1/v0.26.3 tilted RefPlane (CreatePlaneFixed2 + support_kind='ref_plane') + NURBS surface_boundary."""
+    g = {
+        "ir_version": "0.1", "units": "meters", "kind": "part",
+        "nodes": [
+            {
+                "id": "n1", "type": "sketch", "ref": {"datum": "right"},
+                "frame": {"origin": [0.0, 0.0, 0.0], "xdir": [0.0, 0.0, -1.0], "ydir": [0.0, 1.0, 0.0]},
+                "profile": [{
+                    "kind": "spline",
+                    "control_points": [0.0, 0.0, 0.02, 0.008, 0.04, 0.0],
+                    "order": 3,
+                    "knots": [0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+                }],
+            },
+            {
+                "id": "n2", "type": "sketch",
+                "ref": {
+                    "plane": {
+                        "origin": [-0.025, 0.0, 0.005],
+                        "xdir": [-0.211053, 0.0, -0.977475],
+                        "ydir": [0.0, 1.0, 0.0],
+                    }
+                },
+                "frame": {
+                    "origin": [-0.025, 0.0, 0.005],
+                    "xdir": [-0.211053, 0.0, -0.977475],
+                    "ydir": [0.0, 1.0, 0.0],
+                },
+                "profile": [{
+                    "kind": "spline",
+                    "control_points": [0.0, 0.0, 0.02, 0.006, 0.04, 0.0],
+                    "order": 3,
+                    "knots": [0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+                }],
+            },
+            {
+                "id": "n3", "type": "surface_boundary",
+                "profiles": ["n1", "n2"],
+                "merge_result": True,
+            },
+        ],
+    }
+    doc_title = ""
+    try:
+        out = server.submit_feature_graph(json.dumps(g), fresh_document=True, close_previous=True, discard_on_failure=True)
+        assert "COMPLETED | IR built 3/3" in out, out
+        doc_title = server._call_raw("list_documents", {})["cadState"]["activeDocument"]
+        nf_m = re.search(r"node_features=(\{[^\n|]+\})", out)
+        assert nf_m, out
+        nf = json.loads(nf_m.group(1))
+        sk2_raw = server.analyze_model("sketch", name=nf["n2"])
+        sk2 = json.JSONDecoder().raw_decode(sk2_raw, sk2_raw.index("{"))[0]
+        assert sk2.get("plane", {}).get("support_kind") == "ref_plane", sk2.get("plane")
+        bodies_raw = server.analyze_model("bodies")
+        bodies = json.JSONDecoder().raw_decode(bodies_raw, bodies_raw.index("{"))[0]
+        sheet_bodies = bodies.get("surface_bodies") or []
+        assert len(sheet_bodies) == 1, bodies
+        return {"support_kind": "ref_plane", "sheet_bodies": len(sheet_bodies), "boundary_feat": nf["n3"]}
+    finally:
+        if doc_title:
+            try:
+                server._call_raw("close_document", {"document": doc_title, "save": False})
+            except Exception:
+                pass
+
+
+def t18_circular_surface_sweep_and_extend_edge_anchor() -> dict:
+    """Verify v0.26.2/v0.26.4 3D-sketch surface_extrude + surface_extend(edge_anchors) + circular_profile surface_sweep."""
+    g = {
+        "ir_version": "0.1", "units": "meters", "kind": "part",
+        "nodes": [
+            {
+                "id": "n1", "type": "sketch_3d",
+                "profile": [{
+                    "kind": "spline",
+                    "points": [0.0, 0.0, 0.0, 0.02, 0.005, 0.01, 0.04, 0.0, 0.02],
+                }],
+            },
+            {
+                "id": "n2", "type": "surface_extrude",
+                "sketch": "n1", "depth": 0.01,
+                "direction_plane": "top",
+                "draft_angle_deg": 2.0, "draft_outward": True,
+            },
+            {
+                "id": "n3", "type": "surface_extend",
+                "surface": "n2", "distance": 0.005, "extend_linear": True,
+                "edge_anchors": [{"near": [0.0, 0.005, 0.0]}],
+            },
+            {
+                "id": "n4", "type": "surface_sweep",
+                "path": "n1", "circular_profile": True, "circular_diameter": 0.008,
+            },
+        ],
+    }
+    doc_title = ""
+    try:
+        out = server.submit_feature_graph(json.dumps(g), fresh_document=True, close_previous=True, discard_on_failure=True)
+        assert "COMPLETED | IR built 4/4" in out, out
+        doc_title = server._call_raw("list_documents", {})["cadState"]["activeDocument"]
+        bodies_raw = server.analyze_model("bodies")
+        bodies = json.JSONDecoder().raw_decode(bodies_raw, bodies_raw.index("{"))[0]
+        sheet_bodies = bodies.get("surface_bodies") or []
+        assert len(sheet_bodies) == 2, bodies
+        return {"nodes_built": 4, "sheet_bodies": len(sheet_bodies)}
+    finally:
+        if doc_title:
+            try:
+                server._call_raw("close_document", {"document": doc_title, "save": False})
+            except Exception:
+                pass
+
+
 TESTS = [
     ("T1", "split_body", t1_split_body),
     ("T2", "convert_to_sheet_metal", t2_convert_to_sheet_metal),
@@ -625,6 +739,8 @@ TESTS = [
     ("T14", "kernel_coincidence_congruence", t14_kernel_coincidence_congruence),
     ("T15", "step_to_sldprt_l5_roundtrip", t15_step_to_sldprt_l5_roundtrip),
     ("T16", "batched_assembly_and_quad_view", t16_batched_assembly_and_quad_view),
+    ("T17", "tilted_plane_conic_boundary_surface", t17_tilted_plane_conic_boundary_surface),
+    ("T18", "circular_surface_sweep_and_extend_edge_anchor", t18_circular_surface_sweep_and_extend_edge_anchor),
 ]
 
 

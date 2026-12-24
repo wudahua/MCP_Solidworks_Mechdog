@@ -1,0 +1,167 @@
+{
+  "T1_split_body": {
+    "status": "PASS",
+    "elapsed_s": 4.62,
+    "detail": {
+      "result": "COMPLETED | state_version=5 | document=零件98 | sketch=None | features=['分割1[1]', 'feature=分割1'] | result_geometry={\"volume\": 3.2e-05, \"surface_area\": 0.008, \"bod",
+      "geometry": "COMPLETED | state_version=5 | document=零件98 | sketch=None | features=['bodies=2', 'faces=12', 'edges=24', 'vertices=16', 'bbox_min_x=-0.02', 'bbox_min_y=0', 'bb"
+    }
+  },
+  "T2_convert_to_sheet_metal": {
+    "status": "PASS",
+    "elapsed_s": 5.3,
+    "detail": {
+      "bend_edges": [
+        8,
+        9,
+        10,
+        11
+      ],
+      "result": "COMPLETED | state_version=10 | document=零件99 | sketch=None | features=['平板型式7']"
+    }
+  },
+  "T3_miter_flange": {
+    "status": "PASS",
+    "elapsed_s": 6.72,
+    "detail": {
+      "vol_before": 4.8e-06,
+      "vol_after": 6.44548668e-06,
+      "result": "COMPLETED | state_version=17 | document=零件100 | sketch=None | features=['斜接法兰1']"
+    }
+  },
+  "T4_closed_corner": {
+    "status": "PASS",
+    "elapsed_s": 10.92,
+    "detail": {
+      "faces": [
+        8,
+        21
+      ],
+      "vol_before": 8.37386527e-06,
+      "vol_after": 8.4349907e-06,
+      "result": "COMPLETED | state_version=23 | document=零件101 | sketch=None | features=['闭合角1']"
+    }
+  },
+  "T5_arc_mid_and_hint": {
+    "status": "PASS",
+    "elapsed_s": 5.06,
+    "detail": {
+      "arc_idx": 3,
+      "dist_m": 0.0
+    }
+  },
+  "T6_rectangle_cx_cy_revolve": {
+    "status": "PASS",
+    "elapsed_s": 4.25,
+    "detail": {
+      "volume": 9.42477796e-06,
+      "expected": 9.424777960769379e-06,
+      "err_pct": 0.0
+    }
+  },
+  "T7_front_offset_auto_compensation": {
+    "status": "PASS",
+    "elapsed_s": 6.84,
+    "detail": {
+      "volume": 5.748e-06,
+      "expected": 5.748e-06,
+      "err_pct": 0.0
+    }
+  },
+  "T8_chunked_analyze_and_discard": {
+    "status": "PASS",
+    "elapsed_s": 4.73,
+    "detail": {
+      "total_faces": 11,
+      "discarded": true
+    }
+  },
+  "T9_assembly_gram_schmidt_and_pattern": {
+    "status": "PASS",
+    "elapsed_s": 9.78,
+    "detail": {
+      "component_count_after_pattern": 2
+    }
+  },
+  "T10_ir_face_loop_outer_fillet": {
+    "status": "PASS",
+    "elapsed_s": 8.74,
+    "detail": {
+      "edge_count": 22,
+      "intact_hole_circles": 2
+    }
+  },
+  "T11_edges_length_zero_com": {
+    "status": "PASS",
+    "elapsed_s": 0.05,
+    "detail": {
+      "lines_with_len": 16,
+      "circles_with_len": 2
+    }
+  },
+  "T12_feature_map_pagination": {
+    "status": "PASS",
+    "elapsed_s": 0.8,
+    "detail": {
+      "total_features": 9,
+      "page1_count": 2,
+      "page2_count": 2,
+      "created_faces_checked": 11
+    }
+  },
+  "T13_target_bodies_multibody_cut": {
+    "status": "PASS",
+    "elapsed_s": 9.1,
+    "detail": {
+      "target_body": "凸台-拉伸2",
+      "body_volumes": [
+        6.4e-06,
+        8e-06
+      ]
+    }
+  },
+  "T14_kernel_coincidence_congruence": {
+    "status": "PASS",
+    "elapsed_s": 11.92,
+    "detail": {
+      "doc_a": "零件109",
+      "doc_b": "零件110",
+      "congruence": "CONGRUENT(1/1, identity=true)"
+    }
+  },
+  "T15_step_to_sldprt_l5_roundtrip": {
+    "status": "PASS",
+    "elapsed_s": 16.92,
+    "detail": {
+      "level": "L5",
+      "verdict": "PASS_STRICT_EXTENDED",
+      "dV": "0.0000%",
+      "native_features": 4
+    }
+  },
+  "T16_batched_assembly_and_quad_view": {
+    "status": "PASS",
+    "elapsed_s": 14.17,
+    "detail": {
+      "batched_exec_calls": 1,
+      "quad_images": 4
+    }
+  },
+  "T17_tilted_plane_conic_boundary_surface": {
+    "status": "PASS",
+    "elapsed_s": 6.24,
+    "detail": {
+      "support_kind": "ref_plane",
+      "sheet_bodies": 1,
+      "boundary_feat": "边界-曲面1"
+    }
+  },
+  "T18_circular_surface_sweep_and_extend_edge_anchor": {
+    "status": "PASS",
+    "elapsed_s": 4.91,
+    "detail": {
+      "nodes_built": 4,
+      "sheet_bodies": 2
+    }
+  }
+}
