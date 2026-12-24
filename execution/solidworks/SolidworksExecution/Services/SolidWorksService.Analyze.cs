@@ -975,9 +975,14 @@ namespace SolidworksExecution.Services
                     revDir = rd.ReverseDirection;
                 }
                 if (ang <= 0) ang = Math.PI * 2.0;
+                // v0.23.1: Preserve full 2*pi precision (6-decimal truncation 6.283185 -> 359.999982 deg
+                // leaves a micro-seam on SW2026 RevolvRefSurf and causes InsertThicken to return null).
+                double exactAngle = Math.Abs(ang - Math.PI * 2.0) < 1e-5
+                    ? Math.PI * 2.0
+                    : Math.Round(ang, 12);
                 var sr = new JObject
                 {
-                    ["angle"] = Math.Round(ang, 6),
+                    ["angle"] = exactAngle,
                     ["reverse"] = revDir,
                 };
                 fj["surface_revolve"] = sr;
@@ -3368,7 +3373,10 @@ namespace SolidworksExecution.Services
                 if (rd == null) return null;
                 var rj = new JObject();
                 rj["operation"] = rd.IsBossFeature() ? "boss" : "cut";
-                rj["angle"] = R6(rd.GetRevolutionAngle(true));
+                double rawRevAng = rd.GetRevolutionAngle(true);
+                rj["angle"] = Math.Abs(rawRevAng - Math.PI * 2.0) < 1e-5
+                    ? Math.PI * 2.0
+                    : Math.Round(rawRevAng, 12);
                 rj["revolve_type"] = RevolveTypeName(rd.Type);
                 if (rd.ReverseDirection) rj["reversed"] = true;
                 if (rd.IsThinFeature())

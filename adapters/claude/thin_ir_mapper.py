@@ -1498,13 +1498,14 @@ def _var_fillet_node(feature: dict, block: dict) -> dict:
 
 
 def _surface_revolve_node(feature: dict, block: dict) -> dict:
-    """v0.19.0: Map RevolvRefSurf (surface_revolve) -> IR surface_revolve node."""
+    """v0.19.0 + v0.23.1: Map RevolvRefSurf (surface_revolve) -> IR surface_revolve node.
+    Snaps angles within 1e-5 rad of 2*pi to exact 2*pi so 360-deg revolved surfaces stay closed for Thicken."""
     ang = block.get("angle")
-    if not isinstance(ang, (int, float)) or ang <= 0:
-        ang = 6.283185307179586
+    if not isinstance(ang, (int, float)) or ang <= 0 or abs(float(ang) - 2.0 * math.pi) < 1e-5:
+        ang = 2.0 * math.pi
     node: dict = {"type": "surface_revolve", "angle": float(ang)}
-    if block.get("reverse") is True:
-        node["reverse"] = True
+    if block.get("reverse") is True or block.get("reversed") is True:
+        node["reversed"] = True
     return node
 
 

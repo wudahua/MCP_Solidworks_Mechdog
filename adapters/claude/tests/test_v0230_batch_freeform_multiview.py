@@ -197,5 +197,22 @@ class TestV0230CaptureMultiView(unittest.TestCase):
         self.assertIn("INVALID_PARAMETER", str(ctx.exception))
 
 
+class TestV0231SurfaceRevolveAnglePrecision(unittest.TestCase):
+    def test_surface_revolve_snaps_6dec_truncated_two_pi(self):
+        import math
+        from pycompiler import lowering
+        # 1. thin_ir_mapper snaps 6.283185 -> exact 2*pi
+        node = thin_ir_mapper._surface_revolve_node({"name": "SurfRev1"}, {"angle": 6.283185, "reverse": True})
+        self.assertEqual(node["angle"], 2.0 * math.pi)
+        self.assertTrue(node["reversed"])
+        # 2. lower_surface_revolve snaps 6.283185 -> exact 360.0 deg
+        ops = lowering.lower_surface_revolve({"angle": 6.283185, "reverse": True})
+        self.assertEqual(ops[0].params["angle"], 360.0)
+        self.assertTrue(ops[0].params["reverse"])
+        # 3. Partial angle stays untouched
+        ops_half = lowering.lower_surface_revolve({"angle": math.pi})
+        self.assertEqual(ops_half[0].params["angle"], 180.0)
+
+
 if __name__ == "__main__":
     unittest.main()

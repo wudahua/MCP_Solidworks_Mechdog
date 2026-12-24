@@ -147,7 +147,7 @@ class GeometryFidelityContractTests(unittest.TestCase):
             "IRevolveFeatureData2", "if (rd.IsThinFeature())", "rd.GetWallThickness(true)",
             "private JObject ReadRevolve(IFeature feat)",
             'rj["operation"] = rd.IsBossFeature() ? "boss" : "cut"',
-            'rj["angle"] = R6(rd.GetRevolutionAngle(true))',
+            'rd.GetRevolutionAngle(true)',
             'rj["revolve_type"] = RevolveTypeName(rd.Type)',
             'if (rd.ReverseDirection) rj["reversed"] = true',
             "swRevolveTypeOneDirection360Degrees", "swRevolveTypeTwoDirection360Degrees",

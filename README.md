@@ -1,8 +1,8 @@
-# MCP_Solidworks_Mechdog 0.23.0
+# MCP_Solidworks_Mechdog 0.23.1
 
-![version](https://img.shields.io/badge/version-0.23.0-blue) ![license](https://img.shields.io/badge/license-AGPL--3.0-green) ![platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey) ![python](https://img.shields.io/badge/python-3.9%2B-blue) ![SolidWorks](https://img.shields.io/badge/SolidWorks-2024%20%2F%202025%20%2F%202026-orange) ![MCP](https://img.shields.io/badge/MCP-stdio-purple)
+![version](https://img.shields.io/badge/version-0.23.1-blue) ![license](https://img.shields.io/badge/license-AGPL--3.0-green) ![platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey) ![python](https://img.shields.io/badge/python-3.9%2B-blue) ![SolidWorks](https://img.shields.io/badge/SolidWorks-2024%20%2F%202025%20%2F%202026-orange) ![MCP](https://img.shields.io/badge/MCP-stdio-purple)
 
-当前正式版 **`v0.23.0`**（2026-12-24，公开工具 **84** / `search` 发现模式置顶 **5** 工具，14 个资源 + 2 个模板，离线门禁 **23/23 PASS**，预编译执行层严格 10 文件白名单）。本版落地 **大装配批下推提速与 A 级曲面工程化提效**：**① `pycompiler` 连续独立 `component` 自动合并批量下推 `insert_components`**（默认每批最多 25 件，保留 `resume=True` 幂等对齐与逐件 fail-closed 回退，大幅缩短百件级装配编译耗时）；**② A 级自由曲面自动 IR 深化**（`thin_ir_mapper.py` 打通 `loft` / `surface_boundary` / `sweep` 多引导线 `guide_curves`、G1/G2 端面相切控制及已校验扭转扫描参数透传）；**③ `capture_view` 新增 `views="quad"` 多视角批量视觉自检**（一键抓取等轴测+前/上/右四视图并在 `return_image=True` 时以多张 MCP `ImageContent` 直接返回）。[实机冒烟基线](docs/LIVE_SMOKE_BASELINE.md) · [GitHub Release](https://github.com/wudahua/MCP_Solidworks_Mechdog/releases/tag/v0.23.0)
+当前正式版 **`v0.23.1`**（2026-12-24，公开工具 **84** / `search` 发现模式置顶 **5** 工具，14 个资源 + 2 个模板，离线门禁 **23/23 PASS**，实机冒烟 **16/16 PASS**，预编译执行层严格 10 文件白名单）。本版精准修复 SW2026 验收发现的 **`surface_revolve` 全周 360° 角度 6 位小数截断（`6.283185` → `359.999982°`）导致 `Surface-Revolve + Thicken` 自动 IR 回环加厚失败**：在 C# `Analyze.cs`（`TryReadSurfaceRevolve` / `ReadRevolve`）、`thin_ir_mapper.py` 与 `pycompiler/lowering.py` 三层统一对 `|ang - 2π| < 1e-5` 吸附为精确 `2π` / `360.0°`（非全周保留 12 位小数），并顺手修复 `surface_revolve.reverse` 透传。[实机冒烟基线](docs/LIVE_SMOKE_BASELINE.md) · [GitHub Release](https://github.com/wudahua/MCP_Solidworks_Mechdog/releases/tag/v0.23.1)
 
 > 让 AI 客户端通过 MCP，直接在 SolidWorks 里创建与逆向重建**原生可编辑的参数化特征树**——不是死网格，也不是脚本录屏模拟。
 

@@ -1118,7 +1118,12 @@ def lower_surface_extrude(node):
 def lower_surface_revolve(node, sketch_name=None):
     """surface_revolve -> surface_feature(feature_type='revolve')."""
     angle_rad = float(node.get("angle") if node.get("angle") is not None else 2.0 * math.pi)
-    angle_deg = round(math.degrees(angle_rad), 6)
+    # v0.23.1: Snap 6-decimal truncated 2*pi (6.283185 rad) cleanly to exact 360.0 deg
+    # so full-circle revolved surfaces stay closed and Thicken succeeds on SW2024/2026.
+    if abs(angle_rad - 2.0 * math.pi) < 1e-5:
+        angle_deg = 360.0
+    else:
+        angle_deg = round(math.degrees(angle_rad), 6)
     ax = node.get("axis") or {"x1": 0.0, "y1": 0.0, "x2": 0.0, "y2": 0.001}
     params = {
         "feature_type": "revolve",
@@ -1130,7 +1135,7 @@ def lower_surface_revolve(node, sketch_name=None):
     }
     if sketch_name:
         params["sketch_name"] = sketch_name
-    if node.get("reversed") is True:
+    if node.get("reversed") is True or node.get("reverse") is True:
         params["reverse"] = True
     return [Op("surface_feature", params, "surface_revolve angle=%gdeg" % angle_deg)]
 

@@ -83,7 +83,7 @@ class TestV0190VisualAndCompliance(unittest.TestCase):
     def test_thin_ir_mapper_maps_revolvrefsurf(self):
         node = thin_ir_mapper._surface_revolve_node({"name": "Surface-Revolve1"}, {"angle": 6.283185, "reverse": False})
         self.assertEqual(node["type"], "surface_revolve")
-        self.assertAlmostEqual(node["angle"], 6.283185)
+        self.assertAlmostEqual(node["angle"], 6.283185307179586)
 
     def test_rational_nurbs_weights_schema_and_lowering(self):
         prim = {
