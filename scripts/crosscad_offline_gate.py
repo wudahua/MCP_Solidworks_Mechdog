@@ -115,6 +115,14 @@ COMMANDS: list[tuple[str, list[str]]] = [
         "ps5_full_ir_closure_v0250",
         [str(ROOT / "adapters/claude/tests/test_v0250_ps5_full_ir_closure.py")],
     ),
+    (
+        "feat239_p0_precision_anchor_direction",
+        [str(ROOT / "adapters/claude/tests/test_feat239_p0_precision_anchor_direction.py")],
+    ),
+    (
+        "crosscad_p1_pattern_movecopy_roundtrip",
+        [str(ROOT / "adapters/claude/tests/test_crosscad_p1_pattern_movecopy_roundtrip.py")],
+    ),
 ]
 
 
