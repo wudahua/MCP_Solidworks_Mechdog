@@ -494,6 +494,9 @@ namespace SolidworksExecution.Services
                     bool reverse = p?.Value<bool?>("reverse") ?? false;
                     bool midPlane = p?.Value<bool?>("mid_plane") ?? false;
                     bool capEnds = p?.Value<bool?>("cap_ends") ?? false;
+                    double draftAngleDeg = p?.Value<double?>("draft_angle_deg") ?? 0.0;
+                    bool draftOutward = p?.Value<bool?>("draft_outward") ?? false;
+                    string directionPlane = (p?.Value<string>("direction_plane") ?? "").Trim();
                     string sketchName = (p?.Value<string>("sketch_name") ?? activeSketchName ?? "").Trim();
                     if (string.IsNullOrEmpty(sketchName))
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
@@ -503,12 +506,18 @@ namespace SolidworksExecution.Services
                     if (!SelectFeatureOrSketchByName(modelDoc, sketchName, false, 0))
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                             "SKETCH_NOT_FOUND", $"Sketch '{sketchName}' not found.");
+                    if (!string.IsNullOrEmpty(directionPlane))
+                    {
+                        SelectPlaneFlexible(modelDoc, directionPlane, true, 16);
+                    }
 
                     int endCond = midPlane ? (int)swEndConditions_e.swEndCondMidPlane : (int)swEndConditions_e.swEndCondBlind;
+                    bool d1DraftOn = Math.Abs(draftAngleDeg) > 1e-9;
+                    double d1DraftRad = Math.Abs(draftAngleDeg) * Math.PI / 180.0;
                     featureMgr.FeatureExtruRefSurface3(
                         true, reverse, 0, 0.0,
                         endCond, 0, depth, 0.0,
-                        false, false, false, false, 0.0, 0.0,
+                        d1DraftOn, false, draftOutward, false, d1DraftRad, 0.0,
                         false, false, false, false,
                         capEnds, capEnds, false, false);
                 }

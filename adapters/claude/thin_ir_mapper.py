@@ -131,7 +131,7 @@ def build_auto_ir(features: dict, read_sketch, validate) -> Optional[dict]:
 build_thin_ir = build_auto_ir
 
 
-def map_thin_graph(features: dict, read_sketch) -> dict:
+def map_thin_graph(features: dict, read_sketch, *, allow_unconsumed_sketches: bool = False) -> dict:
     """Map a complete eligible tree or raise; callers must not catch-and-emit partial nodes."""
     source_features = features.get("features") if isinstance(features, dict) else None
     if not isinstance(source_features, list):
@@ -289,9 +289,12 @@ def map_thin_graph(features: dict, read_sketch) -> dict:
                     raise ThinIrMappingError(
                         "RESOLVER_GAP", f"{feature_name}: no immediately preceding unconsumed profile sketch")
                 sketch_id = "n%d" % (len(nodes) + 1)
-                sketch_node = _sketch_node(chosen_sketch, sketch_id, read_sketch)
-                if isinstance(extrude, dict):
-                    _apply_extrude_from_condition(sketch_node, extrude, feature_name)
+                if chosen_sketch.get("type") == "3DProfileFeature":
+                    sketch_node = _sketch_3d_node(chosen_sketch, sketch_id, read_sketch)
+                else:
+                    sketch_node = _sketch_node(chosen_sketch, sketch_id, read_sketch)
+                    if isinstance(extrude, dict):
+                        _apply_extrude_from_condition(sketch_node, extrude, feature_name)
                 nodes.append(sketch_node)
                 if chosen_sketch.get("name"):
                     feature_name_to_id[chosen_sketch["name"]] = sketch_id
@@ -411,10 +414,14 @@ def map_thin_graph(features: dict, read_sketch) -> dict:
             else:
                 blocking_sketches.append(sk_name)
 
+        skipped_unconsumed_sketches: list[str] = []
         if blocking_sketches:
-            leftover = blocking_sketches[0]
-            raise ThinIrMappingError(
-                "VOCABULARY_GAP", f"{leftover}: unconsumed sketch at end of tree")
+            if allow_unconsumed_sketches:
+                skipped_unconsumed_sketches.extend(blocking_sketches)
+            else:
+                leftover = blocking_sketches[0]
+                raise ThinIrMappingError(
+                    "VOCABULARY_GAP", f"{leftover}: unconsumed sketch at end of tree")
     except ThinIrMappingError as exc:
         if nodes and exc.partial_nodes is None:
             exc.partial_nodes = list(nodes)
@@ -1104,6 +1111,9 @@ def _surface_extrude_node(feature: dict, block: dict) -> dict:
         node["draft_angle_deg"] = float(block["draft_angle_deg"])
         if block.get("draft_outward") is True:
             node["draft_outward"] = True
+    dp = block.get("direction_plane")
+    if isinstance(dp, str) and dp.strip():
+        node["direction_plane"] = _DATUMS.get(dp.strip(), dp.strip())
     return node
 
 

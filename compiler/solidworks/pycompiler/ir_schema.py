@@ -1264,8 +1264,8 @@ def validate(graph, *, require_sketch_frame=False):
             prev = nodes[pos - 1] if pos > 0 else None
             if not isinstance(sk, str) or not sk:
                 errors.append("%s: 'sketch' (id of the immediately preceding sketch node) is required." % label)
-            elif seen.get(sk) != "sketch":
-                errors.append("%s: 'sketch' must reference an earlier sketch node (got '%s')." % (label, sk))
+            elif seen.get(sk) not in ("sketch", "sketch_3d"):
+                errors.append("%s: 'sketch' must reference an earlier sketch or sketch_3d node (got '%s')." % (label, sk))
             elif not (isinstance(prev, dict) and prev.get("id") == sk):
                 errors.append("%s: a surface_extrude must immediately follow its sketch node '%s'." % (label, sk))
             if not _is_pos_number(node.get("depth")):

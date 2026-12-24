@@ -1268,7 +1268,9 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
                 guide_names.append(nm)
         return lowering.lower_loft(node, names, guide_names=guide_names)
     if ntype == "surface_extrude":
-        return lowering.lower_surface_extrude(node)
+        sk = node.get("sketch")
+        sk_name = node_features.get(sk) if sk else None
+        return lowering.lower_surface_extrude(node, sketch_name=sk_name)
     if ntype == "surface_revolve":
         sk = node.get("sketch")
         sk_name = node_features.get(sk) if sk else None

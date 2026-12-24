@@ -127,6 +127,10 @@ COMMANDS: list[tuple[str, list[str]]] = [
         "conic_and_tilted_plane_v0261",
         [str(ROOT / "adapters/claude/tests/test_v0261_conic_and_tilted_plane.py")],
     ),
+    (
+        "3d_surface_extrude_v0262",
+        [str(ROOT / "adapters/claude/tests/test_v0262_3d_surface_extrude.py")],
+    ),
 ]
 
 

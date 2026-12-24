@@ -1104,18 +1104,27 @@ def lower_chamfer(node, edge_indices=None, resolved_conditions=None, direct_edge
     return [Op("add_edge_feature", params, note)]
 
 
-def lower_surface_extrude(node):
+def lower_surface_extrude(node, sketch_name=None):
     """surface_extrude -> surface_feature(feature_type='extrude')."""
     params = {
         "feature_type": "extrude",
         "depth": float(node["depth"]),
     }
+    if sketch_name:
+        params["sketch_name"] = str(sketch_name)
     if node.get("reversed") is True:
         params["reverse"] = True
     if node.get("mid_plane") is True:
         params["mid_plane"] = True
-    if node.get("cap_ends") is True:
+    if node.get("cap_ends") is True or node.get("cap_end") is True:
         params["cap_ends"] = True
+    if isinstance(node.get("draft_angle_deg"), (int, float)) and abs(float(node["draft_angle_deg"])) > 1e-9:
+        params["draft_angle_deg"] = float(node["draft_angle_deg"])
+        if node.get("draft_outward") is True:
+            params["draft_outward"] = True
+    dp = node.get("direction_plane")
+    if isinstance(dp, str) and dp.strip():
+        params["direction_plane"] = _PLANE.get(dp.strip().lower(), dp.strip())
     return [Op("surface_feature", params, "surface_extrude d=%g" % float(node["depth"]))]
 
 

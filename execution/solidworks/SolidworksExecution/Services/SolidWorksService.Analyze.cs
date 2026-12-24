@@ -1130,6 +1130,38 @@ namespace SolidworksExecution.Services
                         }
                     }
                     catch { }
+                    // v0.26.2: Detect explicit direction reference plane (required when extruding a 3D sketch).
+                    try
+                    {
+                        object[] seParents = feat.GetParents() as object[];
+                        if (seParents != null)
+                        {
+                            foreach (var po in seParents)
+                            {
+                                var pf = po as IFeature;
+                                if (pf == null) continue;
+                                if (string.Equals(pf.GetTypeName2(), "RefPlane", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    var rp = pf.GetSpecificFeature2() as IRefPlane;
+                                    if (rp != null && rp.Transform != null)
+                                    {
+                                        double[] ad = rp.Transform.ArrayData as double[];
+                                        if (ad != null && ad.Length >= 9)
+                                        {
+                                            string ax = PrincipalAxis(ad[6], ad[7], ad[8]);
+                                            string dp = DefaultPlaneForAxis(ax);
+                                            if (dp != null)
+                                            {
+                                                sej["direction_plane"] = dp;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    catch { }
                     fj["surface_extrude"] = sej;
                     return;
                 }
@@ -1324,6 +1356,14 @@ namespace SolidworksExecution.Services
                                             if (skFeat != null && !string.IsNullOrEmpty(skFeat.Name))
                                                 cArr.Add(skFeat.Name);
                                         }
+                                        else if (cObj is ISketch skObj && skObj is IFeature skf && !string.IsNullOrEmpty(skf.Name))
+                                        {
+                                            cArr.Add(skf.Name);
+                                        }
+                                        else if (cObj is ISketchContour scObj && scObj.Sketch is IFeature scf && !string.IsNullOrEmpty(scf.Name))
+                                        {
+                                            cArr.Add(scf.Name);
+                                        }
                                         else if (cObj is object[] subArr)
                                         {
                                             foreach (var so in subArr)
@@ -1331,6 +1371,7 @@ namespace SolidworksExecution.Services
                                                 if (so is IEdge se) eArr.Add(BuildEdgeJson(se, -1));
                                                 else if (so is ICoEdge sco && sco.GetEdge() is IEdge scoe) eArr.Add(BuildEdgeJson(scoe, -1));
                                                 else if (so is IFeature sf && !string.IsNullOrEmpty(sf.Name)) cArr.Add(sf.Name);
+                                                else if (so is ISketchSegment sss && sss.GetSketch() is IFeature ssf && !string.IsNullOrEmpty(ssf.Name)) cArr.Add(ssf.Name);
                                             }
                                         }
                                     }
