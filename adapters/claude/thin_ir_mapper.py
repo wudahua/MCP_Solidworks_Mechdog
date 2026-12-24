@@ -641,7 +641,10 @@ def _mirror_node(feature: dict, block: dict, feature_name_to_id: dict[str, str])
         if bcount == 1:
             return {"type": "mirror", "plane": plane_spec, "bodies": [0], **extra_m}
         if isinstance(bnames, list) and bnames and all(isinstance(b, str) and b.strip() for b in bnames):
-            return {"type": "mirror", "plane": plane_spec, "bodies": list(bnames), **extra_m}
+            # v0.26.6: Map body feature names to IR node IDs when available (e.g. surface bodies on PS5 Mirror6)
+            # so compilation resolves localized runtime names (e.g. 曲面-拉伸14) instead of raw English source names.
+            mapped_bodies = [feature_name_to_id.get(b.strip(), b.strip()) for b in bnames]
+            return {"type": "mirror", "plane": plane_spec, "bodies": mapped_bodies, **extra_m}
         raise ThinIrMappingError(
             "RESOLVER_GAP",
             f"{name}: mirror_bodies requires explicit body_names (got body_count={bcount!r}); refusing to guess bodies=[0]")
@@ -1651,12 +1654,28 @@ def _trim_surface_node(feature: dict, block: dict, feature_name_to_id: dict[str,
             "keep_or_remove": "keep",
             "pick_points": pick_pts,
         }
-    # Standard trim: prefer datum plane or sketch among trim_tools (GetParents also includes the trimmed target surface).
+    # Standard trim: prefer datum plane, user-created RefPlane (trim_plane), or sketch among trim_tools
+    # (GetParents also includes the trimmed target surface).
     tool_id = None
     for tn in tools_raw:
         if tn in _DATUMS:
             tool_id = _DATUMS[tn]
             break
+    trim_plane = block.get("trim_plane")
+    if not tool_id and isinstance(trim_plane, dict) and all(
+        _is_valid_3d_point(trim_plane.get(k)) for k in ("origin", "xdir", "ydir")
+    ):
+        return {
+            "type": "trim_surface",
+            "mutual": False,
+            "trim_plane": {
+                "origin": [float(v) for v in trim_plane["origin"][:3]],
+                "xdir": [float(v) for v in trim_plane["xdir"][:3]],
+                "ydir": [float(v) for v in trim_plane["ydir"][:3]],
+            },
+            "keep_or_remove": "keep",
+            "pick_points": pick_pts,
+        }
     if not tool_id:
         for tn in tools_raw:
             cid = ensure_curve_id(tn)

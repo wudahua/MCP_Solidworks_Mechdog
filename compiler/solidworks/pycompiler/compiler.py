@@ -652,8 +652,9 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
             last_resp = None
             frame_fn = None  # 2D coord transform for this node's entities (sketch frame fix)
             frame_mirror = False
+            last_created_sketch = None
             for op in ops:
-                params = _fill_placeholders(op, last_resp, node_features, nid, ntype)
+                params = _fill_placeholders(op, last_resp, node_features, nid, ntype, last_created_sketch=last_created_sketch)
                 if frame_fn is not None and op.tool == "add_sketch_entity":
                     params = _transform_entity_params(params, frame_fn, frame_mirror)
                 elif frame_fn is not None and op.tool == "add_sketch_entities" and isinstance(params.get("segments"), list):
@@ -752,6 +753,10 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                         if (_mn[0] * _cn[0] + _mn[1] * _cn[1] + _mn[2] * _cn[2]) < -0.9:
                             sketch_normal_flipped[nid] = True
                             rec["sketch_normal_flipped"] = True
+                if op.tool == "create_sketch":
+                    _sk_nm = ((resp.get("cadState") or {}).get("activeSketch"))
+                    if _sk_nm:
+                        last_created_sketch = _sk_nm
                 src_frame = node.get("frame") or (
                     node["ref"].get("frame") if isinstance(node.get("ref"), dict) else None
                 )
@@ -1159,6 +1164,7 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
         return lowering.lower_hem(node, edge_indices)
     if ntype == "mirror":
         names = []
+        resolved_bodies = None
         if node.get("bodies") is None:
             for fid in node["features"]:
                 nm = node_features.get(fid)
@@ -1167,13 +1173,20 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
                                        "(it must be an earlier feature-producing node)" % fid,
                                        code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
                 names.append(nm)
+        else:
+            # v0.26.6: Resolve IR node IDs in mirror.bodies to runtime body names (supports surface bodies).
+            resolved_bodies = [
+                node_features.get(b, b) if isinstance(b, str) else b
+                for b in node["bodies"]
+            ]
         pface = (node.get("plane") or {}).get("face")
         plane_face_index = None
         if pface is not None:
             plane_face_index, f_ev = resolve_face_by_anchor(port, state_version, pface, node_id=node.get("id"))
             if rec is not None:
                 rec["mirror_plane_face"] = f_ev
-        return lowering.lower_mirror(node, names, plane_face_index=plane_face_index)
+        m_node = {**node, "bodies": resolved_bodies} if resolved_bodies is not None else node
+        return lowering.lower_mirror(m_node, names, plane_face_index=plane_face_index)
     if ntype == "component":
         return lowering.lower_component(node, resolved_source_path=resolved_subasm_path)
     if ntype == "mate":
@@ -1496,10 +1509,86 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
                         d2_names.append(sk3_nm)
                     else:
                         raise
-        return lowering.lower_surface_boundary(
+        # v0.26.6: Pure-Python mixed Direction-1 interleaving + disconnected multi-spline sketch isolation.
+        # Only activates when a sketch profile lies strictly between outer profile_edges (e.g. PS5 n89
+        # centreFrontSurf: left edge at X=-38mm, center sketch at X=0, right edge at X=+38mm).
+        pre_ops = []
+        dir1_sequence = None
+        if len(p_names) == 1 and len(p_eidx) >= 2 and len(node.get("profile_edges") or []) == len(p_eidx) and isinstance(node_defs, dict):
+            edge_pts = [tuple(float(v) for v in anc["near"][:3]) for anc in node["profile_edges"]]
+            ex = sum(pt[0] for pt in edge_pts) / len(edge_pts)
+            ey = sum(pt[1] for pt in edge_pts) / len(edge_pts)
+            ez = sum(pt[2] for pt in edge_pts) / len(edge_pts)
+            sk_id = raw_pids[0] if raw_pids else None
+            sk_def = node_defs.get(sk_id) if sk_id else None
+            sk_mid = None
+            sk_tok_name = p_names[0]
+            if isinstance(sk_def, dict) and sk_def.get("type") == "sketch" and isinstance(sk_def.get("frame"), dict):
+                fr = sk_def["frame"]
+                o, xd, yd = fr.get("origin"), fr.get("xdir"), fr.get("ydir")
+                non_c = [e for e in (sk_def.get("profile") or []) if isinstance(e, dict) and not e.get("construction")]
+                if o and xd and yd and non_c:
+                    def _ent_mid_3d(ent):
+                        arr = ent.get("control_points") or ent.get("points") or []
+                        if isinstance(arr, list) and len(arr) >= 4 and len(arr) % 2 == 0:
+                            pts3 = [
+                                (o[0] + float(arr[i]) * xd[0] + float(arr[i + 1]) * yd[0],
+                                 o[1] + float(arr[i]) * xd[1] + float(arr[i + 1]) * yd[1],
+                                 o[2] + float(arr[i]) * xd[2] + float(arr[i + 1]) * yd[2])
+                                for i in range(0, len(arr), 2)
+                            ]
+                            return (sum(p[0] for p in pts3) / len(pts3),
+                                    sum(p[1] for p in pts3) / len(pts3),
+                                    sum(p[2] for p in pts3) / len(pts3))
+                        return None
+                    # If the master layout sketch has >1 disconnected splines, isolate the single spline
+                    # closest to the outer edges' centroid into a clean 1-curve helper sketch.
+                    if len(non_c) > 1 and all(e.get("kind") == "spline" for e in non_c):
+                        ranked = []
+                        for ent in non_c:
+                            m3 = _ent_mid_3d(ent)
+                            if m3 is not None:
+                                d2 = (m3[0] - ex) ** 2 + (m3[1] - ey) ** 2 + (m3[2] - ez) ** 2
+                                ranked.append((d2, ent, m3))
+                        if ranked:
+                            ranked.sort(key=lambda x: x[0])
+                            best_ent, sk_mid = ranked[0][1], ranked[0][2]
+                            helper_sk = {
+                                "id": "%s_iso" % (node.get("id") or "b"),
+                                "type": "sketch",
+                                "ref": sk_def["ref"],
+                                "frame": sk_def["frame"],
+                                "profile": [best_ent],
+                            }
+                            pre_ops.extend(lowering.lower_sketch(helper_sk))
+                            sk_tok_name = lowering.FROM_PREV_FEATURE
+                            p_names = [lowering.FROM_PREV_FEATURE]
+                    elif len(non_c) == 1:
+                        sk_mid = _ent_mid_3d(non_c[0])
+            if sk_mid is not None:
+                items = [(f"edge:{ei}", edge_pts[k]) for k, ei in enumerate(p_eidx)]
+                items.append((f"sketch:{sk_tok_name}", sk_mid))
+                # Sort monotonically along the farthest-pair axis (e.g. X=-38mm -> X=0 -> X=+38mm)
+                best_pair = (0, 1)
+                max_d2 = -1.0
+                for ia in range(len(items)):
+                    for ib in range(ia + 1, len(items)):
+                        pa, pb = items[ia][1], items[ib][1]
+                        d2 = (pb[0] - pa[0]) ** 2 + (pb[1] - pa[1]) ** 2 + (pb[2] - pa[2]) ** 2
+                        if d2 > max_d2:
+                            max_d2 = d2
+                            best_pair = (ia, ib)
+                if max_d2 > 1e-8:
+                    pA, pB = items[best_pair[0]][1], items[best_pair[1]][1]
+                    vx, vy, vz = pB[0] - pA[0], pB[1] - pA[1], pB[2] - pA[2]
+                    items.sort(key=lambda it: (it[1][0] - pA[0]) * vx + (it[1][1] - pA[1]) * vy + (it[1][2] - pA[2]) * vz)
+                    dir1_sequence = [it[0] for it in items]
+
+        return pre_ops + lowering.lower_surface_boundary(
             node, p_names, dir2_names=d2_names,
             profile_edge_indices=p_eidx or None,
             dir2_edge_indices=d2_eidx or None,
+            dir1_sequence=dir1_sequence,
         )
     if ntype == "projected_curve":
         sk_names = None
@@ -1647,6 +1736,8 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
                                        code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
                 snames.append(nm)
             return lowering.lower_trim_surface(node, surface_names=snames)
+        if node.get("trim_plane") is not None:
+            return lowering.lower_trim_surface(node, trim_plane=node["trim_plane"])
         tt = node["trim_tool"]
         if tt in lowering._PLANE:
             tool_name = lowering._PLANE[tt]
@@ -1707,7 +1798,7 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
     raise FeatureError("unknown node type '%s'" % ntype, code="UNKNOWN_NODE_TYPE", node_id=node.get("id"))
 
 
-def _fill_placeholders(op, last_resp, node_features, nid, ntype):
+def _fill_placeholders(op, last_resp, node_features, nid, ntype, last_created_sketch=None):
     """Substitute runtime-name sentinels in op params (returns a copy only when needed):
       - FROM_PREV_FEATURE -> the PREVIOUS op's created feature name (cadState.features[0]) —
         how an offset plane's / pattern axis's RUNTIME name (localized, 'Düzlem1'/'Eksen1')
@@ -1715,14 +1806,15 @@ def _fill_placeholders(op, last_resp, node_features, nid, ntype):
       - node_feature(id) -> the feature name recorded when node <id> executed — how a
         circular_pattern references its seed feature across nodes."""
     def _fill(v):
-        if v == lowering.FROM_PREV_FEATURE:
+        if v == lowering.FROM_PREV_FEATURE or (isinstance(v, str) and lowering.FROM_PREV_FEATURE in v):
             feats = ((last_resp or {}).get("cadState") or {}).get("features") or []
-            if not feats or not feats[0]:
+            prev_nm = feats[0] if (feats and feats[0]) else last_created_sketch
+            if not prev_nm:
                 raise FeatureError(
                     "op '%s' needs the previous op's created feature name, but the previous "
                     "response carried none" % op.tool,
                     code="PREV_FEATURE_UNAVAILABLE", node_id=nid, node_type=ntype, step=op.tool)
-            return feats[0]
+            return prev_nm if v == lowering.FROM_PREV_FEATURE else v.replace(lowering.FROM_PREV_FEATURE, prev_nm)
         ref = lowering.parse_node_feature(v)
         if ref is not None:
             name = node_features.get(ref)
@@ -1734,8 +1826,12 @@ def _fill_placeholders(op, last_resp, node_features, nid, ntype):
             return name
         return v
 
-    if not any(v == lowering.FROM_PREV_FEATURE or lowering.parse_node_feature(v) is not None
-               for v in op.params.values()):
+    if not any(
+        v == lowering.FROM_PREV_FEATURE
+        or (isinstance(v, str) and lowering.FROM_PREV_FEATURE in v)
+        or lowering.parse_node_feature(v) is not None
+        for v in op.params.values()
+    ):
         return op.params
     return {k: _fill(v) for k, v in op.params.items()}
 

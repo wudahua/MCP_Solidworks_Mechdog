@@ -1579,9 +1579,9 @@ def validate(graph, *, require_sketch_frame=False):
                     errors.append("%s: '%s' must be a boolean." % (label, bk))
 
         elif ntype == "delete_body":
-            # Wave S5-E (v0.15.5): Delete/Keep Body (InsertDeleteBody2)
+            # Wave S5-E (v0.15.5) + v0.26.6: Delete/Keep Body (InsertDeleteBody2), including mirrored bodies.
             bodies = node.get("bodies")
-            valid_bodies = BODY_PRODUCERS | SURFACE_PRODUCERS | frozenset(("loft", "thicken", "combine"))
+            valid_bodies = BODY_PRODUCERS | SURFACE_PRODUCERS | frozenset(("loft", "thicken", "combine", "mirror"))
             if not isinstance(bodies, list) or not bodies:
                 errors.append("%s: 'bodies' must be a non-empty array of earlier body-producing node ids." % label)
             else:
@@ -1737,9 +1737,11 @@ def validate(graph, *, require_sketch_frame=False):
                             errors.append("%s: surface '%s' must reference an earlier surface-producing node." % (label, sid))
             else:
                 tt = node.get("trim_tool")
+                tp = node.get("trim_plane")
                 valid_tools = SURFACE_PRODUCERS | frozenset(("sketch", "sketch_3d"))
-                if not isinstance(tt, str) or not tt or (tt not in DATUMS and seen.get(tt) not in valid_tools):
-                    errors.append("%s: 'trim_tool' must be a datum (%s) or an earlier surface/sketch node id."
+                has_tp = isinstance(tp, dict) and all(_is_point3(tp.get(k)) for k in ("origin", "xdir", "ydir"))
+                if not has_tp and (not isinstance(tt, str) or not tt or (tt not in DATUMS and seen.get(tt) not in valid_tools)):
+                    errors.append("%s: 'trim_tool' must be a datum (%s) or an earlier surface/sketch node id (or supply 'trim_plane')."
                                   % (label, "/".join(sorted(DATUMS))))
             pts = node.get("pick_points")
             if not isinstance(pts, list) or len(pts) == 0 or not all(_is_point3(pt) for pt in pts):

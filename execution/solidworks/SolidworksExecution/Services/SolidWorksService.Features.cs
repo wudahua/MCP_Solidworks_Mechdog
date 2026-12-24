@@ -3648,7 +3648,21 @@ namespace SolidworksExecution.Services
                     if (b != null) solidBodies.Add(b);
                 }
             }
-            if (solidBodies.Count == 0) { error = "Active part has no solid bodies."; return false; }
+            var rawSheets = partDoc?.GetBodies2((int)swBodyType_e.swSheetBody, false) as object[];
+            var sheetBodies = new List<IBody2>();
+            if (rawSheets != null)
+            {
+                foreach (var obj in rawSheets)
+                {
+                    var b = obj as IBody2;
+                    if (b != null) sheetBodies.Add(b);
+                }
+            }
+            if (solidBodies.Count == 0 && sheetBodies.Count == 0)
+            {
+                error = "Active part has no solid or surface bodies.";
+                return false;
+            }
 
             var selMgr = modelDoc.SelectionManager as ISelectionMgr;
             var sd = selMgr?.CreateSelectData();
@@ -3657,6 +3671,7 @@ namespace SolidworksExecution.Services
             for (int i = 0; i < arr.Count; i++)
             {
                 IBody2 target = null;
+                bool isSheet = false;
                 if (arr[i].Type == JTokenType.Integer)
                 {
                     int idx = arr[i].Value<int>();
@@ -3671,6 +3686,24 @@ namespace SolidworksExecution.Services
                 {
                     string bname = arr[i].ToString().Trim();
                     target = solidBodies.FirstOrDefault(b => string.Equals(b.Name, bname, StringComparison.OrdinalIgnoreCase));
+                    if (target == null)
+                    {
+                        // v0.26.6: Support mirroring/patterning surface sheet bodies (e.g. PS5 Mirror6).
+                        target = sheetBodies.FirstOrDefault(b => string.Equals(b.Name, bname, StringComparison.OrdinalIgnoreCase));
+                        if (target == null)
+                        {
+                            foreach (var sb in sheetBodies)
+                            {
+                                var bfArr = sb.GetFeatures() as object[];
+                                if (bfArr != null && bfArr.Any(o => o is IFeature bf && string.Equals(bf.Name, bname, StringComparison.OrdinalIgnoreCase)))
+                                {
+                                    target = sb;
+                                    break;
+                                }
+                            }
+                        }
+                        if (target != null) isSheet = true;
+                    }
                     if (target == null && arr.Count == 1 && solidBodies.Count == 1)
                     {
                         // v0.9.9: Localized body-name fallback (e.g. EN 'Cut-Extrude22' vs ZH '切除-拉伸12')
@@ -3680,13 +3713,16 @@ namespace SolidworksExecution.Services
                     }
                     if (target == null)
                     {
-                        error = $"Solid body '{bname}' not found (available: {string.Join(", ", solidBodies.Select(b => b.Name))}).";
+                        error = $"Body '{bname}' not found (solids: {string.Join(", ", solidBodies.Select(b => b.Name))}; sheets: {string.Join(", ", sheetBodies.Select(b => b.Name))}).";
                         return false;
                     }
                 }
-                if (!target.Select2(appendFirst || i > 0, sd))
+                bool selOk = isSheet
+                    ? (modelDoc.Extension.SelectByID2(target.Name, "SURFACEBODY", 0, 0, 0, appendFirst || i > 0, mark, null, 0) || target.Select2(appendFirst || i > 0, sd))
+                    : target.Select2(appendFirst || i > 0, sd);
+                if (!selOk)
                 {
-                    error = $"Failed to select solid body '{target.Name}' at mark={mark}.";
+                    error = $"Failed to select body '{target.Name}' at mark={mark}.";
                     return false;
                 }
                 selectedCount++;

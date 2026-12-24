@@ -143,6 +143,10 @@ COMMANDS: list[tuple[str, list[str]]] = [
         "intersection_split_and_chained_knit_v0265",
         [str(ROOT / "adapters/claude/tests/test_v0265_intersection_split_and_chained_knit.py")],
     ),
+    (
+        "sheet_mirror_trim_and_boundary_v0266",
+        [str(ROOT / "adapters/claude/tests/test_v0266_sheet_mirror_trim_and_boundary.py")],
+    ),
 ]
 
 

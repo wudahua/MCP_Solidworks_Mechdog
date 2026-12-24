@@ -1136,38 +1136,121 @@ namespace SolidworksExecution.Services
                     try
                     {
                         string geomDirPlane = null;
-                        if (depth > 1e-6)
+                        double geomRulingDepth = 0.0;
+                        var seFaces = feat.GetFaces() as object[];
+                        if (seFaces != null)
                         {
-                            var seFaces = feat.GetFaces() as object[];
-                            if (seFaces != null)
+                            foreach (var fo in seFaces)
                             {
-                                foreach (var fo in seFaces)
+                                var face = fo as IFace2;
+                                var fEdges = face?.GetEdges() as object[];
+                                if (fEdges == null) continue;
+                                foreach (var eo in fEdges)
                                 {
-                                    var face = fo as IFace2;
-                                    var fEdges = face?.GetEdges() as object[];
-                                    if (fEdges == null) continue;
-                                    foreach (var eo in fEdges)
+                                    var ed = eo as IEdge;
+                                    if (ed == null) continue;
+                                    var ejTmp = BuildEdgeJson(ed, -1);
+                                    var sArr = ejTmp["start"] as JArray;
+                                    var eArr = ejTmp["end"] as JArray;
+                                    if (sArr == null || eArr == null || sArr.Count < 3 || eArr.Count < 3) continue;
+                                    double dx = eArr[0].Value<double>() - sArr[0].Value<double>();
+                                    double dy = eArr[1].Value<double>() - sArr[1].Value<double>();
+                                    double dz = eArr[2].Value<double>() - sArr[2].Value<double>();
+                                    double clen = Math.Sqrt(dx * dx + dy * dy + dz * dz);
+                                    if (clen <= 1e-6) continue;
+                                    double ax = Math.Abs(dx) / clen, ay = Math.Abs(dy) / clen, az = Math.Abs(dz) / clen;
+                                    if (depth > 1e-6)
                                     {
-                                        var ed = eo as IEdge;
-                                        if (ed == null) continue;
-                                        var ejTmp = BuildEdgeJson(ed, -1);
-                                        var sArr = ejTmp["start"] as JArray;
-                                        var eArr = ejTmp["end"] as JArray;
-                                        if (sArr == null || eArr == null || sArr.Count < 3 || eArr.Count < 3) continue;
-                                        double dx = eArr[0].Value<double>() - sArr[0].Value<double>();
-                                        double dy = eArr[1].Value<double>() - sArr[1].Value<double>();
-                                        double dz = eArr[2].Value<double>() - sArr[2].Value<double>();
-                                        double clen = Math.Sqrt(dx * dx + dy * dy + dz * dz);
                                         if (clen > 0.7 * depth && clen < 1.35 * depth)
                                         {
-                                            double ax = Math.Abs(dx) / clen, ay = Math.Abs(dy) / clen, az = Math.Abs(dz) / clen;
                                             if (az >= 0.9) { geomDirPlane = "Front Plane"; break; }
                                             if (ay >= 0.9) { geomDirPlane = "Top Plane"; break; }
                                             if (ax >= 0.9) { geomDirPlane = "Right Plane"; break; }
                                         }
                                     }
-                                    if (geomDirPlane != null) break;
+                                    else if (string.Equals(ejTmp.Value<string>("kind"), "line", StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        // v0.26.6: For up_to_vertex / up_to_surface / up_to_body ExtruRefSurface (GetDepth==0),
+                                        // recover exact geometric depth & direction from straight axis-aligned ruling edge.
+                                        string candPlane = az >= 0.99 ? "Front Plane" : (ay >= 0.99 ? "Top Plane" : (ax >= 0.99 ? "Right Plane" : null));
+                                        if (candPlane != null && clen > geomRulingDepth)
+                                        {
+                                            geomRulingDepth = clen;
+                                            geomDirPlane = candPlane;
+                                        }
+                                    }
                                 }
+                                if (depth > 1e-6 && geomDirPlane != null) break;
+                            }
+                        }
+                        if (depth <= 1e-6 && geomRulingDepth > 1e-6)
+                            sej["depth"] = R6(geomRulingDepth);
+                        // v0.26.6: When depth is still 0 (e.g. up_to_vertex whose faces were consumed downstream
+                        // by Surface-Trim/Knit), read ISurfExtrudeFeatureData.GetVertex(true) under AccessSelections
+                        // and project (vertex - sketch_origin) onto the extrusion plane normal.
+                        if ((sej.Value<double?>("depth") ?? 0.0) <= 1e-6 && !_skipAccessSelections)
+                        {
+                            bool seAcc = false;
+                            try
+                            {
+                                seAcc = seDef.AccessSelections(modelDoc as ModelDoc2, null);
+                                object vObj = seDef.GetVertex(true);
+                                double[] vPt = null;
+                                if (vObj is IVertex iv)
+                                    vPt = iv.GetPoint() as double[];
+                                else if (vObj is ISketchPoint sp)
+                                {
+                                    var sk = sp.GetSketch() as ISketch;
+                                    var mt = sk?.ModelToSketchTransform?.Inverse() as IMathTransform;
+                                    var ad = mt?.ArrayData as double[];
+                                    if (ad != null && ad.Length >= 12)
+                                        vPt = new[] {
+                                            ad[0] * sp.X + ad[3] * sp.Y + ad[6] * sp.Z + ad[9],
+                                            ad[1] * sp.X + ad[4] * sp.Y + ad[7] * sp.Z + ad[10],
+                                            ad[2] * sp.X + ad[5] * sp.Y + ad[8] * sp.Z + ad[11],
+                                        };
+                                    else
+                                        vPt = new[] { sp.X, sp.Y, sp.Z };
+                                }
+                                if (vPt != null && vPt.Length >= 3)
+                                {
+                                    // Determine sketch plane origin & normal from child sketch (or direction_plane)
+                                    double[] oPt = new[] { 0.0, 0.0, 0.0 };
+                                    double[] nVec = null;
+                                    IFeature sub = feat.GetFirstSubFeature() as IFeature;
+                                    while (sub != null)
+                                    {
+                                        if (string.Equals(sub.GetTypeName2(), "ProfileFeature", StringComparison.OrdinalIgnoreCase))
+                                        {
+                                            var sk = sub.GetSpecificFeature2() as ISketch;
+                                            var mt = sk?.ModelToSketchTransform?.Inverse() as IMathTransform;
+                                            var ad = mt?.ArrayData as double[];
+                                            if (ad != null && ad.Length >= 12)
+                                            {
+                                                oPt = new[] { ad[9], ad[10], ad[11] };
+                                                nVec = new[] { ad[6], ad[7], ad[8] };
+                                                break;
+                                            }
+                                        }
+                                        sub = sub.GetNextSubFeature() as IFeature;
+                                    }
+                                    if (nVec != null)
+                                    {
+                                        double dist = Math.Abs((vPt[0] - oPt[0]) * nVec[0] + (vPt[1] - oPt[1]) * nVec[1] + (vPt[2] - oPt[2]) * nVec[2]);
+                                        if (dist > 1e-6) sej["depth"] = R6(dist);
+                                    }
+                                    else
+                                    {
+                                        string dpStr = sej.Value<string>("direction_plane") ?? geomDirPlane ?? "";
+                                        double dist = dpStr == "Right Plane" ? Math.Abs(vPt[0]) : (dpStr == "Top Plane" ? Math.Abs(vPt[1]) : Math.Abs(vPt[2]));
+                                        if (dist > 1e-6) sej["depth"] = R6(dist);
+                                    }
+                                }
+                            }
+                            catch { }
+                            finally
+                            {
+                                if (seAcc) { try { seDef.ReleaseSelectionAccess(); } catch { } }
                             }
                         }
                         if (geomDirPlane != null)
@@ -2694,6 +2777,39 @@ namespace SolidworksExecution.Services
                     if (pts.Count > 0) tj["pick_points"] = pts;
                     if (pAnchors.Count > 0) tj["piece_face_anchors"] = pAnchors;
                     if (pts.Count == 0 && parentFallbackPts.Count > 0) tj["parent_fallback_pick_points"] = parentFallbackPts;
+                    // v0.26.6: If a standard trim tool is a user-created non-datum RefPlane (e.g. Plane23),
+                    // emit its exact world-space frame as trim_plane AFTER reading PiecesToKeep.
+                    try
+                    {
+                        var trimCandObjs = new List<object>();
+                        if (tools != null) trimCandObjs.AddRange(tools);
+                        var pArr = feat.GetParents() as object[];
+                        if (pArr != null) trimCandObjs.AddRange(pArr);
+                        foreach (var co in trimCandObjs)
+                        {
+                            var cf = co as IFeature;
+                            if (cf == null) continue;
+                            if (!string.Equals(cf.GetTypeName2(), "RefPlane", StringComparison.OrdinalIgnoreCase)) continue;
+                            string cn = (cf.Name ?? "").Trim();
+                            if (string.Equals(cn, "Front Plane", StringComparison.OrdinalIgnoreCase)
+                                || string.Equals(cn, "Top Plane", StringComparison.OrdinalIgnoreCase)
+                                || string.Equals(cn, "Right Plane", StringComparison.OrdinalIgnoreCase)
+                                || cn == "前视基准面" || cn == "上视基准面" || cn == "右视基准面") continue;
+                            var rp = cf.GetSpecificFeature2() as IRefPlane;
+                            var ad = rp?.Transform?.ArrayData as double[];
+                            if (ad != null && ad.Length >= 12)
+                            {
+                                tj["trim_plane"] = new JObject
+                                {
+                                    ["origin"] = new JArray { R6(ad[9]), R6(ad[10]), R6(ad[11]) },
+                                    ["xdir"] = new JArray { R6(ad[0]), R6(ad[1]), R6(ad[2]) },
+                                    ["ydir"] = new JArray { R6(ad[3]), R6(ad[4]), R6(ad[5]) },
+                                };
+                                break;
+                            }
+                        }
+                    }
+                    catch { }
                 }
                 finally
                 {
@@ -4570,36 +4686,57 @@ namespace SolidworksExecution.Services
                                 var spd = spCurve2?.GetBCurveParams5(false, false, false, false) as ISplineParamData;
                                 if (spd != null)
                                 {
-                                    ej["order"] = spd.Order;
-                                    ej["dimension"] = spd.Dimension;
-                                    ej["periodic"] = spd.Periodic == 1;
-                                    ej["control_points_count"] = spd.ControlPointsCount;
-                                    ej["knot_count"] = spd.KnotPointsCount;
                                     object cpObj;
-                                    if (spd.GetControlPoints(out cpObj) && cpObj is double[] cpArr && cpArr.Length > 0)
+                                    double[] cpArr = null;
+                                    int cpDim = Math.Max(2, spd.Dimension);
+                                    bool cpMatchesTrim = true;
+                                    if (spd.GetControlPoints(out cpObj) && cpObj is double[] tmpCp && tmpCp.Length >= cpDim)
                                     {
+                                        cpArr = tmpCp;
+                                        // v0.26.6: Guard against untrimmed/rational ISketchSpline GetBCurveParams5 poles
+                                        // diverging > 1mm from the trimmed sketch points (e.g. PS5 Sketch218-extendSweepPath).
+                                        int spStride = is3d ? 3 : 2;
+                                        if (ej["points"] is JArray spPts && spPts.Count >= 2 * spStride)
+                                        {
+                                            double s0x = spPts[0].Value<double>(), s0y = spPts[1].Value<double>();
+                                            double s1x = spPts[spPts.Count - spStride].Value<double>();
+                                            double s1y = spPts[spPts.Count - spStride + 1].Value<double>();
+                                            double c0x = cpArr[0], c0y = cpArr[1];
+                                            int lastOff = (cpArr.Length / cpDim - 1) * cpDim;
+                                            double c1x = cpArr[lastOff], c1y = cpArr[lastOff + 1];
+                                            double dS = Math.Sqrt((c0x - s0x) * (c0x - s0x) + (c0y - s0y) * (c0y - s0y));
+                                            double dE = Math.Sqrt((c1x - s1x) * (c1x - s1x) + (c1y - s1y) * (c1y - s1y));
+                                            double dSR = Math.Sqrt((c0x - s1x) * (c0x - s1x) + (c0y - s1y) * (c0y - s1y));
+                                            double dER = Math.Sqrt((c1x - s0x) * (c1x - s0x) + (c1y - s0y) * (c1y - s0y));
+                                            if (Math.Min(Math.Max(dS, dE), Math.Max(dSR, dER)) > 1e-3)
+                                                cpMatchesTrim = false;
+                                        }
+                                    }
+                                    if (cpArr != null && cpMatchesTrim)
+                                    {
+                                        ej["order"] = spd.Order;
+                                        ej["dimension"] = spd.Dimension;
+                                        ej["periodic"] = spd.Periodic == 1;
+                                        ej["control_points_count"] = spd.ControlPointsCount;
+                                        ej["knot_count"] = spd.KnotPointsCount;
                                         var cpj = new JArray();
                                         foreach (double v in cpArr) cpj.Add(R6(v));
                                         ej["control_points"] = cpj;
                                         // Wave S5-C (v0.15.2): Also emit flat 2D [x1,y1,...] ready for IR spline.control_points.
-                                        int cpDim = Math.Max(2, spd.Dimension);
-                                        if (cpArr.Length >= cpDim)
+                                        var cp2d = new JArray();
+                                        for (int ci = 0; ci + 1 < cpArr.Length; ci += cpDim)
                                         {
-                                            var cp2d = new JArray();
-                                            for (int ci = 0; ci + 1 < cpArr.Length; ci += cpDim)
-                                            {
-                                                cp2d.Add(R6(cpArr[ci]));
-                                                cp2d.Add(R6(cpArr[ci + 1]));
-                                            }
-                                            ej["control_points_2d"] = cp2d;
+                                            cp2d.Add(R6(cpArr[ci]));
+                                            cp2d.Add(R6(cpArr[ci + 1]));
                                         }
-                                    }
-                                    object kpObj;
-                                    if (spd.GetKnotPoints(out kpObj) && kpObj is double[] kpArr && kpArr.Length > 0)
-                                    {
-                                        var kpj = new JArray();
-                                        foreach (double v in kpArr) kpj.Add(R6(v));
-                                        ej["knots"] = kpj;
+                                        ej["control_points_2d"] = cp2d;
+                                        object kpObj;
+                                        if (spd.GetKnotPoints(out kpObj) && kpObj is double[] kpArr && kpArr.Length > 0)
+                                        {
+                                            var kpj = new JArray();
+                                            foreach (double v in kpArr) kpj.Add(R6(v));
+                                            ej["knots"] = kpj;
+                                        }
                                     }
                                 }
                             }
@@ -4625,6 +4762,34 @@ namespace SolidworksExecution.Services
                                 var sampledPts = new JArray();
                                 if (genCurve.GetEndParams(out t0, out t1, out isClosed, out isPeriodic) && Math.Abs(t1 - t0) > 1e-12)
                                 {
+                                    // v0.26.6: For trimmed parabolas/ellipses (e.g. swSketchPARABOLA segType=5),
+                                    // seg.GetCurve().GetEndParams() can return the untrimmed infinite/huge underlying curve.
+                                    // Clamp [t0, t1] to the actual SketchPoint start/end parameters via GetClosestPointOn.
+                                    try
+                                    {
+                                        ISketchPoint pStart = null, pEnd = null;
+                                        if (seg is ISketchParabola sPara)
+                                        {
+                                            pStart = sPara.GetStartPoint2() as ISketchPoint;
+                                            pEnd = sPara.GetEndPoint2() as ISketchPoint;
+                                        }
+                                        else if (seg is ISketchEllipse sEll)
+                                        {
+                                            pStart = sEll.GetStartPoint2() as ISketchPoint;
+                                            pEnd = sEll.GetEndPoint2() as ISketchPoint;
+                                        }
+                                        if (pStart != null && pEnd != null)
+                                        {
+                                            var cpS = genCurve.GetClosestPointOn(pStart.X, pStart.Y, pStart.Z) as double[];
+                                            var cpE = genCurve.GetClosestPointOn(pEnd.X, pEnd.Y, pEnd.Z) as double[];
+                                            if (cpS != null && cpS.Length >= 4 && cpE != null && cpE.Length >= 4 && Math.Abs(cpE[3] - cpS[3]) > 1e-12)
+                                            {
+                                                t0 = cpS[3];
+                                                t1 = cpE[3];
+                                            }
+                                        }
+                                    }
+                                    catch { }
                                     const int nSamples = 33;
                                     for (int si = 0; si < nSamples; si++)
                                     {
@@ -4648,36 +4813,58 @@ namespace SolidworksExecution.Services
                                     var spd = genCurve.GetBCurveParams5(false, false, false, false) as ISplineParamData;
                                     if (spd != null)
                                     {
-                                        ej["kind"] = "spline";
-                                        ej["order"] = spd.Order;
-                                        ej["dimension"] = spd.Dimension;
-                                        ej["periodic"] = spd.Periodic == 1;
-                                        ej["control_points_count"] = spd.ControlPointsCount;
-                                        ej["knot_count"] = spd.KnotPointsCount;
                                         object cpObj;
-                                        if (spd.GetControlPoints(out cpObj) && cpObj is double[] cpArr && cpArr.Length > 0)
+                                        bool cpMatchesTrim = true;
+                                        double[] cpArr = null;
+                                        int cpDim = Math.Max(2, spd.Dimension);
+                                        if (spd.GetControlPoints(out cpObj) && cpObj is double[] tmpCp && tmpCp.Length >= cpDim)
                                         {
+                                            cpArr = tmpCp;
+                                            // v0.26.6: Guard against untrimmed/rational conic GetBCurveParams5 control polygons
+                                            // (e.g. PS5 Sketch218-extendSweepPath returning 500m-wide untrimmed hyperbola/parabola poles):
+                                            // if control-point endpoints diverge > 1mm from Evaluate2(t0..t1) sampled endpoints,
+                                            // keep the exact trimmed sampled `points` and omit `control_points`.
+                                            if (sampledPts.Count >= 2 * strideG)
+                                            {
+                                                double s0x = sampledPts[0].Value<double>(), s0y = sampledPts[1].Value<double>();
+                                                double s1x = sampledPts[sampledPts.Count - strideG].Value<double>();
+                                                double s1y = sampledPts[sampledPts.Count - strideG + 1].Value<double>();
+                                                double c0x = cpArr[0], c0y = cpArr[1];
+                                                int lastOff = (cpArr.Length / cpDim - 1) * cpDim;
+                                                double c1x = cpArr[lastOff], c1y = cpArr[lastOff + 1];
+                                                double dStart = Math.Sqrt((c0x - s0x) * (c0x - s0x) + (c0y - s0y) * (c0y - s0y));
+                                                double dEnd = Math.Sqrt((c1x - s1x) * (c1x - s1x) + (c1y - s1y) * (c1y - s1y));
+                                                double dStartRev = Math.Sqrt((c0x - s1x) * (c0x - s1x) + (c0y - s1y) * (c0y - s1y));
+                                                double dEndRev = Math.Sqrt((c1x - s0x) * (c1x - s0x) + (c1y - s0y) * (c1y - s0y));
+                                                if (Math.Min(Math.Max(dStart, dEnd), Math.Max(dStartRev, dEndRev)) > 1e-3)
+                                                    cpMatchesTrim = false;
+                                            }
+                                        }
+                                        if (cpArr != null && cpMatchesTrim)
+                                        {
+                                            ej["kind"] = "spline";
+                                            ej["order"] = spd.Order;
+                                            ej["dimension"] = spd.Dimension;
+                                            ej["periodic"] = spd.Periodic == 1;
+                                            ej["control_points_count"] = spd.ControlPointsCount;
+                                            ej["knot_count"] = spd.KnotPointsCount;
                                             var cpj = new JArray();
                                             foreach (double v in cpArr) cpj.Add(R6(v));
                                             ej["control_points"] = cpj;
-                                            int cpDim = Math.Max(2, spd.Dimension);
-                                            if (cpArr.Length >= cpDim)
+                                            var cp2d = new JArray();
+                                            for (int ci = 0; ci + 1 < cpArr.Length; ci += cpDim)
                                             {
-                                                var cp2d = new JArray();
-                                                for (int ci = 0; ci + 1 < cpArr.Length; ci += cpDim)
-                                                {
-                                                    cp2d.Add(R6(cpArr[ci]));
-                                                    cp2d.Add(R6(cpArr[ci + 1]));
-                                                }
-                                                ej["control_points_2d"] = cp2d;
+                                                cp2d.Add(R6(cpArr[ci]));
+                                                cp2d.Add(R6(cpArr[ci + 1]));
                                             }
-                                        }
-                                        object kpObj;
-                                        if (spd.GetKnotPoints(out kpObj) && kpObj is double[] kpArr && kpArr.Length > 0)
-                                        {
-                                            var kpj = new JArray();
-                                            foreach (double v in kpArr) kpj.Add(R6(v));
-                                            ej["knots"] = kpj;
+                                            ej["control_points_2d"] = cp2d;
+                                            object kpObj;
+                                            if (spd.GetKnotPoints(out kpObj) && kpObj is double[] kpArr && kpArr.Length > 0)
+                                            {
+                                                var kpj = new JArray();
+                                                foreach (double v in kpArr) kpj.Add(R6(v));
+                                                ej["knots"] = kpj;
+                                            }
                                         }
                                     }
                                 }

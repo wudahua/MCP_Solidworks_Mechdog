@@ -791,8 +791,17 @@ def lower_curve_pattern(node, curve_name, feature_names=None):
                "curve pattern %dx along %s" % (int(node["count"]), curve_name))]
 
 
-def lower_trim_surface(node, trim_tool_name="", surface_names=None):
-    """trim_surface -> ONE surface_finish_feature(trim)."""
+def lower_trim_surface(node, trim_tool_name="", surface_names=None, trim_plane=None):
+    """trim_surface -> ONE surface_finish_feature(trim), optionally preceded by add_reference_geometry(plane)."""
+    ops = []
+    if trim_plane is not None and node.get("mutual") is not True:
+        ops.append(Op("add_reference_geometry", {
+            "type": "plane",
+            "origin_json": json.dumps([float(v) for v in trim_plane["origin"][:3]]),
+            "xdir_json": json.dumps([float(v) for v in trim_plane["xdir"][:3]]),
+            "ydir_json": json.dumps([float(v) for v in trim_plane["ydir"][:3]]),
+        }, "trim_surface: fixed reference plane"))
+        trim_tool_name = FROM_PREV_FEATURE
     params = {
         "operation": "trim",
         "mutual": node.get("mutual") is True,
@@ -805,8 +814,9 @@ def lower_trim_surface(node, trim_tool_name="", surface_names=None):
         params["trim_tool"] = trim_tool_name
     if node.get("sew_surface") is True:
         params["sew_surface"] = True
-    return [Op("surface_finish_feature", params,
-               "trim surface (%s)" % params["keep_or_remove"])]
+    ops.append(Op("surface_finish_feature", params,
+                  "trim surface (%s)" % params["keep_or_remove"]))
+    return ops
 
 
 def lower_move_copy_body(node, body_names):
@@ -1328,7 +1338,7 @@ def lower_surface_fill(node, boundary_names=None):
     return [Op("surface_feature", params, "surface_fill")]
 
 
-def lower_surface_boundary(node, profile_names, dir2_names=None, profile_edge_indices=None, dir2_edge_indices=None):
+def lower_surface_boundary(node, profile_names, dir2_names=None, profile_edge_indices=None, dir2_edge_indices=None, dir1_sequence=None):
     """surface_boundary -> surface_feature(feature_type='boundary')."""
     params = {
         "feature_type": "boundary",
@@ -1337,6 +1347,8 @@ def lower_surface_boundary(node, profile_names, dir2_names=None, profile_edge_in
     }
     if profile_names:
         params["profiles"] = json.dumps(list(profile_names))
+    if dir1_sequence:
+        params["dir1_sequence"] = json.dumps(list(dir1_sequence))
     if dir2_names:
         params["direction2_curves"] = json.dumps(list(dir2_names))
     if profile_edge_indices:
