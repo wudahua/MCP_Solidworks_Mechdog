@@ -123,6 +123,10 @@ COMMANDS: list[tuple[str, list[str]]] = [
         "crosscad_p1_pattern_movecopy_roundtrip",
         [str(ROOT / "adapters/claude/tests/test_crosscad_p1_pattern_movecopy_roundtrip.py")],
     ),
+    (
+        "conic_and_tilted_plane_v0261",
+        [str(ROOT / "adapters/claude/tests/test_v0261_conic_and_tilted_plane.py")],
+    ),
 ]
 
 

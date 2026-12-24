@@ -3728,10 +3728,20 @@ namespace SolidworksExecution.Services
                 }
                 else
                 {
-                    // Non-axis-aligned (angled face) — fall back to raw origin + normal.
+                    // Non-axis-aligned (angled face or tilted RefPlane) — fall back to raw origin + normal.
                     pj["origin"] = new JArray { R6(ox), R6(oy), R6(oz) };
                     pj["normal"] = new JArray { R6(nx), R6(ny), R6(nz) };
                 }
+                // v0.26.1: Distinguish tilted RefPlane (swSelDATUMPLANES=4) vs planar solid face (swSelFACES=2)
+                // so thin_ir_mapper emits ref.plane (CreatePlaneFixed2) for RefPlane instead of ref.face.
+                try
+                {
+                    int refEntType = 0;
+                    sketch.GetReferenceEntity(ref refEntType);
+                    if (refEntType == 4) pj["support_kind"] = "ref_plane";
+                    else if (refEntType == 2) pj["support_kind"] = "face";
+                }
+                catch { }
                 return pj;
             }
             catch { return null; }
@@ -4094,7 +4104,83 @@ namespace SolidworksExecution.Services
                         catch { }
                         break;
                     default:
+                        // v0.26.1: Conics / Style Splines / Parabolas / Equation curves (segType=4,5,6...)
+                        // expose their exact underlying ICurve. Sample + export B-Spline NURBS params so
+                        // A-class surfacing sketches (e.g. PS5 DualSense Style Splines / Conics) map cleanly
+                        // to compilable IR `spline` entities instead of failing as opaque `other`.
                         ej["kind"] = "other";
+                        ej["source_segment_type"] = segType;
+                        try
+                        {
+                            var genCurve = seg.GetCurve() as ICurve;
+                            if (genCurve != null)
+                            {
+                                int strideG = is3d ? 3 : 2;
+                                double t0 = 0.0, t1 = 0.0;
+                                bool isClosed = false, isPeriodic = false;
+                                var sampledPts = new JArray();
+                                if (genCurve.GetEndParams(out t0, out t1, out isClosed, out isPeriodic) && Math.Abs(t1 - t0) > 1e-12)
+                                {
+                                    const int nSamples = 33;
+                                    for (int si = 0; si < nSamples; si++)
+                                    {
+                                        double t = t0 + (t1 - t0) * si / (nSamples - 1);
+                                        var ev = genCurve.Evaluate2(t, 0) as double[];
+                                        if (ev == null || ev.Length < 3) { sampledPts.Clear(); break; }
+                                        sampledPts.Add(R6(ev[0]));
+                                        sampledPts.Add(R6(ev[1]));
+                                        if (is3d) sampledPts.Add(R6(ev[2]));
+                                    }
+                                }
+                                if (sampledPts.Count >= 3 * strideG)
+                                {
+                                    ej["kind"] = "spline";
+                                    ej["points"] = sampledPts;
+                                    ej["points_count"] = sampledPts.Count / strideG;
+                                    ej["sampled"] = true;
+                                }
+                                try
+                                {
+                                    var spd = genCurve.GetBCurveParams5(false, false, false, false) as ISplineParamData;
+                                    if (spd != null)
+                                    {
+                                        ej["kind"] = "spline";
+                                        ej["order"] = spd.Order;
+                                        ej["dimension"] = spd.Dimension;
+                                        ej["periodic"] = spd.Periodic == 1;
+                                        ej["control_points_count"] = spd.ControlPointsCount;
+                                        ej["knot_count"] = spd.KnotPointsCount;
+                                        object cpObj;
+                                        if (spd.GetControlPoints(out cpObj) && cpObj is double[] cpArr && cpArr.Length > 0)
+                                        {
+                                            var cpj = new JArray();
+                                            foreach (double v in cpArr) cpj.Add(R6(v));
+                                            ej["control_points"] = cpj;
+                                            int cpDim = Math.Max(2, spd.Dimension);
+                                            if (cpArr.Length >= cpDim)
+                                            {
+                                                var cp2d = new JArray();
+                                                for (int ci = 0; ci + 1 < cpArr.Length; ci += cpDim)
+                                                {
+                                                    cp2d.Add(R6(cpArr[ci]));
+                                                    cp2d.Add(R6(cpArr[ci + 1]));
+                                                }
+                                                ej["control_points_2d"] = cp2d;
+                                            }
+                                        }
+                                        object kpObj;
+                                        if (spd.GetKnotPoints(out kpObj) && kpObj is double[] kpArr && kpArr.Length > 0)
+                                        {
+                                            var kpj = new JArray();
+                                            foreach (double v in kpArr) kpj.Add(R6(v));
+                                            ej["knots"] = kpj;
+                                        }
+                                    }
+                                }
+                                catch { }
+                            }
+                        }
+                        catch { }
                         break;
                 }
             }

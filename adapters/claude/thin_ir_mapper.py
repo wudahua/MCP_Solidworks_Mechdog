@@ -1849,6 +1849,8 @@ def _apply_extrude_from_condition(sketch_node: dict, extrude_block: dict, featur
     datum = ref.get("datum")
     if datum in _DATUM_AXIS_INDEX:
         ref["offset"] = new_origin[_DATUM_AXIS_INDEX[datum]]
+    elif isinstance(ref.get("plane"), dict) and isinstance(ref["plane"].get("origin"), list):
+        ref["plane"]["origin"] = list(new_origin)
     elif isinstance(ref.get("face"), dict) and isinstance(ref["face"].get("near"), list):
         ref["face"]["near"] = list(new_origin)
 
@@ -1876,6 +1878,16 @@ def _sketch_node(feature: dict, node_id: str, read_sketch) -> dict:
         ref = {"datum": datum}
         if "offset" in plane:
             ref["offset"] = plane["offset"]
+    elif plane.get("support_kind") == "ref_plane":
+        # v0.26.1: Tilted RefPlane (swSelDATUMPLANES) -> emit ref.plane (CreatePlaneFixed2)
+        # instead of ref.face (which fails resolve_face_by_anchor when no solid body exists yet).
+        ref = {
+            "plane": {
+                "origin": list(frame["origin"]),
+                "xdir": list(frame["xdir"]),
+                "ydir": list(frame["ydir"]),
+            }
+        }
     elif isinstance(plane.get("origin"), list) and len(plane["origin"]) == 3:
         # v0.8.0: Non-axis-aligned planar face support from ReadSketchPlane -> face anchor + exact frame.
         ref = {"face": {"near": list(plane["origin"])}}
