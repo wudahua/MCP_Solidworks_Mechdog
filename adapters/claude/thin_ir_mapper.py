@@ -195,7 +195,9 @@ def map_thin_graph(features: dict, read_sketch) -> dict:
         if isinstance(_f, dict) and _f.get("type") == "HoleWzd" and isinstance(_f.get("name"), str):
             hole_wizard_names.add(_f["name"])
 
+    dead_ref_names = _find_dead_imported_surface_features(source_features)
     skipped_suppressed_features: list[str] = []
+    skipped_dead_reference_features: list[str] = []
     try:
         for feature in source_features:
             if not isinstance(feature, dict):
@@ -203,6 +205,9 @@ def map_thin_graph(features: dict, read_sketch) -> dict:
             feature_name = feature.get("name") or "<unnamed>"
             feature_type = feature.get("type") or "<missing>"
             if feature_type in _IGNORED_TYPES:
+                continue
+            if feature_name in dead_ref_names:
+                skipped_dead_reference_features.append(f"{feature_name} ({feature_type})")
                 continue
             if feature.get("in_folder") in hole_wizard_names and feature_type in ("ProfileFeature", "3DProfileFeature"):
                 continue
@@ -404,6 +409,8 @@ def map_thin_graph(features: dict, read_sketch) -> dict:
         out_graph["ignored_sketches"] = ignored_sketches
     if skipped_suppressed_features:
         out_graph["skipped_suppressed_features"] = skipped_suppressed_features
+    if skipped_dead_reference_features:
+        out_graph["skipped_dead_reference_features"] = skipped_dead_reference_features
     return out_graph
 
 
@@ -1830,6 +1837,76 @@ def _failed_ir(reason: str, message: str, partial_nodes=None) -> dict:
     return _ir_block(None, "failed", "deterministic multi-feature mapping", detail)
 
 
+def _strip_body_idx(name: str) -> str:
+    """Strip SolidWorks body occurrence suffix like 'Body-Move/Copy3[2]' -> 'Body-Move/Copy3'."""
+    s = str(name or "").strip()
+    if s.endswith("]") and "[" in s:
+        base, idx = s.rsplit("[", 1)
+        if idx[:-1].isdigit():
+            return base
+    return s
+
+
+def _find_dead_imported_surface_features(source_features: list) -> set[str]:
+    """Identify reference-only imported surfaces (RefSurface) and their MoveCopyBody chain that are
+    explicitly deleted by a downstream DeleteBody (keep_bodies=False) and never referenced by any
+    live geometric/trim/boolean feature. Fail-closed: if any live feature references them, keep them."""
+    feats = [f for f in (source_features or []) if isinstance(f, dict)]
+    deleted_names: set[str] = set()
+    for f in feats:
+        if f.get("type") == "DeleteBody" and isinstance(f.get("delete_body"), dict):
+            db = f["delete_body"]
+            if db.get("keep_bodies") is False:
+                for key in ("parent_features", "bodies"):
+                    for nm in (db.get(key) or []):
+                        if isinstance(nm, str) and nm:
+                            deleted_names.add(_strip_body_idx(nm))
+
+    dead_set: set[str] = {
+        str(f["name"]) for f in feats
+        if f.get("type") == "RefSurface"
+        and isinstance(f.get("name"), str)
+        and f["name"] in deleted_names
+    }
+    if not dead_set:
+        return set()
+
+    changed = True
+    while changed:
+        changed = False
+        for f in feats:
+            fname = f.get("name")
+            if not isinstance(fname, str) or fname in dead_set or f.get("type") != "MoveCopyBody":
+                continue
+            mcb = f.get("move_copy_body")
+            if not isinstance(mcb, dict):
+                continue
+            bodies = [b for b in (mcb.get("bodies") or []) if isinstance(b, str) and b.strip()]
+            if bodies and all(_strip_body_idx(b) in dead_set for b in bodies):
+                dead_set.add(fname)
+                changed = True
+
+    referenced_by_live: set[str] = set()
+    for f in feats:
+        fname = f.get("name")
+        if fname in dead_set or f.get("type") == "DeleteBody":
+            continue
+        for v in f.values():
+            if isinstance(v, dict):
+                for rk in ("parent_features", "parent_curves", "trim_tools", "bodies", "guide_curves"):
+                    for item in (v.get(rk) or []):
+                        if isinstance(item, str) and _strip_body_idx(item) in dead_set:
+                            referenced_by_live.add(_strip_body_idx(item))
+                for sk in ("parent_surface", "surface_body", "profile_sketch", "path_sketch"):
+                    val = v.get(sk)
+                    if isinstance(val, str) and _strip_body_idx(val) in dead_set:
+                        referenced_by_live.add(_strip_body_idx(val))
+
+    if referenced_by_live:
+        return set()
+    return dead_set
+
+
 def build_partial_ir_skeleton(source_features: list) -> dict:
     """v0.24.0: Non-aborting full-tree IR skeleton & gap audit for mega A-class models (e.g. 1,000+ features).
 
@@ -1837,6 +1914,7 @@ def build_partial_ir_skeleton(source_features: list) -> dict:
     structured gap entries for any unmapped/imported features so complex models never die silently
     at feature #1 with 0 mapped nodes. Does NOT mark the result as verified.
     """
+    dead_ref_names = _find_dead_imported_surface_features(source_features)
     mapped_nodes: list[dict] = []
     gaps: list[dict] = []
     gaps_by_type: dict[str, int] = {}
@@ -1844,6 +1922,7 @@ def build_partial_ir_skeleton(source_features: list) -> dict:
     sketches_by_name: dict[str, dict] = {}
     skipped_system = 0
     skipped_suppressed = 0
+    skipped_dead_reference: list[str] = []
 
     for feat in (source_features or []):
         if not isinstance(feat, dict):
@@ -1852,6 +1931,9 @@ def build_partial_ir_skeleton(source_features: list) -> dict:
         ftype = feat.get("type") or "<missing>"
         if ftype in _IGNORED_TYPES:
             skipped_system += 1
+            continue
+        if fname in dead_ref_names:
+            skipped_dead_reference.append(f"{fname} ({ftype})")
             continue
         if feat.get("suppressed") is True:
             skipped_suppressed += 1
@@ -1895,6 +1977,7 @@ def build_partial_ir_skeleton(source_features: list) -> dict:
         "total_features": len(source_features or []),
         "skipped_system": skipped_system,
         "skipped_suppressed": skipped_suppressed,
+        "skipped_dead_reference_features": skipped_dead_reference,
         "sketch_count": len(sketches_by_name),
         "geometric_features_total": total_geom,
         "mapped_count": len(mapped_nodes),

@@ -73,6 +73,21 @@ class TestV0240LargeFreeformPS5(unittest.TestCase):
         srv = (ROOT / "adapters/claude/server.py").read_text(encoding="utf-8")
         self.assertIn("page_limit = 128", srv)
 
+    def test_dead_imported_surfaces_and_move_chain_pruned(self):
+        feats = [
+            {"name": "Surface-Imported1", "type": "RefSurface", "imported_surface": True},
+            {"name": "Surface-Imported2", "type": "RefSurface", "imported_surface": True},
+            {"name": "Body-Move/Copy3", "type": "MoveCopyBody", "move_copy_body": {"bodies": ["Surface-Imported1", "Surface-Imported2"]}},
+            {"name": "Body-Move/Copy4", "type": "MoveCopyBody", "move_copy_body": {"bodies": ["Body-Move/Copy3[1]", "Body-Move/Copy3[2]"]}},
+            {"name": "Surface-Extrude1", "type": "ExtruRefSurface", "surface_extrude": {"depth": 0.01}},
+            {"name": "Body-Delete/Keep 12", "type": "DeleteBody", "delete_body": {"keep_bodies": False, "parent_features": ["Surface-Imported1", "Surface-Imported2"]}},
+        ]
+        skel = thin_ir_mapper.build_partial_ir_skeleton(feats)
+        self.assertEqual(skel["gap_count"], 0)
+        self.assertEqual(skel["status"], "FULL_COVERAGE")
+        self.assertEqual(len(skel["skipped_dead_reference_features"]), 4)
+        self.assertEqual(skel["mapped_count"], 2)  # Surface-Extrude1 + DeleteBody
+
 
 if __name__ == "__main__":
     unittest.main()
