@@ -102,6 +102,7 @@
     <Compile Include="Services\SolidWorksService.View.cs" />
     <Compile Include="Services\SolidWorksService.Sketch.cs" />
     <Compile Include="Services\SolidWorksService.Surface.cs" />
+    <Compile Include="Services\RegionAnchorMath.cs" />
     <Compile Include="Services\SolidWorksService.Features.cs" />
     <Compile Include="Services\SolidWorksService.SheetMetal.cs" />
     <Compile Include="Services\SolidWorksService.Drawing.cs" />

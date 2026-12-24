@@ -92,7 +92,7 @@ class TestV099FromOffsetMirrorEdgeIndices(unittest.TestCase):
                     "region_indices": [0, 1, 2],
                 },
             )
-        self.assertEqual(ctx.exception.reason, "RESOLVER_GAP")
+        self.assertEqual(ctx.exception.reason, "anchor_unresolved")
         self.assertIn("contour_count=4", str(ctx.exception))
 
     def test_mirror_single_body_prefers_index_zero_and_forwards_knit_surfaces(self):

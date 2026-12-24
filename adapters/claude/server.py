@@ -1052,7 +1052,13 @@ def extrude_feature(
                             depth = offset distance in meters; optional offset_reverse=True flips
                             offset side, translate_surface=True translates instead of true offset). -1 (default) = off.
       from_offset > 0: swStartOffset start-plane offset in meters (optional from_offset_reverse=True).
-      region_indices: 'all', JSON int array '[0,1,...]', or JSON region_anchors '[{\"center\":[x,y,z],\"edge_count\":N,\"perimeter\":L}]'.
+      region_indices: 'all', JSON int array '[0,1,...]', or JSON region_anchors. Legacy anchors carry
+                            center [x,y,z] (m, model space), edge_count, perimeter (m). SW anchors also carry
+                            interior_point [u,v] (m, sketch-local strict interior point), min_clearance (m),
+                            sketch_frame (model-space origin/xdir/ydir/normal) and ordered loops (outer first,
+                            then holes; edges have curve_id, start_param/end_param/u_min/u_max/reversed and
+                            start_uv/end_uv). Selection matches by sketch-local interior_point containment and
+                            fails closed with anchor_unresolved when unresolved (no whole-sketch fallback).
       up_to_body_index >= 0 BOSS ONLY: terminate against the WHOLE target body from
                             analyze_model('bodies'), not one face's extension. The body is selected
                             as SOLIDBODY at mark=1 and UseFeatScope=false. Conflicts with all other
@@ -3867,7 +3873,7 @@ def _kv_dict(items: list) -> dict:
 def _read_thin_ir_sketch(name: str) -> dict:
     """Read one exact source sketch through the existing execution API for automatic IR."""
     items = _analysis_items(_call_raw(
-        "analyze_model", {"analysis_type": "sketch", "name": name, "precision": 9}))
+        "analyze_model", {"analysis_type": "sketch", "name": name, "precision": 12}))
     if len(items) != 1:
         raise RuntimeError(f"analyze_model(sketch) returned {len(items)} payloads for {name!r}")
     payload = json.loads(items[0])
@@ -3993,6 +3999,7 @@ def save_analysis(file_path: str, auto_exit_sketch: bool = True, recursive: bool
                 page_resp = _call_raw("analyze_model", {
                     "analysis_type": "features",
                     "name": "",
+                    "precision": 12,
                     "offset": page_offset,
                     "limit": page_limit,
                 })

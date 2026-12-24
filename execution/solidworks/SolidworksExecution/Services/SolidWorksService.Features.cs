@@ -66,6 +66,543 @@ namespace SolidworksExecution.Services
             }
         }
 
+        private static double Local2Dist(double[] a, double[] b)
+        {
+            double dx = a[0] - b[0], dy = a[1] - b[1];
+            return Math.Sqrt(dx * dx + dy * dy);
+        }
+
+        private static bool ToLocal2(IMathUtility mu, IMathTransform m2s, double[] modelPt, out double[] uv)
+        {
+            uv = null;
+            if (mu == null || m2s == null || modelPt == null || modelPt.Length < 3) return false;
+            IMathPoint mp = (IMathPoint)mu.CreatePoint(new double[] { modelPt[0], modelPt[1], modelPt[2] });
+            IMathPoint lp = (IMathPoint)mp.MultiplyTransform(m2s);
+            double[] arr = lp?.ArrayData as double[];
+            if (arr == null || arr.Length < 2) return false;
+            uv = new[] { arr[0], arr[1] };
+            return true;
+        }
+
+        private static double NormalizeAnglePositive(double a)
+        {
+            double r = a % (2.0 * Math.PI);
+            if (r < 0) r += 2.0 * Math.PI;
+            return r;
+        }
+
+        // Exact connected-arc containment test: returns true iff target sweep (start angle ptAngle,
+        // signed length ptDir*ptSpan) is a subset of segment sweep (segStart, segDir*segSpan).
+        private static bool AngleSweepContains(double segStart, double segDir, double segSpan, double ptAngle, double ptDir, double ptSpan)
+        {
+            if (segSpan >= 2.0 * Math.PI - 1e-6) return true;
+            const double tol = 1e-5;
+            double off = segDir > 0 ? NormalizeAnglePositive(ptAngle - segStart) : NormalizeAnglePositive(segStart - ptAngle);
+            if (off > segSpan + tol) off -= 2.0 * Math.PI;
+            double relStep = segDir * ptDir * ptSpan;
+            double r0 = off;
+            double r1 = off + relStep;
+            double lo = Math.Min(r0, r1), hi = Math.Max(r0, r1);
+            return lo >= -tol && hi <= segSpan + tol;
+        }
+
+        private static int MatchLineSegmentIndex(List<ISketchSegment> segs, double[] a, double[] b)
+        {
+            int best = -1;
+            double bestScore = 1e-5;
+            for (int i = 0; i < segs.Count; i++)
+            {
+                ISketchLine ln = segs[i] as ISketchLine;
+                if (ln == null) continue;
+                var p0 = ln.IGetStartPoint2();
+                var p1 = ln.IGetEndPoint2();
+                if (p0 == null || p1 == null) continue;
+                double[] s0 = { p0.X, p0.Y }, s1 = { p1.X, p1.Y };
+                double segLen = Local2Dist(s0, s1);
+                if (segLen < 1e-9) continue;
+                double lx = (s1[0] - s0[0]) / segLen, ly = (s1[1] - s0[1]) / segLen;
+                double lineDa = Math.Abs(-ly * (a[0] - s0[0]) + lx * (a[1] - s0[1]));
+                double lineDb = Math.Abs(-ly * (b[0] - s0[0]) + lx * (b[1] - s0[1]));
+                if (lineDa >= 2e-6 || lineDb >= 2e-6) continue;
+                double ta = (a[0] - s0[0]) * lx + (a[1] - s0[1]) * ly;
+                double tb = (b[0] - s0[0]) * lx + (b[1] - s0[1]) * ly;
+                if (Math.Min(ta, tb) < -2e-5 || Math.Max(ta, tb) > segLen + 2e-5) continue;
+                double score = lineDa + lineDb + Math.Abs(segLen - Local2Dist(a, b));
+                if (score < bestScore) { bestScore = score; best = i; }
+            }
+            return best;
+        }
+
+        // Extracts ordered local loops (outer first, holes next) and 2D polylines for interior-point math.
+        // Sketch-local convention: origin/xdir/ydir from ISketch.ModelToSketchTransform.Inverse(),
+        // lengths in meters, curve parameters in native curve units (radians for circles/arcs).
+        private bool TryExtractRegionLocalGeometry(ISketch sketch, ISketchRegion reg,
+            out List<double[]> outerPoly, out List<List<double[]>> holePolys, out JArray loopsJson, out string error)
+        {
+            outerPoly = null;
+            holePolys = null;
+            loopsJson = null;
+            error = null;
+            if (sketch == null || reg == null) { error = "null sketch or region"; return false; }
+
+            IMathTransform m2s = sketch.ModelToSketchTransform;
+            IMathTransform s2m = m2s?.IInverse();
+            IMathUtility mu = (IMathUtility)_solidWorks.GetMathUtility();
+            if (m2s == null || s2m == null || mu == null) { error = "sketch transform unavailable"; return false; }
+
+            var segs = new List<ISketchSegment>();
+            object[] segObjs = sketch.GetSketchSegments() as object[];
+            if (segObjs != null)
+                foreach (object so in segObjs) { var s = so as ISketchSegment; if (s != null) segs.Add(s); }
+
+            var loopPolys = new List<List<double[]>>();
+            var loopEdgeArrays = new List<JArray>();
+            Loop2 lp = reg.GetFirstLoop();
+            int loopGuard = 0;
+            while (lp != null && loopGuard++ < 256)
+            {
+                var poly = new List<double[]>();
+                var edgeJsonArr = new JArray();
+                object[] loopCoEdges = lp.GetCoEdges() as object[];
+                if (loopCoEdges == null || loopCoEdges.Length == 0)
+                { error = "loop GetCoEdges returned empty array"; return false; }
+                double[] prevEnd = null;
+                for (int coi = 0; coi < loopCoEdges.Length; coi++)
+                {
+                    ICoEdge co = loopCoEdges[coi] as ICoEdge;
+                    if (co == null) { error = "loop GetCoEdges contains non-CoEdge entry"; return false; }
+                    IEdge ed = co.GetEdge() as IEdge;
+                    if (ed == null) { error = "loop coedge has no IEdge"; return false; }
+                    double[] cp = ed.GetCurveParams2() as double[];
+                    if (cp == null || cp.Length < 8) { error = "IEdge.GetCurveParams2 unavailable"; return false; }
+                    double uMin = cp[6], uMax = cp[7];
+                    if (!(uMax > uMin) || double.IsNaN(uMin) || double.IsNaN(uMax))
+                    { error = "invalid curve trim parameters"; return false; }
+
+                    bool sense = co.GetSense();
+                    double uStart = sense ? uMin : uMax;
+                    double uEnd = sense ? uMax : uMin;
+                    double[] p0, p1;
+                    if (!ToLocal2(mu, m2s, new[] { cp[0], cp[1], cp[2] }, out p0)
+                        || !ToLocal2(mu, m2s, new[] { cp[3], cp[4], cp[5] }, out p1))
+                    { error = "failed to map curve endpoints to sketch local coordinates"; return false; }
+                    double[] a = sense ? p0 : p1; // traversal start_uv
+                    double[] b = sense ? p1 : p0; // traversal end_uv
+                    if (prevEnd != null && Local2Dist(prevEnd, a) > 1e-5)
+                    { error = "ordered coedges are not contiguous in loop traversal"; return false; }
+                    prevEnd = b;
+
+                    ICurve cv = ed.IGetCurve();
+                    bool isLine = false, isCircle = false;
+                    int curveCode = 0;
+                    try { curveCode = cv != null ? cv.Identity() : 0; } catch { }
+                    try { isLine = cv != null && (cv.IsLine() || curveCode == 3001); } catch { isLine = curveCode == 3001; }
+                    try { isCircle = cv != null && (cv.IsCircle() || curveCode == 3002); } catch { isCircle = curveCode == 3002; }
+
+                    var samples = new List<double[]>();
+                    var ej = new JObject();
+                    int segIdx = -1;
+                    if (isLine)
+                    {
+                        ej["kind"] = "line";
+                        samples.Add(a);
+                        samples.Add(b);
+                        segIdx = MatchLineSegmentIndex(segs, a, b);
+                    }
+                    else if (isCircle)
+                    {
+                        // Find source sketch arc whose circle contains both trimmed endpoints and
+                        // whose angular interval contains this coedge's parameter span.
+                        double span = uMax - uMin;
+                        bool fullCircle = span >= 2.0 * Math.PI - 1e-3 && Local2Dist(a, b) < 1e-5;
+                        double bestResidual = double.MaxValue;
+                        double bestCx = 0, bestCy = 0, bestR = 0;
+                        for (int si = 0; si < segs.Count; si++)
+                        {
+                            ISketchArc ar = segs[si] as ISketchArc;
+                            if (ar == null) continue;
+                            var cpLocal = ar.IGetCenterPoint2();
+                            double r = ar.GetRadius();
+                            if (cpLocal == null || r <= 0) continue;
+                            double ca = cpLocal.X, cb = cpLocal.Y;
+                            double ra = Math.Sqrt((a[0] - ca) * (a[0] - ca) + (a[1] - cb) * (a[1] - cb));
+                            double rb = Math.Sqrt((b[0] - ca) * (b[0] - ca) + (b[1] - cb) * (b[1] - cb));
+                            double radErr = Math.Abs(ra - r) + Math.Abs(rb - r);
+                            if (radErr > 1e-5) continue;
+
+                            double thA = Math.Atan2(a[1] - cb, a[0] - ca);
+                            double thB = Math.Atan2(b[1] - cb, b[0] - ca);
+                            if (!fullCircle)
+                            {
+                                double sPos = (Math.Atan2(Math.Sin(thB - (thA + span)), Math.Cos(thB - (thA + span))));
+                                double sNeg = (Math.Atan2(Math.Sin(thB - (thA - span)), Math.Cos(thB - (thA - span))));
+                                double bestDir = Math.Abs(sPos) <= Math.Abs(sNeg) ? 1.0 : -1.0;
+                                double angleErr = Math.Min(Math.Abs(sPos), Math.Abs(sNeg));
+                                if (angleErr > Math.Max(1e-4, span * 1e-3)) continue;
+
+                                ISketchPoint sps = ar.IGetStartPoint2(), spe = ar.IGetEndPoint2();
+                                if (sps != null && spe != null)
+                                {
+                                    double sa = Math.Atan2(sps.Y - cb, sps.X - ca);
+                                    double ea = Math.Atan2(spe.Y - cb, spe.X - ca);
+                                    int segDir = 1;
+                                    try { segDir = ar.GetRotationDir() >= 0 ? 1 : -1; } catch { }
+                                    double segSpan = segDir > 0 ? NormalizeAnglePositive(ea - sa) : NormalizeAnglePositive(sa - ea);
+                                    if (segSpan < 1e-6 || ar.IsCircle() != 0) segSpan = 2.0 * Math.PI;
+                                    double midAngle = thA + bestDir * span * 0.5;
+                                    if (!AngleSweepContains(sa, segDir, segSpan, thA, bestDir, span)
+                                        || !AngleSweepContains(sa, segDir, segSpan, midAngle, bestDir, 0.0))
+                                        continue;
+                                }
+                            }
+                            if (radErr < bestResidual)
+                            {
+                                bestResidual = radErr;
+                                bestCx = ca; bestCy = cb; bestR = r;
+                                segIdx = si;
+                            }
+                        }
+                        if (segIdx < 0 || bestR <= 0)
+                        { error = "arc/circle source sketch segment could not be identified"; return false; }
+
+                        double centerStartAngle = Math.Atan2(a[1] - bestCy, a[0] - bestCx);
+                        double dirSign;
+                        if (fullCircle)
+                            dirSign = sense ? 1.0 : -1.0;
+                        else
+                        {
+                            double thB = Math.Atan2(b[1] - bestCy, b[0] - bestCx);
+                            double ePos = Math.Abs(Math.Atan2(Math.Sin(thB - (centerStartAngle + span)), Math.Cos(thB - (centerStartAngle + span))));
+                            double eNeg = Math.Abs(Math.Atan2(Math.Sin(thB - (centerStartAngle - span)), Math.Cos(thB - (centerStartAngle - span))));
+                            dirSign = ePos <= eNeg ? 1.0 : -1.0;
+                        }
+                        int nSeg = Math.Max(4, Math.Min(720, (int)Math.Ceiling(Math.Abs(span) * 180.0 / Math.PI)));
+                        for (int k = 0; k <= nSeg; k++)
+                        {
+                            double t = centerStartAngle + dirSign * span * k / nSeg;
+                            samples.Add(new[] { bestCx + bestR * Math.Cos(t), bestCy + bestR * Math.Sin(t) });
+                        }
+                        samples[0] = a;
+                        samples[samples.Count - 1] = b;
+                        ej["kind"] = fullCircle ? "circle" : "arc";
+                        ej["center_uv"] = new JArray { bestCx, bestCy };
+                        ej["radius"] = bestR;
+                    }
+                    else
+                    {
+                        // Never silently approximate an unknown curve as a chord.
+                        error = "unsupported_curve_type in sketch loop (curve_type=" + curveCode + ")";
+                        return false;
+                    }
+
+                    if (segIdx >= 0)
+                    {
+                        ej["curve_id"] = "skseg:" + segIdx;
+                        ej["segment_index"] = segIdx;
+                        int[] rawId = segs[segIdx].GetID() as int[];
+                        if (rawId != null)
+                        {
+                            var idArr = new JArray();
+                            foreach (int idv in rawId) idArr.Add(idv);
+                            ej["segment_id"] = idArr;
+                        }
+                    }
+                    else
+                    {
+                        // Fallback session-local reference; cross-kernel matching uses geometry, not this ID.
+                        ej["curve_id"] = string.Format(System.Globalization.CultureInfo.InvariantCulture,
+                            "skedge:c{0}@{1:G17}_{2:G17}", curveCode, uMin, uMax);
+                    }
+                    ej["edge_id"] = ed.GetID();
+                    ej["u_min"] = uMin;
+                    ej["u_max"] = uMax;
+                    ej["start_param"] = uStart;
+                    ej["end_param"] = uEnd;
+                    // reversed=false: loop traversal runs from u_min to u_max of the source curve;
+                    // reversed=true: traversal runs from u_max down to u_min. start_uv/end_uv are in traversal order.
+                    ej["reversed"] = !sense;
+                    ej["start_uv"] = new JArray { a[0], a[1] };
+                    ej["end_uv"] = new JArray { b[0], b[1] };
+                    edgeJsonArr.Add(ej);
+
+                    for (int pi = 0; pi < samples.Count; pi++)
+                    {
+                        if (poly.Count > 0 && Local2Dist(poly[poly.Count - 1], samples[pi]) <= 1e-9)
+                            continue;
+                        poly.Add(samples[pi]);
+                    }
+                }
+                if (poly.Count < 3) { error = "degenerate loop polygon (<3 points)"; return false; }
+                if (Local2Dist(poly[poly.Count - 1], poly[0]) > 1e-4)
+                { error = "loop endpoints do not close"; return false; }
+
+                loopPolys.Add(RegionAnchorMath.CleanLoop(poly));
+                loopEdgeArrays.Add(edgeJsonArr);
+                lp = lp.GetNext() as Loop2;
+            }
+            if (loopGuard >= 256) { error = "loop chain guard exceeded"; return false; }
+            if (loopPolys.Count == 0) { error = "region has no loops"; return false; }
+
+            int outerIdx = 0;
+            double outerAbsArea = -1.0;
+            for (int i = 0; i < loopPolys.Count; i++)
+            {
+                double aa = Math.Abs(RegionAnchorMath.SignedArea(loopPolys[i]));
+                if (aa > outerAbsArea) { outerAbsArea = aa; outerIdx = i; }
+            }
+            if (outerAbsArea < 1e-12) { error = "outer loop area too small"; return false; }
+
+            var holeIndices = new List<int>();
+            for (int i = 0; i < loopPolys.Count; i++)
+            {
+                if (i == outerIdx) continue;
+                var hp = loopPolys[i];
+                double mx = 0, my = 0;
+                foreach (var pt in hp) { mx += pt[0]; my += pt[1]; }
+                mx /= hp.Count; my /= hp.Count;
+                if (!RegionAnchorMath.PointInPolygonInclusive(loopPolys[outerIdx], mx, my, 1e-4)
+                    && !RegionAnchorMath.PointInPolygonInclusive(loopPolys[outerIdx], hp[0][0], hp[0][1], 1e-5))
+                {
+                    error = "non-outer loop is outside candidate outer boundary";
+                    return false;
+                }
+                holeIndices.Add(i);
+            }
+            holeIndices.Sort(delegate(int ia, int ib)
+            {
+                double ax = double.MaxValue, ay = double.MaxValue, bx = double.MaxValue, by = double.MaxValue;
+                foreach (var p in loopPolys[ia]) if (p[0] < ax || (p[0] == ax && p[1] < ay)) { ax = p[0]; ay = p[1]; }
+                foreach (var p in loopPolys[ib]) if (p[0] < bx || (p[0] == bx && p[1] < by)) { bx = p[0]; by = p[1]; }
+                return ax != bx ? ax.CompareTo(bx) : ay.CompareTo(by);
+            });
+
+            outerPoly = loopPolys[outerIdx];
+            holePolys = new List<List<double[]>>();
+            loopsJson = new JArray();
+            double oa = RegionAnchorMath.SignedArea(outerPoly);
+            loopsJson.Add(new JObject
+            {
+                ["role"] = "outer",
+                ["index"] = 0,
+                ["orientation"] = oa >= 0 ? "ccw" : "cw",
+                ["signed_area"] = oa,
+                ["edges"] = loopEdgeArrays[outerIdx]
+            });
+            for (int hi = 0; hi < holeIndices.Count; hi++)
+            {
+                int idx = holeIndices[hi];
+                var hp = loopPolys[idx];
+                double ha = RegionAnchorMath.SignedArea(hp);
+                holePolys.Add(hp);
+                loopsJson.Add(new JObject
+                {
+                    ["role"] = "hole",
+                    ["index"] = hi + 1,
+                    ["orientation"] = ha >= 0 ? "ccw" : "cw",
+                    ["signed_area"] = ha,
+                    ["edges"] = loopEdgeArrays[idx]
+                });
+            }
+            return true;
+        }
+
+        private bool TryBuildRegionAnchorFull(ISketch sketch, ISketchRegion reg,
+            string sketchFeatureName, out JObject anchor, out string error)
+        {
+            anchor = null;
+            error = null;
+            double[] legacyCenter;
+            int legacyEdges;
+            double legacyPerim;
+            if (!TryGetRegionAnchor(reg, out legacyCenter, out legacyEdges, out legacyPerim) || legacyCenter == null)
+            {
+                error = "legacy TryGetRegionAnchor failed";
+                return false;
+            }
+            List<double[]> outerPoly;
+            List<List<double[]>> holePolys;
+            JArray loopsJson;
+            if (!TryExtractRegionLocalGeometry(sketch, reg, out outerPoly, out holePolys, out loopsJson, out error))
+                return false;
+
+            double[] ip;
+            double clearance;
+            string mathReason;
+            var holeView = new List<IList<double[]>>();
+            foreach (var hp in holePolys) holeView.Add(hp);
+            if (!RegionAnchorMath.TryFindStrictInteriorPoint(outerPoly, holeView, out ip, out clearance, out mathReason))
+            {
+                error = mathReason ?? "strict interior point unresolved";
+                return false;
+            }
+
+            IMathTransform m2s = sketch.ModelToSketchTransform;
+            IMathTransform s2m = m2s?.IInverse();
+            double[] s2md = s2m?.ArrayData as double[];
+            if (s2md == null || s2md.Length < 12)
+            {
+                error = "sketch frame transform unavailable";
+                return false;
+            }
+            IMathUtility mu = (IMathUtility)_solidWorks.GetMathUtility();
+            IMathPoint mpLocal = mu != null ? (IMathPoint)mu.CreatePoint(new double[] { ip[0], ip[1], 0.0 }) : null;
+            double[] modelPt = mpLocal != null
+                ? ((IMathPoint)mpLocal.MultiplyTransform(s2m))?.ArrayData as double[]
+                : null;
+            if (modelPt == null || modelPt.Length < 3) { error = "local-to-model transform failed"; return false; }
+
+            anchor = new JObject
+            {
+                ["center"] = new JArray { legacyCenter[0], legacyCenter[1], legacyCenter[2] },
+                ["edge_count"] = legacyEdges,
+                ["perimeter"] = legacyPerim,
+                ["coordinate_space"] = "sketch_local",
+                ["interior_point"] = new JArray { ip[0], ip[1] },
+                ["interior_point_3d"] = new JArray { modelPt[0], modelPt[1], modelPt[2] },
+                ["min_clearance"] = clearance,
+                ["sketch_frame"] = new JObject
+                {
+                    ["origin"] = new JArray { s2md[9], s2md[10], s2md[11] },
+                    ["xdir"] = new JArray { s2md[0], s2md[1], s2md[2] },
+                    ["ydir"] = new JArray { s2md[3], s2md[4], s2md[5] },
+                    ["normal"] = new JArray { s2md[6], s2md[7], s2md[8] }
+                },
+                ["loops"] = loopsJson
+            };
+            if (!string.IsNullOrEmpty(sketchFeatureName))
+                anchor["sketch_feature"] = sketchFeatureName;
+            return true;
+        }
+
+        private static double PtSegDist(double px, double py, double ax, double ay, double bx, double by)
+        {
+            double vx = bx - ax, vy = by - ay;
+            double l2 = vx * vx + vy * vy;
+            double t = l2 > 1e-30 ? ((px - ax) * vx + (py - ay) * vy) / l2 : 0.0;
+            if (t < 0) t = 0; else if (t > 1) t = 1;
+            double dx = px - (ax + t * vx), dy = py - (ay + t * vy);
+            return Math.Sqrt(dx * dx + dy * dy);
+        }
+
+        private static void AddPolylineSegments(IList<double[]> poly, List<double[]> dst)
+        {
+            if (poly == null || poly.Count < 2) return;
+            for (int i = 0; i < poly.Count; i++)
+            {
+                double[] a = poly[i], b = poly[(i + 1) % poly.Count];
+                dst.Add(new[] { a[0], a[1], b[0], b[1] });
+            }
+        }
+
+        private static double MinDistanceToSegments(double x, double y, List<double[]> segs)
+        {
+            double best = double.MaxValue;
+            for (int i = 0; i < segs.Count; i++)
+            {
+                double[] s = segs[i];
+                double d = PtSegDist(x, y, s[0], s[1], s[2], s[3]);
+                if (d < best) best = d;
+            }
+            return best;
+        }
+
+        private static double SymmetricSegmentDistance(List<double[]> a, List<double[]> b)
+        {
+            if (a.Count == 0 || b.Count == 0) return double.MaxValue;
+            double s1 = 0, s2 = 0;
+            for (int i = 0; i < a.Count; i++)
+            {
+                double[] s = a[i];
+                double mx = 0.5 * (s[0] + s[2]), my = 0.5 * (s[1] + s[3]);
+                s1 += MinDistanceToSegments(mx, my, b);
+            }
+            for (int i = 0; i < b.Count; i++)
+            {
+                double[] s = b[i];
+                double mx = 0.5 * (s[0] + s[2]), my = 0.5 * (s[1] + s[3]);
+                s2 += MinDistanceToSegments(mx, my, a);
+            }
+            return Math.Max(s1 / a.Count, s2 / b.Count);
+        }
+
+        // Samples an ISketchContour's boundary edges into sketch-local [ax,ay,bx,by] segments for
+        // region matching, using the same local arc/line geometry as region anchor extraction.
+        private bool TryExtractContourLocalSegments(ISketch sketch, object contourObj, out List<double[]> segs, out string error)
+        {
+            segs = new List<double[]>();
+            error = null;
+            if (sketch == null || contourObj == null) { error = "null sketch/contour"; return false; }
+            IMathTransform m2s = sketch.ModelToSketchTransform;
+            IMathUtility mu = (IMathUtility)_solidWorks.GetMathUtility();
+            if (m2s == null || mu == null) { error = "sketch transform unavailable"; return false; }
+
+            var sc = contourObj as ISketchContour;
+            object[] segObjsC = sc != null ? sc.GetSketchSegments() as object[] : null;
+            if (segObjsC == null || segObjsC.Length == 0)
+            {
+                // Fallback to region's bounding segments if a caller passes an ISketchRegion.
+                var srC = contourObj as ISketchRegion;
+                if (srC != null)
+                {
+                    List<double[]> op; List<List<double[]>> hps; JArray lj; string ge;
+                    if (!TryExtractRegionLocalGeometry(sketch, srC, out op, out hps, out lj, out ge))
+                    { error = "fallback region segments failed: " + ge; return false; }
+                    AddPolylineSegments(op, segs);
+                    foreach (var h in hps) AddPolylineSegments(h, segs);
+                    return segs.Count > 0;
+                }
+                error = "contour GetSketchSegments returned empty";
+                return false;
+            }
+
+            foreach (object so in segObjsC)
+            {
+                ISketchSegment s = so as ISketchSegment;
+                if (s == null) { error = "contour segment entry is not ISketchSegment"; return false; }
+                ISketchLine ln = s as ISketchLine;
+                ISketchArc ar = s as ISketchArc;
+                if (ln != null)
+                {
+                    var s0 = ln.IGetStartPoint2(); var s1 = ln.IGetEndPoint2();
+                    if (s0 == null || s1 == null) { error = "line segment endpoints null"; return false; }
+                    segs.Add(new[] { s0.X, s0.Y, s1.X, s1.Y });
+                }
+                else if (ar != null)
+                {
+                    var cc = ar.IGetCenterPoint2();
+                    var ss = ar.IGetStartPoint2(); var ee = ar.IGetEndPoint2();
+                    if (cc == null || ss == null || ee == null) { error = "arc points null"; return false; }
+                    double cx = cc.X, cy = cc.Y, r = ar.GetRadius();
+                    if (r <= 0) { error = "arc radius invalid"; return false; }
+                    double sa = Math.Atan2(ss.Y - cy, ss.X - cx);
+                    double ea = Math.Atan2(ee.Y - cy, ee.X - cx);
+                    int dirSign = 1;
+                    try { dirSign = ar.GetRotationDir() >= 0 ? 1 : -1; } catch { }
+                    bool full = false;
+                    try { full = ar.IsCircle() != 0; } catch { }
+                    double span = full || Local2Dist(new[] { ss.X, ss.Y }, new[] { ee.X, ee.Y }) < 1e-9
+                        ? 2.0 * Math.PI
+                        : (dirSign > 0 ? NormalizeAnglePositive(ea - sa) : NormalizeAnglePositive(sa - ea));
+                    if (span <= 1e-9) span = 2.0 * Math.PI;
+                    int n = Math.Max(4, Math.Min(720, (int)Math.Ceiling(Math.Abs(span) * 180.0 / Math.PI)));
+                    double px = ss.X, py = ss.Y;
+                    for (int k = 1; k <= n; k++)
+                    {
+                        double t = sa + dirSign * span * k / n;
+                        double nx = cx + r * Math.Cos(t), ny = cy + r * Math.Sin(t);
+                        segs.Add(new[] { px, py, nx, ny });
+                        px = nx; py = ny;
+                    }
+                }
+                else
+                {
+                    error = "unsupported ISketchSegment type in contour matching";
+                    return false;
+                }
+            }
+            return segs.Count > 0;
+        }
+
         // v0.3.2 / v0.9.8: Explicit or fallback ISketchRegion selection for multi-contour / self-tangent sketches.
         // regionSpec: "all", JSON array of 0-based indices "[0,1,2]", or JSON array of geometric anchors
         // '[{"center":[x,y,z],"edge_count":4,"perimeter":0.12},...]'.
@@ -111,17 +648,74 @@ namespace SolidworksExecution.Services
                         for (int ri = 0; ri < regions.Length; ri++)
                             TryGetRegionAnchor(regions[ri] as ISketchRegion, out regCenters[ri], out regEdges[ri], out regPerims[ri]);
                     };
+                    List<List<double[]>> regionOuters = null;
+                    List<List<List<double[]>>> regionHoles = null;
+                    string localPolyError = null;
+                    Func<bool> ensureLocalPolys = () =>
+                    {
+                        if (regionOuters != null) return true;
+                        regionOuters = new List<List<double[]>>();
+                        regionHoles = new List<List<List<double[]>>>();
+                        for (int ri = 0; ri < regions.Length; ri++)
+                        {
+                            List<double[]> op;
+                            List<List<double[]>> hp;
+                            JArray lj;
+                            string gerr;
+                            if (!TryExtractRegionLocalGeometry(skObj, regions[ri] as ISketchRegion, out op, out hp, out lj, out gerr))
+                            {
+                                localPolyError = $"region[{ri}] local boundary unresolved: {gerr}";
+                                return false;
+                            }
+                            regionOuters.Add(op);
+                            regionHoles.Add(hp);
+                        }
+                        return true;
+                    };
 
                     foreach (var tok in arr)
                     {
                         if (tok.Type == JTokenType.Object)
                         {
-                            ensureAnchors();
                             var obj = (JObject)tok;
+                            var ipArr = obj["interior_point"] as JArray;
+                            if (ipArr != null)
+                            {
+                                // New cross-kernel anchor: strict interior point in sketch-local [u, v]
+                                // meters. Never fuzzy-match or fall back to whole-sketch selection.
+                                if (ipArr.Count != 2)
+                                {
+                                    error = "anchor_unresolved: region_anchors interior_point must be [u,v] (meters, sketch_local).";
+                                    return false;
+                                }
+                                if (!ensureLocalPolys())
+                                {
+                                    error = $"anchor_unresolved in sketch '{sketchName}': {localPolyError}";
+                                    return false;
+                                }
+                                double[] ip = { (double)ipArr[0], (double)ipArr[1] };
+                                string matchReason;
+                                int matchedRi = RegionAnchorMath.FindRegionContainingPoint(
+                                    regionOuters, regionHoles, ip, out matchReason);
+                                if (matchedRi < 0)
+                                {
+                                    error = $"anchor_unresolved in sketch '{sketchName}': {matchReason} for interior_point=[{ip[0]:G17},{ip[1]:G17}].";
+                                    return false;
+                                }
+                                if (wanted.Contains(matchedRi))
+                                {
+                                    error = $"anchor_unresolved in sketch '{sketchName}': duplicate region mapping ({matchedRi}) for interior_point.";
+                                    return false;
+                                }
+                                wanted.Add(matchedRi);
+                                continue;
+                            }
+
+                            ensureAnchors();
                             var cArr = obj["center"] as JArray ?? obj["near"] as JArray;
                             if (cArr == null || cArr.Count != 3)
                             {
-                                error = $"region_anchors entry requires 3D 'center' [x,y,z].";
+                                error = $"region_anchors entry requires 3D 'center' [x,y,z] or sketch-local 'interior_point' [u,v].";
                                 return false;
                             }
                             double tx = (double)cArr[0], ty = (double)cArr[1], tz = (double)cArr[2];

@@ -149,7 +149,7 @@ class GeometryFidelityContractTests(unittest.TestCase):
             'rj["operation"] = rd.IsBossFeature() ? "boss" : "cut"',
             'rd.GetRevolutionAngle(true)',
             'rj["revolve_type"] = RevolveTypeName(rd.Type)',
-            'if (rd.ReverseDirection) rj["reversed"] = true',
+            'rj["reversed"] = rd.ReverseDirection',
             "swRevolveTypeOneDirection360Degrees", "swRevolveTypeTwoDirection360Degrees",
             'target["thin"] = true', 'target["thin_type"] = ThinWallTypeName(thinType)',
             'target["thin_thickness"] = R6(thickness1)',
@@ -172,7 +172,7 @@ class GeometryFidelityContractTests(unittest.TestCase):
             'featureType == "Cut" || featureType == "CutThin"',
             "ed2.IsBossFeature()",
             "if (isCut) rev = !rev;",
-            'if (rev || isCut) ej["reversed"] = rev;',
+            'ej["reversed"] = rev;',
         ):
             self.assertIn(expected, source)
 

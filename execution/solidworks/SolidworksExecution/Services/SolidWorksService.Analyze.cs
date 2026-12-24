@@ -3068,6 +3068,7 @@ namespace SolidworksExecution.Services
                 }
 
                 ISketch parentSketch = null;
+                string parentSketchName = null;
                 int skRegionCount = 0;
                 try
                 {
@@ -3080,6 +3081,7 @@ namespace SolidworksExecution.Services
                             if (pf != null && pf.GetTypeName2() == "ProfileFeature")
                             {
                                 parentSketch = pf.GetSpecificFeature2() as ISketch;
+                                parentSketchName = pf.Name;
                                 if (parentSketch != null)
                                 {
                                     skRegionCount = parentSketch.GetSketchRegionCount();
@@ -3169,166 +3171,119 @@ namespace SolidworksExecution.Services
                             }
                             if (skRegionCount > 1 && parentSketch != null)
                             {
+                                string regionAnchorError = null;
+                                JArray resolvedRarr = null, resolvedAarr = null;
                                 try
                                 {
                                     var contours = ed2.Contours as object[];
-                                    if (contours != null && contours.Length > 0)
+                                    if (contours == null || contours.Length == 0)
+                                    {
+                                        // No explicit contour subset recorded on the feature: default whole-sketch extrusion.
+                                    }
+                                    else
                                     {
                                         ej["contour_count"] = contours.Length;
                                         var allRegions = parentSketch.GetSketchRegions() as object[];
-                                        if (allRegions != null && allRegions.Length > 0)
+                                        if (allRegions == null || allRegions.Length == 0)
+                                            throw new Exception("profile sketch has no ISketchRegion objects");
+
+                                        // Pre-extract each region's ordered sketch-local boundary segments once.
+                                        // Matching is by symmetric point-to-segment distance (independent of loop
+                                        // order, centroid conventions, and COM wrapper identity).
+                                        var regSegs = new List<double[]>[allRegions.Length];
+                                        for (int ri = 0; ri < allRegions.Length; ri++)
                                         {
-                                            // Match ISketchRegion / ISketchContour by sorted loop-edge geometric signature
-                                            // (SW COM returns distinct IUnknown wrappers across AccessSelections rollback).
-                                            Func<object, string> sigOf = (object obj) =>
-                                            {
-                                                var parts = new List<string>();
-                                                Action<object[]> addEdgeObjs = (object[] eos) =>
-                                                {
-                                                    if (eos == null) return;
-                                                    foreach (var eo in eos)
-                                                    {
-                                                        var edObj = eo as IEdge;
-                                                        if (edObj != null)
-                                                        {
-                                                            var ejE = BuildEdgeJson(edObj, -1);
-                                                            var mid = ejE["mid"] as JArray;
-                                                            parts.Add($"{ejE.Value<string>("kind")}|{Math.Round(ejE.Value<double?>("length") ?? 0.0, 5):F5}|" +
-                                                                (mid != null && mid.Count >= 3
-                                                                    ? $"{Math.Round((double)mid[0], 5):F5},{Math.Round((double)mid[1], 5):F5},{Math.Round((double)mid[2], 5):F5}"
-                                                                    : ""));
-                                                            continue;
-                                                        }
-                                                        var seg = eo as ISketchSegment;
-                                                        if (seg != null)
-                                                        {
-                                                            int[] sid = seg.GetID() as int[];
-                                                            if (sid != null && sid.Length >= 2)
-                                                                parts.Add($"seg:{sid[0]}:{sid[1]}");
-                                                        }
-                                                    }
-                                                };
-                                                var sr = obj as ISketchRegion;
-                                                if (sr != null)
-                                                {
-                                                    var lp = sr.GetFirstLoop();
-                                                    int guard = 0;
-                                                    while (lp != null && guard++ < 256)
-                                                    {
-                                                        addEdgeObjs(lp.GetEdges() as object[]);
-                                                        lp = lp.GetNext() as Loop2;
-                                                    }
-                                                }
-                                                else
-                                                {
-                                                    var sc = obj as ISketchContour;
-                                                    if (sc != null)
-                                                        addEdgeObjs(sc.GetEdges() as object[]);
-                                                }
-                                                if (parts.Count == 0) return null;
-                                                parts.Sort(StringComparer.Ordinal);
-                                                return string.Join(";", parts);
-                                            };
+                                            List<double[]> op; List<List<double[]>> hp; JArray lj; string gerr;
+                                            if (!TryExtractRegionLocalGeometry(parentSketch, allRegions[ri] as ISketchRegion,
+                                                    out op, out hp, out lj, out gerr))
+                                                throw new Exception($"region[{ri}] local boundary unresolved: {gerr}");
+                                            var sl = new List<double[]>();
+                                            AddPolylineSegments(op, sl);
+                                            foreach (var holeP in hp) AddPolylineSegments(holeP, sl);
+                                            regSegs[ri] = sl;
+                                        }
 
-                                            var regSigs = new string[allRegions.Length];
+                                        // Preserve feature contour selection order in matchedOrder; each contour
+                                        // must resolve uniquely to one distinct sketch region.
+                                        var matchedOrder = new List<int>();
+                                        foreach (var coObj in contours)
+                                        {
+                                            if (coObj == null) throw new Exception("null entry in IExtrudeFeatureData2.Contours");
+                                            List<double[]> cSegs; string cErr;
+                                            if (!TryExtractContourLocalSegments(parentSketch, coObj, out cSegs, out cErr))
+                                                throw new Exception($"contour local segments unresolved: {cErr}");
+                                            int bestRi = -1, secondRi = -1;
+                                            double bestD = double.MaxValue, secondD = double.MaxValue;
                                             for (int ri = 0; ri < allRegions.Length; ri++)
-                                                regSigs[ri] = sigOf(allRegions[ri]);
-
-                                            var regCenters = new double[allRegions.Length][];
-                                            var regEdges = new int[allRegions.Length];
-                                            var regPerims = new double[allRegions.Length];
-                                            for (int ri = 0; ri < allRegions.Length; ri++)
-                                                TryGetRegionAnchor(allRegions[ri] as ISketchRegion, out regCenters[ri], out regEdges[ri], out regPerims[ri]);
-
-                                            var matched = new SortedSet<int>();
-                                            foreach (var co in contours)
                                             {
-                                                if (co == null) continue;
-                                                bool hit = false;
-                                                string csig = sigOf(co);
-                                                if (!string.IsNullOrEmpty(csig))
-                                                {
-                                                    for (int ri = 0; ri < regSigs.Length; ri++)
-                                                    {
-                                                        if (!matched.Contains(ri) && string.Equals(regSigs[ri], csig, StringComparison.Ordinal))
-                                                        {
-                                                            matched.Add(ri);
-                                                            hit = true;
-                                                            break;
-                                                        }
-                                                    }
-                                                }
-                                                // v0.9.9: Fallback to 3D centroid proximity (<5mm) when exact edge-signature
-                                                // string misses a contour (e.g. Boss-Extrude9 4th contour with inner/outer loop diff).
-                                                if (!hit)
-                                                {
-                                                    double[] cCenter = null; int cEdges = 0; double cPerim = 0;
-                                                    if (co is ISketchRegion csr)
-                                                        TryGetRegionAnchor(csr, out cCenter, out cEdges, out cPerim);
-                                                    else if (co is ISketchContour csc)
-                                                    {
-                                                        var cEdgeObjs = csc.GetEdges() as object[];
-                                                        if (cEdgeObjs != null && cEdgeObjs.Length > 0)
-                                                        {
-                                                            double sx = 0, sy = 0, sz = 0, ws = 0;
-                                                            foreach (var eo in cEdgeObjs)
-                                                            {
-                                                                var ced = eo as IEdge;
-                                                                if (ced == null) continue;
-                                                                var ejE = BuildEdgeJson(ced, -1);
-                                                                var mid = ejE["mid"] as JArray;
-                                                                double len = ejE.Value<double?>("length") ?? 0.0;
-                                                                if (mid != null && mid.Count >= 3)
-                                                                {
-                                                                    double w = len > 1e-9 ? len : 1.0;
-                                                                    sx += (double)mid[0] * w; sy += (double)mid[1] * w; sz += (double)mid[2] * w; ws += w;
-                                                                }
-                                                            }
-                                                            if (ws > 0) cCenter = new[] { R6(sx / ws), R6(sy / ws), R6(sz / ws) };
-                                                        }
-                                                    }
-                                                    if (cCenter != null)
-                                                    {
-                                                        int bestRi = -1; double bestD = 0.005;
-                                                        for (int ri = 0; ri < allRegions.Length; ri++)
-                                                        {
-                                                            if (matched.Contains(ri) || regCenters[ri] == null) continue;
-                                                            double dx = regCenters[ri][0] - cCenter[0];
-                                                            double dy = regCenters[ri][1] - cCenter[1];
-                                                            double dz = regCenters[ri][2] - cCenter[2];
-                                                            double d = Math.Sqrt(dx * dx + dy * dy + dz * dz);
-                                                            if (d < bestD) { bestD = d; bestRi = ri; }
-                                                        }
-                                                        if (bestRi >= 0) matched.Add(bestRi);
-                                                    }
-                                                }
+                                                if (matchedOrder.Contains(ri)) continue;
+                                                double d = SymmetricSegmentDistance(cSegs, regSegs[ri]);
+                                                if (d < bestD) { secondD = bestD; secondRi = bestRi; bestD = d; bestRi = ri; }
+                                                else if (d < secondD) { secondD = d; secondRi = ri; }
                                             }
-                                            if (matched.Count > 0)
-                                            {
-                                                var rarr = new JArray();
-                                                var aarr = new JArray();
-                                                foreach (int mi in matched)
-                                                {
-                                                    rarr.Add(mi);
-                                                    if (regCenters[mi] != null)
-                                                    {
-                                                        aarr.Add(new JObject
-                                                        {
-                                                            ["center"] = new JArray { regCenters[mi][0], regCenters[mi][1], regCenters[mi][2] },
-                                                            ["edge_count"] = regEdges[mi],
-                                                            ["perimeter"] = regPerims[mi]
-                                                        });
-                                                    }
-                                                }
-                                                ej["region_indices"] = rarr;
-                                                if (aarr.Count == matched.Count)
-                                                    ej["region_anchors"] = aarr;
-                                            }
+                                            if (bestRi < 0 || bestD > 2e-4
+                                                || (secondRi >= 0 && secondD < Math.Max(bestD * 5.0, bestD + 5e-5)))
+                                                throw new Exception($"contour local-boundary match unresolved or ambiguous (bestD={bestD:G4}m, secondD={secondD:G4}m)");
+                                            matchedOrder.Add(bestRi);
+                                        }
+                                        if (matchedOrder.Count != contours.Length)
+                                            throw new Exception($"matched {matchedOrder.Count} of {contours.Length} contours");
+
+                                        resolvedRarr = new JArray();
+                                        resolvedAarr = new JArray();
+                                        for (int pos = 0; pos < matchedOrder.Count; pos++)
+                                        {
+                                            int mi = matchedOrder[pos];
+                                            JObject fullAnchor;
+                                            string anchorBuildError;
+                                            if (!TryBuildRegionAnchorFull(parentSketch, allRegions[mi] as ISketchRegion,
+                                                    parentSketchName, out fullAnchor, out anchorBuildError))
+                                                throw new Exception($"region[{mi}] anchor_unresolved: {anchorBuildError}");
+                                            fullAnchor["region_index"] = mi;
+                                            fullAnchor["selection_index"] = pos;
+                                            fullAnchor["owner_feature"] = feat.Name;
+                                            if (!string.IsNullOrEmpty(parentSketchName))
+                                                fullAnchor["sketch_feature"] = parentSketchName;
+                                            resolvedRarr.Add(mi);
+                                            resolvedAarr.Add(fullAnchor);
                                         }
                                     }
                                 }
-                                catch { }
+                                catch (Exception regEx)
+                                {
+                                    resolvedRarr = null;
+                                    resolvedAarr = null;
+                                    regionAnchorError = regEx.Message;
+                                }
+
+                                if (resolvedRarr != null && resolvedAarr != null)
+                                {
+                                    ej["region_indices"] = resolvedRarr;
+                                    ej["region_anchors"] = resolvedAarr; // complete array or nothing
+                                }
+                                else if (!string.IsNullOrEmpty(regionAnchorError))
+                                {
+                                    ej["region_anchor_error"] = new JObject
+                                    {
+                                        ["code"] = "anchor_unresolved",
+                                        ["reason"] = regionAnchorError,
+                                        ["owner_feature"] = feat.Name,
+                                        ["sketch_feature"] = parentSketchName
+                                    };
+                                }
                             }
+                        }
+                        else if (skRegionCount > 1)
+                        {
+                            ej["region_anchor_error"] = new JObject
+                            {
+                                ["code"] = "anchor_unresolved",
+                                ["reason"] = _skipAccessSelections
+                                    ? "AccessSelections skipped by lightweight/body-count/rollback-budget guard; contour subset not readable"
+                                    : "ed2.AccessSelections returned false; contour subset not readable",
+                                ["owner_feature"] = feat.Name,
+                                ["sketch_feature"] = parentSketchName
+                            };
                         }
                     }
                     catch { }
@@ -3364,8 +3319,12 @@ namespace SolidworksExecution.Services
                 bool rev = ed.ReverseDirection;
                 if (isCut) rev = !rev;
                 if (ProfileSketchNormalSign(feat) < 0) rev = !rev;
-                // Preserve an explicit false for cuts so automatic IR can disable direction recovery.
-                if (rev || isCut) ej["reversed"] = rev;
+                // Canonical direction normal: sketch local +Z mapped to model space, oriented to the
+                // canonical datum +axis for axis-aligned planes (Front +Z, Top +Y, Right +X).
+                // reversed=false means extrude along that canonical normal (never omit for bosses);
+                // reversed=true means opposite. For cuts, raw SW ReverseDirection is inverted above
+                // so `rev` denotes the material-removal direction along the same canonical normal.
+                ej["reversed"] = rev;
                 if (ed2 != null && ed2.IsThinFeature())
                 {
                     int thinType = ed2.ThinWallType;
@@ -3429,7 +3388,10 @@ namespace SolidworksExecution.Services
                     ? Math.PI * 2.0
                     : Math.Round(rawRevAng, 12);
                 rj["revolve_type"] = RevolveTypeName(rd.Type);
-                if (rd.ReverseDirection) rj["reversed"] = true;
+                // Raw IRevolveFeatureData2.ReverseDirection (FeatureRevolve2 ReverseDir): false is the
+                // default positive rotation sense about the selected axis with respect to the sketch
+                // normal / axis direction; emit explicitly so IR never treats it as unspecified.
+                rj["reversed"] = rd.ReverseDirection;
                 if (rd.IsThinFeature())
                 {
                     int thinType = rd.ThinWallType;
