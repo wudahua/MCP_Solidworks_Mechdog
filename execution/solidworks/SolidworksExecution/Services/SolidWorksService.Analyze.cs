@@ -1328,22 +1328,31 @@ namespace SolidworksExecution.Services
                             var d1Edges = new JArray();
                             var d2Curves = new JArray();
                             var d2Edges = new JArray();
+                            var diag = new JArray();
+                            int d1NullSlots = 0, d2NullSlots = 0;
+                            bool d1EdgeBeforeCurve = false;
                             for (int dir = 0; dir <= 1; dir++)
                             {
-                                var rawCurves = (dir == 0 ? bdDef.D1Curves : bdDef.D2Curves) as object[];
+                                object rawObj = (dir == 0 ? bdDef.D1Curves : bdDef.D2Curves);
+                                var rawCurves = rawObj as object[];
                                 if (rawCurves == null) continue;
                                 var cArr = dir == 0 ? d1Curves : d2Curves;
                                 var eArr = dir == 0 ? d1Edges : d2Edges;
-                                foreach (var cObj in rawCurves)
+                                int ci = 0;
+                                foreach (var cObjRaw in rawCurves)
                                 {
+                                    object cObj = cObjRaw;
+                                    if (cObj is System.Runtime.InteropServices.DispatchWrapper dw) cObj = dw.WrappedObject;
                                     try
                                     {
                                         if (cObj is IEdge ce)
                                         {
+                                            if (dir == 0 && cArr.Count == 0) d1EdgeBeforeCurve = true;
                                             eArr.Add(BuildEdgeJson(ce, -1));
                                         }
                                         else if (cObj is ICoEdge co && co.GetEdge() is IEdge coe)
                                         {
+                                            if (dir == 0 && cArr.Count == 0) d1EdgeBeforeCurve = true;
                                             eArr.Add(BuildEdgeJson(coe, -1));
                                         }
                                         else if (cObj is IFeature cf && !string.IsNullOrEmpty(cf.Name))
@@ -1366,22 +1375,176 @@ namespace SolidworksExecution.Services
                                         }
                                         else if (cObj is object[] subArr)
                                         {
-                                            foreach (var so in subArr)
+                                            foreach (var soRaw in subArr)
                                             {
-                                                if (so is IEdge se) eArr.Add(BuildEdgeJson(se, -1));
-                                                else if (so is ICoEdge sco && sco.GetEdge() is IEdge scoe) eArr.Add(BuildEdgeJson(scoe, -1));
+                                                object so = soRaw is System.Runtime.InteropServices.DispatchWrapper sdw ? sdw.WrappedObject : soRaw;
+                                                if (so is IEdge se) { if (dir == 0 && cArr.Count == 0) d1EdgeBeforeCurve = true; eArr.Add(BuildEdgeJson(se, -1)); }
+                                                else if (so is ICoEdge sco && sco.GetEdge() is IEdge scoe) { if (dir == 0 && cArr.Count == 0) d1EdgeBeforeCurve = true; eArr.Add(BuildEdgeJson(scoe, -1)); }
                                                 else if (so is IFeature sf && !string.IsNullOrEmpty(sf.Name)) cArr.Add(sf.Name);
                                                 else if (so is ISketchSegment sss && sss.GetSketch() is IFeature ssf && !string.IsNullOrEmpty(ssf.Name)) cArr.Add(ssf.Name);
                                             }
                                         }
+                                        else if (cObj == null)
+                                        {
+                                            if (dir == 0)
+                                            {
+                                                if (cArr.Count == 0) d1EdgeBeforeCurve = true;
+                                                d1NullSlots++;
+                                            }
+                                            else d2NullSlots++;
+                                        }
+                                        else
+                                        {
+                                            int entT = -1;
+                                            try { if (cObj is IEntity ie) entT = ie.GetType(); } catch { }
+                                            diag.Add($"d{dir + 1}[{ci}]:{cObj.GetType().Name}:entType={entT}");
+                                        }
                                     }
-                                    catch { }
+                                    catch (Exception ex)
+                                    {
+                                        diag.Add($"d{dir + 1}[{ci}]:ERR:{ex.Message}");
+                                    }
+                                    ci++;
                                 }
+                            }
+                            // v0.26.3: Recover SelectionManager edge-group null slots in D1Curves/D2Curves
+                            // by matching parent-surface edges touched by opposite-direction sketch endpoints.
+                            if (d1NullSlots > 0 || d2NullSlots > 0)
+                            {
+                                try
+                                {
+                                    var candEdges = new List<IEdge>();
+                                    var seenEdgeKeys = new HashSet<string>();
+                                    object[] allParents = feat.GetParents() as object[];
+                                    if (allParents != null)
+                                    {
+                                        foreach (var po in allParents)
+                                        {
+                                            var pf = po as IFeature;
+                                            if (pf == null) continue;
+                                            var pfaces = pf.GetFaces() as object[];
+                                            if (pfaces == null) continue;
+                                            foreach (var fo in pfaces)
+                                            {
+                                                var face = fo as IFace2;
+                                                if (face == null) continue;
+                                                var fedges = face.GetEdges() as object[];
+                                                if (fedges == null) continue;
+                                                foreach (var eo in fedges)
+                                                {
+                                                    var ed = eo as IEdge;
+                                                    if (ed == null) continue;
+                                                    var ejTmp = BuildEdgeJson(ed, -1);
+                                                    var mid = ejTmp["mid"] as JArray;
+                                                    string ek = mid != null ? $"{mid[0]},{mid[1]},{mid[2]}" : Guid.NewGuid().ToString();
+                                                    if (seenEdgeKeys.Add(ek)) candEdges.Add(ed);
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Func<JArray, List<double[]>> collectSketchEndPoints = (curveNames) =>
+                                    {
+                                        var pts = new List<double[]>();
+                                        foreach (var tok in curveNames)
+                                        {
+                                            string skn = tok.Value<string>();
+                                            if (string.IsNullOrEmpty(skn)) continue;
+                                            IFeature sf = null;
+                                            try { sf = (modelDoc as PartDoc)?.FeatureByName(skn) as IFeature; } catch { }
+                                            if (sf == null) continue;
+                                            var sk = sf.GetSpecificFeature2() as ISketch;
+                                            if (sk == null) continue;
+                                            bool is3d = false;
+                                            try { is3d = sk.Is3D(); } catch { }
+                                            double[] s2m = null;
+                                            if (!is3d)
+                                            {
+                                                try
+                                                {
+                                                    var inv = sk.ModelToSketchTransform?.IInverse();
+                                                    s2m = inv?.ArrayData as double[];
+                                                }
+                                                catch { }
+                                            }
+                                            var segs = sk.GetSketchSegments() as object[];
+                                            if (segs == null) continue;
+                                            foreach (var so in segs)
+                                            {
+                                                var seg = so as ISketchSegment;
+                                                if (seg == null) continue;
+                                                try { if (seg.ConstructionGeometry) continue; } catch { }
+                                                try
+                                                {
+                                                    var ic = seg.GetCurve() as ICurve;
+                                                    if (ic == null) continue;
+                                                    double t0 = 0, t1 = 0; bool cl = false, per = false;
+                                                    if (!ic.GetEndParams(out t0, out t1, out cl, out per)) continue;
+                                                    foreach (double tv in new[] { t0, t1 })
+                                                    {
+                                                        var ev = ic.Evaluate2(tv, 0) as double[];
+                                                        if (ev == null || ev.Length < 3) continue;
+                                                        if (is3d || s2m == null || s2m.Length < 12)
+                                                            pts.Add(new[] { ev[0], ev[1], ev[2] });
+                                                        else
+                                                            pts.Add(new[] {
+                                                                s2m[9] + ev[0] * s2m[0] + ev[1] * s2m[3] + ev[2] * s2m[6],
+                                                                s2m[10] + ev[0] * s2m[1] + ev[1] * s2m[4] + ev[2] * s2m[7],
+                                                                s2m[11] + ev[0] * s2m[2] + ev[1] * s2m[5] + ev[2] * s2m[8]
+                                                            });
+                                                    }
+                                                }
+                                                catch { }
+                                            }
+                                        }
+                                        return pts;
+                                    };
+                                    Action<int, JArray, JArray> recoverNullEdges = (needed, oppCurves, targetEdges) =>
+                                    {
+                                        if (needed <= 0 || candEdges.Count == 0) return;
+                                        var oppPts = collectSketchEndPoints(oppCurves);
+                                        var scored = new List<Tuple<int, double, IEdge>>();
+                                        foreach (var ed in candEdges)
+                                        {
+                                            int hits = 0;
+                                            foreach (var pt in oppPts)
+                                            {
+                                                try
+                                                {
+                                                    var cp = ed.GetClosestPointOn(pt[0], pt[1], pt[2]) as double[];
+                                                    if (cp != null && cp.Length >= 3)
+                                                    {
+                                                        double dx = cp[0] - pt[0], dy = cp[1] - pt[1], dz = cp[2] - pt[2];
+                                                        if (Math.Sqrt(dx * dx + dy * dy + dz * dz) <= 0.002) hits++;
+                                                    }
+                                                }
+                                                catch { }
+                                            }
+                                            double len = 0.0;
+                                            try
+                                            {
+                                                var ec = ed.GetCurve() as ICurve;
+                                                double t0 = 0, t1 = 0; bool cl = false, per = false;
+                                                if (ec != null && ec.GetEndParams(out t0, out t1, out cl, out per))
+                                                    len = ec.GetLength3(t0, t1);
+                                            }
+                                            catch { }
+                                            if (hits > 0) scored.Add(Tuple.Create(hits, len, ed));
+                                        }
+                                        scored.Sort((a, b) => b.Item1 != a.Item1 ? b.Item1.CompareTo(a.Item1) : b.Item2.CompareTo(a.Item2));
+                                        for (int k = 0; k < Math.Min(needed, scored.Count); k++)
+                                            targetEdges.Add(BuildEdgeJson(scored[k].Item3, -1));
+                                    };
+                                    recoverNullEdges(d1NullSlots, d2Curves, d1Edges);
+                                    recoverNullEdges(d2NullSlots, d1Curves, d2Edges);
+                                }
+                                catch { }
                             }
                             if (d1Curves.Count > 0) bj["d1_curves"] = d1Curves;
                             if (d1Edges.Count > 0) bj["profile_edges"] = d1Edges;
+                            if (d1EdgeBeforeCurve && d1Edges.Count > 0 && d1Curves.Count > 0) bj["profile_edges_first"] = true;
                             if (d2Curves.Count > 0) bj["d2_curves"] = d2Curves;
                             if (d2Edges.Count > 0) bj["direction2_edges"] = d2Edges;
+                            if (diag.Count > 0) bj["curve_diag"] = diag;
                         }
                         finally
                         {
@@ -4060,7 +4223,36 @@ namespace SolidworksExecution.Services
                             }
                             int rawPtCount = pts.Count / stride;
                             bool sampled = false;
-                            if (rawPtCount <= 2)
+                            // v0.26.3: Detect Style Splines (where GetPoints2() returns off-curve control polygon vertices)
+                            // by checking if any interior point lies > 0.01mm off the true ICurve; if so (or <= 2 pts),
+                            // uniformly sample 33 exact on-curve points via ICurve.Evaluate2.
+                            bool needsCurveSampling = (rawPtCount <= 2);
+                            if (!needsCurveSampling && rawPtCount >= 3)
+                            {
+                                try
+                                {
+                                    var chkCurve = seg.GetCurve() as ICurve;
+                                    if (chkCurve != null && rawArr != null)
+                                    {
+                                        int midIdx = rawArr.Length / 2;
+                                        var midPt = rawArr.GetValue(midIdx) as ISketchPoint;
+                                        if (midPt != null)
+                                        {
+                                            var cp = chkCurve.GetClosestPointOn(midPt.X, midPt.Y, is3d ? midPt.Z : 0.0) as double[];
+                                            if (cp != null && cp.Length >= 3)
+                                            {
+                                                double dx = cp[0] - midPt.X;
+                                                double dy = cp[1] - midPt.Y;
+                                                double dz = is3d ? (cp[2] - midPt.Z) : 0.0;
+                                                if (Math.Sqrt(dx * dx + dy * dy + dz * dz) > 1e-5)
+                                                    needsCurveSampling = true;
+                                            }
+                                        }
+                                    }
+                                }
+                                catch { }
+                            }
+                            if (needsCurveSampling)
                             {
                                 try
                                 {

@@ -1279,6 +1279,8 @@ def _surface_boundary_node(feature: dict, block: dict, ensure_curve_id) -> dict:
         node["profiles"] = d1_cids
     if d1_edges:
         node["profile_edges"] = d1_edges
+        if block.get("profile_edges_first") is True:
+            node["profile_edges_first"] = True
     if d2_cids:
         node["direction2_curves"] = d2_cids
     if d2_edges:

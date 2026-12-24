@@ -1021,6 +1021,7 @@ namespace SolidworksExecution.Services
                     string dir2EdgesRaw = (p?.Value<string>("dir2_edge_indices") ?? "").Trim();
                     bool wantsSolid = p?.Value<bool?>("wants_solid") ?? false;
                     bool mergeBody = p?.Value<bool?>("merge_body") ?? true;
+                    bool profileEdgesFirst = p?.Value<bool?>("profile_edges_first") ?? false;
 
                     var dir1 = new List<string>();
                     if (!string.IsNullOrEmpty(profilesRaw))
@@ -1087,17 +1088,35 @@ namespace SolidworksExecution.Services
                         var sd2 = selMgr?.CreateSelectData();
                         if (sd2 != null) sd2.Mark = 2;
                         int cnt = 0;
-                        foreach (var nm in dir1)
+                        if (profileEdgesFirst)
                         {
-                            if (!SelectFeatureOrSketchByName(modelDoc, nm, cnt > 0, 1))
-                                throw new InvalidOperationException($"Direction-1 profile '{nm}' not found for surface_boundary.");
-                            cnt++;
+                            foreach (int ei in dir1EdgeIdx)
+                            {
+                                if (bAllEdges == null || ei < 0 || ei >= bAllEdges.Count || !((IEntity)bAllEdges[ei]).Select4(cnt > 0, sd1))
+                                    throw new InvalidOperationException($"Direction-1 edge index {ei} out of range or failed to select (total={bAllEdges?.Count ?? 0}).");
+                                cnt++;
+                            }
+                            foreach (var nm in dir1)
+                            {
+                                if (!SelectFeatureOrSketchByName(modelDoc, nm, cnt > 0, 1))
+                                    throw new InvalidOperationException($"Direction-1 profile '{nm}' not found for surface_boundary.");
+                                cnt++;
+                            }
                         }
-                        foreach (int ei in dir1EdgeIdx)
+                        else
                         {
-                            if (bAllEdges == null || ei < 0 || ei >= bAllEdges.Count || !((IEntity)bAllEdges[ei]).Select4(cnt > 0, sd1))
-                                throw new InvalidOperationException($"Direction-1 edge index {ei} out of range or failed to select (total={bAllEdges?.Count ?? 0}).");
-                            cnt++;
+                            foreach (var nm in dir1)
+                            {
+                                if (!SelectFeatureOrSketchByName(modelDoc, nm, cnt > 0, 1))
+                                    throw new InvalidOperationException($"Direction-1 profile '{nm}' not found for surface_boundary.");
+                                cnt++;
+                            }
+                            foreach (int ei in dir1EdgeIdx)
+                            {
+                                if (bAllEdges == null || ei < 0 || ei >= bAllEdges.Count || !((IEntity)bAllEdges[ei]).Select4(cnt > 0, sd1))
+                                    throw new InvalidOperationException($"Direction-1 edge index {ei} out of range or failed to select (total={bAllEdges?.Count ?? 0}).");
+                                cnt++;
+                            }
                         }
                         foreach (var nm in dir2)
                         {

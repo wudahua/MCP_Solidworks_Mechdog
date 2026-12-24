@@ -131,6 +131,10 @@ COMMANDS: list[tuple[str, list[str]]] = [
         "3d_surface_extrude_v0262",
         [str(ROOT / "adapters/claude/tests/test_v0262_3d_surface_extrude.py")],
     ),
+    (
+        "style_spline_and_netblend_edge_v0263",
+        [str(ROOT / "adapters/claude/tests/test_v0263_style_spline_and_netblend_edge.py")],
+    ),
 ]
 
 

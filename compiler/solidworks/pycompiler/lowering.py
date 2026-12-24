@@ -1334,6 +1334,8 @@ def lower_surface_boundary(node, profile_names, dir2_names=None, profile_edge_in
         params["direction2_curves"] = json.dumps(list(dir2_names))
     if profile_edge_indices:
         params["profile_edge_indices"] = json.dumps([int(i) for i in profile_edge_indices])
+        if node.get("profile_edges_first") is True:
+            params["profile_edges_first"] = True
     if dir2_edge_indices:
         params["dir2_edge_indices"] = json.dumps([int(i) for i in dir2_edge_indices])
     if node.get("start_tangency") is not None:

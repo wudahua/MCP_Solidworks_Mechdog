@@ -1,8 +1,8 @@
-# MCP_Solidworks_Mechdog 0.26.2
+# MCP_Solidworks_Mechdog 0.26.3
 
-![version](https://img.shields.io/badge/version-0.26.2-blue) ![license](https://img.shields.io/badge/license-AGPL--3.0-green) ![platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey) ![python](https://img.shields.io/badge/python-3.9%2B-blue) ![SolidWorks](https://img.shields.io/badge/SolidWorks-2024%20%2F%202025%20%2F%202026-orange) ![MCP](https://img.shields.io/badge/MCP-stdio-purple)
+![version](https://img.shields.io/badge/version-0.26.3-blue) ![license](https://img.shields.io/badge/license-AGPL--3.0-green) ![platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey) ![python](https://img.shields.io/badge/python-3.9%2B-blue) ![SolidWorks](https://img.shields.io/badge/SolidWorks-2024%20%2F%202025%20%2F%202026-orange) ![MCP](https://img.shields.io/badge/MCP-stdio-purple)
 
-当前正式版 **`v0.26.2`**（2026-12-24，公开工具 **84** / `search` 发现模式置顶 **5** 工具，14 个资源 + 2 个模板，离线门禁 **29/29 PASS**，实机冒烟 **16/16 PASS**，预编译执行层严格 10 文件白名单）。本版由 **PS5 游戏手柄 `outerTopPanel` 实机压测**驱动，全链打通 **3D 草图曲面拉伸（`sketch_3d` → `surface_extrude`）**：**① `thin_ir_mapper` 识别 `3DProfileFeature` 并生成真 3D `sketch_3d` 节点**（不再误压扁到 `Z=0` 平面），同时新增 `allow_unconsumed_sketches` 支持分区域切片跳过工业布局参考草图；**② C# 读写层 + `pycompiler` 全链透传 `sketch_name`、`direction_plane`（Mark=16）与 `draft_angle_deg`/`draft_outward`**；**③ 补强 `NetBlend` 曲线读取器对 `ISketch`/`ISketchContour` 及子数组 `ISketchSegment` 的识别**，已在 SW2024 SP4 实机从零 8/8 重建 PS5 手柄 `middlePanel + 3DSketch2-sidePartLine + Surface-Extrude1 + Ruled Surface1`。[实机冒烟基线](docs/LIVE_SMOKE_BASELINE.md) · [GitHub Release](https://github.com/wudahua/MCP_Solidworks_Mechdog/releases/tag/v0.26.2)
+当前正式版 **`v0.26.3`**（2026-12-24，公开工具 **84** / `search` 发现模式置顶 **5** 工具，14 个资源 + 2 个模板，离线门禁 **30/30 PASS**，实机冒烟 **16/16 PASS**，预编译执行层严格 10 文件白名单）。本版打穿 **PS5 游戏手柄 `middlePanel + outerTopPanel` 完整 18 节点纯 IR 从零实机重建**：**① Style Spline 离曲线控制多边形自动检测与 33 点真实 `ICurve` 采样**（消除 2D/3D 样式样条 1~2mm 曲线漂移）；**② `NetBlend`（`IBoundaryBossFeatureData`）SelectionManager 空槽位父曲面边几何自动恢复**（通过反方向草图端点贴合度找回被 SW COM 返回 `null` 的上游曲面边）；**③ `surface_boundary` 全链透传 `profile_edges_first` 保持 D1 混合边+曲线几何顺序**。[实机冒烟基线](docs/LIVE_SMOKE_BASELINE.md) · [GitHub Release](https://github.com/wudahua/MCP_Solidworks_Mechdog/releases/tag/v0.26.3)
 
 > 让 AI 客户端通过 MCP，直接在 SolidWorks 里创建与逆向重建**原生可编辑的参数化特征树**——不是死网格，也不是脚本录屏模拟。
 
