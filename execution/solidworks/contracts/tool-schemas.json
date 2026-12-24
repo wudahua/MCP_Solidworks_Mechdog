@@ -261,7 +261,7 @@
         "reverse_start_tangent": "boolean (optional, loft — default false)",
         "reverse_end_tangent": "boolean (optional, loft — default false)",
         "merge_result": "boolean (optional, boss/sweep/loft — default true)",
-        "region_indices": "string (optional, boss/cut — 'all', JSON int array '[0,1,...]', or JSON geometric region_anchors array '[{\"center\":[x,y,z],\"edge_count\":4,\"perimeter\":0.12},...]' for ISketchRegion::Select2 on multi-contour / self-tangent sketches)",
+        "region_indices": "string (optional, boss/cut — 'all', JSON int array '[0,1,...]', or JSON geometric region_anchors array. New anchors keep legacy center (m, model 3D) / edge_count / perimeter (m) and add sketch-local strict interior_point [u,v] (m), min_clearance (m), sketch_frame (model-space basis), ordered loops (outer first, then holes; each edge has curve_id, u_min/u_max/start_param/end_param/reversed and start_uv/end_uv in meters, radians for arc params) plus selection_index/region_index/sketch_feature/owner_feature. Selection matches by sketch-local interior_point containment; unresolved anchors fail explicitly with anchor_unresolved (never whole-sketch fallback). Old center-only anchors remain supported",
         "twist_ctrl": "string (optional, v0.13.0 sweep — 'follow_path'|'keep_normal_constant'|'constant_twist_along_path'|'normal_constant_twist_along_path')",
         "twist_angle": "number (optional, v0.13.0 sweep — twist angle in RADIANS along the sweep path)",
         "target_bodies": "string (optional, v0.20.2 cut only — JSON array of solid body names e.g. '[\"Boss-Extrude1\"]' to restrict FeatureCut4 Feature Scope via Mark=8 + UseAutoSelect=false so adjacent touching bodies are untouched)"
@@ -545,7 +545,7 @@
         "near": "string (optional, edges/faces only — JSON '[x,y,z]' in meters; return only entities nearest this point instead of the full dump, each annotated with dist and its stable index i; blank = full dump, backward compatible)",
         "k": "integer (optional, edges/faces only — keep only the k nearest to 'near'; 0 = no cap)",
         "axis": "string (optional, edges/faces only — JSON '[x,y,z]'; keep only entities whose direction is ~parallel to axis: faces filter by planar NORMAL, edges by chord direction)",
-        "precision": "integer (optional, default 6, range 6–12 — decimal places for sketch/face/edge/feature_map geometry; strict reconstruction typically uses 9; planar faces include d for n·x=d)",
+        "precision": "integer (optional, default 6, range 6–12 — decimal places for sketch/face/edge/feature_map geometry; strict reconstruction typically uses 9; save_analysis explicitly requests precision=12 for features and sketch reads so structured SI parameters (depth/depth2, sketch points, radius, angle, spacing) retain non-integer-micron precision. Planar faces include d for n·x=d)",
         "document": "string (optional — title or full path of an open document to analyze without switching active document)",
         "offset": "integer (optional, default 0 — 0-based pagination offset for features/faces/edges/feature_map/loops on large parts)",
         "limit": "integer (optional, default 0 — max items to return for features/faces/edges/feature_map/loops; 0 = all)",

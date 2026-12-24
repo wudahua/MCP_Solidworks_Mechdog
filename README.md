@@ -152,6 +152,17 @@ if (-not $msbuild) { throw "MSBuild not found; install Visual Studio 2022 Build 
 
 ---
 
+## CrossCAD 互通字段约定（拉伸精度、选区锚点与方向）
+
+- **拉伸/旋转精度与单位**：`save_analysis` 请求 `analyze_model` 的 `features` 与 `sketch` 时显式传 `precision=12`（默认 6 位会把非整微米深度如 `2.34375 mm = 0.00234375 m` 舍入成 `0.002344 m`）。`thin_ir_mapper` 保留 `depth`、`depth2`（米）、草图点/半径（米）、角度（弧度；下推到工具边界时 `math.degrees` 转度、不再二次舍入到 6 位）与阵列间距（米），基准面偏移/原点也不再 `round(..., 6)`。
+- **方向 `reversed`（布尔值，始终显式输出）**：
+  - 拉伸（凸台/切除）：`reversed` 相对草图的**规范法向**定义——`Front` 面 `+Z`、`Top` 面 `+Y`、`Right` 面 `+X`（非正交基准面取草图局部 `+Z` 并对齐规范正轴）。`reversed=false` 表示沿该规范法向挤出/去除（凸台与切除在特征分析与自动 IR 中均显式写出 `false` 或 `true`，不再省略 `false`）；`mid_plane` 对称拉伸几何上不受方向影响。
+  - 旋转（凸台/切除）：`reversed` 为原生 `IRevolveFeatureData2.ReverseDirection`（即 `FeatureRevolve2` 的 `ReverseDir`），`false` 表示相对草图法向/旋转轴方向的默认正向旋转，`true` 为反向；特征分析与 IR 节点同样显式保留布尔值。
+- **草图选区锚点 `region_anchors`**：
+  - 向后兼容字段：`center`（三维模型坐标，米；旧版权重参考点，不保证在区域内）、`edge_count`、`perimeter`（米）。
+  - 增量字段：坐标空间标记 `coordinate_space="sketch_local"`，`interior_point=[u,v]`（草图局部二维坐标，米，严格在外环内、所有孔外，`min_clearance` 米表示其到最近边界的距离），`interior_point_3d`（模型坐标米），`sketch_frame`（`origin` 米、`xdir/ydir/normal` 无量纲方向，均为模型空间向量，定义局部 `uv` 到模型坐标的映射），以及有序边界 `loops`（外环 `role="outer"` 在前、孔环 `role="hole"` 在后，含 `orientation`/`signed_area` 与按遍历顺序排列的 `edges`：`curve_id`、`u_min/u_max/start_param/end_param`（圆/弧参数为弧度）、`reversed`（`true` 表示沿源曲线参数递减方向遍历，`start_uv/end_uv` 始终以遍历顺序给出，坐标米）），并记录 `selection_index`（选区顺序）、`region_index`、`sketch_feature` 与 `owner_feature`。
+  - 重选与失败语义：`SelectSketchRegions` 优先按 `sketch_local` 内部点包含关系匹配区域，不依赖 SW `GetSketchRegions()` 枚举序号，也不受锚点携带的旧 `center`/`region_index` 干扰；旧格式（仅 `center`）锚点继续按原逻辑匹配。导出或重选无法稳定求出唯一锚点时，明确返回/标记 `anchor_unresolved`（附原因），整组 `region_anchors` 失败关闭，绝不静默丢弃部分锚点或退回整张草图。
+
 ## 架构与离线验证
 
 ```text

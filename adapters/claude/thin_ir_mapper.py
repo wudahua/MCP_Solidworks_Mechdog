@@ -480,14 +480,21 @@ def _extrude_node(feature: dict, block: dict) -> dict:
     reg_anchors = block.get("region_anchors")
     reg_indices = block.get("region_indices")
     contour_count = block.get("contour_count")
+    anchor_err = block.get("region_anchor_error")
+    if isinstance(anchor_err, dict):
+        reason_detail = anchor_err.get("reason") or "region anchor extraction failed"
+        raise ThinIrMappingError(
+            "anchor_unresolved",
+            f"{feature.get('name')}: anchor_unresolved — {reason_detail}")
     matched_count = (
         len(reg_anchors) if isinstance(reg_anchors, list) and reg_anchors
         else (len(reg_indices) if isinstance(reg_indices, list) and reg_indices else 0)
     )
-    if isinstance(contour_count, int) and contour_count > 0 and matched_count > 0 and matched_count < contour_count:
+    if isinstance(contour_count, int) and contour_count > 0 and matched_count != contour_count:
         raise ThinIrMappingError(
-            "RESOLVER_GAP",
-            f"{feature.get('name')}: contour_count={contour_count} but only {matched_count} region(s) matched (refusing to silently drop contours)")
+            "anchor_unresolved",
+            f"{feature.get('name')}: anchor_unresolved — contour_count={contour_count} but complete "
+            f"region_anchors/indices not available (matched_count={matched_count}); refusing whole-sketch fallback")
     if isinstance(reg_anchors, list) and reg_anchors:
         node["region_anchors"] = copy.deepcopy(reg_anchors)
     else:
@@ -520,8 +527,9 @@ def _revolve_node(feature: dict, block: dict) -> dict:
             raise ThinIrMappingError(
                 "RESOLVER_GAP", f"{name}: two_direction revolve requires positive angle2")
         node["angle2"] = block["angle2"]
-    if block.get("reversed") is True:
-        node["reversed"] = True
+    # Always carry the explicit direction boolean (relative to the sketch normal / revolve axis
+    # orientation; false means FeatureRevolve2 default direction, not "unspecified").
+    node["reversed"] = block.get("reversed") is True
     if block.get("merge_result") is False:
         node["merge_result"] = False
     node.update(_thin_fields(feature, block))
@@ -1607,14 +1615,14 @@ def _apply_extrude_from_condition(sketch_node: dict, extrude_block: dict, featur
 
     if abs(delta) < 1e-9:
         return
-    new_origin = [round(origin[0] + delta * nx, 6),
-                  round(origin[1] + delta * ny, 6),
-                  round(origin[2] + delta * nz, 6)]
+    new_origin = [float(origin[0]) + delta * nx,
+                  float(origin[1]) + delta * ny,
+                  float(origin[2]) + delta * nz]
     frame["origin"] = new_origin
     ref = sketch_node.get("ref") or {}
     datum = ref.get("datum")
     if datum in _DATUM_AXIS_INDEX:
-        ref["offset"] = round(new_origin[_DATUM_AXIS_INDEX[datum]], 6)
+        ref["offset"] = new_origin[_DATUM_AXIS_INDEX[datum]]
     elif isinstance(ref.get("face"), dict) and isinstance(ref["face"].get("near"), list):
         ref["face"]["near"] = list(new_origin)
 

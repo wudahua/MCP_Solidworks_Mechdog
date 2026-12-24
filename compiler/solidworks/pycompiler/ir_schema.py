@@ -356,15 +356,24 @@ def validate(graph, *, require_sketch_frame=False):
             if node.get("region_anchors") is not None:
                 ra = node.get("region_anchors")
                 if not isinstance(ra, list) or len(ra) == 0:
-                    errors.append("%s: 'region_anchors' must be a non-empty array of {center:[x,y,z], ...} objects." % label)
+                    errors.append("%s: 'region_anchors' must be a non-empty array of region anchor objects." % label)
                 else:
                     for ai, aobj in enumerate(ra):
                         if not isinstance(aobj, dict):
                             errors.append("%s.region_anchors[%d]: must be an object." % (label, ai))
                             continue
                         ctr = aobj.get("center") or aobj.get("near")
-                        if not (isinstance(ctr, list) and len(ctr) == 3 and all(_is_number(x) for x in ctr)):
-                            errors.append("%s.region_anchors[%d]: requires 3D 'center' [x,y,z]." % (label, ai))
+                        ip = aobj.get("interior_point")
+                        ctr_ok = isinstance(ctr, list) and len(ctr) == 3 and all(_is_number(x) for x in ctr)
+                        ip_ok = isinstance(ip, list) and len(ip) == 2 and all(_is_number(x) for x in ip)
+                        if not (ctr_ok or ip_ok):
+                            errors.append("%s.region_anchors[%d]: requires legacy 3D 'center' [x,y,z] (m, model space) or 'interior_point' [u,v] (m, sketch_local space)." % (label, ai))
+                        if ip is not None and not ip_ok:
+                            errors.append("%s.region_anchors[%d]: 'interior_point' must be [u, v] finite numbers in meters (sketch_local)." % (label, ai))
+                        if "min_clearance" in aobj and not _is_pos_number(aobj.get("min_clearance")):
+                            errors.append("%s.region_anchors[%d]: 'min_clearance' must be > 0 (meters)." % (label, ai))
+                        if "loops" in aobj and (not isinstance(aobj["loops"], list) or not aobj["loops"]):
+                            errors.append("%s.region_anchors[%d]: 'loops' must be a non-empty ordered array (outer loop first, then hole loops)." % (label, ai))
             if node.get("offset_reverse") is not None and not isinstance(node.get("offset_reverse"), bool):
                 errors.append("%s: 'offset_reverse' must be a boolean." % label)
             if node.get("translate_surface") is not None and not isinstance(node.get("translate_surface"), bool):

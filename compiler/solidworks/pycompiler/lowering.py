@@ -306,7 +306,7 @@ def lower_extrude(node, up_to_face_index=None):
     if node.get("flip_side_to_cut") is True:
         extra["flip_side_to_cut"] = True
     if node.get("draft_angle") is not None and float(node["draft_angle"]) > 0:
-        extra["draft_angle_deg"] = round(math.degrees(float(node["draft_angle"])), 6)
+        extra["draft_angle_deg"] = math.degrees(float(node["draft_angle"]))
     if node.get("draft_outward") is True:
         extra["draft_outward"] = True
     if node.get("depth2") is not None:
@@ -508,7 +508,7 @@ def lower_revolve(node):
     canonical 'X'/'Y'/'Z', or `{datums:[d1,d2]}`). Angle: IR carries RADIANS; tool takes DEGREES."""
     angle_rad = float(node.get("angle") or (2.0 * math.pi))
     params = {"feature_type": "revolve",
-              "angle": round(math.degrees(angle_rad), 6)}
+              "angle": math.degrees(angle_rad)}
     operation = node.get("operation", "boss")
     if operation == "cut":
         params["operation"] = "cut"  # FeatureRevolve2.IsCut at the execution boundary
@@ -520,7 +520,7 @@ def lower_revolve(node):
     if rev_type in ("one_direction", "mid_plane", "two_direction"):
         params["revolve_type"] = rev_type
     if rev_type == "two_direction" and node.get("angle2") is not None:
-        params["angle2"] = round(math.degrees(float(node["angle2"])), 6)
+        params["angle2"] = math.degrees(float(node["angle2"]))
     params.update(_thin_params(node))
 
     ops = []
