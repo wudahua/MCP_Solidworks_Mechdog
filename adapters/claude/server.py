@@ -2845,14 +2845,60 @@ def capture_view(
     hide_all_types: bool = True,
     document: str = "",
     return_image: bool = False,
+    views: str = "",
 ):
-    """Capture a viewport screenshot (.png or .bmp) of the active (or named) SolidWorks document (v0.18.1 + v0.19.0).
+    """Capture a viewport screenshot (.png or .bmp) of the active (or named) SolidWorks document (v0.18.1 + v0.19.0 + v0.23.0).
     Sets standard view orientation ('isometric'|'front'|'back'|'left'|'right'|'top'|'bottom'|'trimetric'|'dimetric'|'current'),
     temporarily applies hide_all_types (default True) and restores the previous user preference after capture (v0.18.4),
     zooms to fit + zoom_factor, rotates about center (rotate_x/rotate_y in radians), and writes the PNG/BMP image to
     file_path. Does not bump state_version; if document is specified, activates that open document first.
-    return_image (optional, default False, v0.19.0): when True, returns both the text receipt AND an MCP ImageContent
-    (image/png or image/bmp) so MCP clients without local file access can inspect the rendered model directly."""
+    return_image (optional, default False, v0.19.0): when True, returns both the text receipt AND MCP ImageContent
+    (image/png or image/bmp) so MCP clients without local file access can inspect the rendered model directly.
+    views (optional, default '', v0.23.0): multi-view batch capture shortcut — pass 'quad' for
+    ['isometric','front','top','right'] or a comma-separated list like 'isometric,front,right'. Saves each
+    view to '<stem>_<view><ext>' and returns all receipts (plus all ImageContent items when return_image=True)."""
+    _VALID_VIEWS = {"isometric", "front", "back", "left", "right", "top", "bottom", "trimetric", "dimetric", "current"}
+    if views and views.strip():
+        raw_v = views.strip().lower()
+        view_list = ["isometric", "front", "top", "right"] if raw_v == "quad" else [
+            v.strip() for v in raw_v.split(",") if v.strip()
+        ]
+        bad = [v for v in view_list if v not in _VALID_VIEWS]
+        if bad or not view_list:
+            _fail(f"FAILED | INVALID_PARAMETER | capture_view views contains invalid view(s): {bad or view_list}")
+        stem, ext = os.path.splitext(file_path)
+        ext = ext or ".png"
+        receipts: list[str] = []
+        images: list = []
+        for vname in view_list:
+            vpath = f"{stem}_{vname}{ext}"
+            params: dict = {
+                "file_path": vpath,
+                "view": vname,
+                "width": width,
+                "height": height,
+                "zoom_to_fit": zoom_to_fit,
+                "zoom_factor": zoom_factor,
+                "rotate_x": rotate_x,
+                "rotate_y": rotate_y,
+                "hide_all_types": hide_all_types,
+            }
+            if document and document.strip():
+                params["document"] = document.strip()
+            rcpt = _call("capture_view", params)
+            receipts.append(f"[{vname}] {rcpt}")
+            if return_image:
+                abs_vpath = os.path.abspath(vpath)
+                if os.path.isfile(abs_vpath):
+                    with open(abs_vpath, "rb") as fh:
+                        b64 = base64.b64encode(fh.read()).decode("ascii")
+                    mime = "image/bmp" if abs_vpath.lower().endswith(".bmp") else "image/png"
+                    images.append(mcp_types.ImageContent(type="image", data=b64, mime_type=mime))
+        summary = f"COMPLETED | multi_view={len(view_list)} ({','.join(view_list)})\n" + "\n".join(receipts)
+        if return_image and images:
+            return [mcp_types.TextContent(type="text", text=summary)] + images
+        return summary
+
     params: dict = {
         "file_path": file_path,
         "view": view,

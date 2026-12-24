@@ -1386,7 +1386,8 @@
         "rotate_y": "number radians (optional, default 0.0)",
         "hide_all_types": "boolean (optional, default true)",
         "document": "string (optional — target open document name)",
-        "return_image": "boolean (optional, default false, v0.19.0 — return MCP ImageContent alongside text receipt)"
+        "return_image": "boolean (optional, default false, v0.19.0 — return MCP ImageContent alongside text receipt)",
+        "views": "string (optional, default '', v0.23.0 — multi-view capture shortcut: 'quad' for isometric/front/top/right or comma-separated view list; saves '<stem>_<view><ext>' and returns all ImageContent items when return_image=true)"
       }
     },
     "output": "-> see execution-response.json - cadState.features[0] = JSON {file_path, view, width, height, bytes, hide_all_types}"

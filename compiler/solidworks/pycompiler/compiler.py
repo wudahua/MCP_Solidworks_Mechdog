@@ -471,7 +471,55 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
             return unclaimed_existing_comps.pop(ci)
         return None
 
+    batch_comp_setting = graph.get("batch_components")
+    batch_comp_min = 2 if batch_comp_setting is True else 3
+    batch_comp_chunk = max(2, int(graph.get("component_batch_size") or 25))
+    skip_until_idx = -1
+
+    def _is_batchable_component(cnode):
+        if not isinstance(cnode, dict) or cnode.get("type") != "component":
+            return False
+        if cnode.get("subassembly_graph") is not None or cnode.get("subassembly_artifact") is not None:
+            return False
+        src = cnode.get("source")
+        if not (isinstance(src, dict) and isinstance(src.get("path"), str) and src["path"].strip()):
+            return False
+        if src["path"].strip().lower().endswith(".json"):
+            return False
+        return isinstance(cnode.get("transform"), (list, tuple)) and len(cnode["transform"]) >= 13
+
+    def _component_batch_spec(cnode):
+        tr = [float(v) for v in cnode["transform"][:13]]
+        if cnode.get("rotation_order") == "column_major":
+            tr = [tr[0], tr[3], tr[6], tr[1], tr[4], tr[7], tr[2], tr[5], tr[8], tr[9], tr[10], tr[11], tr[12]]
+        spec = {
+            "file_path": cnode["source"]["path"].strip(),
+            "transform": tr,
+            "fixed": cnode.get("fixed") is True,
+        }
+        if cnode.get("config"):
+            spec["config"] = cnode["config"]
+        return spec
+
+    def _parse_batch_comp_names(resp, expected_n):
+        feats = ((resp.get("cadState") or {}).get("features")) or []
+        if not isinstance(feats, list) or not feats:
+            return None
+        # SolidWorksService.InsertComponents emits 4 strings per component:
+        # [Name2, "fixed=...", "config=...", "transform=..."]
+        if len(feats) == expected_n * 4:
+            names = [str(feats[i * 4]) for i in range(expected_n)]
+            if all(n and not n.startswith(("fixed=", "config=", "transform=")) for n in names):
+                return names
+        if len(feats) == expected_n and all(
+            isinstance(x, str) and x and not x.startswith(("fixed=", "config=", "transform=")) for x in feats
+        ):
+            return list(feats)
+        return None
+
     for idx_node in range(start_idx, len(nodes)):
+        if idx_node < skip_until_idx:
+            continue
         node = nodes[idx_node]
         nid = node.get("id")
         ntype = node.get("type")
@@ -500,6 +548,63 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                         "node_features": node_features,
                     })
                 continue
+
+        # v0.23.0: Batch consecutive independent component nodes via insert_components
+        # (up to component_batch_size, default 25) for large assembly speedup while preserving
+        # resume=True idempotency and exact per-node fallback on any batch failure.
+        if batch_comp_setting is not False and not unclaimed_existing_comps and _is_batchable_component(node):
+            batch_nodes = [node]
+            scan_i = idx_node + 1
+            while scan_i < len(nodes) and len(batch_nodes) < batch_comp_chunk and _is_batchable_component(nodes[scan_i]):
+                batch_nodes.append(nodes[scan_i])
+                scan_i += 1
+            if len(batch_nodes) >= batch_comp_min:
+                t_batch_start = time.monotonic()
+                specs = [_component_batch_spec(bn) for bn in batch_nodes]
+                try:
+                    b_resp = port.execute("insert_components", {"components_json": json.dumps(specs)}, sv)
+                except Exception:
+                    b_resp = None
+                b_names = _parse_batch_comp_names(b_resp, len(batch_nodes)) if isinstance(b_resp, dict) and b_resp.get("status") == "COMPLETED" else None
+                if b_names is not None:
+                    result.exec_calls += 1
+                    new_sv = b_resp.get("stateVersion")
+                    if isinstance(new_sv, int):
+                        sv = new_sv
+                    cad_doc = ((b_resp.get("cadState") or {}).get("activeDocument"))
+                    if cad_doc:
+                        result.active_document = cad_doc
+                    per_node_s = round((time.monotonic() - t_batch_start) / len(batch_nodes), 3)
+                    for bn, cname in zip(batch_nodes, b_names):
+                        bnid = bn.get("id")
+                        if bnid:
+                            node_defs[bnid] = bn
+                            node_features[bnid] = cname
+                        result.node_log.append({
+                            "id": bnid,
+                            "type": "component",
+                            "status": "COMPLETED",
+                            "feature_name": cname,
+                            "batched": True,
+                            "elapsed_s": per_node_s,
+                            "ops": [{"tool": "insert_components", "note": "batched %d components" % len(batch_nodes), "state_version": sv}],
+                        })
+                        result.nodes_completed += 1
+                    if ckpt_file:
+                        try:
+                            _save_checkpoint(ckpt_file, {
+                                "graph_sha256": graph_sha,
+                                "active_document": result.active_document,
+                                "completed_nodes": result.nodes_completed,
+                                "nodes_total": result.nodes_total,
+                                "last_completed_id": batch_nodes[-1].get("id"),
+                                "node_features": node_features,
+                                "state_version": sv,
+                            })
+                        except OSError as ck_ex:
+                            result.warnings.append("checkpoint write warning: %s" % ck_ex)
+                    skip_until_idx = idx_node + len(batch_nodes)
+                    continue
         # v0.18.2: Sketches used as curve_pattern.curve or sweep.path MUST NOT use AddToDB batching
         # (add_sketch_entities), because SolidWorks AddToDB skips automatic endpoint merging and breaks
         # continuous path chains for ICurveDrivenPatternFeatureData (fixes Belt3/Belt4 regression).

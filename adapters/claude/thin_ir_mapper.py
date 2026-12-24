@@ -1125,11 +1125,15 @@ def _surface_boundary_node(feature: dict, block: dict, ensure_curve_id) -> dict:
         node["merge_result"] = True
     if block.get("merge_tangent_faces") is True:
         node["merge_tangent_faces"] = True
+    # v0.23.0: Preserve G1/G2 boundary tangency metadata when reported by reader
+    for tkey in ("start_tangency", "end_tangency", "d1_tangency", "d2_tangency"):
+        if block.get(tkey) not in (None, "", "none"):
+            node[tkey] = block[tkey]
     return node
 
 
 def _solid_loft_node(feature: dict, block: dict, ensure_curve_id) -> dict:
-    """S1 (v0.17.1): Map simple solid loft (Blend) -> IR loft node (strict fail-closed)."""
+    """S1 (v0.17.1) + v0.23.0: Map solid loft (Blend) -> IR loft node with guide_curves & G1/G2 tangency."""
     name = feature.get("name", "Loft")
     pcurves = block.get("parent_curves") or block.get("profiles") or []
     cids = []
@@ -1142,18 +1146,29 @@ def _solid_loft_node(feature: dict, block: dict, ensure_curve_id) -> dict:
             "VOCABULARY_GAP",
             f"{name}: solid loft requires >= 2 resolvable prior sketch profiles (got {len(cids)} from {pcurves})")
     node: dict[str, Any] = {"type": "loft", "profiles": cids}
+    gcurves = block.get("guide_curves") or []
+    gids = [cid for g in gcurves if isinstance(g, str) for cid in (ensure_curve_id(g),) if cid]
+    if gids:
+        node["guide_curves"] = gids
     if block.get("merge_result") is False:
         node["merge_result"] = False
-    if block.get("closed_loft") is True:
-        node["closed_loft"] = True
+    if block.get("closed_loft") is True or block.get("closed") is True:
+        node["closed"] = True
+    if block.get("maintain_tangency") is True:
+        node["maintain_tangency"] = True
+    for tkey in ("start_tangency", "end_tangency"):
+        if block.get(tkey) not in (None, "", "none"):
+            node[tkey] = block[tkey]
+    for lkey in ("start_tangent_length", "end_tangent_length"):
+        val = block.get(lkey)
+        if isinstance(val, (int, float)) and not isinstance(val, bool) and float(val) > 0:
+            node[lkey] = float(val)
     return node
 
 
 def _solid_sweep_node(feature: dict, block: dict, ensure_curve_id) -> dict:
-    """S1 (v0.17.1): Map simple solid sweep (Sweep) -> IR sweep node (strict fail-closed)."""
+    """S1 (v0.17.1) + v0.23.0: Map solid sweep (Sweep) -> IR sweep node with guide_curves & verified twist."""
     name = feature.get("name", "Sweep")
-    if block.get("twist_angle_deg") or block.get("twist_turns"):
-        raise ThinIrMappingError("VOCABULARY_GAP", f"{name}: twisted sweep not auto-mapped without verified twist params")
     prof_name = block.get("profile_sketch")
     path_name = block.get("path_sketch")
     pcurves = block.get("parent_curves") or []
@@ -1166,7 +1181,28 @@ def _solid_sweep_node(feature: dict, block: dict, ensure_curve_id) -> dict:
         raise ThinIrMappingError(
             "VOCABULARY_GAP",
             f"{name}: solid sweep requires resolvable profile ({prof_name}) and path ({path_name}) sketches")
-    return {"type": "sweep", "sketch": prof_id, "path": path_id}
+    node: dict[str, Any] = {"type": "sweep", "sketch": prof_id, "path": path_id}
+    gcurves = block.get("guide_curves") or []
+    gids = [cid for g in gcurves if isinstance(g, str) for cid in (ensure_curve_id(g),) if cid]
+    if gids:
+        node["guide_curves"] = gids
+    if block.get("merge_result") is False:
+        node["merge_result"] = False
+    if block.get("merge_tangent_faces") is True:
+        node["merge_tangent_faces"] = True
+    if block.get("keep_normal_constant") is True:
+        node["keep_normal_constant"] = True
+    if isinstance(block.get("twist_angle_deg"), (int, float)) and not isinstance(block.get("twist_angle_deg"), bool):
+        if abs(float(block["twist_angle_deg"])) > 1e-6:
+            if not (block.get("twist_verified") is True or block.get("twist_control_type")):
+                raise ThinIrMappingError("VOCABULARY_GAP", f"{name}: twisted sweep not auto-mapped without verified twist params")
+            node["twist_angle_deg"] = float(block["twist_angle_deg"])
+    elif isinstance(block.get("twist_turns"), (int, float)) and not isinstance(block.get("twist_turns"), bool):
+        if abs(float(block["twist_turns"])) > 1e-6:
+            if not (block.get("twist_verified") is True or block.get("twist_control_type")):
+                raise ThinIrMappingError("VOCABULARY_GAP", f"{name}: twisted sweep not auto-mapped without verified twist params")
+            node["twist_turns"] = float(block["twist_turns"])
+    return node
 
 
 def _rib_node(feature: dict, block: dict, ensure_curve_id) -> dict:
@@ -1188,7 +1224,7 @@ def _rib_node(feature: dict, block: dict, ensure_curve_id) -> dict:
 
 
 def _surface_loft_node(feature: dict, block: dict, ensure_curve_id) -> dict:
-    """v0.16.0: Map surface loft (BlendRefSurface) -> IR surface_boundary/surface_loft node."""
+    """v0.16.0 + v0.23.0: Map surface loft (BlendRefSurface) -> IR surface_boundary with guide_curves & tangency."""
     name = feature.get("name")
     pcurves = [p for p in (block.get("parent_curves") or block.get("parent_features") or []) if isinstance(p, str)]
     cids = []
@@ -1200,7 +1236,19 @@ def _surface_loft_node(feature: dict, block: dict, ensure_curve_id) -> dict:
         raise ThinIrMappingError(
             "RESOLVER_GAP",
             f"{name}: surface loft requires >= 2 resolvable curve profiles (got {len(cids)} from {pcurves})")
-    return {"type": "surface_boundary", "profiles": cids}
+    node: dict[str, Any] = {"type": "surface_boundary", "profiles": cids}
+    gcurves = block.get("guide_curves") or []
+    gids = [cid for g in gcurves if isinstance(g, str) for cid in (ensure_curve_id(g),) if cid and cid not in cids]
+    if gids:
+        node["direction2_curves"] = gids
+    if block.get("merge_result") is True:
+        node["merge_result"] = True
+    if block.get("merge_tangent_faces") is True:
+        node["merge_tangent_faces"] = True
+    for tkey in ("start_tangency", "end_tangency"):
+        if block.get(tkey) not in (None, "", "none"):
+            node[tkey] = block[tkey]
+    return node
 
 
 def _surface_fill_node(feature: dict, block: dict, ensure_curve_id) -> dict:
