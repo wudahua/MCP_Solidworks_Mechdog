@@ -2046,7 +2046,7 @@ def analyze_model(
     name: str = "",
     from_feature: str = "",
     to_feature: str = "",
-    near: str = "",
+    near: str | list[float] = "",
     k: int = 0,
     axis: str = "",
     precision: Annotated[int, Field(ge=6, le=12, description="Decimal places for geometry reads; default 6, strict reconstruction typically 9")] = 6,
@@ -2128,9 +2128,9 @@ def analyze_model(
 
     near / k / axis (edges and faces modes ONLY — a TARGETED read instead of the full dump): when you already
         know approximately where the geometry is (the common build-time case — you almost always do), pass
-        near='[x,y,z]' (a JSON string, meters) to return only the nearest entities to that point, each annotated
+        near=[x,y,z] (array, JSON string or comma-separated meters) to return only the nearest entities to that point, each annotated
         with `dist` (meters) and still carrying its STABLE full-enumeration index `i` (so selection is unchanged).
-        k (default 0 = no cap): keep only the k nearest. axis='[x,y,z]' (optional JSON string): keep only entities
+        k: keep the k nearest (default 50 when near is supplied without a limit). axis='[x,y,z]' (optional JSON string): keep only entities
         whose direction is ~parallel to axis — for faces that's the planar-face NORMAL (e.g. axis='[0,0,1]' → only
         faces on +Z planes), for edges the chord direction. The response adds total_edge_count/total_face_count so
         you know how many were filtered out. Omitting near preserves the exact historical full-dump behavior.
@@ -2198,6 +2198,22 @@ def analyze_model(
         result = _decompose_25d({"faces": all_faces}, name=part_name, precision=precision)
         result["source_face_count"] = len(all_faces)
         return json.dumps(result, ensure_ascii=False, separators=(",", ":"))
+
+    if analysis_type in ("edges", "faces") and near != "":
+        try:
+            point = near
+            if isinstance(point, str):
+                point = point.strip()
+                point = json.loads(point) if point.startswith("[") else [float(v) for v in point.split(",")]
+            if not isinstance(point, list) or len(point) != 3 or not all(
+                type(v) in (int, float) and math.isfinite(v) for v in point
+            ):
+                raise ValueError
+            near = json.dumps(point)
+        except (ValueError, TypeError, OverflowError):
+            _fail("FAILED | INVALID_PARAMETER | near requires three finite coordinates in meters.")
+        if k == 0 and limit == 0:
+            k = 50
 
     params = {
         "analysis_type": analysis_type, "name": name,

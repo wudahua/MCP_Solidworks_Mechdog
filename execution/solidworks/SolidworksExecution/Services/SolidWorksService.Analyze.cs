@@ -4567,10 +4567,19 @@ namespace SolidworksExecution.Services
                     catch { }
                     try
                     {
-                        if (ed2.BothDirections && ed2.GetEndCondition(false) == (int)swEndConditions_e.swEndCondBlind)
+                        if (ed2.BothDirections)
                         {
-                            double d2 = ed2.GetDepth(false);
-                            if (d2 > 0) ej["depth2"] = R6(d2);
+                            int end2 = ed2.GetEndCondition(false);
+                            ej["end2"] = EndConditionName(end2);
+                            ej["end2_native"] = new JObject { ["code"] = end2, ["name"] = EndConditionNativeName(end2) };
+                            // FeatureCut4 encodes through_all_both as two independent ThroughAll ends.
+                            if (endc == (int)swEndConditions_e.swEndCondThroughAll && end2 == endc)
+                                ej["end"] = "through_all_both";
+                            if (end2 == (int)swEndConditions_e.swEndCondBlind)
+                            {
+                                double d2 = ed2.GetDepth(false);
+                                if (d2 > 0) ej["depth2"] = R6(d2);
+                            }
                         }
                     }
                     catch { }

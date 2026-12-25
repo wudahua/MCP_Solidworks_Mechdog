@@ -222,6 +222,9 @@ def normalize_crosscad_ir(graph):
     if out.get("schema_version") == "crosscad-ir/1.0":
         out.setdefault("units", "meters")
         out.setdefault("document_type", "part")
+        # SW reverse graphs already encode directions against canonical datums.
+        if not out.get("auto_generated") and "compensate_flipped_face_normal" not in out:
+            out.setdefault("sketch_normal_reference", "ir_frame")
     for node in out.get("nodes") or []:
         if not isinstance(node, dict):
             continue
@@ -244,6 +247,9 @@ def validate(graph, *, require_sketch_frame=False):
         errors.append("units must be 'meters' (got %r)." % graph.get("units"))
     if graph.get("prefer_plane") is not None and not isinstance(graph.get("prefer_plane"), bool):
         errors.append("graph.prefer_plane must be a boolean when present.")
+
+    if graph.get("sketch_normal_reference", "legacy") not in ("legacy", "ir_frame"):
+        errors.append("graph.sketch_normal_reference must be 'legacy' or 'ir_frame'.")
 
     strict_frame = bool(
         require_sketch_frame

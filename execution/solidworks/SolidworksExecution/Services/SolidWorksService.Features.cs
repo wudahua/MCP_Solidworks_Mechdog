@@ -1021,10 +1021,7 @@ namespace SolidworksExecution.Services
                 if (string.IsNullOrEmpty(activeProfileSketchName) && (featureType == "boss" || featureType == "cut"))
                     activeProfileSketchName = FindLastTopLevelSketchName(modelDoc);
 
-                // Exit sketch mode if a sketch is still active. EXCEPTION: revolve selects its axis
-                // line by coordinate, which only works while the sketch is still active (a closed
-                // sketch's segments are not coordinate-pickable). Revolve handles its own selection
-                // below with the sketch open; FeatureRevolve2 consumes the sketch as the profile.
+                // Revolve resolves its axis in the active sketch before closing it.
                 if (featureType != "revolve" && modelDoc.SketchManager.ActiveSketch != null)
                     modelDoc.SketchManager.InsertSketch(true);
 
@@ -1048,61 +1045,28 @@ namespace SolidworksExecution.Services
                     if (Math.Abs(angle - 2.0 * Math.PI) < 1e-3) angle = 2.0 * Math.PI;
 
                     string profileSketchName = null;
-                    if (!string.IsNullOrEmpty(extAxisName))
+                    var revSelMgr = modelDoc.SelectionManager as ISelectionMgr;
+                    ISketchSegment axisSeg = null;
+                    if (string.IsNullOrEmpty(extAxisName))
                     {
-                        // v0.5.0 (B1): External reference axis (e.g. 'Axis1', perpendicular or arbitrary to sketch plane).
-                        if (modelDoc.SketchManager.ActiveSketch != null)
-                        {
-                            profileSketchName = (modelDoc.SketchManager.ActiveSketch as IFeature)?.Name;
-                            modelDoc.SketchManager.InsertSketch(true);
-                        }
-                        else
-                        {
-                            profileSketchName = (p?.Value<string>("sketch_name") ?? "").Trim();
-                            if (string.IsNullOrEmpty(profileSketchName))
-                                profileSketchName = FindLastTopLevelSketchName(modelDoc);
-                        }
-                        if (string.IsNullOrEmpty(profileSketchName))
-                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                                "SKETCH_NOT_ACTIVE", "revolve with axis_name needs an active sketch, sketch_name, or a recent profile sketch.");
-
-                        modelDoc.ClearSelection2(true);
-                        // FeatureRevolve2 official order: select external axis FIRST (mark=4; fallback mark=16),
-                        // then append profile sketch SECOND (mark=0).
-                        bool extAxSel = modelDoc.Extension.SelectByID2(extAxisName, "AXIS", 0, 0, 0, false, 4, null, 0);
-                        if (!extAxSel)
-                            extAxSel = modelDoc.Extension.SelectByID2(extAxisName, "REFERENCECURVES", 0, 0, 0, false, 4, null, 0);
-                        if (!extAxSel)
-                        {
-                            var axFeat = FindFeatureByName(modelDoc, extAxisName, null);
-                            extAxSel = axFeat != null && axFeat.Select2(false, 4);
-                        }
-                        if (!extAxSel)
-                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                                "AXIS_NOT_FOUND", $"External revolve axis '{extAxisName}' not found (tried AXIS, REFERENCECURVES, feature tree).");
-                        bool profSel = modelDoc.Extension.SelectByID2(profileSketchName, "SKETCH", 0, 0, 0, true, 0, null, 0);
-                        if (!profSel)
-                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                                "SKETCH_NOT_FOUND", $"Profile sketch '{profileSketchName}' could not be selected for revolve.");
-                    }
-                    else
-                    {
-                        // The sketch is still active here (the generic exit above skips revolve), so the
-                        // axis line is coordinate-pickable. Select it at the midpoint of the two endpoints.
                         if (modelDoc.SketchManager.ActiveSketch == null)
                             return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                                "SKETCH_NOT_ACTIVE", "revolve needs the profile+axis sketch active (or pass axis_name for an external reference axis). Call create_sketch and draw the profile + axis line first.");
+                                "SKETCH_NOT_ACTIVE", "Revolve requires an active sketch or axis_name.");
 
-                        modelDoc.ClearSelection2(true);
                         // Plane-independent axis selection: match the ISketchLine directly in sketch 2D coords
                         // (works identically on Front, Top, Right, offset, and angled-face sketches — avoids
                         // SelectByID2's 3D-coordinate mismatch on non-Front planes).
-                        ISketchSegment axisSeg = null;
+                        double dx = ax2 - ax1, dy = ay2 - ay1;
+                        double axisLength = Math.Sqrt(dx * dx + dy * dy);
+                        if (!(axisLength > 1e-9))
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "INVALID_PARAMETER", "Revolve axis endpoints must be distinct.");
                         var activeSkObj = modelDoc.SketchManager.ActiveSketch as ISketch;
                         object[] skSegs = activeSkObj?.GetSketchSegments() as object[];
                         if (skSegs != null)
                         {
-                            double bestDist = 1e-3; // 1 mm tolerance
+                            const double tolerance = 1e-7; // metres
+                            double bestDist = double.PositiveInfinity;
                             foreach (var obj in skSegs)
                             {
                                 var ln = obj as ISketchLine;
@@ -1115,30 +1079,29 @@ namespace SolidworksExecution.Services
                                 double dRev = Math.Sqrt(Math.Pow(p1.X - ax2, 2) + Math.Pow(p1.Y - ay2, 2))
                                             + Math.Sqrt(Math.Pow(p2.X - ax1, 2) + Math.Pow(p2.Y - ay1, 2));
                                 double dMin = Math.Min(dFwd, dRev);
+                                var segment = obj as ISketchSegment;
+                                if (segment == null) continue;
+                                // Creo may describe only a short span of a long construction line.
+                                // Never turn a nearby or partially overlapping profile edge into an axis.
+                                if (segment.ConstructionGeometry)
+                                {
+                                    double len = Math.Sqrt(Math.Pow(p2.X - p1.X, 2) + Math.Pow(p2.Y - p1.Y, 2));
+                                    if (!(len > 1e-9)
+                                        || Math.Abs(dx * (p1.Y - ay1) - dy * (p1.X - ax1)) > tolerance * axisLength
+                                        || Math.Abs(dx * (p2.Y - ay1) - dy * (p2.X - ax1)) > tolerance * axisLength
+                                        || Math.Abs(dx * (p2.Y - p1.Y) - dy * (p2.X - p1.X)) > 1e-7 * axisLength * len)
+                                        continue;
+                                }
+                                else if (dMin > tolerance) continue;
+                                else dMin = double.MaxValue;
                                 if (dMin < bestDist)
                                 {
                                     bestDist = dMin;
-                                    axisSeg = obj as ISketchSegment;
+                                    axisSeg = segment;
                                 }
                             }
                         }
-                        bool axSel = false;
-                        if (axisSeg != null)
-                        {
-                            axisSeg.ConstructionGeometry = true;
-                            axSel = axisSeg.Select4(false, null);
-                        }
-                        else
-                        {
-                            axSel = modelDoc.Extension.SelectByID2("", "SKETCHSEGMENT", (ax1 + ax2) / 2.0, (ay1 + ay2) / 2.0, 0, false, 0, null, 0);
-                            if (axSel)
-                            {
-                                var revSelMgr = modelDoc.SelectionManager as ISelectionMgr;
-                                axisSeg = revSelMgr?.GetSelectedObject6(1, -1) as ISketchSegment;
-                                if (axisSeg != null) axisSeg.ConstructionGeometry = true;
-                            }
-                        }
-                        if (!axSel)
+                        if (axisSeg == null)
                         {
                             var candLines = new List<string>();
                             try
@@ -1165,13 +1128,43 @@ namespace SolidworksExecution.Services
                                 "AXIS_NOT_FOUND", $"No sketch segment found at provided axis coords ({ax1},{ay1})-({ax2},{ay2}) (expected 2D coordinates in the sketch's own frame).{avail}");
                         }
 
-                        // Remember the profile sketch, then exit it (post-exit, re-select it by name — names
-                        // resolve after exit even though coordinates do not).
-                        profileSketchName = (modelDoc.SketchManager.ActiveSketch as IFeature)?.Name;
+                        axisSeg.ConstructionGeometry = true;
+                    }
+
+                    profileSketchName = activeProfileSketchName;
+                    if (modelDoc.SketchManager.ActiveSketch != null)
                         modelDoc.SketchManager.InsertSketch(true);
+                    if (string.IsNullOrEmpty(profileSketchName))
+                        profileSketchName = (p?.Value<string>("sketch_name") ?? "").Trim();
+                    if (string.IsNullOrEmpty(profileSketchName))
+                        profileSketchName = FindLastTopLevelSketchName(modelDoc);
+                    if (string.IsNullOrEmpty(profileSketchName))
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "SKETCH_NOT_FOUND", "Revolve requires a profile sketch.");
+
+                    // Exiting the sketch invalidates the selection. Rebuild and check both marks
+                    // immediately before each attempt, including the alternate datum-axis mark.
+                    bool SelectRevolveInputs(int mark)
+                    {
                         modelDoc.ClearSelection2(true);
-                        if (!string.IsNullOrEmpty(profileSketchName))
-                            modelDoc.Extension.SelectByID2(profileSketchName, "SKETCH", 0, 0, 0, false, 0, null, 0);
+                        if (!modelDoc.Extension.SelectByID2(profileSketchName, "SKETCH", 0, 0, 0, false, 0, null, 0))
+                            return false;
+                        if (axisSeg != null)
+                        {
+                            var data = revSelMgr.CreateSelectData();
+                            data.Mark = mark;
+                            if (!axisSeg.Select4(true, data)) return false;
+                        }
+                        else if (!modelDoc.Extension.SelectByID2(extAxisName, "AXIS", 0, 0, 0, true, mark, null, 0)
+                            && !modelDoc.Extension.SelectByID2(extAxisName, "REFERENCECURVES", 0, 0, 0, true, mark, null, 0))
+                        {
+                            var axFeat = FindFeatureByName(modelDoc, extAxisName, null);
+                            if (axFeat == null || axFeat.GetTypeName2() != "RefAxis" || !axFeat.Select2(true, mark))
+                                return false;
+                        }
+                        return revSelMgr.GetSelectedObjectCount2(0) == 1
+                            && revSelMgr.GetSelectedObjectCount2(mark) == 1
+                            && (axisSeg == null || revSelMgr.GetSelectedObject6(1, mark) is ISketchLine);
                     }
 
                     // FeatureRevolve2(SingleDir, IsSolid, IsThin, IsCut, ReverseDir, BothDirectionUpToSameEntity,
@@ -1187,33 +1180,18 @@ namespace SolidworksExecution.Services
                         ? (int)swEndConditions_e.swEndCondMidPlane
                         : (int)swEndConditions_e.swEndCondBlind;
                     int revDir2Type = singleRevDir ? 0 : (int)swEndConditions_e.swEndCondBlind;
-                    feature = featureMgr.FeatureRevolve2(
+                    IFeature CreateRevolve() => featureMgr.FeatureRevolve2(
                         singleRevDir, true, thin, revolveCut, reverse, false,
                         revDir1Type, revDir2Type, angle, singleRevDir ? 0.0 : angle2Rad, false, false,
                         0.0, 0.0, thin ? thinTypeValue : 0,
                         thin ? thinThickness : 0.0, thin ? thinThickness2 : 0.0,
                         mergeRev, true, true) as IFeature;
-                    if (feature == null && !string.IsNullOrEmpty(extAxisName) && !string.IsNullOrEmpty(profileSketchName))
-                    {
-                        // Retry with axis mark=16 (and sketch mark=0) for SolidWorks versions expecting mark 16 on datum axis.
-                        modelDoc.ClearSelection2(true);
-                        bool ax16 = modelDoc.Extension.SelectByID2(extAxisName, "AXIS", 0, 0, 0, false, 16, null, 0)
-                                 || modelDoc.Extension.SelectByID2(extAxisName, "REFERENCECURVES", 0, 0, 0, false, 16, null, 0);
-                        if (!ax16)
-                        {
-                            var axFeat = FindFeatureByName(modelDoc, extAxisName, null);
-                            ax16 = axFeat != null && axFeat.Select2(false, 16);
-                        }
-                        if (ax16 && modelDoc.Extension.SelectByID2(profileSketchName, "SKETCH", 0, 0, 0, true, 0, null, 0))
-                        {
-                            feature = featureMgr.FeatureRevolve2(
-                                singleRevDir, true, thin, revolveCut, reverse, false,
-                                revDir1Type, revDir2Type, angle, singleRevDir ? 0.0 : angle2Rad, false, false,
-                                0.0, 0.0, thin ? thinTypeValue : 0,
-                                thin ? thinThickness : 0.0, thin ? thinThickness2 : 0.0,
-                                mergeRev, true, true) as IFeature;
-                        }
-                    }
+                    if (!SelectRevolveInputs(axisSeg != null ? 16 : 4))
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "AXIS_NOT_FOUND", $"Could not select profile '{profileSketchName}' and marked revolve axis '{extAxisName}'.");
+                    feature = CreateRevolve();
+                    if (feature == null && axisSeg == null && SelectRevolveInputs(16))
+                        feature = CreateRevolve();
                 }
                 else if (featureType == "sweep")
                 {

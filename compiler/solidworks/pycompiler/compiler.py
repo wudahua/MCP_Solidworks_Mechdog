@@ -356,7 +356,8 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
     # (lowering.node_feature — e.g. a circular_pattern's seed), localization-proof.
     node_features = {}
     node_defs = {}
-    sketch_normal_flipped = {}  # sketch node id -> True when measured_frame normal is anti-parallel to canonical datum normal
+    use_ir_normal = graph.get("sketch_normal_reference") == "ir_frame"
+    sketch_normal_flipped = {}
     sketch_frame_fns = {}       # v0.9.16: sketch node id -> 2D frame transform fn (so revolve.axis transforms identically)
     component_entity_cache = {}
     subassembly_cache = {} if _subassembly_cache is None else _subassembly_cache
@@ -681,18 +682,14 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                     params = dict(params)
                     params["axis_x1"], params["axis_y1"] = nx1, ny1
                     params["axis_x2"], params["axis_y2"] = nx2, ny2
-                # v0.8.3 / v0.8.5 (P0-1): ReadExtrude normalizes `reversed` to the canonical +datum normal
-                # (Front=+Z, Top=+Y, Right=+X). Only apply automatic FLIPPED_FACE_NORMAL compensation when
-                # the graph explicitly declares `auto_generated: true` (emitted by thin_ir_mapper) or
-                # `compensate_flipped_face_normal: true`. Legacy/hand-authored IRs already encode verified
-                # `reversed` values verbatim and must NEVER be silently inverted (fixes v0.8.4 Wheel n8/n10 regression).
+                # Compensate once, even when both legacy and IR options are set.
                 if (
                     ntype == "extrude"
                     and op.tool == "extrude_feature"
                     and node.get("end", "blind") not in ("mid_plane", "through_all_both")
                     and sketch_normal_flipped.get(node.get("sketch")) is True
                 ):
-                    if bool(graph.get("auto_generated")) or bool(graph.get("compensate_flipped_face_normal")):
+                    if use_ir_normal or graph.get("auto_generated") or graph.get("compensate_flipped_face_normal"):
                         params = dict(params)
                         params["reverse"] = not bool(params.get("reverse"))
                         rec["extrude_direction_compensated"] = "FLIPPED_FACE_NORMAL"
@@ -736,7 +733,10 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                     ask = (resp.get("cadState") or {}).get("activeSketch")
                     if nid and ask:
                         node_features[nid] = ask
-                if _echoes_frame(op) and ntype == "sketch":
+                src_frame = node.get("frame") or (
+                    node["ref"].get("frame") if isinstance(node.get("ref"), dict) else None
+                )
+                if _echoes_frame(op) and ntype == "sketch" and not (use_ir_normal and src_frame):
                     _ref_obj = node.get("ref") if isinstance(node.get("ref"), dict) else {}
                     _dk = _ref_obj.get("datum")
                     _meas = ((resp.get("result_geometry") or {}).get("frame"))
@@ -762,9 +762,6 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                     if _sk_nm:
                         last_created_sketch = _sk_nm
                         created_sketches.append(_sk_nm)
-                src_frame = node.get("frame") or (
-                    node["ref"].get("frame") if isinstance(node.get("ref"), dict) else None
-                )
                 if _echoes_frame(op) and src_frame:
                     # The node records the ORIGINAL sketch's frame; the response carries the
                     # frame the op just MEASURED (create_sketch — or edge_flange_sketch, whose
@@ -781,6 +778,10 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                             code="FRAME_UNAVAILABLE", node_id=nid, node_type=ntype,
                             step=op.tool)
                     frame_fn, frame_mirror = _sketch_frame_transform(src_frame, measured)
+                    # det of the in-plane transform equals (Xd x Yd) dot (Xm x Ym).
+                    if use_ir_normal and nid and ntype == "sketch" and frame_mirror:
+                        sketch_normal_flipped[nid] = True
+                        rec["sketch_normal_flipped"] = True
                     if nid and ntype == "sketch" and frame_fn is not None:
                         sketch_frame_fns[nid] = frame_fn
                 elif _echoes_frame(op) and ntype == "sketch" and not src_frame:
