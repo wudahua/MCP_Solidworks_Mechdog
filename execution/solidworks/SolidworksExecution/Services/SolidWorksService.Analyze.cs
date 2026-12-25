@@ -3732,15 +3732,22 @@ namespace SolidworksExecution.Services
                         // swFullRoundFilletSet1=3, swFullRoundFilletCenterSet=4, swFullRoundFilletSet2=5.
                         int ftVal = 0;
                         try { ftVal = def.Type; } catch { }
-                        if (ftVal == (int)swSimpleFilletType_e.swFullRoundFillet)
+                        if (ftVal == (int)swSimpleFilletType_e.swFullRoundFillet
+                            || ftVal == (int)swSimpleFilletType_e.swFaceFillet)
                         {
-                            int[] whichOnes = new[]
-                            {
-                                (int)swSimpleFilletWhichFaces_e.swFullRoundFilletSet1,
-                                (int)swSimpleFilletWhichFaces_e.swFullRoundFilletCenterSet,
-                                (int)swSimpleFilletWhichFaces_e.swFullRoundFilletSet2
-                            };
-                            for (int fsi = 0; fsi < 3; fsi++)
+                            int[] whichOnes = ftVal == (int)swSimpleFilletType_e.swFullRoundFillet
+                                ? new[]
+                                {
+                                    (int)swSimpleFilletWhichFaces_e.swFullRoundFilletSet1,
+                                    (int)swSimpleFilletWhichFaces_e.swFullRoundFilletCenterSet,
+                                    (int)swSimpleFilletWhichFaces_e.swFullRoundFilletSet2
+                                }
+                                : new[]
+                                {
+                                    (int)swSimpleFilletWhichFaces_e.swFaceFilletSet1,
+                                    (int)swSimpleFilletWhichFaces_e.swFaceFilletSet2
+                                };
+                            for (int fsi = 0; fsi < whichOnes.Length; fsi++)
                             {
                                 object[] fsObjs = null;
                                 try { fsObjs = def.GetFaces(whichOnes[fsi]) as object[]; } catch { }

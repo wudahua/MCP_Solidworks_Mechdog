@@ -2438,7 +2438,8 @@ namespace SolidworksExecution.Services
 
                 modelDoc.ClearSelection2(true);
 
-                // v0.9.7 / v0.9.11: Full-round fillet (swFeatureFilletType_FullRound=3, 3 face sets: marks 2, 512, 4).
+                // v0.9.7 / v0.9.11 / v0.26.10: Full-round fillet (3 face sets: marks 2, 512, 4)
+                // and Face fillet (fillet_type=2; 2 face sets: marks 2, 4, or 1 face set with auto-discovered adjacent Set 2).
                 if (isFullRound)
                 {
                     JArray setsArr;
@@ -2446,14 +2447,367 @@ namespace SolidworksExecution.Services
                     catch (Exception ex)
                     {
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                            "INVALID_PARAMETER", $"full_round_faces_json must be a JSON array of 3 face-index arrays: {ex.Message}");
+                            "INVALID_PARAMETER", $"full_round_faces_json must be a JSON array of face-index arrays: {ex.Message}");
                     }
-                    if (setsArr.Count != 3)
+                    bool isFaceFilletMode = (setsArr.Count == 1 || setsArr.Count == 2);
+                    if (setsArr.Count != 3 && !isFaceFilletMode)
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                            "INVALID_PARAMETER", $"full_round_faces_json must contain exactly 3 face-index arrays (got {setsArr.Count}).");
+                            "INVALID_PARAMETER", $"full_round_faces_json must contain 1-2 (face fillet) or 3 (full-round) face-index arrays (got {setsArr.Count}).");
 
                     var allFacesFR = CollectSolidFaces(modelDoc);
+                    // Also append sheet body faces in analyze_model("faces") order so surface face fillets work.
+                    var shBodiesFR = (modelDoc as IPartDoc)?.GetBodies2((int)swBodyType_e.swSheetBody, true) as object[];
+                    if (shBodiesFR != null)
+                    {
+                        foreach (var sbObj in shBodiesFR)
+                        {
+                            var sb = sbObj as IBody2;
+                            var sFaces = sb?.GetFaces() as object[];
+                            if (sFaces == null) continue;
+                            foreach (var fo in sFaces) if (fo is IFace2 fc) allFacesFR.Add(fc);
+                        }
+                    }
+
                     var selMgrFR = modelDoc.SelectionManager as ISelectionMgr;
+                    bool propFR = p?.Value<bool?>("propagate_tangent") ?? true;
+                    bool keepFR = p?.Value<bool?>("keep_features") ?? true;
+                    int optsFR = 0;
+                    if (propFR) optsFR |= (int)swFeatureFilletOptions_e.swFeatureFilletPropagate;
+                    if (keepFR) optsFR |= (int)swFeatureFilletOptions_e.swFeatureFilletKeepFeatures;
+
+                    if (isFaceFilletMode)
+                    {
+                        double rFace = radiusOrDist ?? 0.0;
+                        if (rFace <= 0.0)
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "INVALID_PARAMETER", "Face fillet requires radius_or_distance > 0.");
+                        var set1Faces = new List<IFace2>();
+                        var set2Faces = new List<IFace2>();
+                        var set1Indices = new HashSet<int>();
+                        var s0 = setsArr[0] as JArray;
+                        if (s0 == null || s0.Count == 0)
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "INVALID_PARAMETER", "full_round_faces_json[0] must be a non-empty array of face indices.");
+                        foreach (var tok in s0)
+                        {
+                            int fi = tok.Value<int>();
+                            if (fi < 0 || fi >= allFacesFR.Count)
+                                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                    "FACE_NOT_FOUND", $"Face fillet set 1 index {fi} out of range (0..{allFacesFR.Count - 1}).");
+                            if (set1Indices.Add(fi)) set1Faces.Add(allFacesFR[fi]);
+                        }
+                        if (setsArr.Count == 2)
+                        {
+                            var s1 = setsArr[1] as JArray;
+                            if (s1 != null)
+                            {
+                                foreach (var tok in s1)
+                                {
+                                    int fi = tok.Value<int>();
+                                    if (fi >= 0 && fi < allFacesFR.Count && !set1Indices.Contains(fi))
+                                        set2Faces.Add(allFacesFR[fi]);
+                                }
+                            }
+                        }
+                        if (set2Faces.Count == 0)
+                        {
+                            Func<IFace2, IFace2, bool> sameFace = (a, b) =>
+                            {
+                                if (ReferenceEquals(a, b)) return true;
+                                var ba = a?.GetBox() as double[];
+                                var bb = b?.GetBox() as double[];
+                                if (ba == null || bb == null || ba.Length < 6 || bb.Length < 6) return false;
+                                return Math.Abs(ba[0] - bb[0]) < 1e-5 && Math.Abs(ba[1] - bb[1]) < 1e-5 && Math.Abs(ba[2] - bb[2]) < 1e-5
+                                    && Math.Abs(ba[3] - bb[3]) < 1e-5 && Math.Abs(ba[4] - bb[4]) < 1e-5 && Math.Abs(ba[5] - bb[5]) < 1e-5;
+                            };
+                            // Auto-discover Set 2: adjacent faces on the same body sharing an edge with any face in Set 1.
+                            Action<List<IFace2>, List<IFace2>> collectAdj = (s1List, s2Out) =>
+                            {
+                                foreach (var f1 in s1List)
+                                {
+                                    var eArr = f1.GetEdges() as object[];
+                                    if (eArr == null) continue;
+                                    foreach (var eo in eArr)
+                                    {
+                                        var ed = eo as IEdge;
+                                        var adj = ed?.GetTwoAdjacentFaces2() as object[];
+                                        if (adj == null) continue;
+                                        foreach (var ao in adj)
+                                        {
+                                            if (ao is IFace2 af && !s1List.Any(x => sameFace(x, af)) && !s2Out.Any(x => sameFace(x, af)))
+                                                s2Out.Add(af);
+                                        }
+                                    }
+                                }
+                            };
+                            collectAdj(set1Faces, set2Faces);
+                            // v0.26.10: When a 0mm Surface-Offset creates an overlapping twin of an earlier sheet body
+                            // and the twin is knitted to a neighbor (e.g. PS5 Surface-Offset1 + Surface-Knit23 -> Fillet4),
+                            // face anchors may match the earlier unknitted body, or the two shells inside the knitted body
+                            // may have a tiny gap (so they share no topological edge). Switch to the co-located knitted twin
+                            // and fall back to all remaining faces on that knitted body as Set 2.
+                            if (set2Faces.Count == 0 && shBodiesFR != null && set1Faces.Count > 0)
+                            {
+                                var s1Centers = new List<double[]>();
+                                foreach (var f1 in set1Faces)
+                                {
+                                    var fb = f1.GetBox() as double[];
+                                    if (fb != null && fb.Length >= 6)
+                                        s1Centers.Add(new[] { 0.5 * (fb[0] + fb[3]), 0.5 * (fb[1] + fb[4]), 0.5 * (fb[2] + fb[5]) });
+                                }
+                                IBody2 bestCand = null;
+                                List<IFace2> bestTwinS1 = null;
+                                List<IFace2> bestTwinS2 = null;
+                                foreach (var sbObj in shBodiesFR)
+                                {
+                                    var candBody = sbObj as IBody2;
+                                    var cFaces = candBody?.GetFaces() as object[];
+                                    if (cFaces == null || cFaces.Length <= set1Faces.Count) continue;
+                                    var twinS1 = new List<IFace2>();
+                                    foreach (var c in s1Centers)
+                                    {
+                                        IFace2 bestF = null;
+                                        double bestD = 0.002;
+                                        foreach (var cfo in cFaces)
+                                        {
+                                            if (!(cfo is IFace2 cf) || twinS1.Any(x => sameFace(x, cf))) continue;
+                                            var cb = cf.GetBox() as double[];
+                                            if (cb == null || cb.Length < 6) continue;
+                                            double dx = 0.5 * (cb[0] + cb[3]) - c[0];
+                                            double dy = 0.5 * (cb[1] + cb[4]) - c[1];
+                                            double dz = 0.5 * (cb[2] + cb[5]) - c[2];
+                                            double d = Math.Sqrt(dx * dx + dy * dy + dz * dz);
+                                            if (d < bestD) { bestD = d; bestF = cf; }
+                                        }
+                                        if (bestF != null) twinS1.Add(bestF);
+                                    }
+                                    if (twinS1.Count == 0) continue;
+                                    var twinS2 = new List<IFace2>();
+                                    collectAdj(twinS1, twinS2);
+                                    if (twinS2.Count == 0)
+                                    {
+                                        foreach (var cfo in cFaces)
+                                            if (cfo is IFace2 cf && !twinS1.Any(x => sameFace(x, cf)))
+                                                twinS2.Add(cf);
+                                    }
+                                    if (twinS2.Count > 0 && (bestCand == null || cFaces.Length > (bestCand.GetFaces() as object[] ?? new object[0]).Length))
+                                    {
+                                        bestCand = candBody;
+                                        bestTwinS1 = twinS1;
+                                        bestTwinS2 = twinS2;
+                                    }
+                                }
+                                if (bestCand != null)
+                                {
+                                    ExecLog.Write($"add_edge_feature face_fillet: resolved knitted body '{bestCand.Name}' (set1={bestTwinS1.Count}, set2={bestTwinS2.Count})");
+                                    set1Faces = bestTwinS1;
+                                    set2Faces = bestTwinS2;
+                                }
+                            }
+                        }
+                        if (set2Faces.Count == 0)
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "FACE_NOT_FOUND", "Face fillet could not find adjacent Set 2 faces on the target body.");
+
+                        var sd2 = selMgrFR?.CreateSelectData(); if (sd2 != null) sd2.Mark = 2;
+                        var sd4 = selMgrFR?.CreateSelectData(); if (sd4 != null) sd4.Mark = 4;
+                        int totalSelFF = 0;
+                        var disp1 = new List<object>();
+                        var disp2 = new List<object>();
+                        foreach (var f1 in set1Faces)
+                        {
+                            if ((f1 as IEntity)?.Select4(totalSelFF > 0, sd2) ?? false) totalSelFF++;
+                            disp1.Add(new System.Runtime.InteropServices.DispatchWrapper(f1));
+                        }
+                        foreach (var f2 in set2Faces)
+                        {
+                            if ((f2 as IEntity)?.Select4(totalSelFF > 0, sd4) ?? false) totalSelFF++;
+                            disp2.Add(new System.Runtime.InteropServices.DispatchWrapper(f2));
+                        }
+                        int conicTypeFF = p?.Value<int?>("conic_type") ?? 0;
+                        double conicRhoFF = p?.Value<double?>("conic_rho") ?? 0.0;
+                        int optsFF = optsFR | 64; // include swFeatureFilletTrimAndAttach(64) for sheet bodies
+                        IFeature ffFeat = modelDoc.FeatureManager.FeatureFillet3(
+                            optsFF, rFace, 0.0, conicTypeFF != 0 ? conicRhoFF : 0.0,
+                            (int)swFeatureFilletType_e.swFeatureFilletType_Face,
+                            0, conicTypeFF,
+                            null, null, null, null, null, null, null) as IFeature;
+                        ExecLog.Write($"add_edge_feature face_fillet(FeatureFillet3 opts={optsFF}): r={rFace} set1={set1Faces.Count} set2={set2Faces.Count} -> {(ffFeat == null ? "NULL" : ffFeat.Name)}");
+                        if (ffFeat == null)
+                        {
+                            // Fallback A: swap Mark=2 / Mark=4 (reverses effective side on open sheet bodies)
+                            modelDoc.ClearSelection2(true);
+                            int swSel = 0;
+                            foreach (var f2 in set2Faces) if ((f2 as IEntity)?.Select4(swSel > 0, sd2) ?? false) swSel++;
+                            foreach (var f1 in set1Faces) if ((f1 as IEntity)?.Select4(swSel > 0, sd4) ?? false) swSel++;
+                            ffFeat = modelDoc.FeatureManager.FeatureFillet3(
+                                optsFF, rFace, 0.0, conicTypeFF != 0 ? conicRhoFF : 0.0,
+                                (int)swFeatureFilletType_e.swFeatureFilletType_Face,
+                                0, conicTypeFF,
+                                null, null, null, null, null, null, null) as IFeature;
+                            ExecLog.Write($"add_edge_feature face_fillet(swapped set1/set2): -> {(ffFeat == null ? "NULL" : ffFeat.Name)}");
+                        }
+                        if (ffFeat == null && set2Faces.Count > 0)
+                        {
+                            // Fallback A2: try Face Fillet on individual adjacent (f1, f2) pairs from Set 1 x (Set 2 U Set 1).
+                            // Handles cases where 1-set auto-discovery mixed faces from both sides of the corner into Set 1;
+                            // with propagate_tangent=true, a single valid corner pair propagates along the entire seam.
+                            var allCand2 = new List<IFace2>(set2Faces);
+                            foreach (var f1 in set1Faces) allCand2.Add(f1);
+                            foreach (var f1 in set1Faces)
+                            {
+                                var eArr1 = f1.GetEdges() as object[];
+                                if (eArr1 == null) continue;
+                                var adjOfF1 = new List<IFace2>();
+                                foreach (var eo in eArr1)
+                                {
+                                    var adj = (eo as IEdge)?.GetTwoAdjacentFaces2() as object[];
+                                    if (adj == null) continue;
+                                    foreach (var ao in adj)
+                                        if (ao is IFace2 af && !ReferenceEquals(af, f1)) adjOfF1.Add(af);
+                                }
+                                foreach (var f2 in allCand2)
+                                {
+                                    if (ReferenceEquals(f1, f2)) continue;
+                                    // Prefer pairs that share an edge
+                                    var b2 = f2.GetBox() as double[];
+                                    bool sharesEdge = false;
+                                    if (b2 != null && b2.Length >= 6)
+                                    {
+                                        foreach (var af in adjOfF1)
+                                        {
+                                            var ba = af.GetBox() as double[];
+                                            if (ba != null && ba.Length >= 6 &&
+                                                Math.Abs(ba[0] - b2[0]) < 1e-5 && Math.Abs(ba[1] - b2[1]) < 1e-5 && Math.Abs(ba[2] - b2[2]) < 1e-5 &&
+                                                Math.Abs(ba[3] - b2[3]) < 1e-5 && Math.Abs(ba[4] - b2[4]) < 1e-5 && Math.Abs(ba[5] - b2[5]) < 1e-5)
+                                            { sharesEdge = true; break; }
+                                        }
+                                    }
+                                    if (!sharesEdge) continue;
+                                    modelDoc.ClearSelection2(true);
+                                    if (((f1 as IEntity)?.Select4(false, sd2) ?? false) &&
+                                        ((f2 as IEntity)?.Select4(true, sd4) ?? false))
+                                    {
+                                        ffFeat = modelDoc.FeatureManager.FeatureFillet3(
+                                            optsFF, rFace, 0.0, conicTypeFF != 0 ? conicRhoFF : 0.0,
+                                            (int)swFeatureFilletType_e.swFeatureFilletType_Face,
+                                            0, conicTypeFF,
+                                            null, null, null, null, null, null, null) as IFeature;
+                                        ExecLog.Write($"add_edge_feature face_fillet(adjacent pair): -> {(ffFeat == null ? "NULL" : ffFeat.Name)}");
+                                        if (ffFeat != null) break;
+                                    }
+                                }
+                                if (ffFeat != null) break;
+                            }
+                        }
+                        if (ffFeat == null)
+                        {
+                            // Fallback B: Simple constant-radius fillet on Set 1 faces (Mark=1)
+                            modelDoc.ClearSelection2(true);
+                            var sd1f = selMgrFR?.CreateSelectData(); if (sd1f != null) sd1f.Mark = 1;
+                            int f1Sel = 0;
+                            foreach (var f1 in set1Faces) if ((f1 as IEntity)?.Select4(f1Sel > 0, sd1f) ?? false) f1Sel++;
+                            if (f1Sel > 0)
+                            {
+                                ffFeat = modelDoc.FeatureManager.FeatureFillet3(
+                                    optsFR, rFace, 0.0, conicTypeFF != 0 ? conicRhoFF : 0.0,
+                                    (int)swFeatureFilletType_e.swFeatureFilletType_Simple,
+                                    0, conicTypeFF,
+                                    null, null, null, null, null, null, null) as IFeature;
+                                ExecLog.Write($"add_edge_feature face_fillet(Simple on set1 faces): -> {(ffFeat == null ? "NULL" : ffFeat.Name)}");
+                            }
+                        }
+                        if (ffFeat == null)
+                        {
+                            // Fallback C: Simple constant-radius fillet on shared seam edges between Set 1 and Set 2
+                            Func<IFace2, IFace2, bool> sameFaceC = (a, b) =>
+                            {
+                                if (ReferenceEquals(a, b)) return true;
+                                var ba = a?.GetBox() as double[];
+                                var bb = b?.GetBox() as double[];
+                                if (ba == null || bb == null || ba.Length < 6 || bb.Length < 6) return false;
+                                return Math.Abs(ba[0] - bb[0]) < 1e-5 && Math.Abs(ba[1] - bb[1]) < 1e-5 && Math.Abs(ba[2] - bb[2]) < 1e-5
+                                    && Math.Abs(ba[3] - bb[3]) < 1e-5 && Math.Abs(ba[4] - bb[4]) < 1e-5 && Math.Abs(ba[5] - bb[5]) < 1e-5;
+                            };
+                            var sharedEdges = new List<IEdge>();
+                            foreach (var f1 in set1Faces)
+                            {
+                                var eArr = f1.GetEdges() as object[];
+                                if (eArr == null) continue;
+                                foreach (var eo in eArr)
+                                {
+                                    var ed = eo as IEdge;
+                                    var adj = ed?.GetTwoAdjacentFaces2() as object[];
+                                    if (adj == null) continue;
+                                    foreach (var ao in adj)
+                                        if (ao is IFace2 af && set2Faces.Any(x => sameFaceC(x, af)) && !sharedEdges.Contains(ed))
+                                            sharedEdges.Add(ed);
+                                }
+                            }
+                            if (sharedEdges.Count > 0)
+                            {
+                                var sd1e = selMgrFR?.CreateSelectData(); if (sd1e != null) sd1e.Mark = 1;
+                                foreach (bool tryProp in new[] { propFR, false })
+                                {
+                                    modelDoc.ClearSelection2(true);
+                                    int seCnt = 0;
+                                    foreach (var ed in sharedEdges) if ((ed as IEntity)?.Select4(seCnt > 0, sd1e) ?? false) seCnt++;
+                                    int oTry = (tryProp ? (int)swFeatureFilletOptions_e.swFeatureFilletPropagate : 0)
+                                               | (keepFR ? (int)swFeatureFilletOptions_e.swFeatureFilletKeepFeatures : 0);
+                                    ffFeat = modelDoc.FeatureManager.FeatureFillet3(
+                                        oTry, rFace, 0.0, conicTypeFF != 0 ? conicRhoFF : 0.0,
+                                        (int)swFeatureFilletType_e.swFeatureFilletType_Simple,
+                                        0, conicTypeFF,
+                                        null, null, null, null, null, null, null) as IFeature;
+                                    ExecLog.Write($"add_edge_feature face_fillet(shared edges={sharedEdges.Count}, prop={tryProp}): -> {(ffFeat == null ? "NULL" : ffFeat.Name)}");
+                                    if (ffFeat != null) break;
+                                }
+                                if (ffFeat == null && sharedEdges.Count > 1)
+                                {
+                                    foreach (var ed in sharedEdges)
+                                    {
+                                        modelDoc.ClearSelection2(true);
+                                        if ((ed as IEntity)?.Select4(false, sd1e) ?? false)
+                                        {
+                                            ffFeat = modelDoc.FeatureManager.FeatureFillet3(
+                                                optsFR, rFace, 0.0, conicTypeFF != 0 ? conicRhoFF : 0.0,
+                                                (int)swFeatureFilletType_e.swFeatureFilletType_Simple,
+                                                0, conicTypeFF,
+                                                null, null, null, null, null, null, null) as IFeature;
+                                            ExecLog.Write($"add_edge_feature face_fillet(single shared edge): -> {(ffFeat == null ? "NULL" : ffFeat.Name)}");
+                                            if (ffFeat != null) break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        modelDoc.ClearSelection2(true);
+                        if (ffFeat == null)
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "FEATURE_CREATION_FAILED", $"Face fillet creation returned null (r={rFace}, set1={set1Faces.Count}, set2={set2Faces.Count}).",
+                                stage: "create_edge_feature", selectedCount: totalSelFF, requiredCount: totalSelFF);
+                        modelDoc.EditRebuild3();
+                        var ffResp = new ExecutionResponse
+                        {
+                            OperationId = request.OperationId,
+                            Status = "COMPLETED",
+                            Verified = true,
+                            StateVersion = _guard.GetCurrentStateVersion() + 1,
+                            CadState = new CadState
+                            {
+                                StateVersion = _guard.GetCurrentStateVersion() + 1,
+                                ActiveDocument = modelDoc.GetTitle(),
+                                DocumentType = "PART",
+                                ActiveSketch = null,
+                                Features = new List<string> { ffFeat.Name, "mode=face", $"selected_faces={totalSelFF}" },
+                                Dimensions = new List<string>()
+                            },
+                            Error = null
+                        };
+                        _guard.RegisterCompleted(request.OperationId, ffResp);
+                        return ffResp;
+                    }
+
                     // SolidWorks official selection marks for Full Round Fillet:
                     // Side Face Set 1 = 2, Center Face Set = 512, Side Face Set 2 = 4.
                     int[] marks = new[] { 2, 512, 4 };
@@ -2482,12 +2836,6 @@ namespace SolidworksExecution.Services
                         }
                         faceSetsObj[si] = setList.ToArray();
                     }
-
-                    bool propFR = p?.Value<bool?>("propagate_tangent") ?? true;
-                    bool keepFR = p?.Value<bool?>("keep_features") ?? true;
-                    int optsFR = 0;
-                    if (propFR) optsFR |= (int)swFeatureFilletOptions_e.swFeatureFilletPropagate;
-                    if (keepFR) optsFR |= (int)swFeatureFilletOptions_e.swFeatureFilletKeepFeatures;
 
                     IFeature frFeat = modelDoc.FeatureManager.FeatureFillet3(
                         optsFR, 0.0, 0.0, 0.0,

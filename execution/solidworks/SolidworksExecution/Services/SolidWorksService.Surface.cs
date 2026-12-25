@@ -841,6 +841,40 @@ namespace SolidworksExecution.Services
                                     break;
                                 }
                             }
+                            // v0.26.10: Track in-place renamed sheet bodies (e.g. Surface-Sweep -> Trim/DeleteFace/Extend)
+                            // via IBody2.GetFeatures() history chain and face owner features.
+                            if (targetBody == null)
+                            {
+                                foreach (var bObj in bodies)
+                                {
+                                    var b = bObj as IBody2;
+                                    var bfArr = b?.GetFeatures() as object[];
+                                    if (bfArr != null)
+                                    {
+                                        foreach (var fo in bfArr)
+                                        {
+                                            if (fo is IFeature bf && string.Equals(bf.Name, surfBody, StringComparison.OrdinalIgnoreCase))
+                                            { targetBody = b; break; }
+                                        }
+                                    }
+                                    if (targetBody != null) break;
+                                }
+                            }
+                            if (targetBody == null)
+                            {
+                                foreach (var bObj in bodies)
+                                {
+                                    var b = bObj as IBody2;
+                                    var bFacesChk = b?.GetFaces() as object[];
+                                    if (bFacesChk == null) continue;
+                                    foreach (var fo in bFacesChk)
+                                    {
+                                        if (fo is IFace2 f2 && string.Equals((f2.GetFeature() as IFeature)?.Name, surfBody, StringComparison.OrdinalIgnoreCase))
+                                        { targetBody = b; break; }
+                                    }
+                                    if (targetBody != null) break;
+                                }
+                            }
                         }
                         if (targetBody == null)
                             return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
@@ -1421,24 +1455,9 @@ namespace SolidworksExecution.Services
                                     createdFeat = afterD2C;
                             }
                         }
-                        if (createdFeat == null)
-                        {
-                            selectBoundaryEntities(false, false);
-                            createdFeat = featureMgr.InsertNetBlend2(
-                                2, (short)totalDir1, 0,
-                                false, 1.0, false, mergeBody, false, true, false,
-                                0.0, 0.0, false, 0, false, false, 0.0, false, 0.0, false, false) as IFeature;
-                            if (createdFeat != null && !isValidNewBoundaryFeat(createdFeat))
-                                createdFeat = null;
-                            if (createdFeat == null)
-                            {
-                                IFeature afterD1Only = GetLastTopLevelFeature(modelDoc);
-                                if (isValidNewBoundaryFeat(afterD1Only))
-                                    createdFeat = afterD1Only;
-                            }
-                        }
-                        // Swapped D2-as-D1 fallback (e.g. when D1 contains chained multi-segment surface edges
-                        // while D2 has >= 2 clean monotonic cross-section curves + edges).
+                        // v0.26.10: When totalDir2 >= 2, try Swapped D2-as-D1 (with D1 guides, then D2-only, then Loft)
+                        // BEFORE dropping D2 completely (D1-only). Otherwise a multi-spline D1 extending past D2
+                        // (e.g. PS5 Boundary-Surface18) silently produces an untrimmed surface missing the D2 edge.
                         if (createdFeat == null && totalDir2 >= 2)
                         {
                             Action<bool> selectSwappedD2AsD1 = (bool includeD1SketchesAsD2) =>
@@ -1518,6 +1537,22 @@ namespace SolidworksExecution.Services
                                 modelDoc.InsertLoftRefSurface2(false, true, false, 1.0, 0, 0);
                                 IFeature afterLoft3 = GetLastTopLevelFeature(modelDoc);
                                 if (isValidNewBoundaryFeat(afterLoft3)) createdFeat = afterLoft3;
+                            }
+                        }
+                        if (createdFeat == null)
+                        {
+                            selectBoundaryEntities(false, false);
+                            createdFeat = featureMgr.InsertNetBlend2(
+                                2, (short)totalDir1, 0,
+                                false, 1.0, false, mergeBody, false, true, false,
+                                0.0, 0.0, false, 0, false, false, 0.0, false, 0.0, false, false) as IFeature;
+                            if (createdFeat != null && !isValidNewBoundaryFeat(createdFeat))
+                                createdFeat = null;
+                            if (createdFeat == null)
+                            {
+                                IFeature afterD1Only = GetLastTopLevelFeature(modelDoc);
+                                if (isValidNewBoundaryFeat(afterD1Only))
+                                    createdFeat = afterD1Only;
                             }
                         }
                     }
@@ -2232,6 +2267,7 @@ namespace SolidworksExecution.Services
 
                     modelDoc.ClearSelection2(true);
                     var resolvedMutualBodies = new List<IBody2>();
+                    string resolvedToolBodyName = trimTool;
                     if (mutual)
                     {
                         if (string.IsNullOrWhiteSpace(bodiesJson))
@@ -2289,6 +2325,83 @@ namespace SolidworksExecution.Services
                                 "MISSING_PARAMETER", "trim(mutual=false) requires trim_tool (surface body, sketch, or plane name).");
                         bool toolSel = SelectBodyByName(modelDoc, trimTool, false, 1, (int)swBodyType_e.swSheetBody);
                         if (!toolSel)
+                        {
+                            // v0.26.10: Track in-place renamed sheet bodies (e.g. Surface-Sweep -> Surface-Extend)
+                            // via IBody2.GetFeatures() history chain before falling back to sketch/plane/feature.
+                            var allShT = partDoc?.GetBodies2((int)swBodyType_e.swSheetBody, false) as object[];
+                            if (allShT != null)
+                            {
+                                IBody2 matchedTool = null;
+                                foreach (var bo in allShT)
+                                {
+                                    var sb = bo as IBody2;
+                                    var bfArr = sb?.GetFeatures() as object[];
+                                    if (bfArr == null) continue;
+                                    foreach (var fo in bfArr)
+                                    {
+                                        if (fo is IFeature bf && string.Equals(bf.Name, trimTool, StringComparison.OrdinalIgnoreCase))
+                                        { matchedTool = sb; break; }
+                                    }
+                                    if (matchedTool != null) break;
+                                }
+                                if (matchedTool == null)
+                                {
+                                    // v0.26.10: Also check face owner feature and IFeature.GetParents() BFS
+                                    // when trim_tool was knitted into a newer sheet body (e.g. Ruled Surface -> Surface-Knit).
+                                    foreach (var bo in allShT)
+                                    {
+                                        var sb = bo as IBody2;
+                                        if (sb == null) continue;
+                                        var bFaces = sb.GetFaces() as object[];
+                                        if (bFaces != null)
+                                        {
+                                            foreach (var fo in bFaces)
+                                            {
+                                                if (fo is IFace2 f2 && string.Equals((f2.GetFeature() as IFeature)?.Name, trimTool, StringComparison.OrdinalIgnoreCase))
+                                                { matchedTool = sb; break; }
+                                            }
+                                        }
+                                        if (matchedTool != null) break;
+                                        var rootFeat = FindFeatureByName(modelDoc, sb.Name, null);
+                                        if (rootFeat != null)
+                                        {
+                                            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                                            var q = new Queue<IFeature>();
+                                            q.Enqueue(rootFeat);
+                                            seen.Add(rootFeat.Name);
+                                            int hops = 0;
+                                            while (q.Count > 0 && hops < 24 && matchedTool == null)
+                                            {
+                                                var curF = q.Dequeue();
+                                                hops++;
+                                                var pArr = curF.GetParents() as object[];
+                                                if (pArr == null) continue;
+                                                foreach (var po in pArr)
+                                                {
+                                                    if (po is IFeature pf && !string.IsNullOrEmpty(pf.Name) && seen.Add(pf.Name))
+                                                    {
+                                                        if (string.Equals(pf.Name, trimTool, StringComparison.OrdinalIgnoreCase))
+                                                        { matchedTool = sb; break; }
+                                                        q.Enqueue(pf);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if (matchedTool != null) break;
+                                    }
+                                }
+                                if (matchedTool != null)
+                                {
+                                    toolSel = SelectBodyByName(modelDoc, matchedTool.Name, false, 1, (int)swBodyType_e.swSheetBody);
+                                    if (toolSel)
+                                    {
+                                        resolvedToolBodyName = matchedTool.Name;
+                                        ExecLog.Write($"trim: resolved renamed trim_tool '{trimTool}' -> sheet body '{resolvedToolBodyName}'");
+                                    }
+                                }
+                            }
+                        }
+                        if (!toolSel)
                             toolSel = modelDoc.Extension.SelectByID2(trimTool, "SKETCH", 0, 0, 0, false, 1, null, 0);
                         if (!toolSel)
                             toolSel = SelectPlaneFlexible(modelDoc, trimTool, false, 1);
@@ -2320,16 +2433,71 @@ namespace SolidworksExecution.Services
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                             "SURFACE_FINISH_FAILED", "PreTrimSurface returned false. Verify trim_tool intersects the target surface.");
 
-                    // Collect all temporary pre-trimmed piece bodies produced by PreTrimSurface.
+                    // Collect temporary pre-trimmed piece bodies produced by PreTrimSurface.
+                    // v0.26.10: For standard trim with pick_points, pre-filter candidate sheet bodies by
+                    // bounding box (20mm margin) so we don't compute expensive NURBS-NURBS intersections
+                    // against 15+ unrelated sheet bodies on large freeform parts.
                     var prePieces = new List<IBody2>();
+                    var parsedPickPtsForFilter = new List<double[]>();
+                    if (!mutual && hasPickPts)
+                    {
+                        try
+                        {
+                            var pArrTmp = JArray.Parse(pickPtsJson);
+                            foreach (var tok in pArrTmp)
+                                if (tok is JArray pa && pa.Count >= 3)
+                                    parsedPickPtsForFilter.Add(new[] { pa[0].Value<double>(), pa[1].Value<double>(), pa[2].Value<double>() });
+                        }
+                        catch { }
+                    }
                     if (preSheetBodies != null)
                     {
+                        var candidateBodies = new List<Body2>();
                         foreach (var sbObj in preSheetBodies)
                         {
                             var sb = sbObj as Body2;
                             if (sb == null) continue;
-                            if (!mutual && string.Equals(sb.Name, trimTool, StringComparison.OrdinalIgnoreCase))
+                            if (!mutual && (string.Equals(sb.Name, trimTool, StringComparison.OrdinalIgnoreCase)
+                                            || string.Equals(sb.Name, resolvedToolBodyName, StringComparison.OrdinalIgnoreCase)))
                                 continue;
+                            if (parsedPickPtsForFilter.Count > 0)
+                            {
+                                bool nearAny = false;
+                                try
+                                {
+                                    var bb = sb.GetBodyBox() as double[];
+                                    if (bb != null && bb.Length >= 6)
+                                    {
+                                        const double pad = 0.02;
+                                        foreach (var pt in parsedPickPtsForFilter)
+                                        {
+                                            if (pt[0] >= bb[0] - pad && pt[0] <= bb[3] + pad &&
+                                                pt[1] >= bb[1] - pad && pt[1] <= bb[4] + pad &&
+                                                pt[2] >= bb[2] - pad && pt[2] <= bb[5] + pad)
+                                            { nearAny = true; break; }
+                                        }
+                                    }
+                                    else nearAny = true;
+                                }
+                                catch { nearAny = true; }
+                                if (!nearAny) continue;
+                            }
+                            candidateBodies.Add(sb);
+                        }
+                        if (candidateBodies.Count == 0 && parsedPickPtsForFilter.Count > 0)
+                        {
+                            foreach (var sbObj in preSheetBodies)
+                            {
+                                var sb = sbObj as Body2;
+                                if (sb == null) continue;
+                                if (!mutual && (string.Equals(sb.Name, trimTool, StringComparison.OrdinalIgnoreCase)
+                                                || string.Equals(sb.Name, resolvedToolBodyName, StringComparison.OrdinalIgnoreCase)))
+                                    continue;
+                                candidateBodies.Add(sb);
+                            }
+                        }
+                        foreach (var sb in candidateBodies)
+                        {
                             try
                             {
                                 var arr = featureMgr.GetPreTrimmedBodies(sb) as object[];
@@ -2481,7 +2649,11 @@ namespace SolidworksExecution.Services
                                     foreach (var sbo in curSheets)
                                     {
                                         var sb2 = sbo as IBody2;
-                                        var bFaces = sb2?.GetFaces() as object[];
+                                        if (sb2 == null) continue;
+                                        if (string.Equals(sb2.Name, trimTool, StringComparison.OrdinalIgnoreCase)
+                                            || string.Equals(sb2.Name, resolvedToolBodyName, StringComparison.OrdinalIgnoreCase))
+                                            continue;
+                                        var bFaces = sb2.GetFaces() as object[];
                                         if (bFaces == null) continue;
                                         foreach (var fo in bFaces)
                                         {
@@ -2509,7 +2681,48 @@ namespace SolidworksExecution.Services
                                         foreach (var fo in tFaces)
                                             if (fo is IFace2 f2 && ((IEntity)f2).Select4(sc32 > 0, sd32)) sc32++;
                                         IFeature splitFeat = null;
-                                        if (sc32 > 0 && SelectPlaneFlexible(modelDoc, trimTool, true, 16))
+                                        var toolSheetBody = FindBodyByName(partDoc, resolvedToolBodyName, (int)swBodyType_e.swSheetBody);
+                                        if (toolSheetBody != null)
+                                        {
+                                            // v0.26.10: Sheet-body trim tool (e.g. extended circular surface sweep) ->
+                                            // InsertSplitLineIntersect(1) with target faces Mark=32 and tool sheet body Mark=16.
+                                            if (sc32 > 0 && modelDoc.Extension.SelectByID2(toolSheetBody.Name, "SURFACEBODY", 0, 0, 0, true, 16, null, 0))
+                                                splitFeat = featureMgr.InsertSplitLineIntersect(1) as IFeature;
+                                            if (splitFeat == null && tFaces.Length > 1)
+                                            {
+                                                foreach (var fo in tFaces)
+                                                {
+                                                    if (!(fo is IFace2 singleF)) continue;
+                                                    modelDoc.ClearSelection2(true);
+                                                    if (((IEntity)singleF).Select4(false, sd32)
+                                                        && modelDoc.Extension.SelectByID2(toolSheetBody.Name, "SURFACEBODY", 0, 0, 0, true, 16, null, 0))
+                                                    {
+                                                        var sf = featureMgr.InsertSplitLineIntersect(1) as IFeature;
+                                                        if (sf != null) splitFeat = sf;
+                                                    }
+                                                }
+                                            }
+                                            if (splitFeat == null)
+                                            {
+                                                var toolFaces = toolSheetBody.GetFaces() as object[];
+                                                if (toolFaces != null && toolFaces.Length > 0)
+                                                {
+                                                    modelDoc.ClearSelection2(true);
+                                                    int sc32t = 0;
+                                                    foreach (var fo in tFaces)
+                                                        if (fo is IFace2 f2 && ((IEntity)f2).Select4(sc32t > 0, sd32)) sc32t++;
+                                                    var sd16t = trimSelMgr?.CreateSelectData();
+                                                    if (sd16t != null) sd16t.Mark = 16;
+                                                    int sc16t = 0;
+                                                    foreach (var tfo in toolFaces)
+                                                        if (tfo is IFace2 tf2 && ((IEntity)tf2).Select4(true, sd16t)) sc16t++;
+                                                    if (sc32t > 0 && sc16t > 0)
+                                                        splitFeat = featureMgr.InsertSplitLineIntersect(1) as IFeature;
+                                                }
+                                            }
+                                            ExecLog.Write($"trim: sheet-tool SplitLineIntersect fallback tool={toolSheetBody.Name} split={(splitFeat == null ? "NULL" : splitFeat.Name)}");
+                                        }
+                                        else if (sc32 > 0 && SelectPlaneFlexible(modelDoc, trimTool, true, 16))
                                         {
                                             splitFeat = featureMgr.InsertSplitLineIntersect(1) as IFeature;
                                         }

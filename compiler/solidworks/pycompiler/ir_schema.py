@@ -757,10 +757,15 @@ def validate(graph, *, require_sketch_frame=False):
                 errors.append("%s: 'propagate_tangent' must be a boolean." % label)
             if node.get("keep_features") is not None and not isinstance(node.get("keep_features"), bool):
                 errors.append("%s: 'keep_features' must be a boolean." % label)
-            if node.get("mode") == "full_round":
+            if node.get("mode") in ("full_round", "face"):
+                is_face_mode = node.get("mode") == "face"
+                if is_face_mode and not (isinstance(node.get("radius"), (int, float)) and not isinstance(node.get("radius"), bool) and node.get("radius") > 0):
+                    errors.append("%s: face fillet requires positive 'radius'." % label)
                 fsets = node.get("face_sets")
-                if not isinstance(fsets, list) or len(fsets) != 3:
-                    errors.append("%s: full_round fillet requires 'face_sets' with exactly 3 non-empty face-anchor arrays." % label)
+                valid_len = (len(fsets) in (1, 2)) if is_face_mode else (len(fsets) == 3)
+                if not isinstance(fsets, list) or not valid_len:
+                    errors.append("%s: %s fillet requires 'face_sets' with %s non-empty face-anchor arrays." % (
+                        label, node.get("mode"), "1 or 2" if is_face_mode else "exactly 3"))
                 else:
                     for si, fset in enumerate(fsets):
                         if not isinstance(fset, list) or not fset:

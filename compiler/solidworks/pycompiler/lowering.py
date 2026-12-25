@@ -1032,16 +1032,18 @@ def lower_fillet(node, edge_indices=None, resolved_conditions=None, full_round_f
     """fillet -> ONE add_edge_feature over resolved edge_indices, edge_conditions, select_all_edges,
     or full_round_face_sets (3 face-index lists, v0.9.7)."""
     if full_round_face_sets is not None:
+        is_face = node.get("mode") == "face"
         params = {
             "feature_type": "fillet",
-            "radius_or_distance": 0.0,
+            "radius_or_distance": float(node["radius"]) if is_face else 0.0,
             "full_round_faces_json": json.dumps([[int(i) for i in fs] for fs in full_round_face_sets]),
         }
         if node.get("propagate_tangent") is not None:
             params["propagate_tangent"] = bool(node["propagate_tangent"])
         if node.get("keep_features") is not None:
             params["keep_features"] = bool(node["keep_features"])
-        return [Op("add_edge_feature", params, "full-round fillet on 3 face sets %s" % (full_round_face_sets,))]
+        return [Op("add_edge_feature", params,
+                   "%s fillet on %d face sets %s" % ("face" if is_face else "full-round", len(full_round_face_sets), full_round_face_sets))]
     params = {"feature_type": "fillet",
               "radius_or_distance": float(node["radius"])}
     if node.get("propagate_tangent") is not None:

@@ -1108,7 +1108,7 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
         return lowering.lower_hole(node, face_index, center2d)
     if ntype in ("fillet", "chamfer"):
         lower_fn = lowering.lower_fillet if ntype == "fillet" else lowering.lower_chamfer
-        if ntype == "fillet" and node.get("mode") == "full_round":
+        if ntype == "fillet" and node.get("mode") in ("full_round", "face"):
             resolved_sets = []
             for fset in node["face_sets"]:
                 rset = []

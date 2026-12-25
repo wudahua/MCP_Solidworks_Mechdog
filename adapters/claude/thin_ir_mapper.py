@@ -358,7 +358,8 @@ def map_thin_graph(features: dict, read_sketch, *, allow_unconsumed_sketches: bo
             elif isinstance(feature.get("surface_cut"), dict):
                 node = _surface_cut_node(feature, feature["surface_cut"], feature_name_to_id)
             elif isinstance(feature.get("trim_surface"), dict):
-                node = _trim_surface_node(feature, feature["trim_surface"], feature_name_to_id, _ensure_curve_or_sketch_id)
+                _nt = {n["id"]: n.get("type", "") for n in nodes if isinstance(n, dict) and "id" in n}
+                node = _trim_surface_node(feature, feature["trim_surface"], feature_name_to_id, _ensure_curve_or_sketch_id, _nt)
             elif isinstance(feature.get("delete_face"), dict):
                 node = _delete_face_node(feature, feature["delete_face"])
             elif isinstance(feature.get("split_line"), dict):
@@ -967,6 +968,29 @@ def _fillet_node(feature: dict, block: dict) -> dict:
         raise ThinIrMappingError(
             "RESOLVER_GAP",
             f"{name}: full_round fillet (fillet_type=3) requires face_set1/face_set2/face_set3 anchors (re-run save_analysis with v0.9.7+)")
+    # v0.26.10: Face fillet (fillet_type=2) uses 1 or 2 face sets + positive radius.
+    if block.get("fillet_type") == 2:
+        radius_f = block.get("radius")
+        if isinstance(radius_f, (int, float)) and radius_f > 0:
+            fs1, fs2 = block.get("face_set1"), block.get("face_set2")
+            if isinstance(fs1, list) and fs1 and isinstance(fs2, list) and fs2:
+                fsets = [copy.deepcopy(fs1), copy.deepcopy(fs2)]
+            elif isinstance(block.get("faces"), list) and block["faces"]:
+                fsets = [copy.deepcopy(block["faces"])]
+            else:
+                fsets = None
+            if fsets:
+                node = {
+                    "type": "fillet",
+                    "mode": "face",
+                    "radius": float(radius_f),
+                    "face_sets": fsets,
+                }
+                if block.get("propagate_tangent") is False:
+                    node["propagate_tangent"] = False
+                if block.get("keep_features") is False:
+                    node["keep_features"] = False
+                return node
     radius = block.get("radius")
     if not isinstance(radius, (int, float)) or radius <= 0:
         raise ThinIrMappingError("RESOLVER_GAP", f"{name}: fillet requires positive radius")
@@ -1687,7 +1711,13 @@ def _extract_face_anchor_list(raw_anchors) -> list[dict]:
     return out
 
 
-def _trim_surface_node(feature: dict, block: dict, feature_name_to_id: dict[str, str], ensure_curve_id) -> dict:
+def _trim_surface_node(
+    feature: dict,
+    block: dict,
+    feature_name_to_id: dict[str, str],
+    ensure_curve_id,
+    node_type_by_id: dict[str, str] | None = None,
+) -> dict:
     """v0.20.0: Map ISurfaceTrimFeatureData (trim_surface) -> IR trim_surface node."""
     name = feature.get("name")
     pick_pts = [
@@ -1724,7 +1754,11 @@ def _trim_surface_node(feature: dict, block: dict, feature_name_to_id: dict[str,
             tool_id = _DATUMS[tn]
             break
     if not tool_id:
+        _CURVE_TYPES = {"sketch", "sketch_3d", "projected_curve", "composite_curve", "helix"}
         for tn in tools_raw:
+            if tn in feature_name_to_id and node_type_by_id is not None:
+                if node_type_by_id.get(feature_name_to_id[tn], "") not in _CURVE_TYPES:
+                    continue
             cid = ensure_curve_id(tn)
             if cid:
                 tool_id = cid

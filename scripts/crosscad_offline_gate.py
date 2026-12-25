@@ -159,6 +159,10 @@ COMMANDS: list[tuple[str, list[str]]] = [
         "higher_accuracy_mass_and_safe_close_v0269",
         [str(ROOT / "adapters/claude/tests/test_v0269_higher_accuracy_mass_and_safe_close.py")],
     ),
+    (
+        "face_fillet_and_surface_trim_v02610",
+        [str(ROOT / "adapters/claude/tests/test_v02610_face_fillet_and_surface_trim.py")],
+    ),
 ]
 
 
