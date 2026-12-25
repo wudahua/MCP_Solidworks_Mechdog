@@ -330,7 +330,9 @@
         "conic_type": "integer (fillet only, optional, default 0 — cross-section profile: 0=Circular, 1=ConicRho, 2=ConicRadius, 3=CurvatureContinuous)",
         "conic_rho": "number (fillet only, optional, default 0.0 — rho in (0, 1) when conic_type=1, or conic radius in meters > 0 when conic_type=2)",
         "full_round_faces_json": "string (fillet only, optional — JSON array of 3 non-empty solid face-index arrays [[side1...],[center...],[side2...]] for a FullRound fillet; radius_or_distance may be 0)",
-        "resolve_only": "boolean (optional, default false — resolve and report matched edges without creating a feature or bumping state_version)"
+        "resolve_only": "boolean (optional, default false — resolve and report matched edges without creating a feature or bumping state_version)",
+        "fillet_policy": "string (fillet only, optional, default 'legacy' — 'legacy' | 'strict' | 'verified'; enables smooth-rail exclusion, coverage absorption proof, propagation clamping, and null-kernel no-propagate fallback)",
+        "watch_targets_json": "string (fillet only, optional — JSON array of upcoming fillet anchors [{id, near:[x,y,z]}] audited as intact/consumed after feature creation)"
       }
     },
     "output": "→ see execution-response.json"
@@ -549,7 +551,10 @@
         "document": "string (optional — title or full path of an open document to analyze without switching active document)",
         "offset": "integer (optional, default 0 — 0-based pagination offset for features/faces/edges/feature_map/loops on large parts)",
         "limit": "integer (optional, default 0 — max items to return for features/faces/edges/feature_map/loops; 0 = all)",
-        "lightweight": "boolean (optional, default false — features mode only: skip AccessSelections feature-tree rollbacks for fast crash-free scanning of large multi-body/surface parts; also auto-engaged when total bodies >= 25 or elapsed >= 25s)"
+        "lightweight": "boolean (optional, default false — features mode only: skip AccessSelections feature-tree rollbacks for fast crash-free scanning of large multi-body/surface parts; also auto-engaged when total bodies >= 25 or elapsed >= 25s)",
+        "density": "number (optional, mass_properties only — override density in kg/m^3; 0 uses document density; pass 1.0 for unit-density baseline comparison)",
+        "inertia_convention": "string (optional, mass_properties only — 'solidworks_engineering' (default) | 'physics_iso')",
+        "bbox_mode": "string (optional, geometry only — 'auto' (default) | 'conservative' | 'tight')"
       }
     },
     "output": "→ see execution-response.json — results encoded in CadState.Features list. mass_properties/geometry: flat 'key=value' strings. edges: a single JSON string {edge_count, edges:[{i,start,end,mid}]} (closed/circular edges also carry length). faces: a single JSON string {face_count, faces:[{i, planar, area, normal?, point?}]} (normal/point only for planar faces). features: a single consolidated JSON string {feature_count, features[], equations[]} — sketches carry a summary (counts [+circle]); NO raw segments. sketch: a single JSON string {name, sketch:{counts, segments[]}, plane} for the one named sketch. feature_map: a single JSON string {feature_count, map:[{feature, type, suppressed?, delta:{faces,edges,vertices}, consumed_edges:[{mid,len}], created_faces:[{point, normal?, planar, area}]}]} — coords in meters rounded to 6 decimals; delta/consumed/created present only for unsuppressed solid-affecting features (sketches/ref geometry are listed name+type only)."
@@ -854,7 +859,8 @@
         "defer_mate_rebuild": "boolean (optional, default false — for assembly graphs, set rebuild=false on every mate node except the last so EditRebuild3 runs once instead of per mate)",
         "sketch_mode": "string (optional, v0.9.15, default 'frozen' — 'frozen' (exact coords, recommended for reverse/TXT rebuild) | 'fully_defined' (SolidWorks FullyDefineSketch relations + driving dims, recommended for forward/drawing modeling) | 'auto_dimension' (driving dims only))",
         "graph_file": "string (optional, v0.12.2 — path to a UTF-8 JSON file containing the Feature Graph; recommended for 20+ node graphs)",
-        "base_dir": "string (optional, v0.12.2 — base directory for resolving relative component source.path entries in assembly graphs; defaults to graph_file's parent directory)"
+        "base_dir": "string (optional, v0.12.2 — base directory for resolving relative component source.path entries in assembly graphs; defaults to graph_file's parent directory)",
+        "patch_file": "string (optional — path to a declarative UTF-8 JSON patch ledger applied non-destructively before validation/compilation and recorded in applied_patches)"
       }
     },
     "output": "Per-node report string: COMPLETED (nodes built) or FAILED (feature-level error + how far it got). Partial geometry may remain on failure (CAD ops are not transactional). Not itself in the state_version/idempotency envelope; its sub-ops are."
@@ -996,7 +1002,9 @@
         "include_children": "boolean (optional, default false — for analysis_type='components', recursively populate children_tree[] for nested subassemblies)",
         "offset": "integer (optional, default 0 — 0-based pagination offset for components/mates/faces/edges on large assemblies)",
         "limit": "integer (optional, default 0 — max items to return for components/mates/faces/edges; 0 = all)",
-        "space": "string (optional, v0.9.17, default 'component' — 'component' (component-local coords) or 'world' (assembly-space coords transformed via component row-major transform) for faces/edges)"
+        "space": "string (optional, v0.9.17, default 'component' — 'component' (component-local coords) or 'world' (assembly-space coords transformed via component row-major transform) for faces/edges)",
+        "bbox_mode": "string (optional, geometry only — 'auto' (default) | 'conservative' | 'tight' for exact world-space component extrema)",
+        "precision": "integer (optional, default 6, range 6..12 — decimal places for assembly geometry bbox)"
       }
     },
     "output": "-> see execution-response.json - CadState.Features[0] = one consolidated JSON string"
@@ -1449,5 +1457,16 @@
       }
     },
     "output": "COMPLETED | level=L5|L4|... | verdict=... | <JSON STEP reverse report or multi-part assembly_ir_skeleton>"
+  },
+  "get_operation_status": {
+    "description": "Poll an interrupted write operation receipt by UUID without queueing behind the SolidWorks STA thread.",
+    "input": {
+      "operation_id": "n/a — read-only HTTP GET /api/tool/operations/{id}",
+      "state_version": "n/a — does not touch state_version",
+      "params": {
+        "operation_id": "string (required — UUID of the write operation to inspect)"
+      }
+    },
+    "output": "JSON receipt: {status: RUNNING|COMPLETED|FAILED|DUPLICATE|UNKNOWN|INVALID_ID, ...}"
   }
 }

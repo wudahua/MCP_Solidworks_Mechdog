@@ -954,30 +954,173 @@ namespace SolidworksExecution.Services
                 }
                 else if (analysisType == "geometry")
                 {
-                    // v0.3.6: assembly-level bounding box (SI meters) + top-level/leaf component counts.
-                    double[] box = asm.GetBox(0) as double[];
-                    if (box == null)
-                    {
-                        var rawBox = asm.GetBox(0) as object[];
-                        if (rawBox != null && rawBox.Length >= 6)
-                            box = System.Array.ConvertAll(rawBox, o => System.Convert.ToDouble(o));
-                    }
+                    string bboxMode = (p?.Value<string>("bbox_mode") ?? "auto").Trim().ToLowerInvariant();
+                    if (bboxMode != "auto" && bboxMode != "conservative" && bboxMode != "tight")
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "INVALID_PARAMETER", $"bbox_mode must be 'auto', 'conservative', or 'tight' (got '{bboxMode}').");
+                    int prec = p?.Value<int?>("precision") ?? 6;
+                    if (prec < 6 || prec > 12)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "INVALID_PARAMETER", "precision must be an integer from 6 to 12.");
+
                     int topCount = ComponentsInTreeOrder(modelDoc, asm).Count;
                     var geoObj = new JObject
                     {
                         ["component_count"] = topCount
                     };
-                    if (box != null && box.Length >= 6)
+                    if (bboxMode == "tight")
                     {
-                        geoObj["bbox_min_x"] = System.Math.Round(box[0], 6);
-                        geoObj["bbox_min_y"] = System.Math.Round(box[1], 6);
-                        geoObj["bbox_min_z"] = System.Math.Round(box[2], 6);
-                        geoObj["bbox_max_x"] = System.Math.Round(box[3], 6);
-                        geoObj["bbox_max_y"] = System.Math.Round(box[4], 6);
-                        geoObj["bbox_max_z"] = System.Math.Round(box[5], 6);
-                        geoObj["bbox_dx"] = System.Math.Round(box[3] - box[0], 6);
-                        geoObj["bbox_dy"] = System.Math.Round(box[4] - box[1], 6);
-                        geoObj["bbox_dz"] = System.Math.Round(box[5] - box[2], 6);
+                        try { asm.ResolveAllLightWeightComponents(false); } catch { }
+                        var leafComps = new List<IComponent2>();
+                        Action<IComponent2> collectLeaves = null;
+                        collectLeaves = (IComponent2 comp) =>
+                        {
+                            if (comp == null) return;
+                            try { if (comp.GetSuppression2() == 0) return; } catch { }
+                            object[] ch = null;
+                            try { ch = comp.GetChildren() as object[]; } catch { }
+                            if (ch != null && ch.Length > 0)
+                            {
+                                foreach (var co in ch) collectLeaves(co as IComponent2);
+                                return;
+                            }
+                            leafComps.Add(comp);
+                        };
+                        foreach (var tc in ComponentsInTreeOrder(modelDoc, asm)) collectLeaves(tc);
+
+                        double minX = double.PositiveInfinity, minY = double.PositiveInfinity, minZ = double.PositiveInfinity;
+                        double maxX = double.NegativeInfinity, maxY = double.NegativeInfinity, maxZ = double.NegativeInfinity;
+                        int evaluated = 0, fallbackCount = 0;
+                        double[][] worldDirs = {
+                            new[] { -1.0, 0.0, 0.0 }, new[] { 1.0, 0.0, 0.0 },
+                            new[] { 0.0, -1.0, 0.0 }, new[] { 0.0, 1.0, 0.0 },
+                            new[] { 0.0, 0.0, -1.0 }, new[] { 0.0, 0.0, 1.0 },
+                        };
+                        foreach (var lc in leafComps)
+                        {
+                            bool gotComp = false;
+                            try
+                            {
+                                var xf = lc.Transform2;
+                                var d = xf?.ArrayData as double[];
+                                if (d == null && xf?.ArrayData is object[] oa)
+                                    d = Array.ConvertAll(oa, o => Convert.ToDouble(o));
+                                if (d != null && d.Length >= 12)
+                                {
+                                    double s = (d.Length >= 13 && d[12] > 1e-9) ? d[12] : 1.0;
+                                    double c0x = d[0], c0y = d[1], c0z = d[2];
+                                    double c1x = d[3], c1y = d[4], c1z = d[5];
+                                    double c2x = d[6], c2y = d[7], c2z = d[8];
+                                    double tx = d[9], ty = d[10], tz = d[11];
+                                    var compPart = lc.GetModelDoc2() as IPartDoc;
+                                    var localBodies = compPart?.GetBodies2((int)swBodyType_e.swSolidBody, true) as object[];
+                                    if (localBodies != null && localBodies.Length > 0)
+                                    {
+                                        foreach (var bo in localBodies)
+                                        {
+                                            var b = bo as IBody2;
+                                            if (b == null) continue;
+                                            foreach (var w in worldDirs)
+                                            {
+                                                double dlx = w[0] * c0x + w[1] * c0y + w[2] * c0z;
+                                                double dly = w[0] * c1x + w[1] * c1y + w[2] * c1z;
+                                                double dlz = w[0] * c2x + w[1] * c2y + w[2] * c2z;
+                                                double lx = 0, ly = 0, lz = 0;
+                                                if (b.GetExtremePoint(dlx, dly, dlz, out lx, out ly, out lz))
+                                                {
+                                                    double wx = s * (lx * c0x + ly * c1x + lz * c2x) + tx;
+                                                    double wy = s * (lx * c0y + ly * c1y + lz * c2y) + ty;
+                                                    double wz = s * (lx * c0z + ly * c1z + lz * c2z) + tz;
+                                                    if (wx < minX) minX = wx; if (wx > maxX) maxX = wx;
+                                                    if (wy < minY) minY = wy; if (wy > maxY) maxY = wy;
+                                                    if (wz < minZ) minZ = wz; if (wz > maxZ) maxZ = wz;
+                                                    gotComp = true;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                if (!gotComp)
+                                {
+                                    object bInfo;
+                                    var wb = lc.GetBodies3((int)swBodyType_e.swSolidBody, out bInfo) as object[];
+                                    if (wb != null && wb.Length > 0)
+                                    {
+                                        foreach (var bo in wb)
+                                        {
+                                            var b = bo as IBody2;
+                                            if (b == null) continue;
+                                            foreach (var w in worldDirs)
+                                            {
+                                                double wx = 0, wy = 0, wz = 0;
+                                                if (b.GetExtremePoint(w[0], w[1], w[2], out wx, out wy, out wz))
+                                                {
+                                                    if (wx < minX) minX = wx; if (wx > maxX) maxX = wx;
+                                                    if (wy < minY) minY = wy; if (wy > maxY) maxY = wy;
+                                                    if (wz < minZ) minZ = wz; if (wz > maxZ) maxZ = wz;
+                                                    gotComp = true;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                if (!gotComp)
+                                {
+                                    var cb = lc.GetBox(false, false) as double[];
+                                    if (cb != null && cb.Length >= 6)
+                                    {
+                                        if (cb[0] < minX) minX = cb[0]; if (cb[3] > maxX) maxX = cb[3];
+                                        if (cb[1] < minY) minY = cb[1]; if (cb[4] > maxY) maxY = cb[4];
+                                        if (cb[2] < minZ) minZ = cb[2]; if (cb[5] > maxZ) maxZ = cb[5];
+                                        gotComp = true;
+                                        fallbackCount++;
+                                    }
+                                }
+                            }
+                            catch { fallbackCount++; }
+                            if (gotComp) evaluated++;
+                        }
+                        geoObj["evaluated_leaf_components"] = evaluated;
+                        geoObj["fallback_components"] = fallbackCount;
+                        geoObj["bbox_method"] = fallbackCount == 0 ? "component_extreme_point_world_tight" : "hybrid_extreme_point_with_box_fallback";
+                        geoObj["bbox_is_conservative"] = fallbackCount > 0;
+                        if (evaluated > 0 && !double.IsInfinity(minX))
+                        {
+                            geoObj["bbox_min_x"] = System.Math.Round(minX, prec);
+                            geoObj["bbox_min_y"] = System.Math.Round(minY, prec);
+                            geoObj["bbox_min_z"] = System.Math.Round(minZ, prec);
+                            geoObj["bbox_max_x"] = System.Math.Round(maxX, prec);
+                            geoObj["bbox_max_y"] = System.Math.Round(maxY, prec);
+                            geoObj["bbox_max_z"] = System.Math.Round(maxZ, prec);
+                            geoObj["bbox_dx"] = System.Math.Round(maxX - minX, prec);
+                            geoObj["bbox_dy"] = System.Math.Round(maxY - minY, prec);
+                            geoObj["bbox_dz"] = System.Math.Round(maxZ - minZ, prec);
+                        }
+                    }
+                    else
+                    {
+                        double[] box = asm.GetBox(0) as double[];
+                        if (box == null)
+                        {
+                            var rawBox = asm.GetBox(0) as object[];
+                            if (rawBox != null && rawBox.Length >= 6)
+                                box = System.Array.ConvertAll(rawBox, o => System.Convert.ToDouble(o));
+                        }
+                        geoObj["bbox_method"] = "transformed_component_aabb_conservative";
+                        geoObj["bbox_is_conservative"] = true;
+                        geoObj["bbox_approximation_reason"] = "assembly_GetBox_unions_rotated_component_local_AABBs_pass_bbox_mode_tight_for_exact";
+                        if (box != null && box.Length >= 6)
+                        {
+                            geoObj["bbox_min_x"] = System.Math.Round(box[0], prec);
+                            geoObj["bbox_min_y"] = System.Math.Round(box[1], prec);
+                            geoObj["bbox_min_z"] = System.Math.Round(box[2], prec);
+                            geoObj["bbox_max_x"] = System.Math.Round(box[3], prec);
+                            geoObj["bbox_max_y"] = System.Math.Round(box[4], prec);
+                            geoObj["bbox_max_z"] = System.Math.Round(box[5], prec);
+                            geoObj["bbox_dx"] = System.Math.Round(box[3] - box[0], prec);
+                            geoObj["bbox_dy"] = System.Math.Round(box[4] - box[1], prec);
+                            geoObj["bbox_dz"] = System.Math.Round(box[5] - box[2], prec);
+                        }
                     }
                     results.Add(geoObj.ToString(Newtonsoft.Json.Formatting.None));
                 }

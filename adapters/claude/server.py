@@ -268,6 +268,8 @@ def analyze_assembly(
     offset: Annotated[int, Field(ge=0, description="0-based pagination offset for components/mates/faces/edges on large assemblies")] = 0,
     limit: Annotated[int, Field(ge=0, description="Max items to return for components/mates/faces/edges (0 = all)")] = 0,
     space: Literal["component", "world"] = "component",
+    bbox_mode: Literal["auto", "conservative", "tight"] = "auto",
+    precision: Annotated[int, Field(ge=6, le=12, description="Decimal places for assembly geometry bbox; default 6, strict comparison typically 9")] = 6,
 ) -> str:
     """Analyze an ASSEMBLY document (read-only, does NOT change state).
     document: optional title or full path of an open assembly document (defaults to active).
@@ -303,6 +305,10 @@ def analyze_assembly(
         params["limit"] = limit
     if space == "world":
         params["space"] = "world"
+    if bbox_mode != "auto":
+        params["bbox_mode"] = bbox_mode
+    if precision != 6:
+        params["precision"] = precision
     return _call("analyze_assembly", params)
 
 
@@ -1654,6 +1660,8 @@ def add_edge_feature(
     conic_rho: float = 0.0,
     full_round_faces_json: str = "",
     resolve_only: bool = False,
+    fillet_policy: Literal["legacy", "strict", "verified"] = "legacy",
+    watch_targets_json: str = "",
 ) -> str:
     """Apply a 3D edge modifier to solid body edges (post-extrusion). Distinct from sketch fillet/chamfer.
     feature_type='fillet': rounds selected edge(s) with given radius_or_distance. Optional conic_type
@@ -1714,6 +1722,10 @@ def add_edge_feature(
         params["conic_rho"] = conic_rho
     if resolve_only:
         params["resolve_only"] = True
+    if feature_type == "fillet" and fillet_policy != "legacy":
+        params["fillet_policy"] = fillet_policy
+    if feature_type == "fillet" and watch_targets_json:
+        params["watch_targets_json"] = watch_targets_json
     if feature_type == "chamfer":
         params["chamfer_type"] = chamfer_type
         params["angle"] = angle
@@ -2041,12 +2053,27 @@ def save_document(file_path: str = "", document: str = "") -> str:
 # Tool: analyze_model
 # ---------------------------------------------------------------------------
 @mcp.tool(structured_output=False)
+def get_operation_status(operation_id: str) -> str:
+    """Poll an interrupted write by UUID. RUNNING means wait. UNKNOWN never authorizes replay.
+    Receipts are local to the current executor and retained for the last 512 writes.
+    """
+    from execution_client import operation_status
+    try:
+        return json.dumps(operation_status(operation_id), ensure_ascii=False)
+    except ValueError as exc:
+        return json.dumps(
+            {"status": "INVALID_ID", "operationId": operation_id, "error": str(exc)},
+            ensure_ascii=False,
+        )
+
+
+@mcp.tool(structured_output=False)
 def analyze_model(
     analysis_type: Literal["mass_properties", "geometry", "bodies", "edges", "faces", "features", "sketch", "feature_map", "loops", "decompose_25d", "quiddity", "step_fuse"],
     name: str = "",
     from_feature: str = "",
     to_feature: str = "",
-    near: str = "",
+    near: str | list[float] = "",
     k: int = 0,
     axis: str = "",
     precision: Annotated[int, Field(ge=6, le=12, description="Decimal places for geometry reads; default 6, strict reconstruction typically 9")] = 6,
@@ -2054,6 +2081,9 @@ def analyze_model(
     offset: Annotated[int, Field(ge=0, description="0-based pagination offset for features/faces/edges/feature_map/loops on large parts (default 0)")] = 0,
     limit: Annotated[int, Field(ge=0, description="Max items to return for features/faces/edges/feature_map/loops (0 = all; e.g. 8-25 to prevent 120s timeout on 600+ face parts)")] = 0,
     lightweight: bool = False,
+    density: Annotated[float, Field(ge=0, description="Optional override density in kg/m^3 for mass_properties (0 = use document material density; pass 1.0 for unit-density baseline comparison)")] = 0.0,
+    inertia_convention: Literal["solidworks_engineering", "physics_iso"] = "solidworks_engineering",
+    bbox_mode: Literal["auto", "conservative", "tight"] = "auto",
 ) -> str:
     """Analyze the active SolidWorks PART or ASSEMBLY document (read-only, does NOT change state).
     analysis_type='mass_properties': returns volume, surface_area, center of gravity (cx, cy, cz), mass,
@@ -2128,9 +2158,9 @@ def analyze_model(
 
     near / k / axis (edges and faces modes ONLY — a TARGETED read instead of the full dump): when you already
         know approximately where the geometry is (the common build-time case — you almost always do), pass
-        near='[x,y,z]' (a JSON string, meters) to return only the nearest entities to that point, each annotated
+        near=[x,y,z] (array, JSON string or comma-separated meters) to return only the nearest entities to that point, each annotated
         with `dist` (meters) and still carrying its STABLE full-enumeration index `i` (so selection is unchanged).
-        k (default 0 = no cap): keep only the k nearest. axis='[x,y,z]' (optional JSON string): keep only entities
+        k: keep the k nearest (default 50 when near is supplied without a limit). axis='[x,y,z]' (optional JSON string): keep only entities
         whose direction is ~parallel to axis — for faces that's the planar-face NORMAL (e.g. axis='[0,0,1]' → only
         faces on +Z planes), for edges the chord direction. The response adds total_edge_count/total_face_count so
         you know how many were filtered out. Omitting near preserves the exact historical full-dump behavior.
@@ -2199,6 +2229,22 @@ def analyze_model(
         result["source_face_count"] = len(all_faces)
         return json.dumps(result, ensure_ascii=False, separators=(",", ":"))
 
+    if analysis_type in ("edges", "faces") and near != "":
+        try:
+            point = near
+            if isinstance(point, str):
+                point = point.strip()
+                point = json.loads(point) if point.startswith("[") else [float(v) for v in point.split(",")]
+            if not isinstance(point, list) or len(point) != 3 or not all(
+                type(v) in (int, float) and math.isfinite(v) for v in point
+            ):
+                raise ValueError
+            near = json.dumps(point)
+        except (ValueError, TypeError, OverflowError):
+            _fail("FAILED | INVALID_PARAMETER | near requires three finite coordinates in meters.")
+        if k == 0 and limit == 0:
+            k = 50
+
     params = {
         "analysis_type": analysis_type, "name": name,
         "from_feature": from_feature, "to_feature": to_feature,
@@ -2212,6 +2258,12 @@ def analyze_model(
         params["limit"] = limit
     if lightweight:
         params["lightweight"] = True
+    if density and density > 0:
+        params["density"] = density
+    if inertia_convention != "solidworks_engineering":
+        params["inertia_convention"] = inertia_convention
+    if bbox_mode != "auto":
+        params["bbox_mode"] = bbox_mode
     return _call("analyze_model", params)
 
 
@@ -3629,66 +3681,23 @@ def _ir_validation_errors(graph_obj) -> list:
     return validate_graph(graph_obj)
 
 
-def _resolve_relative_component_paths(graph_obj: dict, base_dir: str) -> dict:
+def _resolve_relative_component_paths(graph_obj: dict, base_dir: str, *, pkg_root: str = "", explicit_base: bool = False) -> dict:
     """Resolve relative component source.path (and crosscad-package/1 part_key via manifest.json)
     against base_dir (non-mutating copy)."""
     if not base_dir or not isinstance(graph_obj, dict):
         return graph_obj
-    nodes = graph_obj.get("nodes")
-    if not isinstance(nodes, list):
+    try:
+        compiler_dir = os.path.normpath(
+            os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "compiler", "solidworks")
+        )
+        if compiler_dir not in sys.path:
+            sys.path.insert(0, compiler_dir)
+        from pycompiler.compiler import resolve_package_component_paths
+        return resolve_package_component_paths(
+            graph_obj, base_dir=base_dir, pkg_root=pkg_root, explicit_base=explicit_base
+        )
+    except Exception:
         return graph_obj
-    abs_base = os.path.abspath(base_dir)
-    # v0.20.1 (Direction B): Load optional crosscad-package/1 manifest.json so part_key-only
-    # components (including nested subassemblies) resolve directly to their package IR files.
-    pkg_key_map: dict[str, str] = {}
-    manifest_path = os.path.join(abs_base, "manifest.json")
-    if os.path.isfile(manifest_path):
-        try:
-            with open(manifest_path, "r", encoding="utf-8-sig") as mfh:
-                mobj = json.load(mfh)
-            if isinstance(mobj, dict):
-                for rec in (mobj.get("parts") or []):
-                    if isinstance(rec, dict) and rec.get("part_key") and rec.get("ir_path"):
-                        pkg_key_map[str(rec["part_key"]).casefold()] = str(rec["ir_path"])
-                for rec in (mobj.get("assemblies") or []):
-                    if isinstance(rec, dict) and rec.get("asm_key") and rec.get("ir_path"):
-                        pkg_key_map[str(rec["asm_key"]).casefold()] = str(rec["ir_path"])
-        except Exception:
-            pkg_key_map = {}
-
-    changed = False
-    new_nodes = []
-    for n in nodes:
-        if isinstance(n, dict) and n.get("type") == "component":
-            n2 = dict(n)
-            src = n2.get("source")
-            if isinstance(src, dict):
-                p = str(src.get("path") or "").strip()
-                if not p and src.get("part_key") and pkg_key_map:
-                    rel_ir = pkg_key_map.get(str(src["part_key"]).strip().casefold())
-                    if rel_ir:
-                        src2 = dict(src)
-                        src2["path"] = os.path.normpath(os.path.join(abs_base, rel_ir))
-                        n2["source"] = src2
-                        changed = True
-                elif p and not os.path.isabs(p):
-                    src2 = dict(src)
-                    src2["path"] = os.path.normpath(os.path.join(abs_base, p))
-                    n2["source"] = src2
-                    changed = True
-            if isinstance(n2.get("subassembly_graph"), dict):
-                sub2 = _resolve_relative_component_paths(n2["subassembly_graph"], abs_base)
-                if sub2 is not n2["subassembly_graph"]:
-                    n2["subassembly_graph"] = sub2
-                    changed = True
-            new_nodes.append(n2)
-        else:
-            new_nodes.append(n)
-    if not changed:
-        return graph_obj
-    out = dict(graph_obj)
-    out["nodes"] = new_nodes
-    return out
 
 
 def _load_graph_input(graph: str = "", graph_file: str = "", base_dir: str = "") -> tuple[dict, str]:
@@ -3700,7 +3709,9 @@ def _load_graph_input(graph: str = "", graph_file: str = "", base_dir: str = "")
         return {}, "INVALID_PARAMETER | pass either graph OR graph_file, not both"
     if not has_str and not has_file:
         return {}, "MISSING_PARAMETER | either graph or graph_file is required"
-    resolved_base = base_dir.strip() if base_dir else ""
+    explicit_base = bool(base_dir and base_dir.strip())
+    resolved_base = base_dir.strip() if explicit_base else ""
+    detected_pkg_root = ""
     if has_file:
         gpath = os.path.abspath(graph_file.strip())
         if not os.path.isfile(gpath):
@@ -3710,18 +3721,16 @@ def _load_graph_input(graph: str = "", graph_file: str = "", base_dir: str = "")
                 graph_obj = json.load(fh)
         except Exception as ex:
             return {}, f"INVALID_JSON | failed to parse graph_file '{gpath}': {ex}"
+        gdir = os.path.dirname(gpath)
+        parent_dir = os.path.dirname(gdir)
+        # v0.20.1 / Commit 7: Auto-detect crosscad-package/1 root for both assemblies/ and parts/.
+        if (
+            os.path.basename(gdir).lower() in ("assemblies", "parts")
+            and os.path.isfile(os.path.join(parent_dir, "manifest.json"))
+        ):
+            detected_pkg_root = parent_dir
         if not resolved_base:
-            gdir = os.path.dirname(gpath)
-            parent_dir = os.path.dirname(gdir)
-            # v0.20.1 (Direction B): When loading <pkg>/assemblies/<asm>.ir.json without explicit
-            # base_dir, anchor relative paths (e.g. parts/<key>.ir.json) at the crosscad-package/1 root.
-            if (
-                os.path.basename(gdir).lower() == "assemblies"
-                and os.path.isfile(os.path.join(parent_dir, "manifest.json"))
-            ):
-                resolved_base = parent_dir
-            else:
-                resolved_base = gdir
+            resolved_base = detected_pkg_root or gdir
     else:
         try:
             graph_obj = json.loads(graph)
@@ -3729,8 +3738,11 @@ def _load_graph_input(graph: str = "", graph_file: str = "", base_dir: str = "")
             return {}, f"INVALID_JSON | {ex}"
     if not isinstance(graph_obj, dict):
         return {}, "INVALID_GRAPH | graph root must be a JSON object"
-    if resolved_base:
-        graph_obj = _resolve_relative_component_paths(graph_obj, resolved_base)
+    if resolved_base or detected_pkg_root:
+        graph_obj = _resolve_relative_component_paths(
+            graph_obj, resolved_base or detected_pkg_root,
+            pkg_root=detected_pkg_root, explicit_base=explicit_base,
+        )
     return graph_obj, ""
 
 
@@ -6703,11 +6715,15 @@ def _run_graph(graph_obj, fresh_document, *, close_previous: bool = False,
                 err = result.error or {}
                 err_code = str(err.get("code") or "")
                 err_msg = str(err.get("message") or "")
+                is_still_running = (err_code == "OPERATION_STILL_RUNNING")
+                is_unsafe = (err_code == "RESUME_UNSAFE")
                 is_disconnect = (
-                    err_code in ("COM_ATTACH_FAILED", "NODE_UNEXPECTED")
+                    not is_still_running
+                    and not is_unsafe
+                    and err_code in ("COM_ATTACH_FAILED", "NODE_UNEXPECTED", "OPERATION_UNCONFIRMED")
                     and any(tok in err_msg for tok in (
                         "0x800706BE", "0x800706BA", "COM", "ConnectError", "ReadTimeout",
-                        "RemoteProtocolError", "disconnect", "Connection",
+                        "RemoteProtocolError", "disconnect", "Connection", "operation_id=",
                         "10054", "10053", "10060", "远程主机", "强迫关闭", "reset by peer", "broken pipe",
                     ))
                 )
@@ -6753,11 +6769,16 @@ def _run_graph(graph_obj, fresh_document, *, close_previous: bool = False,
             for e in result.node_log
             if isinstance(e, dict) and e.get("id") and (e.get("feature_name") or e.get("feature"))
         }
-        if nf and len(nf) <= 40:
+        if nf and len(nf) <= 300:
             summary += " | node_features=" + json.dumps(nf, ensure_ascii=False, separators=(",", ":"))
-    if discard_on_failure and fresh_document and opened_doc_title and result.status != "COMPLETED":
+    _res_err = getattr(result, "error", None)
+    unconfirmed = (
+        ("operation_id=" in str(_res_err))
+        or ((_res_err or {}).get("code") in ("OPERATION_UNCONFIRMED", "OPERATION_STILL_RUNNING", "RESUME_UNSAFE"))
+    )
+    if discard_on_failure and fresh_document and opened_doc_title and result.status != "COMPLETED" and not unconfirmed:
         try:
-            _call_raw("close_document", {"title": opened_doc_title})
+            _call_raw("close_document", {"document": opened_doc_title})
             summary += f" | discarded_failed_document={opened_doc_title}"
         except Exception:  # noqa: BLE001
             pass
@@ -6793,6 +6814,7 @@ def submit_feature_graph(
     sketch_mode: Literal["frozen", "auto_dimension", "fully_defined"] = "frozen",
     graph_file: str = "",
     base_dir: str = "",
+    patch_file: str = "",
 ) -> str:
     """Build a part (or assembly) from a Feature Graph IR in ONE call — the deterministic
     compiler lowers each IR node to the right low-level tool sequence and resolves references
@@ -6854,12 +6876,35 @@ def submit_feature_graph(
             "FAILED | VALIDATION_FAILED | received a top-level save_analysis artifact instead of a Feature Graph IR; "
             "pass artifact['ir']['graph'] to submit_feature_graph or call rebuild_from_ir(artifact_path=...)."
         )
+    if isinstance(graph_obj, dict) and patch_file and patch_file.strip():
+        pf_path = os.path.abspath(patch_file.strip())
+        if not os.path.isfile(pf_path):
+            _fail(f"FAILED | FILE_NOT_FOUND | patch_file not found: {pf_path}")
+        try:
+            with open(pf_path, "r", encoding="utf-8-sig") as pfh:
+                patch_obj = json.load(pfh)
+            compiler_dir = os.path.normpath(
+                os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "compiler", "solidworks")
+            )
+            if compiler_dir not in sys.path:
+                sys.path.insert(0, compiler_dir)
+            from pycompiler.ir_schema import apply_ir_patch
+            part_key = ""
+            if graph_file and graph_file.strip():
+                part_key = os.path.splitext(os.path.basename(graph_file.strip()))[0]
+                if part_key.lower().endswith(".ir"):
+                    part_key = part_key[:-3]
+            graph_obj, _ = apply_ir_patch(graph_obj, patch_obj, part_key=part_key)
+        except Exception as pex:
+            _fail(f"FAILED | INVALID_PATCH | {pf_path}: {pex}")
     if defer_mate_rebuild and isinstance(graph_obj, dict) and not graph_obj.get("defer_mate_rebuild"):
         graph_obj = dict(graph_obj)
         graph_obj["defer_mate_rebuild"] = True
-    if isinstance(graph_obj, dict) and sketch_mode != "frozen":
+    if isinstance(graph_obj, dict):
         graph_obj = dict(graph_obj)
-        if sketch_mode == "fully_defined" and "fully_define_sketches" not in graph_obj:
+        if sketch_mode == "frozen":
+            graph_obj.setdefault("sketch_mode", "frozen")
+        elif sketch_mode == "fully_defined" and "fully_define_sketches" not in graph_obj:
             graph_obj["fully_define_sketches"] = True
         elif sketch_mode == "auto_dimension" and "auto_dimension_sketches" not in graph_obj:
             graph_obj["auto_dimension_sketches"] = True

@@ -203,38 +203,67 @@ namespace SolidworksExecution.Services
                             stage: "mass_properties");
                     }
 
-                    // GetMassProperties2 layout (SI):
-                    //   [0..2] = cx, cy, cz (m)
-                    //   [3] = volume (m^3), [4] = surface_area (m^2), [5] = mass (kg)
-                    //   [6..11] = Ixx, Iyy, Izz, Ixy, Izx, Iyz (kg*m^2, about center of mass, aligned with output CS)
-                    results.Add(string.Format(System.Globalization.CultureInfo.InvariantCulture, "volume={0:R}", props[3]));
-                    results.Add(string.Format(System.Globalization.CultureInfo.InvariantCulture, "surface_area={0:R}", props[4]));
-                    results.Add(string.Format(System.Globalization.CultureInfo.InvariantCulture, "cx={0:R}", props[0]));
-                    results.Add(string.Format(System.Globalization.CultureInfo.InvariantCulture, "cy={0:R}", props[1]));
-                    results.Add(string.Format(System.Globalization.CultureInfo.InvariantCulture, "cz={0:R}", props[2]));
+                    double? reqDensity = p?.Value<double?>("density");
+                    string inertiaConv = (p?.Value<string>("inertia_convention") ?? "solidworks_engineering").Trim().ToLowerInvariant();
+                    if (inertiaConv != "solidworks_engineering" && inertiaConv != "physics_iso")
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "INVALID_PARAMETER", $"inertia_convention must be 'solidworks_engineering' or 'physics_iso' (got '{inertiaConv}').");
+
+                    double docDensity = (props.Length >= 6 && props[3] > 0.0) ? props[5] / props[3] : 1000.0;
+                    bool overrideDensity = reqDensity.HasValue && reqDensity.Value > 0.0;
+                    double effDensity = overrideDensity ? reqDensity.Value : docDensity;
+                    double densityScale = (overrideDensity && docDensity > 0.0) ? (effDensity / docDensity) : 1.0;
+                    var inv = System.Globalization.CultureInfo.InvariantCulture;
+
+                    results.Add(string.Format(inv, "volume={0:R}", props[3]));
+                    results.Add(string.Format(inv, "surface_area={0:R}", props[4]));
+                    results.Add(string.Format(inv, "cx={0:R}", props[0]));
+                    results.Add(string.Format(inv, "cy={0:R}", props[1]));
+                    results.Add(string.Format(inv, "cz={0:R}", props[2]));
                     if (props.Length >= 6)
                     {
-                        results.Add(string.Format(System.Globalization.CultureInfo.InvariantCulture, "mass={0:R}", props[5]));
-                        double density = props[3] > 0.0 ? props[5] / props[3] : 0.0;
-                        results.Add(string.Format(System.Globalization.CultureInfo.InvariantCulture, "density={0:R}", density));
+                        results.Add(string.Format(inv, "mass={0:R}", props[5] * densityScale));
+                        results.Add(string.Format(inv, "density={0:R}", effDensity));
+                        if (overrideDensity)
+                        {
+                            results.Add(string.Format(inv, "document_density={0:R}", docDensity));
+                            results.Add($"density_normalized={(Math.Abs(effDensity - 1.0) < 1e-12 ? "true" : "false")}");
+                        }
                     }
                     if (props.Length >= 12)
                     {
-                        results.Add(string.Format(System.Globalization.CultureInfo.InvariantCulture, "Ixx={0:R}", props[6]));
-                        results.Add(string.Format(System.Globalization.CultureInfo.InvariantCulture, "Iyy={0:R}", props[7]));
-                        results.Add(string.Format(System.Globalization.CultureInfo.InvariantCulture, "Izz={0:R}", props[8]));
-                        results.Add(string.Format(System.Globalization.CultureInfo.InvariantCulture, "Ixy={0:R}", props[9]));
-                        results.Add(string.Format(System.Globalization.CultureInfo.InvariantCulture, "Ixz={0:R}", props[10]));
-                        results.Add(string.Format(System.Globalization.CultureInfo.InvariantCulture, "Iyz={0:R}", props[11]));
+                        double ixx = props[6] * densityScale;
+                        double iyy = props[7] * densityScale;
+                        double izz = props[8] * densityScale;
+                        double engIxy = props[9] * densityScale;
+                        double engIxz = props[10] * densityScale;
+                        double engIyz = props[11] * densityScale;
+                        double pxy = -engIxy, pxz = -engIxz, pyz = -engIyz;
+                        bool isPhys = inertiaConv == "physics_iso";
+                        results.Add(string.Format(inv, "Ixx={0:R}", ixx));
+                        results.Add(string.Format(inv, "Iyy={0:R}", iyy));
+                        results.Add(string.Format(inv, "Izz={0:R}", izz));
+                        results.Add(string.Format(inv, "Ixy={0:R}", isPhys ? pxy : engIxy));
+                        results.Add(string.Format(inv, "Ixz={0:R}", isPhys ? pxz : engIxz));
+                        results.Add(string.Format(inv, "Iyz={0:R}", isPhys ? pyz : engIyz));
                         results.Add("inertia_frame=center_of_mass_aligned");
-                        // v0.9.12: Explicit product-of-inertia sign convention. SolidWorks GetMassProperties2
-                        // reports engineering products (+integral(xy dm)), whereas the standard physics/ISO
-                        // inertia tensor uses negated off-diagonal terms (-integral(xy dm)).
-                        results.Add("inertia_product_sign=solidworks_engineering");
+                        results.Add($"inertia_product_sign={(isPhys ? "physics_iso" : "solidworks_engineering")}");
+                        results.Add("inertia_unit=kg*m^2");
                         results.Add($"mass_prop_accuracy_level={mpAccLevel}");
-                        results.Add(string.Format(System.Globalization.CultureInfo.InvariantCulture, "tensor_Ixy={0:R}", -props[9]));
-                        results.Add(string.Format(System.Globalization.CultureInfo.InvariantCulture, "tensor_Ixz={0:R}", -props[10]));
-                        results.Add(string.Format(System.Globalization.CultureInfo.InvariantCulture, "tensor_Iyz={0:R}", -props[11]));
+                        results.Add(string.Format(inv, "tensor_Ixy={0:R}", pxy));
+                        results.Add(string.Format(inv, "tensor_Ixz={0:R}", pxz));
+                        results.Add(string.Format(inv, "tensor_Iyz={0:R}", pyz));
+                        double[] pMoments;
+                        double[][] pAxes;
+                        string degen;
+                        ComputePrincipalInertia(ixx, iyy, izz, pxy, pxz, pyz, out pMoments, out pAxes, out degen);
+                        results.Add(string.Format(inv, "principal_moments=[{0:R},{1:R},{2:R}]", pMoments[0], pMoments[1], pMoments[2]));
+                        results.Add(string.Format(inv,
+                            "principal_axes=[[{0:R},{1:R},{2:R}],[{3:R},{4:R},{5:R}],[{6:R},{7:R},{8:R}]]",
+                            pAxes[0][0], pAxes[0][1], pAxes[0][2],
+                            pAxes[1][0], pAxes[1][1], pAxes[1][2],
+                            pAxes[2][0], pAxes[2][1], pAxes[2][2]));
+                        results.Add($"principal_axes_degeneracy={degen}");
                     }
                 }
                 else if (analysisType == "geometry")
@@ -275,36 +304,43 @@ namespace SolidworksExecution.Services
                     results.Add($"edges={totalEdges}");
                     results.Add($"vertices={totalVerts}");
                     object[] bboxBodies = countBodies;
-                    // v0.5.10: On large parts (>300 faces, e.g. 685-face Excavator / 761-face wheel03),
-                    // 6-dir GetExtremePoint and per-face GetArea() census can exceed 120s COM timeout.
-                    // Use fast GetBodyBox() and skip per-face census on >300 faces so save_analysis never times out.
+                    string bboxMode = (p?.Value<string>("bbox_mode") ?? "auto").Trim().ToLowerInvariant();
+                    if (bboxMode != "auto" && bboxMode != "conservative" && bboxMode != "tight")
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "INVALID_PARAMETER", $"bbox_mode must be 'auto', 'conservative', or 'tight' (got '{bboxMode}').");
+                    int gOffset = Math.Max(0, p?.Value<int?>("offset") ?? 0);
+                    int gLimit = Math.Max(0, p?.Value<int?>("limit") ?? 0);
+                    // Preserve exact v0.5.10 literal guard strings tested by test_v0510_sw2026_fixes.py.
                     bool isLargePart = totalFaces > 300;
-                    if (TryReadBoundingBox(bboxBodies, out double[] bbox, fastMode: isLargePart))
+                    bool useFastBbox = bboxMode == "conservative" || (bboxMode == "auto" && isLargePart);
+                    bool bboxOk = bboxMode == "auto"
+                        ? TryReadBoundingBox(bboxBodies, out double[] bboxAuto, fastMode: isLargePart)
+                        : TryReadBoundingBox(bboxBodies, out bboxAuto, fastMode: useFastBbox);
+                    if (bboxOk)
                     {
-                        results.Add($"bbox_min_x={R6(bbox[0]):G6}");
-                        results.Add($"bbox_min_y={R6(bbox[1]):G6}");
-                        results.Add($"bbox_min_z={R6(bbox[2]):G6}");
-                        results.Add($"bbox_max_x={R6(bbox[3]):G6}");
-                        results.Add($"bbox_max_y={R6(bbox[4]):G6}");
-                        results.Add($"bbox_max_z={R6(bbox[5]):G6}");
-                        results.Add($"bbox_dx={R6(bbox[3] - bbox[0]):G6}");
-                        results.Add($"bbox_dy={R6(bbox[4] - bbox[1]):G6}");
-                        results.Add($"bbox_dz={R6(bbox[5] - bbox[2]):G6}");
-                        results.Add($"bbox_method={(isLargePart ? "body_box_conservative" : "extreme_point_tight")}");
-                        results.Add($"bbox_is_conservative={(isLargePart ? "true" : "false")}");
+                        double[] bbox = bboxAuto;
+                        results.Add($"bbox_min_x={R6(bbox[0]):G12}");
+                        results.Add($"bbox_min_y={R6(bbox[1]):G12}");
+                        results.Add($"bbox_min_z={R6(bbox[2]):G12}");
+                        results.Add($"bbox_max_x={R6(bbox[3]):G12}");
+                        results.Add($"bbox_max_y={R6(bbox[4]):G12}");
+                        results.Add($"bbox_max_z={R6(bbox[5]):G12}");
+                        results.Add($"bbox_dx={R6(bbox[3] - bbox[0]):G12}");
+                        results.Add($"bbox_dy={R6(bbox[4] - bbox[1]):G12}");
+                        results.Add($"bbox_dz={R6(bbox[5] - bbox[2]):G12}");
+                        results.Add($"bbox_method={(useFastBbox ? "body_box_conservative" : "extreme_point_tight")}");
+                        results.Add($"bbox_is_conservative={(useFastBbox ? "true" : "false")}");
+                        if (useFastBbox)
+                            results.Add($"bbox_approximation_reason={(bboxMode == "conservative" ? "requested_conservative_mode" : "auto_large_part_over_300_faces_pass_bbox_mode_tight_for_exact")}");
                     }
-                    if (isLargePart)
+                    if (isLargePart && gOffset == 0 && gLimit == 0)
                     {
                         results.Add($"face_type_census_skipped=large_part(faces={totalFaces})");
                     }
                     else
                     {
-                        // v0.2.6 (#3): face_type_census grouped by surface kind (plane/cylinder/cone/torus/sphere/bspline/other)
-                        // with count and total area (m^2), so one geometry call catches topology/surface-type errors.
-                        results.Add($"face_type_census={BuildFaceTypeCensusJson(bboxBodies)}");
-                        // v0.2.10: When a part has both solid and surface bodies, also emit surface_face_type_census
-                        // so callers can verify twisted loft / trimmed surface areas directly.
-                        if (bodyCount > 0 && sheetBodies != null && sheetBodies.Length > 0)
+                        results.Add($"face_type_census={BuildFaceTypeCensusJson(bboxBodies, gOffset, gLimit, totalFaces)}");
+                        if (bodyCount > 0 && sheetBodies != null && sheetBodies.Length > 0 && gOffset == 0 && gLimit == 0)
                             results.Add($"surface_face_type_census={BuildFaceTypeCensusJson(sheetBodies)}");
                     }
                 }
@@ -823,6 +859,7 @@ namespace SolidworksExecution.Services
             {
                 var seen = new HashSet<string>();
                 var seenDims = new HashSet<string>();
+                var priorFeatureNames = new HashSet<string>(StringComparer.Ordinal);
                 var feat = modelDoc.FirstFeature() as IFeature;
                 int guard = 0;
                 while (feat != null && guard++ < 5000)
@@ -843,11 +880,12 @@ namespace SolidworksExecution.Services
                             }
                             else
                             {
-                                featArr.Add(BuildFeatureJson(feat, modelDoc, seenDims, false));
+                                featArr.Add(BuildFeatureJson(feat, modelDoc, seenDims, false, priorFeatureNames));
                             }
                         }
                         meaningful++;
                     }
+                    priorFeatureNames.Add(feat.Name);
 
                     var sub = feat.GetFirstSubFeature() as IFeature;
                     int subGuard = 0;
@@ -864,13 +902,14 @@ namespace SolidworksExecution.Services
                                 }
                                 else
                                 {
-                                    var sj = BuildFeatureJson(sub, modelDoc, seenDims, false);
+                                    var sj = BuildFeatureJson(sub, modelDoc, seenDims, false, priorFeatureNames);
                                     sj["in_folder"] = feat.Name;
                                     featArr.Add(sj);
                                 }
                             }
                             meaningful++;
                         }
+                        priorFeatureNames.Add(sub.Name);
                         sub = sub.GetNextSubFeature() as IFeature;
                     }
 
@@ -909,7 +948,7 @@ namespace SolidworksExecution.Services
         // seenDims: cross-feature dimension dedup (null = no dedup, e.g. a single-sketch read).
         // fullSketch: true = emit every sketch segment (the 'sketch' detail mode); false = a compact
         // summary (counts + an inline circle for the common single-full-circle profile, no segments).
-        private JObject BuildFeatureJson(IFeature feat, IModelDoc2 modelDoc, HashSet<string> seenDims, bool fullSketch)
+        private JObject BuildFeatureJson(IFeature feat, IModelDoc2 modelDoc, HashSet<string> seenDims, bool fullSketch, HashSet<string> priorFeatureNames = null)
         {
             var fj = new JObject();
             fj["name"] = feat.Name;
@@ -947,7 +986,7 @@ namespace SolidworksExecution.Services
             else if (type == "EdgeFlange")
                 TryReadEdgeFlange(feat, modelDoc, fj);
             else if (type == "MirrorPattern" || type == "MirrorSolid")
-                TryReadMirror(feat, modelDoc, fj);
+                TryReadMirror(feat, modelDoc, fj, priorFeatureNames);
             else if (type == "HoleWzd")
                 TryReadHoleWizard(feat, modelDoc, fj);
 
@@ -3677,7 +3716,7 @@ namespace SolidworksExecution.Services
         // reproducible without guessing what it mirrors. Plane/PatternFeatureArray sit behind
         // AccessSelections (temporarily rolls the model back); always released in finally — same
         // non-destructive discipline as feature_map. Best-effort: a failure just omits the block.
-        private void TryReadMirror(IFeature feat, IModelDoc2 modelDoc, JObject fj)
+        private void TryReadMirror(IFeature feat, IModelDoc2 modelDoc, JObject fj, HashSet<string> priorFeatureNames = null)
         {
             try
             {
@@ -3730,14 +3769,54 @@ namespace SolidworksExecution.Services
                             {
                                 var bnames = new JArray();
                                 bool anySheet = false;
+                                bool anyUnresolvedBodyName = false;
                                 foreach (var bo in pbArr)
                                 {
                                     var b2 = bo as IBody2;
                                     var bn = b2?.Name;
-                                    if (!string.IsNullOrEmpty(bn)) bnames.Add(bn);
+                                    if (!string.IsNullOrEmpty(bn))
+                                    {
+                                        if (priorFeatureNames == null || priorFeatureNames.Contains(bn))
+                                        {
+                                            bnames.Add(bn);
+                                        }
+                                        else
+                                        {
+                                            // Avoid leaking a post-mirror feature name (e.g. merged body renamed to tail fillet)
+                                            string priorHit = null;
+                                            try
+                                            {
+                                                var bFeats = b2.GetFeatures() as object[];
+                                                if (bFeats != null)
+                                                {
+                                                    foreach (var bfo in bFeats)
+                                                    {
+                                                        var bf = bfo as IFeature;
+                                                        if (bf != null && !string.IsNullOrEmpty(bf.Name) && priorFeatureNames.Contains(bf.Name))
+                                                            priorHit = bf.Name;
+                                                    }
+                                                }
+                                            }
+                                            catch { }
+                                            if (priorHit != null)
+                                            {
+                                                bnames.Add(priorHit);
+                                                smj["body_names_source"] = "history_before_mirror";
+                                            }
+                                            else
+                                            {
+                                                anyUnresolvedBodyName = true;
+                                            }
+                                        }
+                                    }
                                     try { if (b2 != null && b2.GetType() == (int)swBodyType_e.swSheetBody) anySheet = true; } catch { }
                                 }
                                 if (bnames.Count > 0) smj["body_names"] = bnames;
+                                else if (anyUnresolvedBodyName)
+                                {
+                                    smj["body_names_unavailable"] = true;
+                                    smj["body_names_unavailable_reason"] = "rollback_skipped_merged_body";
+                                }
                                 if (anySheet) smj["is_surface_body"] = true;
                             }
                         }
@@ -3904,8 +3983,19 @@ namespace SolidworksExecution.Services
                 try { if (!def.KeepFeatures) flj["keep_features"] = false; } catch { }
                 try { if (def.ConstantWidth) flj["constant_width"] = true; } catch { }
                 try { int ft = def.Type; if (ft != 0) flj["fillet_type"] = ft; } catch { }
+                try
+                {
+                    var outFaces = feat.GetFaces() as object[];
+                    flj["created_face_count"] = outFaces?.Length ?? 0;
+                }
+                catch { }
                 bool acc = false;
                 try { acc = !_skipAccessSelections && def.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
+                if (!acc)
+                {
+                    flj["edges_unavailable"] = true;
+                    flj["edges_unavailable_reason"] = _skipAccessSelections ? "rollback_budget_skipped" : "access_selections_failed";
+                }
                 if (acc)
                 {
                     try
@@ -4062,6 +4152,11 @@ namespace SolidworksExecution.Services
                         {
                             flj["edge_count"] = earr.Count;
                             flj["edges"] = earr;
+                        }
+                        else if (flj["face_set1"] == null && flj["faces"] == null)
+                        {
+                            flj["edges_unavailable"] = true;
+                            flj["edges_unavailable_reason"] = "empty_selection_readback";
                         }
                         if (srcFaces > 0 || srcLoops > 0 || srcFeatures > 0)
                         {
@@ -4538,6 +4633,44 @@ namespace SolidworksExecution.Services
                 // reversed=true means opposite. For cuts, raw SW ReverseDirection is inverted above
                 // so `rev` denotes the material-removal direction along the same canonical normal.
                 ej["reversed"] = rev;
+                ej["reverse_native"] = ed.ReverseDirection;
+                try
+                {
+                    ISketch skParent = null;
+                    var parentsW = feat.GetParents() as object[];
+                    if (parentsW != null)
+                        foreach (var po in parentsW)
+                            if (po is IFeature pf && pf.GetTypeName2() == "ProfileFeature")
+                            { skParent = pf.GetSpecificFeature2() as ISketch; if (skParent != null) break; }
+                    if (skParent == null)
+                    {
+                        var sfW = feat.GetFirstSubFeature() as IFeature;
+                        int sgW = 0;
+                        while (sfW != null && sgW++ < 20)
+                        {
+                            if (sfW.GetTypeName2() == "ProfileFeature")
+                            { skParent = sfW.GetSpecificFeature2() as ISketch; if (skParent != null) break; }
+                            sfW = sfW.GetNextSubFeature() as IFeature;
+                        }
+                    }
+                    if (skParent != null)
+                    {
+                        var sp = ReadSketchPlane(skParent);
+                        double[] nVec = null;
+                        string pref = sp?.Value<string>("ref");
+                        if (pref == "Front Plane") nVec = new[] { 0.0, 0.0, 1.0 };
+                        else if (pref == "Top Plane") nVec = new[] { 0.0, 1.0, 0.0 };
+                        else if (pref == "Right Plane") nVec = new[] { 1.0, 0.0, 0.0 };
+                        else if (sp?["normal"] is JArray na && na.Count >= 3)
+                            nVec = new[] { na[0].Value<double>(), na[1].Value<double>(), na[2].Value<double>() };
+                        if (nVec != null)
+                        {
+                            double sgn = rev ? -1.0 : 1.0;
+                            ej["world_direction"] = new JArray { R6(nVec[0] * sgn), R6(nVec[1] * sgn), R6(nVec[2] * sgn) };
+                        }
+                    }
+                }
+                catch { }
                 if (ed2 != null && ed2.IsThinFeature())
                 {
                     int thinType = ed2.ThinWallType;
@@ -4567,10 +4700,19 @@ namespace SolidworksExecution.Services
                     catch { }
                     try
                     {
-                        if (ed2.BothDirections && ed2.GetEndCondition(false) == (int)swEndConditions_e.swEndCondBlind)
+                        if (ed2.BothDirections)
                         {
-                            double d2 = ed2.GetDepth(false);
-                            if (d2 > 0) ej["depth2"] = R6(d2);
+                            int end2 = ed2.GetEndCondition(false);
+                            ej["end2"] = EndConditionName(end2);
+                            ej["end2_native"] = new JObject { ["code"] = end2, ["name"] = EndConditionNativeName(end2) };
+                            // FeatureCut4 encodes through_all_both as two independent ThroughAll ends.
+                            if (endc == (int)swEndConditions_e.swEndCondThroughAll && end2 == endc)
+                                ej["end"] = "through_all_both";
+                            if (end2 == (int)swEndConditions_e.swEndCondBlind)
+                            {
+                                double d2 = ed2.GetDepth(false);
+                                if (d2 > 0) ej["depth2"] = R6(d2);
+                            }
                         }
                     }
                     catch { }
@@ -4764,25 +4906,58 @@ namespace SolidworksExecution.Services
                 double[] d = s2m.ArrayData as double[];
                 if (d == null || d.Length < 12) return null;
                 double ox = d[9], oy = d[10], oz = d[11];
+                double xx = d[0], xy = d[1], xz = d[2];
+                double yx = d[3], yy = d[4], yz = d[5];
                 double nx = d[6], ny = d[7], nz = d[8];
+                bool frameRepaired = false;
+                double xLen = Math.Sqrt(xx * xx + xy * xy + xz * xz);
+                double yLen = Math.Sqrt(yx * yx + yy * yy + yz * yz);
+                double zLen = Math.Sqrt(nx * nx + ny * ny + nz * nz);
+                double xyDot = (xLen > 1e-9 && yLen > 1e-9) ? (xx * yx + xy * yy + xz * yz) / (xLen * yLen) : 1.0;
+                if (xLen < 0.9 || yLen < 0.9 || Math.Abs(xyDot) >= 0.05)
+                {
+                    frameRepaired = true;
+                    // Recover normal from z-column or sketch reference entity
+                    if (zLen >= 0.9) { nx /= zLen; ny /= zLen; nz /= zLen; }
+                    else
+                    {
+                        try
+                        {
+                            int rt = 0;
+                            object refEnt = sketch.GetReferenceEntity(ref rt);
+                            if (refEnt is IRefPlane rp && rp.Transform?.ArrayData is double[] rd && rd.Length >= 12)
+                            { nx = rd[6]; ny = rd[7]; nz = rd[8]; }
+                            else if (refEnt is IFace2 rf && rf.Normal is double[] rn && rn.Length >= 3)
+                            { nx = rn[0]; ny = rn[1]; nz = rn[2]; }
+                        }
+                        catch { }
+                        double nzL = Math.Sqrt(nx * nx + ny * ny + nz * nz);
+                        if (nzL > 1e-9) { nx /= nzL; ny /= nzL; nz /= nzL; }
+                        else { nx = 0.0; ny = 0.0; nz = 1.0; }
+                    }
+                    // Gram-Schmidt orthonormal right-handed basis
+                    if (xLen > 1e-9) { xx /= xLen; xy /= xLen; xz /= xLen; }
+                    else
+                    {
+                        if (Math.Abs(nx) < 0.9) { xx = 1.0; xy = 0.0; xz = 0.0; }
+                        else { xx = 0.0; xy = 1.0; xz = 0.0; }
+                    }
+                    double proj = xx * nx + xy * ny + xz * nz;
+                    xx -= proj * nx; xy -= proj * ny; xz -= proj * nz;
+                    double rxL = Math.Sqrt(xx * xx + xy * xy + xz * xz);
+                    if (rxL > 1e-9) { xx /= rxL; xy /= rxL; xz /= rxL; }
+                    yx = ny * xz - nz * xy;
+                    yy = nz * xx - nx * xz;
+                    yz = nx * xy - ny * xx;
+                }
                 var pj = new JObject();
-                // The FULL sketch frame (in-plane axes + origin in model space, columns of the
-                // sketch→model rotation). {ref, offset} alone is LOSSY: it drops the support's
-                // normal SIGN and the in-plane axis orientation — a sketch on a -Y-normal face is
-                // the MIRROR of one on a +Y-normal plane at the same height, so replaying its 2D
-                // coordinates without the frame builds the pockets in the wrong place (found live
-                // on 2-1's Sketch5). The compiler compares this recorded frame against the frame
-                // create_sketch MEASURES on the rebuild and transforms coordinates — no assumptions.
-                // ArrayData layout is COLUMN-major w.r.t. sketch axes (proven empirically on the
-                // 2-1 rebuild): sketch x-axis = d[0..2], y = d[3..5], normal = d[6..8].
-                // The diagonal d[2],d[5],d[8] is not a normal; R10 exposed its -Y false
-                // reading on Top Plane, which incorrectly flipped a base extrude.
                 pj["frame"] = new JObject
                 {
                     ["origin"] = new JArray { R6(ox), R6(oy), R6(oz) },
-                    ["xdir"] = new JArray { R6(d[0]), R6(d[1]), R6(d[2]) },
-                    ["ydir"] = new JArray { R6(d[3]), R6(d[4]), R6(d[5]) },
+                    ["xdir"] = new JArray { R6(xx), R6(xy), R6(xz) },
+                    ["ydir"] = new JArray { R6(yx), R6(yy), R6(yz) },
                 };
+                if (frameRepaired) pj["frame_repaired"] = true;
                 string axisName = PrincipalAxis(nx, ny, nz);
                 string refName = DefaultPlaneForAxis(axisName);
                 if (refName != null)
@@ -5723,10 +5898,93 @@ namespace SolidworksExecution.Services
             }
         }
 
-        private static string BuildFaceTypeCensusJson(object[] bodies)
+        private static void ComputePrincipalInertia(double ixx, double iyy, double izz,
+            double pxy, double pxz, double pyz,
+            out double[] momentsAsc, out double[][] axesAsc, out string degeneracy)
+        {
+            // Symmetric 3x3 Jacobi eigendecomposition on physics/ISO inertia tensor
+            double[,] A = { { ixx, pxy, pxz }, { pxy, iyy, pyz }, { pxz, pyz, izz } };
+            double[,] V = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } };
+            for (int iter = 0; iter < 50; iter++)
+            {
+                int p = 0, q = 1;
+                double maxOff = Math.Abs(A[0, 1]);
+                if (Math.Abs(A[0, 2]) > maxOff) { maxOff = Math.Abs(A[0, 2]); p = 0; q = 2; }
+                if (Math.Abs(A[1, 2]) > maxOff) { maxOff = Math.Abs(A[1, 2]); p = 1; q = 2; }
+                if (maxOff <= 1e-18 * Math.Max(1.0, Math.Max(Math.Abs(A[0, 0]), Math.Max(Math.Abs(A[1, 1]), Math.Abs(A[2, 2])))))
+                    break;
+                double diff = A[q, q] - A[p, p];
+                double t;
+                if (Math.Abs(diff) < 1e-30) t = A[p, q] >= 0 ? 1.0 : -1.0;
+                else
+                {
+                    double phi = diff / (2.0 * A[p, q]);
+                    t = 1.0 / (Math.Abs(phi) + Math.Sqrt(phi * phi + 1.0));
+                    if (phi < 0) t = -t;
+                }
+                double c = 1.0 / Math.Sqrt(1.0 + t * t);
+                double s = t * c;
+                double app = A[p, p], aqq = A[q, q], apq = A[p, q];
+                A[p, p] = app - t * apq;
+                A[q, q] = aqq + t * apq;
+                A[p, q] = 0.0; A[q, p] = 0.0;
+                for (int r = 0; r < 3; r++)
+                {
+                    if (r == p || r == q) continue;
+                    double arp = A[r, p], arq = A[r, q];
+                    A[r, p] = c * arp - s * arq; A[p, r] = A[r, p];
+                    A[r, q] = s * arp + c * arq; A[q, r] = A[r, q];
+                }
+                for (int r = 0; r < 3; r++)
+                {
+                    double vrp = V[r, p], vrq = V[r, q];
+                    V[r, p] = c * vrp - s * vrq;
+                    V[r, q] = s * vrp + c * vrq;
+                }
+            }
+            int[] order = { 0, 1, 2 };
+            Array.Sort(order, (i, j) => A[i, i].CompareTo(A[j, j]));
+            momentsAsc = new[] { A[order[0], order[0]], A[order[1], order[1]], A[order[2], order[2]] };
+            axesAsc = new double[3][];
+            for (int k = 0; k < 3; k++)
+            {
+                int col = order[k];
+                double[] vec = { V[0, col], V[1, col], V[2, col] };
+                double nrm = Math.Sqrt(vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2]);
+                if (nrm > 1e-12) { vec[0] /= nrm; vec[1] /= nrm; vec[2] /= nrm; }
+                int maxIdx = 0;
+                if (Math.Abs(vec[1]) > Math.Abs(vec[maxIdx])) maxIdx = 1;
+                if (Math.Abs(vec[2]) > Math.Abs(vec[maxIdx])) maxIdx = 2;
+                if (vec[maxIdx] < 0) { vec[0] = -vec[0]; vec[1] = -vec[1]; vec[2] = -vec[2]; }
+                axesAsc[k] = vec;
+            }
+            // Enforce right-handed frame: v3 = v1 x v2
+            double cx = axesAsc[0][1] * axesAsc[1][2] - axesAsc[0][2] * axesAsc[1][1];
+            double cy = axesAsc[0][2] * axesAsc[1][0] - axesAsc[0][0] * axesAsc[1][2];
+            double cz = axesAsc[0][0] * axesAsc[1][1] - axesAsc[0][1] * axesAsc[1][0];
+            if (cx * axesAsc[2][0] + cy * axesAsc[2][1] + cz * axesAsc[2][2] < 0)
+            {
+                axesAsc[2][0] = -axesAsc[2][0];
+                axesAsc[2][1] = -axesAsc[2][1];
+                axesAsc[2][2] = -axesAsc[2][2];
+            }
+            double denom = Math.Max(Math.Abs(momentsAsc[2]), 1e-30);
+            bool d12 = Math.Abs(momentsAsc[1] - momentsAsc[0]) / denom <= 1e-3;
+            bool d23 = Math.Abs(momentsAsc[2] - momentsAsc[1]) / denom <= 1e-3;
+            if (d12 && d23) degeneracy = "spherical_triple_root";
+            else if (d12) degeneracy = "axisymmetric_double_root(I1_I2)";
+            else if (d23) degeneracy = "axisymmetric_double_root(I2_I3)";
+            else degeneracy = "none";
+        }
+
+        private static string BuildFaceTypeCensusJson(object[] bodies, int offset = 0, int limit = 0, int totalFacesAll = 0)
         {
             var counts = new Dictionary<string, int>();
             var areas = new Dictionary<string, double>();
+            bool paged = offset > 0 || limit > 0;
+            int endIdx = limit > 0 ? offset + limit : int.MaxValue;
+            int idx = 0;
+            int returned = 0;
             if (bodies != null)
             {
                 foreach (var b in bodies)
@@ -5737,6 +5995,9 @@ namespace SolidworksExecution.Services
                     if (faces == null) continue;
                     foreach (var fo in faces)
                     {
+                        int cur = idx++;
+                        if (paged && (cur < offset || cur >= endIdx)) continue;
+                        returned++;
                         var face = fo as IFace2;
                         if (face == null) continue;
                         string kind = "other";
@@ -5777,6 +6038,18 @@ namespace SolidworksExecution.Services
                         ["area"] = Math.Round(areas[k], 9)
                     };
                 }
+            }
+            if (paged)
+            {
+                int tot = totalFacesAll > 0 ? totalFacesAll : idx;
+                root["_page"] = new JObject
+                {
+                    ["offset"] = offset,
+                    ["limit"] = limit,
+                    ["returned_faces"] = returned,
+                    ["total_faces"] = tot,
+                    ["has_more"] = (offset + returned) < tot,
+                };
             }
             return root.ToString(Newtonsoft.Json.Formatting.None);
         }
@@ -5965,6 +6238,7 @@ namespace SolidworksExecution.Services
                     ej["end"] = new JArray { R6(ep[0]), R6(ep[1]), R6(ep[2]) };
                     double dx = sp[0] - ep[0], dy = sp[1] - ep[1], dz = sp[2] - ep[2];
                     double chord = Math.Sqrt(dx * dx + dy * dy + dz * dz);
+                    ej["chord_length"] = R6(chord);
                     string edgeKind;
                     switch (curveType)
                     {
@@ -6052,7 +6326,7 @@ namespace SolidworksExecution.Services
                                     ej["length"] = R6(arcLen);
                             }
                         }
-                        if (!gotEdgeMid || chord <= 1e-9 || edgeKind == "arc")
+                        if (!gotEdgeMid || chord <= 1e-9 || edgeKind == "arc" || ej["length"] == null)
                         {
                             var curve = edge.IGetCurve();
                             if (curve != null)
@@ -6066,12 +6340,13 @@ namespace SolidworksExecution.Services
                                         gotEdgeMid = true;
                                     }
                                 }
-                                if (chord <= 1e-9)
+                                if (chord <= 1e-9 || ej["length"] == null)
                                 {
                                     try
                                     {
                                         double len = curve.GetLength3(uMin, uMax);
-                                        ej["length"] = R6(len);
+                                        if (len > 0.0)
+                                            ej["length"] = R6(len);
                                         if (edgeKind == "circle" && len > 0.0)
                                         {
                                             ej["radius"] = R6(len / (2.0 * Math.PI));
@@ -6139,8 +6414,22 @@ namespace SolidworksExecution.Services
                     catch { }
                 }
                 try { fj["area"] = Math.Round(face.GetArea(), Math.Max(9, _analysisPrecision)); } catch { }
+                try
+                {
+                    var fbox = face.GetBox() as double[];
+                    if (fbox != null && fbox.Length >= 6)
+                    {
+                        fj["bbox"] = new JArray
+                        {
+                            R6(fbox[0]), R6(fbox[1]), R6(fbox[2]),
+                            R6(fbox[3]), R6(fbox[4]), R6(fbox[5])
+                        };
+                    }
+                }
+                catch { }
                 if (planar)
                 {
+                    fj["kind"] = "plane";
                     // Plane normal (model space) — the sketch-plane direction for on_face.
                     var n = face.Normal as double[];
                     if (n != null && n.Length >= 3)
@@ -6250,9 +6539,22 @@ namespace SolidworksExecution.Services
                         var uv2 = face.GetUVBounds() as double[];
                         if (uv2 != null && uv2.Length >= 4)
                         {
-                            var pt2 = surf.Evaluate((uv2[0] + uv2[1]) / 2.0, (uv2[2] + uv2[3]) / 2.0, 0, 0) as double[];
+                            double uMid = (uv2[0] + uv2[1]) / 2.0;
+                            double vMid = (uv2[2] + uv2[3]) / 2.0;
+                            var pt2 = surf.Evaluate(uMid, vMid, 0, 0) as double[];
                             if (pt2 != null && pt2.Length >= 3)
+                            {
                                 fj["point"] = new JArray { R6(pt2[0]), R6(pt2[1]), R6(pt2[2]) };
+                                if (pt2.Length >= 6)
+                                {
+                                    double nl = Math.Sqrt(pt2[3] * pt2[3] + pt2[4] * pt2[4] + pt2[5] * pt2[5]);
+                                    if (nl > 1e-12)
+                                    {
+                                        double sgn = face.FaceInSurfaceSense() ? -1.0 : 1.0;
+                                        fj["normal"] = new JArray { R6(sgn * pt2[3] / nl), R6(sgn * pt2[4] / nl), R6(sgn * pt2[5] / nl) };
+                                    }
+                                }
+                            }
                         }
                     }
                     catch { }
@@ -6352,10 +6654,22 @@ namespace SolidworksExecution.Services
             root["edge_count"] = edgesArr.Count;
             if (paged)
             {
+                bool hasMore = (offset + edgesArr.Count) < totalCount;
                 root["total_edge_count"] = totalCount;
                 root["offset"] = offset;
                 if (limit > 0) root["limit"] = limit;
-                root["has_more"] = (offset + edgesArr.Count) < totalCount;
+                root["has_more"] = hasMore;
+                if (hasMore)
+                {
+                    int nextOff = offset + edgesArr.Count;
+                    int nextLim = limit > 0 ? limit : edgesArr.Count;
+                    root["next_offset"] = nextOff;
+                    root["pagination_hint"] = $"Pass offset={nextOff}, limit={nextLim} to fetch the next page.";
+                }
+            }
+            else if (totalCount > 500)
+            {
+                root["large_model_hint"] = $"Returned all {totalCount} items; pass near=[x,y,z] (with k) or offset/limit pagination on large models to reduce payload size.";
             }
             root["edges"] = edgesArr;
             return root;
@@ -6442,6 +6756,16 @@ namespace SolidworksExecution.Services
                     (fj) => (fj["normal"] as JArray) != null
                         ? new[] { fj["normal"][0].Value<double>(), fj["normal"][1].Value<double>(), fj["normal"][2].Value<double>() }
                         : null);
+                foreach (var tok in filtered)
+                {
+                    if (tok is JObject fo && fo["bbox"] is JArray bb && bb.Count >= 6)
+                    {
+                        double dx = Math.Max(Math.Max(bb[0].Value<double>() - near[0], 0.0), near[0] - bb[3].Value<double>());
+                        double dy = Math.Max(Math.Max(bb[1].Value<double>() - near[1], 0.0), near[1] - bb[4].Value<double>());
+                        double dz = Math.Max(Math.Max(bb[2].Value<double>() - near[2], 0.0), near[2] - bb[5].Value<double>());
+                        fo["finite_dist"] = R6(Math.Sqrt(dx * dx + dy * dy + dz * dz));
+                    }
+                }
                 root["face_count"] = filtered.Count;
                 root["total_face_count"] = totalCount;
                 root["near"] = new JArray { R6(near[0]), R6(near[1]), R6(near[2]) };
@@ -6453,10 +6777,22 @@ namespace SolidworksExecution.Services
             root["face_count"] = facesArr.Count;
             if (paged)
             {
+                bool hasMore = (offset + facesArr.Count) < totalCount;
                 root["total_face_count"] = totalCount;
                 root["offset"] = offset;
                 if (limit > 0) root["limit"] = limit;
-                root["has_more"] = (offset + facesArr.Count) < totalCount;
+                root["has_more"] = hasMore;
+                if (hasMore)
+                {
+                    int nextOff = offset + facesArr.Count;
+                    int nextLim = limit > 0 ? limit : facesArr.Count;
+                    root["next_offset"] = nextOff;
+                    root["pagination_hint"] = $"Pass offset={nextOff}, limit={nextLim} to fetch the next page.";
+                }
+            }
+            else if (totalCount > 500)
+            {
+                root["large_model_hint"] = $"Returned all {totalCount} items; pass near=[x,y,z] (with k) or offset/limit pagination on large models to reduce payload size.";
             }
             root["faces"] = facesArr;
             return root;

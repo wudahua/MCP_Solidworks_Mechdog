@@ -63,6 +63,7 @@ FACE_SELECTORS = frozenset(("top",))          # v0.5: only 'top'
 POSITIONS = frozenset(("center",))            # v0.5: only 'center'
 THROUGH_DEPTHS = frozenset(("through_all", "through"))
 EXTRUDE_ENDS = frozenset(("blind", "through_all", "up_to_surface", "offset_from_surface", "up_to_body", "mid_plane", "up_to_next", "through_all_both"))
+EXTRUDE_ENDS_DIR2 = frozenset(("blind", "through_all", "up_to_next"))
 THIN_TYPES = frozenset(("one_direction", "opposite_direction", "mid_plane", "two_direction"))
 # Canonical model axes for linear_pattern's direction (the tool selects the default plane whose
 # normal is that axis; 'flip' patterns toward the negative axis).
@@ -112,6 +113,7 @@ def _is_face_anchor(v):
     return has_near != has_index and ("near" in v) == has_near and ("face_index" in v) == has_index
 
 
+FILLET_POLICIES = frozenset({"legacy", "strict", "verified"})
 _EDGE_CONDITION_KEYS = frozenset({
     "kind", "axis", "min_length", "max_length", "near", "max_distance",
     "center", "center_tol", "radius", "radius_tol", "face_index", "face", "loop",
@@ -202,6 +204,105 @@ SUPPORTED_EXTERNAL_SCHEMAS = frozenset((
     "1.0.0",
     "crosscad-ir/1.0",
 ))
+SKETCH_MODES = frozenset(("frozen", "auto_dimension", "fully_defined"))
+
+
+def apply_ir_patch(graph, patch_obj, part_key=""):
+    """Apply a declarative revision patch ledger onto a deep copy of *graph*.
+
+    Patch schema (single-part):
+        {
+          "description": "...",
+          "graph": {"prefer_plane": true, ...},
+          "nodes": {
+            "n4": {"end": "through_all_both", "_reason": "..."},
+            "n13": {"depth2": 2.4675}
+          }
+        }
+    Or multi-part package form:
+        {"parts": {"exc_chassis_frame": { ...single-part patch... }, ...}}
+
+    Returns (patched_graph, applied_entries). Never mutates input objects.
+    """
+    import copy
+
+    if not isinstance(graph, dict):
+        raise ValueError("INVALID_PATCH: graph must be a JSON object")
+    if not isinstance(patch_obj, dict):
+        raise ValueError("INVALID_PATCH: patch must be a JSON object")
+
+    out = copy.deepcopy(graph)
+    eff_patch = patch_obj
+    if isinstance(patch_obj.get("parts"), dict):
+        lookup_key = str(part_key or graph.get("part_key") or graph.get("name") or "").strip()
+        if lookup_key.lower().endswith(".ir"):
+            lookup_key = lookup_key[:-3]
+        parts_ci = {str(k).strip().casefold(): v for k, v in patch_obj["parts"].items()}
+        eff_patch = parts_ci.get(lookup_key.casefold())
+        if eff_patch is None:
+            return out, []
+        if not isinstance(eff_patch, dict):
+            raise ValueError("INVALID_PATCH: patch entry for part '%s' must be a JSON object" % lookup_key)
+
+    desc = str(eff_patch.get("description") or patch_obj.get("description") or "").strip()
+    applied = []
+
+    graph_ov = eff_patch.get("graph")
+    if graph_ov is not None:
+        if not isinstance(graph_ov, dict):
+            raise ValueError("INVALID_PATCH: patch.graph must be a JSON object")
+        for gk, gv in graph_ov.items():
+            old_v = out.get(gk)
+            if gv is None:
+                out.pop(gk, None)
+            else:
+                out[gk] = copy.deepcopy(gv)
+            applied.append({
+                "target": "graph",
+                "node_id": None,
+                "field": gk,
+                "old_value": old_v,
+                "new_value": copy.deepcopy(gv),
+                "reason": desc,
+            })
+
+    nodes_ov = eff_patch.get("nodes")
+    if nodes_ov is not None:
+        if not isinstance(nodes_ov, dict):
+            raise ValueError("INVALID_PATCH: patch.nodes must be a JSON object")
+        nodes_by_id = {
+            n.get("id"): n
+            for n in (out.get("nodes") or [])
+            if isinstance(n, dict) and n.get("id")
+        }
+        for nid, fields in nodes_ov.items():
+            if nid not in nodes_by_id:
+                raise ValueError("PATCH_NODE_NOT_FOUND: node '%s' not found in graph" % nid)
+            if not isinstance(fields, dict):
+                raise ValueError("INVALID_PATCH: patch.nodes['%s'] must be a JSON object" % nid)
+            node = nodes_by_id[nid]
+            node_reason = str(fields.get("_reason") or desc).strip()
+            for fk, fv in fields.items():
+                if fk == "_reason":
+                    continue
+                old_v = node.get(fk)
+                if fv is None:
+                    node.pop(fk, None)
+                else:
+                    node[fk] = copy.deepcopy(fv)
+                applied.append({
+                    "target": "node",
+                    "node_id": nid,
+                    "field": fk,
+                    "old_value": old_v,
+                    "new_value": copy.deepcopy(fv),
+                    "reason": node_reason,
+                })
+
+    if applied:
+        prev = list(out.get("_applied_patches") or [])
+        out["_applied_patches"] = prev + applied
+    return out, applied
 
 
 def normalize_crosscad_ir(graph):
@@ -213,6 +314,8 @@ def normalize_crosscad_ir(graph):
     - Accepts schema_version in ('crosscad-ir/1.0', '0.8.0-mechdog-draft', '1.0.0')
     - Defaults units='meters' and document_type='part' for crosscad-ir/1.0
     - Converts sketch circle `radius` -> `diameter = 2 * radius` when `diameter` is absent
+    - In frozen mode (or external crosscad-ir/1.0 without parametric flags), bypasses raw
+      sketch `dimensions` / `constraints` unless explicitly opted in per node or graph
     - Preserves optional `extensions` metadata cleanly
     """
     if not isinstance(graph, dict):
@@ -222,14 +325,45 @@ def normalize_crosscad_ir(graph):
     if out.get("schema_version") == "crosscad-ir/1.0":
         out.setdefault("units", "meters")
         out.setdefault("document_type", "part")
+        # SW reverse graphs already encode directions against canonical datums.
+        if not out.get("auto_generated") and "compensate_flipped_face_normal" not in out:
+            out.setdefault("sketch_normal_reference", "ir_frame")
+        if not out.get("auto_generated"):
+            out.setdefault("fillet_policy", "verified")
+    bypass_frozen = (
+        (out.get("schema_version") == "crosscad-ir/1.0" or out.get("sketch_mode") == "frozen")
+        and not out.get("fully_define_sketches")
+        and not out.get("auto_dimension_sketches")
+        and not out.get("preserve_sketch_constraints")
+    )
+    bypassed = []
     for node in out.get("nodes") or []:
         if not isinstance(node, dict):
             continue
-        if node.get("type") == "sketch" and isinstance(node.get("profile"), list):
-            for prim in node["profile"]:
-                if isinstance(prim, dict) and prim.get("kind") == "circle":
-                    if prim.get("diameter") is None and isinstance(prim.get("radius"), (int, float)):
-                        prim["diameter"] = float(prim["radius"]) * 2.0
+        if node.get("type") == "sketch":
+            if isinstance(node.get("profile"), list):
+                for prim in node["profile"]:
+                    if isinstance(prim, dict) and prim.get("kind") == "circle":
+                        if prim.get("diameter") is None and isinstance(prim.get("radius"), (int, float)):
+                            prim["diameter"] = float(prim["radius"]) * 2.0
+            if bypass_frozen and not (
+                node.get("fully_define") is True
+                or node.get("auto_dimension") is True
+                or node.get("apply_constraints") is True
+            ):
+                dims = node.get("dimensions")
+                consts = node.get("constraints")
+                if dims or consts:
+                    bypassed.append({
+                        "node_id": node.get("id"),
+                        "dimensions": len(dims) if isinstance(dims, list) else (1 if dims else 0),
+                        "constraints": len(consts) if isinstance(consts, list) else (1 if consts else 0),
+                    })
+                    node.pop("dimensions", None)
+                    node.pop("constraints", None)
+    if bypassed:
+        existing = list(out.get("_bypassed_sketch_constraints") or [])
+        out["_bypassed_sketch_constraints"] = existing + bypassed
     return out
 
 
@@ -244,6 +378,15 @@ def validate(graph, *, require_sketch_frame=False):
         errors.append("units must be 'meters' (got %r)." % graph.get("units"))
     if graph.get("prefer_plane") is not None and not isinstance(graph.get("prefer_plane"), bool):
         errors.append("graph.prefer_plane must be a boolean when present.")
+
+    if graph.get("sketch_normal_reference", "legacy") not in ("legacy", "ir_frame"):
+        errors.append("graph.sketch_normal_reference must be 'legacy' or 'ir_frame'.")
+
+    if graph.get("sketch_mode") is not None and graph.get("sketch_mode") not in SKETCH_MODES:
+        errors.append("graph.sketch_mode must be one of %s." % sorted(SKETCH_MODES))
+
+    if graph.get("fillet_policy", "legacy") not in FILLET_POLICIES:
+        errors.append("graph.fillet_policy must be one of %s." % sorted(FILLET_POLICIES))
 
     strict_frame = bool(
         require_sketch_frame
@@ -279,6 +422,25 @@ def validate(graph, *, require_sketch_frame=False):
                           "document, not an assembly.")
 
     seen = {}  # id -> type (in declaration order)
+    ext_refs = graph.get("external_refs")
+    if ext_refs is not None:
+        if not isinstance(ext_refs, dict):
+            errors.append("graph.external_refs must be a JSON object mapping node_id -> type or {type, feature_name?}.")
+        else:
+            for ext_id, ext_val in ext_refs.items():
+                if not isinstance(ext_id, str) or not ext_id:
+                    errors.append("graph.external_refs keys must be non-empty node_id strings.")
+                    continue
+                if isinstance(ext_val, str):
+                    ext_type = ext_val
+                elif isinstance(ext_val, dict):
+                    ext_type = ext_val.get("type")
+                else:
+                    ext_type = None
+                if ext_type not in NODE_TYPES:
+                    errors.append("graph.external_refs['%s']: invalid type %r." % (ext_id, ext_type))
+                else:
+                    seen[ext_id] = ext_type
     seen_mate = False
     for pos, node in enumerate(nodes):
         where = "nodes[%d]" % pos
@@ -400,11 +562,25 @@ def validate(graph, *, require_sketch_frame=False):
                 elif node.get("draft_outward") is True and not (_is_number(draft_angle) and draft_angle > 0.0):
                     errors.append("%s: 'draft_outward=true' requires 'draft_angle' > 0." % label)
             depth2 = node.get("depth2")
+            end2 = node.get("end2")
+            if end2 is not None:
+                if end2 not in EXTRUDE_ENDS_DIR2:
+                    errors.append("%s: 'end2' %r unsupported (only %s)." % (label, end2, sorted(EXTRUDE_ENDS_DIR2)))
+                elif node.get("end") in ("mid_plane", "through_all_both"):
+                    errors.append("%s: 'end2' conflicts with symmetric/bidirectional end='%s'." % (label, node.get("end")))
+                elif end2 == "blind" and depth2 is None:
+                    errors.append("%s: end2='blind' requires positive 'depth2' (meters)." % label)
+                elif depth2 is not None and end2 in ("through_all", "up_to_next"):
+                    errors.append("%s: 'depth2' conflicts with end2='%s'." % (label, end2))
             if depth2 is not None:
                 if not _is_pos_number(depth2):
                     errors.append("%s: 'depth2' must be a positive number (meters)." % label)
-                elif node.get("end") == "mid_plane":
-                    errors.append("%s: 'depth2' conflicts with end='mid_plane'." % label)
+                elif node.get("end") in ("mid_plane", "through_all_both"):
+                    errors.append("%s: 'depth2' conflicts with end='%s'." % (label, node.get("end")))
+            wdir = node.get("world_direction")
+            if wdir is not None:
+                if not _is_point3(wdir) or (wdir[0] * wdir[0] + wdir[1] * wdir[1] + wdir[2] * wdir[2]) <= 1e-12:
+                    errors.append("%s: 'world_direction' must be a non-zero 3D vector [dx, dy, dz]." % label)
             _check_extrude_end(node, op, label, errors)
             _check_thin(node, label, errors)
 
@@ -754,6 +930,8 @@ def validate(graph, *, require_sketch_frame=False):
                         errors.append("%s.remove_faces[%d]: must be an integer >= 0 or a face anchor ({near:[x,y,z]} or {face_index:N})." % (label, rj))
 
         elif ntype == "fillet":
+            if node.get("fillet_policy") is not None and node.get("fillet_policy") not in FILLET_POLICIES:
+                errors.append("%s: 'fillet_policy' must be one of %s." % (label, sorted(FILLET_POLICIES)))
             if node.get("propagate_tangent") is not None and not isinstance(node.get("propagate_tangent"), bool):
                 errors.append("%s: 'propagate_tangent' must be a boolean." % label)
             if node.get("keep_features") is not None and not isinstance(node.get("keep_features"), bool):

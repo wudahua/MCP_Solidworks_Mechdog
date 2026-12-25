@@ -18,7 +18,7 @@ import time
 
 from . import lowering
 from .errors import FeatureError
-from .ir_schema import normalize_crosscad_ir, validate
+from .ir_schema import apply_ir_patch, normalize_crosscad_ir, validate
 from .resolver import (resolve_center_on_face, resolve_component_entity_by_anchor,
                        resolve_edges_by_anchor, resolve_face_by_anchor, resolve_face_on_plane,
                        resolve_top_face)
@@ -37,12 +37,14 @@ class CompileResult(object):
         self.active_document = None        # last observed SolidWorks activeDocument title
         self.elapsed_s = 0.0
         self.warnings = []
+        self.applied_patches = []
+        self.bypassed_sketch_constraints = []
         self.checkpoint_path = None
         self.resume_from_node = None
         self.error = None                  # {code, message, [node_id, node_type, step]}
 
     def to_dict(self):
-        return {
+        out = {
             "status": self.status,
             "nodes_total": self.nodes_total,
             "nodes_completed": self.nodes_completed,
@@ -54,14 +56,20 @@ class CompileResult(object):
             "error": self.error,
             "node_log": self.node_log,
         }
+        if self.applied_patches:
+            out["applied_patches"] = self.applied_patches
+        if self.bypassed_sketch_constraints:
+            out["bypassed_sketch_constraints"] = self.bypassed_sketch_constraints
+        return out
 
     def summary(self):
         """One-line human-readable summary for the MCP result string."""
         doc_part = (" | document=%s" % self.active_document) if self.active_document else ""
+        patch_part = (" | patches=%d" % len(self.applied_patches)) if self.applied_patches else ""
         warn_part = (" | warnings=%d (%s)" % (len(self.warnings), "; ".join(self.warnings[:3]))) if self.warnings else ""
         if self.status == "COMPLETED":
-            return ("COMPLETED | IR built %d/%d nodes | exec_calls=%d%s | elapsed=%.2fs%s"
-                    % (self.nodes_completed, self.nodes_total, self.exec_calls, doc_part, self.elapsed_s, warn_part))
+            return ("COMPLETED | IR built %d/%d nodes | exec_calls=%d%s%s | elapsed=%.2fs%s"
+                    % (self.nodes_completed, self.nodes_total, self.exec_calls, doc_part, patch_part, self.elapsed_s, warn_part))
         err = self.error or {}
         if err.get("code") == "VALIDATION_FAILED":
             return "FAILED | VALIDATION_FAILED | %s | no execution performed" % err.get("message")
@@ -74,16 +82,23 @@ class CompileResult(object):
                 last_done = " | last_completed=%s%s" % (
                     rec.get("id"), (" (%s)" % last_feat) if last_feat else "")
                 break
+        if not last_done and err.get("last_completed_id"):
+            lf = err.get("last_completed_feature") or ""
+            last_done = " | last_completed=%s%s" % (
+                err.get("last_completed_id"), (" (%s)" % lf) if lf else "")
+        unacc_part = ""
+        if err.get("suspected_unaccounted_features"):
+            unacc_part = " | suspected_unaccounted=%s" % err.get("suspected_unaccounted_features")
         ckpt_part = ""
         if self.checkpoint_path:
             ckpt_part = " | checkpoint=%s" % self.checkpoint_path
             if self.resume_from_node:
                 ckpt_part += " | resume_from_node=%s" % self.resume_from_node
-        return ("FAILED | %s | node %s (%s)%s: %s | completed %d/%d nodes before failure%s%s "
+        return ("FAILED | %s | node %s (%s)%s: %s | completed %d/%d nodes before failure%s%s%s%s "
                 "(partial geometry may remain — CAD ops are not transactional)"
                 % (err.get("code"), node, err.get("node_type"),
                    (" step=%s" % step) if step else "", err.get("message"),
-                   self.nodes_completed, self.nodes_total, last_done, ckpt_part))
+                   self.nodes_completed, self.nodes_total, patch_part, last_done, unacc_part, ckpt_part))
 
 
 _MAX_SUBASSEMBLY_DEPTH = 8
@@ -314,12 +329,552 @@ def _save_checkpoint(ckpt_path, payload):
     os.replace(tmp, full)
 
 
+def _norm_doc_title(name):
+    if not name:
+        return ""
+    s = os.path.basename(str(name).replace("\\", "/")).strip()
+    low = s.lower()
+    for ext in (".sldprt", ".sldasm", ".slddrw"):
+        if low.endswith(ext):
+            s = s[:-len(ext)]
+            break
+    return s.casefold()
+
+
+def _feature_type_matches_node(node_type, feat_type):
+    ft = str(feat_type or "").strip().lower()
+    nt = str(node_type or "").strip().lower()
+    if not ft or not nt:
+        return False
+    mapping = {
+        "fillet": ("fillet", "varfillet", "roundfillet", "simplefillet", "constantradiusfillet"),
+        "chamfer": ("chamfer",),
+        "extrude": ("extrusion", "ice", "boss", "cut", "thin"),
+        "revolve": ("revolution", "revcut", "revolve"),
+        "hole": ("holewzd", "hole", "ice", "extrusion"),
+        "shell": ("shell",),
+        "mirror": ("mirrorpattern", "mirrorstock", "mirror"),
+        "linear_pattern": ("lpattern", "linearpattern"),
+        "circular_pattern": ("cirpattern", "circularpattern"),
+        "curve_pattern": ("curvepattern",),
+        "sketch": ("profilefeature", "3dprofilefeature", "sketch"),
+        "reference_plane": ("refplane",),
+        "reference_axis": ("refaxis",),
+        "box": ("extrusion", "boss"),
+        "loft": ("blend", "loft"),
+        "sweep": ("sweep",),
+        "rib": ("rib",),
+    }
+    accepted = mapping.get(nt)
+    if not accepted:
+        return nt in ft
+    return any(tok in ft for tok in accepted)
+
+
+def _compute_trailing_unaccounted(live_features, claimed_names, allow_skip_leading_defaults=False):
+    if not live_features:
+        return []
+    claimed = {str(n) for n in claimed_names if n}
+    last_claimed_idx = -1
+    for i, feat in enumerate(live_features):
+        fname = feat.get("name") if isinstance(feat, dict) else None
+        if fname and str(fname) in claimed:
+            last_claimed_idx = i
+    if last_claimed_idx >= 0:
+        return [
+            f for f in live_features[last_claimed_idx + 1:]
+            if isinstance(f, dict) and f.get("name") and str(f["name"]) not in claimed
+        ]
+    out = []
+    for f in live_features:
+        if not isinstance(f, dict) or not f.get("name"):
+            continue
+        ftype = str(f.get("type") or "")
+        if allow_skip_leading_defaults and ftype in ("OriginProfileFeature", "RefPlane", "RefAxis", "RefPoint"):
+            continue
+        allow_skip_leading_defaults = False
+        out.append(f)
+    return out
+
+
+def _build_checkpoint_payload(
+    *, graph_sha, active_document, server_instance, completed_nodes, nodes_total,
+    last_completed_id, node_features, state_version, sketch_frames=None,
+    fillet_feature_to_node=None, node_types=None,
+    pending_node=None, pending_op_index=None, pending_tool=None,
+    operation_id=None, completed_sub_ops=None,
+):
+    payload = {
+        "checkpoint_schema": 2,
+        "graph_sha256": graph_sha,
+        "document": active_document,
+        "active_document": active_document,
+        "server_instance": server_instance,
+        "completed_nodes": completed_nodes,
+        "nodes_total": nodes_total,
+        "last_completed_id": last_completed_id,
+        "pending_node": pending_node,
+        "pending_op_index": pending_op_index,
+        "pending_tool": pending_tool,
+        "operation_id": operation_id,
+        "completed_sub_ops": list(completed_sub_ops or []),
+        "state_version": state_version,
+        "node_features": dict(node_features or {}),
+    }
+    if node_types:
+        payload["node_types"] = dict(node_types)
+    if sketch_frames:
+        payload["sketch_frames"] = dict(sketch_frames)
+    if fillet_feature_to_node:
+        payload["fillet_feature_to_node"] = dict(fillet_feature_to_node)
+    return payload
+
+
+def _load_manifest_key_map(root_dir):
+    """Return {stem_or_key_casefold: relative_ir_path} from manifest.json if present."""
+    if not root_dir:
+        return {}
+    manifest_path = os.path.join(root_dir, "manifest.json")
+    if not os.path.isfile(manifest_path):
+        return {}
+    key_map = {}
+    try:
+        with open(manifest_path, "r", encoding="utf-8-sig") as mfh:
+            mobj = json.load(mfh)
+        if isinstance(mobj, dict):
+            for rec in (mobj.get("parts") or []):
+                if isinstance(rec, dict) and rec.get("ir_path"):
+                    pk = rec.get("part_key")
+                    if pk:
+                        key_map[str(pk).strip().casefold()] = str(rec["ir_path"])
+                    sf = rec.get("source_filename")
+                    if sf:
+                        key_map[os.path.splitext(os.path.basename(str(sf)))[0].casefold()] = str(rec["ir_path"])
+            for rec in (mobj.get("assemblies") or []):
+                if isinstance(rec, dict) and rec.get("ir_path"):
+                    ak = rec.get("asm_key")
+                    if ak:
+                        key_map[str(ak).strip().casefold()] = str(rec["ir_path"])
+    except Exception:
+        return {}
+    return key_map
+
+
+def resolve_package_component_paths(graph_obj, base_dir="", graph_file="", pkg_root="", explicit_base=False):
+    """Resolve relative component source.path / part_key entries cleanly (non-mutating copy).
+
+    Priority for relative source.path `p`:
+      1. `<abs_base>/<p>` if it exists.
+      2. `ir_<basename>` or stripped `ir_` sibling in `<abs_base>` if it exists.
+      3. `manifest.json` `ir_path` fallback in `pkg_root` / `abs_base` ONLY when base_dir was
+         not explicitly pinned to a built-parts directory (or when source explicitly asked for
+         a `part_key` / `.json`).
+    """
+    if not isinstance(graph_obj, dict):
+        return graph_obj
+    nodes = graph_obj.get("nodes")
+    if not isinstance(nodes, list):
+        return graph_obj
+
+    resolved_base = base_dir.strip() if base_dir else ""
+    detected_pkg_root = pkg_root.strip() if pkg_root else ""
+    if graph_file:
+        gpath = os.path.abspath(graph_file)
+        gdir = os.path.dirname(gpath)
+        parent_dir = os.path.dirname(gdir)
+        if (
+            os.path.basename(gdir).lower() in ("assemblies", "parts")
+            and os.path.isfile(os.path.join(parent_dir, "manifest.json"))
+            and not detected_pkg_root
+        ):
+            detected_pkg_root = parent_dir
+        if not resolved_base:
+            resolved_base = detected_pkg_root or gdir
+    if not resolved_base and not detected_pkg_root:
+        return graph_obj
+    abs_base = os.path.abspath(resolved_base) if resolved_base else os.path.abspath(detected_pkg_root)
+    if not detected_pkg_root and os.path.isfile(os.path.join(abs_base, "manifest.json")):
+        detected_pkg_root = abs_base
+
+    pkg_key_map = _load_manifest_key_map(detected_pkg_root) if detected_pkg_root else {}
+    if not pkg_key_map and abs_base != detected_pkg_root:
+        pkg_key_map = _load_manifest_key_map(abs_base)
+    manifest_dir = detected_pkg_root if (detected_pkg_root and os.path.isfile(os.path.join(detected_pkg_root, "manifest.json"))) else abs_base
+
+    changed = False
+    new_nodes = []
+    for n in nodes:
+        if isinstance(n, dict) and n.get("type") == "component":
+            n2 = dict(n)
+            src = n2.get("source")
+            if isinstance(src, dict):
+                p = str(src.get("path") or "").strip()
+                if not p and src.get("part_key") and pkg_key_map:
+                    rel_ir = pkg_key_map.get(str(src["part_key"]).strip().casefold())
+                    if rel_ir:
+                        src2 = dict(src)
+                        src2["path"] = os.path.normpath(os.path.join(manifest_dir, rel_ir))
+                        n2["source"] = src2
+                        changed = True
+                elif p and not os.path.isabs(p):
+                    cand1 = os.path.normpath(os.path.join(abs_base, p))
+                    chosen = cand1
+                    if not os.path.isfile(cand1):
+                        p_dir = os.path.dirname(cand1)
+                        p_base = os.path.basename(cand1)
+                        alt_name = p_base[3:] if p_base.lower().startswith("ir_") else ("ir_" + p_base)
+                        cand2 = os.path.normpath(os.path.join(p_dir, alt_name))
+                        if os.path.isfile(cand2):
+                            chosen = cand2
+                        elif pkg_key_map and (not explicit_base or p.lower().endswith(".json")):
+                            stem = os.path.splitext(p_base)[0].casefold()
+                            rel_ir = pkg_key_map.get(stem)
+                            if rel_ir:
+                                cand3 = os.path.normpath(os.path.join(manifest_dir, rel_ir))
+                                if os.path.isfile(cand3):
+                                    chosen = cand3
+                    src2 = dict(src)
+                    src2["path"] = chosen
+                    n2["source"] = src2
+                    changed = True
+            if isinstance(n2.get("subassembly_graph"), dict):
+                sub2 = resolve_package_component_paths(
+                    n2["subassembly_graph"],
+                    base_dir=abs_base,
+                    pkg_root=detected_pkg_root,
+                    explicit_base=explicit_base,
+                )
+                if sub2 is not n2["subassembly_graph"]:
+                    n2["subassembly_graph"] = sub2
+                    changed = True
+            new_nodes.append(n2)
+        else:
+            new_nodes.append(n)
+    if not changed:
+        return graph_obj
+    out = dict(graph_obj)
+    out["nodes"] = new_nodes
+    return out
+
+
+_ACTIVE_SKETCH_CONSUMERS = frozenset((
+    "extrude", "revolve", "rib", "sweep", "sheet_metal", "sketched_bend",
+    "surface_extrude", "surface_revolve", "surface_sweep", "split_line", "projected_curve",
+))
+
+
+def analyze_node_dependencies(graph):
+    """Analyze node dependencies and unsplittable active-sketch / reference chains."""
+    nodes = [n for n in (graph.get("nodes") or []) if isinstance(n, dict)]
+    known_ids = {n.get("id") for n in nodes if n.get("id")}
+    id_to_idx = {n["id"]: i for i, n in enumerate(nodes) if n.get("id")}
+    deps = {}
+    unsplittable_groups = []
+    # Build union-find only for active-sketch -> immediately consuming feature edges.
+    parent = list(range(len(nodes)))
+
+    def _find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def _union(a, b):
+        ra, rb = _find(a), _find(b)
+        if ra != rb:
+            parent[rb] = ra
+
+    def _collect_refs(node):
+        refs = []
+        for sk_key in ("sketch", "path", "curve", "seed", "surface", "axis_ref", "plane_ref"):
+            v = node.get(sk_key)
+            if isinstance(v, str) and v in known_ids:
+                refs.append(v)
+        for list_key in ("profiles", "guide_curves", "features", "bodies", "tools", "surfaces"):
+            lst = node.get(list_key)
+            if isinstance(lst, list):
+                for item in lst:
+                    if isinstance(item, str) and item in known_ids:
+                        refs.append(item)
+        if node.get("type") == "mate" and isinstance(node.get("sides"), list):
+            for s in node["sides"]:
+                cid = s.get("component") if isinstance(s, dict) else None
+                if isinstance(cid, str) and cid != "@assembly":
+                    root_cid = cid.split("/", 1)[0]
+                    if root_cid in known_ids:
+                        refs.append(root_cid)
+        return list(dict.fromkeys(refs))
+
+    for i, node in enumerate(nodes):
+        nid = node.get("id")
+        if nid:
+            deps[nid] = _collect_refs(node)
+        ntype = node.get("type")
+        if ntype in _ACTIVE_SKETCH_CONSUMERS:
+            sk_id = node.get("sketch")
+            if isinstance(sk_id, str) and sk_id in id_to_idx:
+                _union(id_to_idx[sk_id], i)
+            if ntype in ("sweep", "surface_sweep"):
+                path_id = node.get("path")
+                if isinstance(path_id, str) and path_id in id_to_idx and id_to_idx[path_id] == i - 1:
+                    _union(i - 1, i)
+
+    groups_map = {}
+    for i, node in enumerate(nodes):
+        r = _find(i)
+        groups_map.setdefault(r, []).append(node.get("id"))
+    for indices in sorted(groups_map.keys()):
+        g = groups_map[indices]
+        if len(g) > 1:
+            unsplittable_groups.append(g)
+
+    # Atomic contiguous units preserve exact declaration order without splitting active sketches.
+    atomic_units = []
+    cur = []
+    cur_root = None
+    for i, node in enumerate(nodes):
+        r = _find(i)
+        if cur and r != cur_root:
+            atomic_units.append(cur)
+            cur = []
+        cur.append(i)
+        cur_root = r
+    if cur:
+        atomic_units.append(cur)
+
+    return {
+        "dependencies": deps,
+        "unsplittable_groups": unsplittable_groups,
+        "atomic_units": [[nodes[idx].get("id") for idx in unit] for unit in atomic_units],
+    }
+
+
+def plan_safe_slices(graph, max_nodes=40):
+    """Partition *graph* into ordered batch graphs without breaking active-sketch or seed refs.
+
+    Each returned slice graph automatically carries `external_refs` for upstream node IDs
+    referenced across slice boundaries so every slice passes `ir_schema.validate()`.
+    """
+    import copy
+
+    if max_nodes < 1:
+        raise ValueError("max_nodes must be >= 1")
+    nodes = [n for n in (graph.get("nodes") or []) if isinstance(n, dict)]
+    if not nodes:
+        return []
+    dep_info = analyze_node_dependencies(graph)
+    id_to_node = {n["id"]: n for n in nodes if n.get("id")}
+    id_to_idx = {n["id"]: i for i, n in enumerate(nodes) if n.get("id")}
+
+    # Convert atomic unit IDs back into index spans
+    units = []
+    for unit_ids in dep_info["atomic_units"]:
+        units.append([id_to_idx[nid] for nid in unit_ids if nid in id_to_idx])
+
+    base_meta = {
+        k: copy.deepcopy(v)
+        for k, v in graph.items()
+        if k not in ("nodes", "external_refs", "_applied_patches", "_bypassed_sketch_constraints")
+    }
+    base_ext = copy.deepcopy(graph.get("external_refs") or {})
+
+    slices = []
+    bucket = []
+    for unit in units:
+        if bucket and len(bucket) + len(unit) > max_nodes:
+            slice_nodes = [copy.deepcopy(nodes[i]) for i in bucket]
+            slice_ids = {n.get("id") for n in slice_nodes if n.get("id")}
+            ext = copy.deepcopy(base_ext)
+            for sn in slice_nodes:
+                for ref_id in dep_info["dependencies"].get(sn.get("id"), []):
+                    if ref_id not in slice_ids and ref_id in id_to_node and ref_id not in ext:
+                        ext[ref_id] = {"type": id_to_node[ref_id].get("type")}
+            s_obj = copy.deepcopy(base_meta)
+            if ext:
+                s_obj["external_refs"] = ext
+            s_obj["nodes"] = slice_nodes
+            s_obj["slice_index"] = len(slices)
+            slices.append(s_obj)
+            bucket = []
+        bucket.extend(unit)
+    if bucket:
+        slice_nodes = [copy.deepcopy(nodes[i]) for i in bucket]
+        slice_ids = {n.get("id") for n in slice_nodes if n.get("id")}
+        ext = copy.deepcopy(base_ext)
+        for sn in slice_nodes:
+            for ref_id in dep_info["dependencies"].get(sn.get("id"), []):
+                if ref_id not in slice_ids and ref_id in id_to_node and ref_id not in ext:
+                    ext[ref_id] = {"type": id_to_node[ref_id].get("type")}
+        s_obj = copy.deepcopy(base_meta)
+        if ext:
+            s_obj["external_refs"] = ext
+        s_obj["nodes"] = slice_nodes
+        s_obj["slice_index"] = len(slices)
+        slices.append(s_obj)
+    return slices
+
+
+def load_batch_context(path_or_dict):
+    """Load persisted cross-batch context (node_features, node_types, sketch_frames, fillet map)."""
+    if isinstance(path_or_dict, dict):
+        return dict(path_or_dict)
+    abs_path = os.path.abspath(str(path_or_dict))
+    with open(abs_path, "r", encoding="utf-8-sig") as fh:
+        data = json.load(fh)
+    if not isinstance(data, dict):
+        raise ValueError("batch context '%s' must be a JSON object" % abs_path)
+    return data
+
+
+def _extract_unconfirmed_op_id(exc):
+    op_id = getattr(exc, "operation_id", None)
+    if op_id:
+        return str(op_id)
+    msg = str(exc)
+    if "operation_id=" in msg:
+        tail = msg.split("operation_id=", 1)[1].strip()
+        tok = tail.split()[0].rstrip(".;,")
+        if tok:
+            return tok
+    return None
+
+
+def _detect_overlapping_sketch_contours(profile):
+    """Detect closed contours in a sketch profile whose 2D bounding boxes overlap.
+
+    Covers closed primitives (circle, rectangle, ellipse, slot, slot_arc) and connected
+    closed loops built from line / arc / arc_3point segments.
+    """
+    if not isinstance(profile, list) or not profile:
+        return []
+    boxes = []
+    segs = []
+    for prim in profile:
+        if not isinstance(prim, dict) or prim.get("construction") is True:
+            continue
+        kind = prim.get("kind")
+        if kind == "circle":
+            d = prim.get("diameter")
+            r = float(d) / 2.0 if isinstance(d, (int, float)) else float(prim.get("radius") or 0.0)
+            if r > 0.0:
+                cx = float(prim.get("cx") or 0.0)
+                cy = float(prim.get("cy") or 0.0)
+                boxes.append((cx - r, cy - r, cx + r, cy + r))
+        elif kind == "rectangle":
+            w = float(prim.get("width") or 0.0)
+            h = float(prim.get("height") or 0.0)
+            if w > 0.0 and h > 0.0:
+                cx = float(prim.get("cx") or 0.0)
+                cy = float(prim.get("cy") or 0.0)
+                boxes.append((cx - w / 2.0, cy - h / 2.0, cx + w / 2.0, cy + h / 2.0))
+        elif kind == "ellipse":
+            cx = float(prim.get("cx") or 0.0)
+            cy = float(prim.get("cy") or 0.0)
+            rx = abs(float(prim.get("x1") or cx) - cx)
+            ry = abs(float(prim.get("y2") or cy) - cy)
+            rad = max(rx, ry)
+            if rad > 0.0:
+                boxes.append((cx - rx if rx > 0 else cx - rad, cy - ry if ry > 0 else cy - rad,
+                              cx + rx if rx > 0 else cx + rad, cy + ry if ry > 0 else cy + rad))
+        elif kind in ("slot", "slot_arc"):
+            pts = []
+            for px, py in (("x1", "y1"), ("x2", "y2")):
+                if isinstance(prim.get(px), (int, float)) and isinstance(prim.get(py), (int, float)):
+                    pts.append((float(prim[px]), float(prim[py])))
+            w = float(prim.get("width") or 0.0) / 2.0
+            if pts:
+                xs = [p[0] for p in pts]
+                ys = [p[1] for p in pts]
+                boxes.append((min(xs) - w, min(ys) - w, max(xs) + w, max(ys) + w))
+        elif kind in ("line", "arc", "arc_3point"):
+            if all(isinstance(prim.get(k), (int, float)) for k in ("x1", "y1", "x2", "y2")):
+                pts = [(float(prim["x1"]), float(prim["y1"])), (float(prim["x2"]), float(prim["y2"]))]
+                if kind == "arc_3point" and isinstance(prim.get("xm"), (int, float)) and isinstance(prim.get("ym"), (int, float)):
+                    pts.append((float(prim["xm"]), float(prim["ym"])))
+                segs.append(pts)
+
+    # Group connected open segments into closed loops
+    def _near(a, b, tol=1e-5):
+        return (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 <= tol * tol
+
+    used = [False] * len(segs)
+    for i in range(len(segs)):
+        if used[i]:
+            continue
+        used[i] = True
+        comp_pts = list(segs[i])
+        stack = [segs[i][0], segs[i][1]]
+        changed = True
+        while changed:
+            changed = False
+            for j in range(len(segs)):
+                if used[j]:
+                    continue
+                if any(_near(segs[j][0], s) or _near(segs[j][1], s) for s in stack):
+                    used[j] = True
+                    comp_pts.extend(segs[j])
+                    stack.extend([segs[j][0], segs[j][1]])
+                    changed = True
+        if len(comp_pts) >= 4:
+            xs = [p[0] for p in comp_pts]
+            ys = [p[1] for p in comp_pts]
+            if max(xs) - min(xs) > 1e-6 and max(ys) - min(ys) > 1e-6:
+                boxes.append((min(xs), min(ys), max(xs), max(ys)))
+
+    overlaps = []
+    for i in range(len(boxes)):
+        ax0, ay0, ax1, ay1 = boxes[i]
+        for j in range(i + 1, len(boxes)):
+            bx0, by0, bx1, by1 = boxes[j]
+            if (min(ax1, bx1) - max(ax0, bx0) > 1e-6) and (min(ay1, by1) - max(ay0, by0) > 1e-6):
+                overlaps.append((i, j))
+    return overlaps
+
+
 def compile_and_run(port, graph, *, require_sketch_frame=False,
                     checkpoint_path=None, resume=False,
+                    patch=None, prior_context=None,
                     _subassembly_cache=None, _depth=0):
     t_run_start = time.monotonic()
     result = CompileResult()
+    if patch is not None:
+        try:
+            patch_obj = json.load(open(patch, "r", encoding="utf-8-sig")) if isinstance(patch, str) else patch
+            graph, _ = apply_ir_patch(graph, patch_obj)
+        except Exception as pex:
+            result.status = "FAILED"
+            result.error = {"code": "INVALID_PATCH", "message": str(pex)}
+            result.elapsed_s = round(time.monotonic() - t_run_start, 3)
+            return result
+
+    ctx_obj = None
+    if prior_context is not None:
+        try:
+            ctx_obj = load_batch_context(prior_context)
+        except Exception as cex:
+            result.status = "FAILED"
+            result.error = {"code": "INVALID_CONTEXT", "message": str(cex)}
+            result.elapsed_s = round(time.monotonic() - t_run_start, 3)
+            return result
+
     graph = normalize_crosscad_ir(graph)
+    if isinstance(graph.get("_applied_patches"), list) and graph["_applied_patches"]:
+        result.applied_patches = list(graph["_applied_patches"])
+    if isinstance(graph.get("_bypassed_sketch_constraints"), list) and graph["_bypassed_sketch_constraints"]:
+        result.bypassed_sketch_constraints = list(graph["_bypassed_sketch_constraints"])
+        result.warnings.append(
+            "FROZEN_SKETCH_CONSTRAINTS_BYPASSED: bypassed parametric constraints/dimensions on %d frozen sketch(es)"
+            % len(result.bypassed_sketch_constraints)
+        )
+
+    # Auto-synthesize external_refs for validation when prior_context supplies upstream node types.
+    if ctx_obj and isinstance(ctx_obj.get("node_types"), dict):
+        merged_ext = dict(graph.get("external_refs") or {})
+        for eid, etype in ctx_obj["node_types"].items():
+            if eid not in merged_ext and etype:
+                merged_ext[eid] = {"type": etype, "feature_name": (ctx_obj.get("node_features") or {}).get(eid)}
+        if merged_ext:
+            graph["external_refs"] = merged_ext
 
     # S7 (v0.17.0): Large-assembly preflight advisory (>=50 components or >=100 mates).
     comp_cnt = sum(1 for n in graph.get("nodes", []) if n.get("type") == "component")
@@ -344,8 +899,14 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
     result.nodes_total = len(nodes)
 
     # 2) Seed state_version from the authoritative source (also the basis for the post-run resync).
+    server_instance = None
     try:
-        sv = port.get_state()
+        if hasattr(port, "get_server_info") and getattr(port, "supports_live_reconcile", False):
+            _sinfo = port.get_server_info()
+            sv = int(_sinfo["stateVersion"])
+            server_instance = _sinfo.get("server_instance")
+        else:
+            sv = port.get_state()
     except Exception as ex:
         result.status = "FAILED"
         result.error = {"code": "STATE_SEED_FAILED", "message": str(ex)}
@@ -355,16 +916,66 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
     # non-empty cadState.features[0] among its ops) so later nodes can reference it by node id
     # (lowering.node_feature — e.g. a circular_pattern's seed), localization-proof.
     node_features = {}
+    node_types = {}
     node_defs = {}
-    sketch_normal_flipped = {}  # sketch node id -> True when measured_frame normal is anti-parallel to canonical datum normal
+    fillet_feature_to_node = {}
+    prev_solid_volume = None
+    missing_dir_nodes = []
+    use_ir_normal = graph.get("sketch_normal_reference") == "ir_frame"
+    graph_fillet_policy = graph.get("fillet_policy") or "legacy"
+    sketch_normal_flipped = {}
     sketch_frame_fns = {}       # v0.9.16: sketch node id -> 2D frame transform fn (so revolve.axis transforms identically)
+    sketch_frames_meta = {}     # checkpoint v2: persist frame metadata so resume restores transform & normal flip
     component_entity_cache = {}
     subassembly_cache = {} if _subassembly_cache is None else _subassembly_cache
     ckpt_file = os.path.abspath(checkpoint_path) if checkpoint_path else None
+    _hash_graph = {
+        k: v for k, v in graph.items()
+        if k not in ("_applied_patches", "_bypassed_sketch_constraints")
+    }
     graph_sha = hashlib.sha256(
-        json.dumps(graph, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        json.dumps(_hash_graph, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     ).hexdigest() if ckpt_file else None
+
+    # Pre-seed cross-batch references from external_refs and/or prior_context.
+    if isinstance(graph.get("external_refs"), dict):
+        for _eid, _ev in graph["external_refs"].items():
+            if isinstance(_ev, dict):
+                if _ev.get("type"):
+                    node_types[_eid] = _ev["type"]
+                if _ev.get("feature_name"):
+                    node_features[_eid] = _ev["feature_name"]
+                if isinstance(_ev.get("frame"), dict):
+                    sketch_frames_meta[_eid] = dict(_ev["frame"])
+            elif isinstance(_ev, str):
+                node_types[_eid] = _ev
+    if ctx_obj:
+        if isinstance(ctx_obj.get("node_features"), dict):
+            node_features.update(ctx_obj["node_features"])
+        if isinstance(ctx_obj.get("node_types"), dict):
+            node_types.update(ctx_obj["node_types"])
+        if isinstance(ctx_obj.get("fillet_feature_to_node"), dict):
+            fillet_feature_to_node.update(ctx_obj["fillet_feature_to_node"])
+        if isinstance(ctx_obj.get("sketch_frames"), dict):
+            for _sk_id, _sf in ctx_obj["sketch_frames"].items():
+                if not isinstance(_sf, dict):
+                    continue
+                sketch_frames_meta[_sk_id] = dict(_sf)
+                if _sf.get("flipped") is True:
+                    sketch_normal_flipped[_sk_id] = True
+                _ref_f = _sf.get("ref_frame")
+                _meas_f = _sf.get("measured_frame")
+                if isinstance(_ref_f, dict) and isinstance(_meas_f, dict):
+                    _fn, _mir = _sketch_frame_transform(_ref_f, _meas_f)
+                    if _fn is not None:
+                        sketch_frame_fns[_sk_id] = _fn
+    is_assembly_graph = any(isinstance(n, dict) and n.get("type") in ("component", "mate") for n in nodes)
     start_idx = 0
+    last_completed_id = None
+    resume_pending_node = None
+    resume_completed_sub_ops = {}  # op_index -> receipt dict (for single pending_node recovery)
+    resume_active_sketch = None
+
     if ckpt_file:
         result.checkpoint_path = ckpt_file
         if resume and os.path.isfile(ckpt_file):
@@ -383,14 +994,34 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                 }
                 return result
             start_idx = int(ck.get("completed_nodes") or 0)
+            last_completed_id = ck.get("last_completed_id")
             if isinstance(ck.get("node_features"), dict):
                 node_features.update(ck["node_features"])
-            if ck.get("active_document"):
-                result.active_document = ck["active_document"]
+            if isinstance(ck.get("fillet_feature_to_node"), dict):
+                fillet_feature_to_node.update(ck["fillet_feature_to_node"])
+            ck_doc = ck.get("document") or ck.get("active_document")
+            if ck_doc:
+                result.active_document = ck_doc
+            if isinstance(ck.get("sketch_frames"), dict):
+                for sk_id, sf in ck["sketch_frames"].items():
+                    if not isinstance(sf, dict):
+                        continue
+                    sketch_frames_meta[sk_id] = dict(sf)
+                    if sf.get("flipped") is True:
+                        sketch_normal_flipped[sk_id] = True
+                    ref_f = sf.get("ref_frame")
+                    meas_f = sf.get("measured_frame")
+                    if isinstance(ref_f, dict) and isinstance(meas_f, dict):
+                        fn, _mir = _sketch_frame_transform(ref_f, meas_f)
+                        if fn is not None:
+                            sketch_frame_fns[sk_id] = fn
+
             for prev_node in nodes[:start_idx]:
                 pid = prev_node.get("id")
                 if pid:
                     node_defs[pid] = prev_node
+                    if prev_node.get("type"):
+                        node_types[pid] = prev_node.get("type")
                 result.node_log.append({
                     "id": pid,
                     "type": prev_node.get("type"),
@@ -399,6 +1030,209 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                     "ops": [],
                 })
             result.nodes_completed = start_idx
+
+            if getattr(port, "supports_live_reconcile", False) and hasattr(port, "probe_resume_model"):
+                probe = port.probe_resume_model(sv, is_assembly=is_assembly_graph)
+                if probe.get("server_instance"):
+                    server_instance = probe["server_instance"]
+                if isinstance(probe.get("state_version"), int):
+                    sv = probe["state_version"]
+                live_doc = probe.get("active_document")
+                resume_active_sketch = probe.get("active_sketch")
+
+                # Check 2: Active document identity must match checkpoint document.
+                if ck_doc and _norm_doc_title(ck_doc) != _norm_doc_title(live_doc):
+                    result.status = "FAILED"
+                    result.resume_from_node = ck.get("pending_node") or (nodes[start_idx].get("id") if start_idx < len(nodes) else None)
+                    result.error = {
+                        "code": "CHECKPOINT_DOCUMENT_MISMATCH",
+                        "message": (
+                            "checkpoint targets document '%s' but active SolidWorks document is '%s'; "
+                            "refusing unsafe resume" % (ck_doc, live_doc or "<none>")
+                        ),
+                    }
+                    result.final_state_version = sv
+                    return result
+                if probe.get("error"):
+                    result.status = "FAILED"
+                    result.error = {
+                        "code": "RESUME_UNSAFE",
+                        "message": "failed to probe active SolidWorks model before resume: %s" % probe["error"],
+                    }
+                    result.final_state_version = sv
+                    return result
+
+                # Check 3: Verify previously recorded features/sketches/refs still exist on part models.
+                live_features = probe.get("features") or []
+                if not is_assembly_graph and node_features:
+                    live_names = {str(f.get("name")) for f in live_features if isinstance(f, dict) and f.get("name")}
+                    missing_refs = [
+                        (nid_k, fname_v)
+                        for nid_k, fname_v in node_features.items()
+                        if fname_v and str(fname_v) not in live_names
+                    ]
+                    if missing_refs:
+                        result.status = "FAILED"
+                        result.resume_from_node = missing_refs[0][0]
+                        result.error = {
+                            "code": "CHECKPOINT_MODEL_DRIFT",
+                            "message": "recorded prior feature(s) missing from active model: %s" % (
+                                ", ".join("%s=%s" % pair for pair in missing_refs[:8])
+                            ),
+                        }
+                        result.final_state_version = sv
+                        return result
+
+                pending_node_id = ck.get("pending_node")
+                pending_op_id = ck.get("operation_id")
+                pending_op_idx = ck.get("pending_op_index")
+                ck_server = ck.get("server_instance")
+                same_server = bool(ck_server and server_instance and ck_server == server_instance)
+                ck_sub_ops = ck.get("completed_sub_ops") if isinstance(ck.get("completed_sub_ops"), list) else []
+
+                if not is_assembly_graph and (start_idx < len(nodes) or pending_node_id):
+                    trailing = _compute_trailing_unaccounted(
+                        live_features,
+                        node_features.values(),
+                        allow_skip_leading_defaults=(start_idx == 0),
+                    )
+                    trailing_names = [f["name"] for f in trailing]
+                    last_known_feat = node_features.get(last_completed_id) if last_completed_id else None
+
+                    if pending_node_id and start_idx < len(nodes) and nodes[start_idx].get("id") == pending_node_id:
+                        pnode = nodes[start_idx]
+                        p_type = pnode.get("type")
+                        saved_subs = {}
+                        for entry in ck_sub_ops:
+                            if isinstance(entry, dict) and isinstance(entry.get("op_index"), int) and isinstance(entry.get("receipt"), dict):
+                                saved_subs[entry["op_index"]] = entry["receipt"]
+
+                        if pending_op_id and same_server and hasattr(port, "get_operation_status"):
+                            try:
+                                op_receipt = port.get_operation_status(pending_op_id)
+                            except Exception:
+                                op_receipt = {"status": "UNKNOWN"}
+                            r_status = op_receipt.get("status")
+                            if r_status == "RUNNING":
+                                result.status = "FAILED"
+                                result.resume_from_node = pending_node_id
+                                result.error = {
+                                    "code": "OPERATION_STILL_RUNNING",
+                                    "message": "pending node '%s' (operation_id=%s) is still RUNNING; wait and retry resume" % (pending_node_id, pending_op_id),
+                                    "node_id": pending_node_id,
+                                    "operation_id": pending_op_id,
+                                }
+                                result.final_state_version = sv
+                                return result
+                            if r_status in ("COMPLETED", "DUPLICATE"):
+                                saved_subs[int(pending_op_idx or 0)] = op_receipt
+                                resume_pending_node = pending_node_id
+                                resume_completed_sub_ops = saved_subs
+                                result.warnings.append(
+                                    "resume recovered completed op %s (op_index=%s) for node '%s'"
+                                    % (pending_op_id, pending_op_idx, pending_node_id)
+                                )
+                            elif r_status == "FAILED":
+                                if not saved_subs and not trailing:
+                                    result.warnings.append(
+                                        "resume cleared failed op %s with no model side effects; replaying node '%s'"
+                                        % (pending_op_id, pending_node_id)
+                                    )
+                                elif saved_subs:
+                                    resume_pending_node = pending_node_id
+                                    resume_completed_sub_ops = saved_subs
+                                else:
+                                    result.status = "FAILED"
+                                    result.resume_from_node = pending_node_id
+                                    result.error = {
+                                        "code": "RESUME_UNSAFE",
+                                        "message": (
+                                            "pending node '%s' failed but model has unaccounted trailing feature(s): %s "
+                                            "(last_completed_feature=%s)" % (pending_node_id, trailing_names, last_known_feat)
+                                        ),
+                                        "node_id": pending_node_id,
+                                        "unaccounted_features": trailing_names,
+                                        "last_completed_feature": last_known_feat,
+                                    }
+                                    result.final_state_version = sv
+                                    return result
+                            else:
+                                # UNKNOWN receipt on same server -> fall through to tree reconciliation
+                                pending_op_id = None
+
+                        if pending_op_id is None or not same_server:
+                            # Service restarted or receipt UNKNOWN: reconcile against live SolidWorks tree.
+                            if not saved_subs and len(trailing) == 1 and not resume_active_sketch and _feature_type_matches_node(p_type, trailing[0].get("type")):
+                                claimed_name = trailing[0]["name"]
+                                node_features[pending_node_id] = claimed_name
+                                node_defs[pending_node_id] = pnode
+                                last_completed_id = pending_node_id
+                                result.node_log.append({
+                                    "id": pending_node_id,
+                                    "type": p_type,
+                                    "status": "COMPLETED_RECONCILED",
+                                    "feature_name": claimed_name,
+                                    "ops": [],
+                                })
+                                result.nodes_completed += 1
+                                start_idx += 1
+                                result.warnings.append(
+                                    "resume reconciled node '%s' to existing trailing feature '%s' after server restart/UNKNOWN receipt"
+                                    % (pending_node_id, claimed_name)
+                                )
+                                _save_checkpoint(ckpt_file, _build_checkpoint_payload(
+                                    graph_sha=graph_sha,
+                                    active_document=result.active_document,
+                                    server_instance=server_instance,
+                                    completed_nodes=result.nodes_completed,
+                                    nodes_total=result.nodes_total,
+                                    last_completed_id=last_completed_id,
+                                    node_features=node_features,
+                                    state_version=sv,
+                                    sketch_frames=sketch_frames_meta,
+                                ))
+                            elif not saved_subs and len(trailing) == 0 and not resume_active_sketch:
+                                result.warnings.append(
+                                    "resume found no unaccounted geometry for pending node '%s' after restart/UNKNOWN; safe to rerun"
+                                    % pending_node_id
+                                )
+                            else:
+                                result.status = "FAILED"
+                                result.resume_from_node = pending_node_id
+                                result.error = {
+                                    "code": "RESUME_UNSAFE",
+                                    "message": (
+                                        "cannot safely reconcile pending node '%s' (server_changed=%s, active_sketch=%s, "
+                                        "last_completed_feature=%s, unaccounted_features=%s)"
+                                        % (pending_node_id, not same_server, resume_active_sketch, last_known_feat, trailing_names)
+                                    ),
+                                    "node_id": pending_node_id,
+                                    "unaccounted_features": trailing_names,
+                                    "last_completed_feature": last_known_feat,
+                                }
+                                result.final_state_version = sv
+                                return result
+                    elif trailing:
+                        # No matching pending_node recorded, yet model has extra trailing features after last_completed_id
+                        result.status = "FAILED"
+                        result.resume_from_node = nodes[start_idx].get("id") if start_idx < len(nodes) else None
+                        result.error = {
+                            "code": "RESUME_UNSAFE",
+                            "message": (
+                                "model contains unaccounted trailing feature(s) %s after last_completed_feature=%s; "
+                                "refusing duplicate replay" % (trailing_names, last_known_feat)
+                            ),
+                            "unaccounted_features": trailing_names,
+                            "last_completed_feature": last_known_feat,
+                        }
+                        result.final_state_version = sv
+                        return result
+
+            if start_idx >= len(nodes) and not resume_pending_node:
+                result.status = "COMPLETED"
+                result.final_state_version = sv
+                result.elapsed_s = round(time.monotonic() - t_run_start, 3)
+                return result
 
     defer_mate_rebuild = bool(graph.get("defer_mate_rebuild"))
     last_mate_idx = max((i for i, n in enumerate(nodes) if isinstance(n, dict) and n.get("type") == "mate"), default=-1)
@@ -525,6 +1359,8 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
         ntype = node.get("type")
         if nid:
             node_defs[nid] = node
+            if ntype:
+                node_types[nid] = ntype
         if ntype == "component" and unclaimed_existing_comps:
             matched_existing = _match_existing_component(node)
             if matched_existing is not None:
@@ -632,6 +1468,23 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                     port, node, node["source"]["path"].strip(), sv, subassembly_cache, _depth, require_sketch_frame, rec
                 )
                 result.exec_calls += part_calls
+            upcoming_fillet_targets = []
+            if ntype == "fillet":
+                for fn in nodes[idx_node + 1:]:
+                    if not isinstance(fn, dict) or fn.get("type") != "fillet":
+                        continue
+                    if fn.get("mode") in ("full_round", "face"):
+                        continue
+                    for fe in (fn.get("edges") or []):
+                        if isinstance(fe, dict) and isinstance(fe.get("near"), list) and len(fe["near"]) >= 3:
+                            upcoming_fillet_targets.append({
+                                "id": fn.get("id"),
+                                "near": [float(fe["near"][0]), float(fe["near"][1]), float(fe["near"][2])],
+                            })
+                            if len(upcoming_fillet_targets) >= 250:
+                                break
+                    if len(upcoming_fillet_targets) >= 250:
+                        break
             ops = _plan_node(port, node, sv, node_features, rec,
                              component_entity_cache=component_entity_cache,
                              node_defs=node_defs,
@@ -640,7 +1493,9 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                              direct_edge_coords=bool(graph.get("direct_edge_coords")),
                              auto_dimension_sketches=bool(graph.get("auto_dimension_sketches")),
                              fully_define_sketches=bool(graph.get("fully_define_sketches")),
-                             disable_sketch_batch=(nid in curve_path_sketches))  # may do a live (read-only) resolve
+                             disable_sketch_batch=(nid in curve_path_sketches),  # may do a live (read-only) resolve
+                             fillet_policy=graph_fillet_policy,
+                             watch_targets=upcoming_fillet_targets or None)
             if defer_mate_rebuild and ntype == "mate" and idx_node != last_mate_idx and "rebuild" not in node:
                 for _op in ops:
                     if _op.tool == "add_mate":
@@ -654,7 +1509,26 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
             frame_mirror = False
             last_created_sketch = None
             created_sketches = []
-            for op in ops:
+            node_saved_subs = resume_completed_sub_ops if (resume_pending_node and nid == resume_pending_node) else {}
+            if resume_pending_node and nid == resume_pending_node:
+                resume_pending_node = None
+                resume_completed_sub_ops = {}
+            node_completed_sub_ops = []
+            if node_saved_subs and ntype == "sketch":
+                # If a sketch node resumed mid-way after create_sketch completed, verify active sketch matches.
+                first_sub = node_saved_subs.get(0)
+                expected_sk = ((first_sub.get("cadState") or {}).get("activeSketch")) if isinstance(first_sub, dict) else None
+                if expected_sk and resume_active_sketch and _norm_doc_title(expected_sk) != _norm_doc_title(resume_active_sketch):
+                    raise FeatureError(
+                        "active sketch '%s' does not match checkpointed sketch '%s'" % (resume_active_sketch, expected_sk),
+                        code="RESUME_UNSAFE", node_id=nid, node_type=ntype, step="resume_sketch",
+                    )
+                if expected_sk and not resume_active_sketch and len(node_saved_subs) < len(ops):
+                    raise FeatureError(
+                        "checkpointed sketch '%s' is no longer open; cannot safely continue mid-sketch" % expected_sk,
+                        code="RESUME_UNSAFE", node_id=nid, node_type=ntype, step="resume_sketch",
+                    )
+            for op_idx, op in enumerate(ops):
                 params = _fill_placeholders(
                     op, last_resp, node_features, nid, ntype,
                     last_created_sketch=last_created_sketch, created_sketches=created_sketches,
@@ -681,18 +1555,84 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                     params = dict(params)
                     params["axis_x1"], params["axis_y1"] = nx1, ny1
                     params["axis_x2"], params["axis_y2"] = nx2, ny2
-                # v0.8.3 / v0.8.5 (P0-1): ReadExtrude normalizes `reversed` to the canonical +datum normal
-                # (Front=+Z, Top=+Y, Right=+X). Only apply automatic FLIPPED_FACE_NORMAL compensation when
-                # the graph explicitly declares `auto_generated: true` (emitted by thin_ir_mapper) or
-                # `compensate_flipped_face_normal: true`. Legacy/hand-authored IRs already encode verified
-                # `reversed` values verbatim and must NEVER be silently inverted (fixes v0.8.4 Wheel n8/n10 regression).
+                # Task 03 diagnostics: direction conflict, overlapping contours, missing explicit reversed.
+                if ntype == "extrude" and op.tool == "extrude_feature":
+                    _sk_def = node_defs.get(node.get("sketch")) if isinstance(node_defs, dict) else None
+                    _prof = (_sk_def.get("profile") or []) if isinstance(_sk_def, dict) else []
+                    _end_k = node.get("end", "blind")
+                    if _end_k in ("mid_plane", "through_all_both") and node.get("reversed") is not None:
+                        _cw = (
+                            "DIRECTION_CONFLICT_IGNORED: node %s specifies reversed=%s with bidirectional "
+                            "end='%s'; 'reversed' is ignored." % (nid, node.get("reversed"), _end_k)
+                        )
+                        rec.setdefault("warnings", []).append(_cw)
+                        result.warnings.append(_cw)
+                    _wdir = node.get("world_direction")
+                    if isinstance(_wdir, list) and len(_wdir) == 3 and isinstance(_sk_def, dict):
+                        _sfr = _sk_def.get("frame") or ((_sk_def.get("ref") or {}).get("frame") if isinstance(_sk_def.get("ref"), dict) else None)
+                        if isinstance(_sfr, dict) and isinstance(_sfr.get("xdir"), list) and isinstance(_sfr.get("ydir"), list):
+                            _xd, _yd = _sfr["xdir"], _sfr["ydir"]
+                            _nir = [
+                                _xd[1] * _yd[2] - _xd[2] * _yd[1],
+                                _xd[2] * _yd[0] - _xd[0] * _yd[2],
+                                _xd[0] * _yd[1] - _xd[1] * _yd[0],
+                            ]
+                            if node.get("reversed") is True:
+                                _nir = [-_nir[0], -_nir[1], -_nir[2]]
+                            _nlen = math.sqrt(sum(c * c for c in _nir)) or 1.0
+                            _wlen = math.sqrt(sum(float(c) * float(c) for c in _wdir)) or 1.0
+                            _dot_w = sum((_nir[k] / _nlen) * (float(_wdir[k]) / _wlen) for k in range(3))
+                            if _dot_w < -0.5:
+                                raise FeatureError(
+                                    "extrude direction conflicts with declared world_direction (dot=%.3f)" % _dot_w,
+                                    code="EXTRUDE_DIRECTION_CONFLICT", node_id=nid, node_type=ntype, step="check_direction",
+                                )
+                    _overlaps = _detect_overlapping_sketch_contours(_prof)
+                    if _overlaps and not node.get("region_anchors") and not node.get("region_indices"):
+                        rec["overlapping_contours_detected"] = {"overlap_pairs": len(_overlaps)}
+                        _ow = (
+                            "OVERLAPPING_CONTOURS_EVEN_ODD_ADVISORY: node %s sketch '%s' has %d overlapping "
+                            "closed contour pair(s) without explicit region_anchors/region_indices (using default even-odd region)."
+                            % (nid, node.get("sketch"), len(_overlaps))
+                        )
+                        rec.setdefault("warnings", []).append(_ow)
+                        result.warnings.append(_ow)
+                    if (
+                        (graph.get("schema_version") == "crosscad-ir/1.0" or use_ir_normal)
+                        and _end_k in ("blind", "through_all", "up_to_next")
+                        and node.get("reversed") is None
+                    ):
+                        rec["direction_diagnostic"] = "MISSING_EXPLICIT_REVERSED_DEFAULTED_PLUS_NORMAL"
+                        missing_dir_nodes.append(str(nid))
+                if (
+                    ntype == "extrude"
+                    and op.tool == "extrude_feature"
+                    and node.get("end") == "through_all"
+                    and "reversed" not in node
+                    and not node.get("region_anchors")
+                    and not node.get("region_indices")
+                ):
+                    _sk_def = node_defs.get(node.get("sketch")) if isinstance(node_defs, dict) else None
+                    _prof = (_sk_def.get("profile") or []) if isinstance(_sk_def, dict) else []
+                    _closed_prims = sum(1 for pr in _prof if isinstance(pr, dict) and pr.get("kind") in ("circle", "rectangle", "ellipse", "slot", "slot_arc"))
+                    _line_prims = sum(1 for pr in _prof if isinstance(pr, dict) and pr.get("kind") in ("line", "arc", "arc_3point", "spline"))
+                    if _closed_prims >= 2 or (_closed_prims >= 1 and _line_prims >= 2):
+                        _dw = (
+                            "SINGLE_SIDED_THROUGH_ALL_MULTI_CONTOUR_ADVISORY: node %s uses single-sided "
+                            "end='through_all' without explicit 'reversed' on a multi-contour sketch '%s'; "
+                            "verify whether end='through_all_both' or explicit region_anchors is intended."
+                            % (nid, node.get("sketch"))
+                        )
+                        rec.setdefault("warnings", []).append(_dw)
+                        result.warnings.append(_dw)
+                # Compensate once, even when both legacy and IR options are set.
                 if (
                     ntype == "extrude"
                     and op.tool == "extrude_feature"
                     and node.get("end", "blind") not in ("mid_plane", "through_all_both")
                     and sketch_normal_flipped.get(node.get("sketch")) is True
                 ):
-                    if bool(graph.get("auto_generated")) or bool(graph.get("compensate_flipped_face_normal")):
+                    if use_ir_normal or graph.get("auto_generated") or graph.get("compensate_flipped_face_normal"):
                         params = dict(params)
                         params["reverse"] = not bool(params.get("reverse"))
                         rec["extrude_direction_compensated"] = "FLIPPED_FACE_NORMAL"
@@ -703,15 +1643,51 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                             "(set graph.auto_generated=true or compensate_flipped_face_normal=true to auto-flip)."
                         )
                         rec.setdefault("warnings", []).append(warn)
-                if op.tool == "add_sketch_entities" and isinstance(params.get("segments"), list):
-                    resp = port.execute(op.tool, params, sv)
+                def _persist_pending(op_id_val, _op_idx=op_idx, _op_tool=op.tool):
+                    if ckpt_file and not _op_tool.startswith("analyze_"):
+                        try:
+                            _save_checkpoint(ckpt_file, _build_checkpoint_payload(
+                                graph_sha=graph_sha,
+                                active_document=result.active_document,
+                                server_instance=server_instance,
+                                completed_nodes=result.nodes_completed,
+                                nodes_total=result.nodes_total,
+                                last_completed_id=last_completed_id,
+                                node_features=node_features,
+                                state_version=sv,
+                                sketch_frames=sketch_frames_meta,
+                                fillet_feature_to_node=fillet_feature_to_node,
+                                node_types=node_types,
+                                pending_node=nid,
+                                pending_op_index=_op_idx,
+                                pending_tool=_op_tool,
+                                operation_id=op_id_val,
+                                completed_sub_ops=node_completed_sub_ops,
+                            ))
+                        except OSError as ck_ex:
+                            result.warnings.append("checkpoint pre-write warning: %s" % ck_ex)
+
+                def _exec_op(tool_name, tool_params, cur_sv):
+                    if ckpt_file and hasattr(port, "execute_with_id") and getattr(port, "supports_live_reconcile", False):
+                        return port.execute_with_id(tool_name, tool_params, cur_sv, on_op_id=_persist_pending)
+                    return port.execute(tool_name, tool_params, cur_sv)
+
+                if op_idx in node_saved_subs:
+                    resp = node_saved_subs[op_idx]
+                    rec["recovered_sub_ops"] = rec.get("recovered_sub_ops", 0) + 1
+                    new_sv = resp.get("stateVersion")
+                    if isinstance(new_sv, int) and new_sv > sv:
+                        sv = new_sv
+                    last_resp = resp
+                elif op.tool == "add_sketch_entities" and isinstance(params.get("segments"), list):
+                    resp = _exec_op(op.tool, params, sv)
                     result.exec_calls += 1
                     if resp.get("status") != "COMPLETED":
                         # S7 fallback: if batch failed (bad segment or mock port without batch support),
                         # replay segments individually so the exact failing segment is diagnosed.
                         for seg_idx, seg_params in enumerate(params["segments"]):
                             seg_op = lowering.Op("add_sketch_entity", seg_params, "fallback segment #%d" % seg_idx)
-                            resp = port.execute("add_sketch_entity", seg_params, sv)
+                            resp = _exec_op("add_sketch_entity", seg_params, sv)
                             result.exec_calls += 1
                             sv = _advance(resp, sv, nid, ntype, seg_op)
                             last_resp = resp
@@ -719,16 +1695,86 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                         sv = _advance(resp, sv, nid, ntype, op)
                         last_resp = resp
                 else:
-                    resp = port.execute(op.tool, params, sv)
+                    resp = _exec_op(op.tool, params, sv)
                     result.exec_calls += 1
                     sv = _advance(resp, sv, nid, ntype, op)
                     last_resp = resp
+                if isinstance(resp, dict) and resp.get("server_instance"):
+                    server_instance = resp["server_instance"]
+                if ckpt_file and not op.tool.startswith("analyze_") and isinstance(resp, dict) and resp.get("status") in ("COMPLETED", "DUPLICATE"):
+                    node_completed_sub_ops.append({"op_index": op_idx, "tool": op.tool, "receipt": resp})
                 cad_state = resp.get("cadState") or {}
                 if cad_state.get("activeDocument"):
                     result.active_document = cad_state["activeDocument"]
                 feats = cad_state.get("features") or []
+                _cur_vol = ((resp.get("result_geometry") or {}).get("volume")) if isinstance(resp, dict) else None
+                if isinstance(_cur_vol, (int, float)):
+                    if (
+                        ntype == "extrude"
+                        and op.tool == "extrude_feature"
+                        and node.get("operation") == "cut"
+                        and resp.get("status") == "COMPLETED"
+                        and prev_solid_volume is not None
+                        and abs(float(_cur_vol) - float(prev_solid_volume)) <= 1e-12
+                    ):
+                        _zw = "ZERO_VOLUME_CHANGE_CUT_WARNING: node %s (cut) produced zero volume change (V=%s)." % (nid, _cur_vol)
+                        rec.setdefault("warnings", []).append(_zw)
+                        result.warnings.append(_zw)
+                    prev_solid_volume = float(_cur_vol)
+                if (
+                    ntype == "extrude"
+                    and op.tool == "extrude_feature"
+                    and isinstance(resp, dict)
+                    and resp.get("status") == "COMPLETED"
+                    and (isinstance(node.get("region_anchors"), list) or isinstance(node.get("region_indices"), list))
+                ):
+                    _req_regs = node.get("region_anchors") if isinstance(node.get("region_anchors"), list) else node.get("region_indices")
+                    _expected_rc = len(_req_regs)
+                    _sel_rc = (resp.get("result_geometry") or {}).get("selected_region_count")
+                    rec["region_selection_verified"] = {"requested": _expected_rc, "selected": _sel_rc}
+                    if isinstance(_sel_rc, int) and _sel_rc != _expected_rc:
+                        raise FeatureError(
+                            "requested %d sketch region(s) but SolidWorks selected %d" % (_expected_rc, _sel_rc),
+                            code="REGION_SELECTION_MISMATCH", node_id=nid, node_type=ntype, step="extrude_feature",
+                        )
                 if nid and feats and feats[0] and op.tool not in ("add_sketch_entity", "add_sketch_entities", "add_3d_sketch_entity"):
                     node_features[nid] = feats[0]
+                    if ntype == "fillet" and op.tool == "add_edge_feature":
+                        fillet_feature_to_node[feats[0]] = nid
+                if ntype == "fillet" and op.tool == "add_edge_feature" and isinstance(resp, dict):
+                    _rg = resp.get("result_geometry") or {}
+                    if isinstance(_rg.get("fillet_audit"), dict):
+                        rec["fillet_audit"] = _rg["fillet_audit"]
+                    if _rg.get("fillet_outcome") == "COVERED_BY_PRIOR_FILLET":
+                        _covering = list(_rg.get("covering_features") or [])
+                        _abs_cf = next((cf for cf in _covering if cf in fillet_feature_to_node), None)
+                        if _abs_cf is not None:
+                            rec["fillet_outcome"] = "ABSORBED"
+                            rec["absorbed_by"] = fillet_feature_to_node[_abs_cf]
+                            rec["absorbed_by_feature"] = _abs_cf
+                            _fw = "node %s (fillet): ABSORBED by %s (%s) with geometric coverage evidence" % (
+                                nid, fillet_feature_to_node[_abs_cf], _abs_cf
+                            )
+                        else:
+                            rec["fillet_outcome"] = "ALREADY_APPLIED"
+                            rec["covering_features"] = _covering
+                            _fw = "node %s (fillet): ALREADY_APPLIED by existing fillet feature(s) %s" % (
+                                nid, _covering
+                            )
+                        rec.setdefault("warnings", []).append(_fw)
+                        result.warnings.append(_fw)
+                    else:
+                        if _rg.get("fillet_execution_mode"):
+                            rec["fillet_execution_mode"] = _rg["fillet_execution_mode"]
+                            if _rg["fillet_execution_mode"] == "FALLBACK_NO_PROPAGATE":
+                                _fw = "node %s (fillet): FALLBACK_NO_PROPAGATE succeeded after propagate_tangent=true returned null" % nid
+                                rec.setdefault("warnings", []).append(_fw)
+                                result.warnings.append(_fw)
+                        if _rg.get("propagation_clamped_reason"):
+                            rec["propagation_clamped_reason"] = _rg["propagation_clamped_reason"]
+                            _fw = "node %s (fillet): propagation clamped (%s)" % (nid, _rg["propagation_clamped_reason"])
+                            rec.setdefault("warnings", []).append(_fw)
+                            result.warnings.append(_fw)
                 if op.tool in ("create_sketch", "create_3d_sketch"):
                     # A sketch's runtime NAME (renumbered/localized on the rebuild) lives in
                     # cadState.activeSketch, not features — record it so a later loft/sweep can
@@ -736,7 +1782,10 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                     ask = (resp.get("cadState") or {}).get("activeSketch")
                     if nid and ask:
                         node_features[nid] = ask
-                if _echoes_frame(op) and ntype == "sketch":
+                src_frame = node.get("frame") or (
+                    node["ref"].get("frame") if isinstance(node.get("ref"), dict) else None
+                )
+                if _echoes_frame(op) and ntype == "sketch" and not (use_ir_normal and src_frame):
                     _ref_obj = node.get("ref") if isinstance(node.get("ref"), dict) else {}
                     _dk = _ref_obj.get("datum")
                     _meas = ((resp.get("result_geometry") or {}).get("frame"))
@@ -757,14 +1806,12 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                         if (_mn[0] * _cn[0] + _mn[1] * _cn[1] + _mn[2] * _cn[2]) < -0.9:
                             sketch_normal_flipped[nid] = True
                             rec["sketch_normal_flipped"] = True
+                            sketch_frames_meta.setdefault(nid, {})["flipped"] = True
                 if op.tool in ("create_sketch", "create_3d_sketch"):
                     _sk_nm = ((resp.get("cadState") or {}).get("activeSketch"))
                     if _sk_nm:
                         last_created_sketch = _sk_nm
                         created_sketches.append(_sk_nm)
-                src_frame = node.get("frame") or (
-                    node["ref"].get("frame") if isinstance(node.get("ref"), dict) else None
-                )
                 if _echoes_frame(op) and src_frame:
                     # The node records the ORIGINAL sketch's frame; the response carries the
                     # frame the op just MEASURED (create_sketch — or edge_flange_sketch, whose
@@ -781,8 +1828,17 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                             code="FRAME_UNAVAILABLE", node_id=nid, node_type=ntype,
                             step=op.tool)
                     frame_fn, frame_mirror = _sketch_frame_transform(src_frame, measured)
+                    # det of the in-plane transform equals (Xd x Yd) dot (Xm x Ym).
+                    if use_ir_normal and nid and ntype == "sketch" and frame_mirror:
+                        sketch_normal_flipped[nid] = True
+                        rec["sketch_normal_flipped"] = True
                     if nid and ntype == "sketch" and frame_fn is not None:
                         sketch_frame_fns[nid] = frame_fn
+                        sketch_frames_meta[nid] = {
+                            "ref_frame": src_frame,
+                            "measured_frame": measured,
+                            "flipped": bool(sketch_normal_flipped.get(nid)),
+                        }
                 elif _echoes_frame(op) and ntype == "sketch" and not src_frame:
                     ref_obj = node.get("ref") if isinstance(node.get("ref"), dict) else {}
                     if ref_obj.get("offset") or ref_obj.get("face"):
@@ -804,6 +1860,11 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                                 frame_fn, frame_mirror = fn, mir
                                 if nid:
                                     sketch_frame_fns[nid] = fn
+                                    sketch_frames_meta[nid] = {
+                                        "ref_frame": canon_frame,
+                                        "measured_frame": measured,
+                                        "flipped": bool(sketch_normal_flipped.get(nid)),
+                                    }
                                 auto_compensated = True
                                 rec["frame_compensation"] = {
                                     "code": "SKETCH_AXIS_FLIPPED_COMPENSATED",
@@ -870,32 +1931,68 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
             if nid and nid in node_features:
                 rec["feature_name"] = node_features[nid]
             rec["elapsed_s"] = round(time.monotonic() - t_node_start, 3)
-            rec["status"] = "COMPLETED"
+            if rec.get("fillet_outcome") in ("ABSORBED", "ALREADY_APPLIED"):
+                rec["status"] = rec["fillet_outcome"]
+            else:
+                rec["status"] = "COMPLETED_RECOVERED" if rec.get("recovered_sub_ops") else "COMPLETED"
             result.node_log.append(rec)
             result.nodes_completed += 1
+            last_completed_id = nid
             if ckpt_file:
                 try:
-                    _save_checkpoint(ckpt_file, {
-                        "graph_sha256": graph_sha,
-                        "active_document": result.active_document,
-                        "completed_nodes": result.nodes_completed,
-                        "nodes_total": result.nodes_total,
-                        "last_completed_id": nid,
-                        "node_features": node_features,
-                        "state_version": sv,
-                    })
+                    _save_checkpoint(ckpt_file, _build_checkpoint_payload(
+                        graph_sha=graph_sha,
+                        active_document=result.active_document,
+                        server_instance=server_instance,
+                        completed_nodes=result.nodes_completed,
+                        nodes_total=result.nodes_total,
+                        last_completed_id=last_completed_id,
+                        node_features=node_features,
+                        state_version=sv,
+                        sketch_frames=sketch_frames_meta,
+                        fillet_feature_to_node=fillet_feature_to_node,
+                        node_types=node_types,
+                    ))
                 except OSError as ck_ex:
                     result.warnings.append("checkpoint write warning: %s" % ck_ex)
         except FeatureError as fe:
             rec["elapsed_s"] = round(time.monotonic() - t_node_start, 3)
-            rec["status"] = "FAILED"
+            if ntype == "fillet":
+                if fe.code in ("AMBIGUOUS", "REFERENCE_AMBIGUOUS"):
+                    rec["status"] = "AMBIGUOUS"
+                elif fe.code in ("EDGE_NOT_FOUND", "EDGE_SELECTION_FAILED", "REFERENCE_UNRESOLVED"):
+                    rec["status"] = "EDGE_NOT_FOUND"
+                else:
+                    rec["status"] = "FAILED"
+            else:
+                rec["status"] = "FAILED"
             result.node_log.append(rec)
             result.status = "FAILED"
             result.resume_from_node = nid
-            result.error = {
+            err_obj = {
                 "code": fe.code, "message": fe.message,
                 "node_id": fe.node_id or nid, "node_type": ntype, "step": fe.step,
+                "last_completed_id": last_completed_id,
+                "last_completed_feature": node_features.get(last_completed_id) if last_completed_id else None,
             }
+            if (
+                not is_assembly_graph
+                and getattr(port, "supports_live_reconcile", False)
+                and hasattr(port, "probe_resume_model")
+                and fe.code != "COM_ATTACH_FAILED"
+            ):
+                try:
+                    _fprobe = port.probe_resume_model(sv, is_assembly=False)
+                    _ftrail = _compute_trailing_unaccounted(
+                        _fprobe.get("features") or [],
+                        node_features.values(),
+                        allow_skip_leading_defaults=(result.nodes_completed == 0),
+                    )
+                    if _ftrail:
+                        err_obj["suspected_unaccounted_features"] = [f["name"] for f in _ftrail]
+                except Exception:
+                    pass
+            result.error = err_obj
             result.final_state_version = sv
             result.elapsed_s = round(time.monotonic() - t_run_start, 3)
             return result
@@ -905,8 +2002,37 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
             result.node_log.append(rec)
             result.status = "FAILED"
             result.resume_from_node = nid
-            result.error = {"code": "NODE_UNEXPECTED", "message": str(ex),
-                            "node_id": nid, "node_type": ntype}
+            unconf_op_id = _extract_unconfirmed_op_id(ex)
+            if unconf_op_id:
+                err_obj = {
+                    "code": "OPERATION_UNCONFIRMED",
+                    "message": str(ex),
+                    "node_id": nid,
+                    "node_type": ntype,
+                    "operation_id": unconf_op_id,
+                }
+            else:
+                err_obj = {"code": "NODE_UNEXPECTED", "message": str(ex),
+                           "node_id": nid, "node_type": ntype}
+            err_obj["last_completed_id"] = last_completed_id
+            err_obj["last_completed_feature"] = node_features.get(last_completed_id) if last_completed_id else None
+            if (
+                not is_assembly_graph
+                and getattr(port, "supports_live_reconcile", False)
+                and hasattr(port, "probe_resume_model")
+            ):
+                try:
+                    _fprobe = port.probe_resume_model(sv, is_assembly=False)
+                    _ftrail = _compute_trailing_unaccounted(
+                        _fprobe.get("features") or [],
+                        node_features.values(),
+                        allow_skip_leading_defaults=(result.nodes_completed == 0),
+                    )
+                    if _ftrail:
+                        err_obj["suspected_unaccounted_features"] = [f["name"] for f in _ftrail]
+                except Exception:
+                    pass
+            result.error = err_obj
             result.final_state_version = sv
             result.elapsed_s = round(time.monotonic() - t_run_start, 3)
             return result
@@ -941,12 +2067,17 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
             result.final_state_version = sv
             return result
 
+    if missing_dir_nodes:
+        result.warnings.append(
+            "MISSING_EXTRUDE_DIRECTION_ADVISORY: %d single-sided extrude node(s) omitted explicit 'reversed' (%s); defaulted to +sketch_normal."
+            % (len(missing_dir_nodes), ",".join(missing_dir_nodes[:10]))
+        )
     result.final_state_version = sv
     result.elapsed_s = round(time.monotonic() - t_run_start, 3)
     return result
 
 
-def _plan_node(port, node, state_version, node_features, rec=None, component_entity_cache=None, node_defs=None, resolved_subasm_path=None, prefer_plane=False, direct_edge_coords=False, auto_dimension_sketches=False, fully_define_sketches=False, disable_sketch_batch=False):
+def _plan_node(port, node, state_version, node_features, rec=None, component_entity_cache=None, node_defs=None, resolved_subasm_path=None, prefer_plane=False, direct_edge_coords=False, auto_dimension_sketches=False, fully_define_sketches=False, disable_sketch_batch=False, fillet_policy=None, watch_targets=None):
     ntype = node["type"]
     if ntype == "box":
         return lowering.lower_box(node)
@@ -975,9 +2106,24 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
             # exists — matches original authoring; a scaffolding plane only as the fallback.
             # v0.8.2: Skipped when graph.prefer_plane=True or ref.prefer_plane=True / use_face=False
             # (eliminates 75-150s ReadFaces + 85s on_face sketch overhead on 500-800+ face parts).
+            _pref_n = None
+            _near_pt = None
+            _fr = node.get("frame") or (ref.get("frame") if isinstance(ref, dict) else None)
+            if isinstance(_fr, dict):
+                _xd, _yd, _og = _fr.get("xdir"), _fr.get("ydir"), _fr.get("origin")
+                if isinstance(_xd, list) and len(_xd) >= 3 and isinstance(_yd, list) and len(_yd) >= 3:
+                    _pref_n = [
+                        _xd[1] * _yd[2] - _xd[2] * _yd[1],
+                        _xd[2] * _yd[0] - _xd[0] * _yd[2],
+                        _xd[0] * _yd[1] - _xd[1] * _yd[0],
+                    ]
+                if isinstance(_og, list) and len(_og) >= 3:
+                    _near_pt = _og
             face_index = resolve_face_on_plane(port, state_version,
                                                ref.get("datum", "top"), offset,
-                                               node_id=node.get("id"))
+                                               node_id=node.get("id"),
+                                               preferred_normal=_pref_n,
+                                               near_point=_near_pt)
         return lowering.lower_sketch(
             node, face_index=face_index,
             auto_dimension_default=auto_dimension_sketches,
@@ -1134,6 +2280,25 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
                 if rec is not None:
                     rec["resolution"] = {"edge_conditions_face": f_ev}
             return lower_fn(node, resolved_conditions=cond)
+        eff_policy = node.get("fillet_policy") or fillet_policy or "legacy"
+        if ntype == "fillet" and eff_policy in ("strict", "verified") and isinstance(node.get("edges"), list):
+            rich_edges = []
+            for e in node["edges"]:
+                if not isinstance(e, dict) or not (isinstance(e.get("near"), list) and len(e["near"]) >= 3):
+                    rich_edges = None
+                    break
+                entry = {"ex": float(e["near"][0]), "ey": float(e["near"][1]), "ez": float(e["near"][2])}
+                for opt_k in ("kind", "length", "radius", "dir", "adjacent_normals", "anchor_source", "snap_tol"):
+                    if e.get(opt_k) is not None:
+                        entry[opt_k] = e[opt_k]
+                rich_edges.append(entry)
+            if rich_edges is not None:
+                return lower_fn(
+                    node,
+                    direct_edges=rich_edges,
+                    fillet_policy=eff_policy,
+                    watch_targets=watch_targets,
+                )
         # v0.9.10: Opt-in direct_edge_coords fast path — pass pure [x,y,z] coordinates directly
         # to C# add_edge_feature(edges_json=...) and skip per-node analyze_model(edges) HTTP round-trips.
         use_direct = bool(direct_edge_coords or node.get("direct_edge_coords") is True)

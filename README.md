@@ -2,11 +2,11 @@
 
 ![version](https://img.shields.io/badge/version-0.26.12-blue) ![license](https://img.shields.io/badge/license-AGPL--3.0-green) ![platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey) ![python](https://img.shields.io/badge/python-3.9%2B-blue) ![SolidWorks](https://img.shields.io/badge/SolidWorks-2024%20%2F%202025%20%2F%202026-orange) ![MCP](https://img.shields.io/badge/MCP-stdio-purple)
 
-当前正式版 **`v0.26.12`**（2026-12-25，公开工具 **84** / `search` 发现模式置顶 **5** 工具，14 个资源 + 2 个模板，离线门禁 **39/39 PASS**，实机冒烟 **19/19 PASS**，预编译执行层严格 10 文件白名单）。本版在 **PS5 手柄 A 级曲面 `[0..459]`（含 `handleEnds` 与 `whiteSurfaceEdgesVariableDepth`，323/323 纯 IR 从零实机重建 100% 通过）** 压测中沉淀 **7 项高阶自由曲面工程突破**：**① `surface_sweep` 实体边路径（`path_edges` / `path_edge_indices`）全链路打通**（`Analyze.cs` 提取 `IEdge`/`ILoop` 路径、`Surface.cs` 支持标准与圆形轮廓扫描边路径）；**② `BlendRefSurface` 回滚态外边界边读回与 2D/3D 截面-引导线自动分区**（及 `surface_boundary` 混合边+草图单调排序、未命中微边合成 3D 曲线与管状放样/扫描兜底）；**③ `surface_offset`（`AccessSelections` + `face_anchors`）与 `ruled_surface`（`GetEdges` + `edge_anchors`）精准锚点读回与重建**；**④ 分割实体节点纯片体相交分割线模式、`trim_surface` 多体自剪裁与 `delete_body` 合并体防误删保护**；**⑤ `split_line` 投影相交多面/邻近面自动兜底与 `delete_face` 去重/逐面删除兜底**；**⑥ `add_edge_feature` 面圆角同面展开、半径步降与多面缝合片体邻接面自动匹配**；**⑦ `resolver` 新增默认严格可按需开启的 `allow_coincident` 与 `allow_nearest_non_planar` 锚点消歧参数，并将 `delete_face`/`split_line`/`var_fillet`/分割实体节点纳入 `surface_producers` 契约**。[实机冒烟基线](docs/LIVE_SMOKE_BASELINE.md) · [GitHub Release](https://github.com/wudahua/MCP_Solidworks_Mechdog/releases/tag/v0.26.12)
+当前正式版 **`v0.26.12`**（2026-12-25，公开工具 **85** / `search` 发现模式置顶 **5** 工具，14 个资源 + 2 个模板，离线门禁 **47/47 PASS**，实机冒烟脚本 **`T1`–`T20` 共 20 项**，预编译执行层严格 10 文件白名单）。本版在 **PS5 手柄 A 级曲面 `[0..459]`（含 `handleEnds` 与 `whiteSurfaceEdgesVariableDepth`，323/323 纯 IR 从零实机重建 100% 通过）** 压测中沉淀 **7 项高阶自由曲面工程突破**：**① `surface_sweep` 实体边路径（`path_edges` / `path_edge_indices`）全链路打通**（`Analyze.cs` 提取 `IEdge`/`ILoop` 路径、`Surface.cs` 支持标准与圆形轮廓扫描边路径）；**② `BlendRefSurface` 回滚态外边界边读回与 2D/3D 截面-引导线自动分区**（及 `surface_boundary` 混合边+草图单调排序、未命中微边合成 3D 曲线与管状放样/扫描兜底）；**③ `surface_offset`（`AccessSelections` + `face_anchors`）与 `ruled_surface`（`GetEdges` + `edge_anchors`）精准锚点读回与重建**；**④ 分割实体节点纯片体相交分割线模式、`trim_surface` 多体自剪裁与 `delete_body` 合并体防误删保护**；**⑤ `split_line` 投影相交多面/邻近面自动兜底与 `delete_face` 去重/逐面删除兜底**；**⑥ `add_edge_feature` 面圆角同面展开、半径步降与多面缝合片体邻接面自动匹配**；**⑦ `resolver` 新增默认严格可按需开启的 `allow_coincident` 与 `allow_nearest_non_planar` 锚点消歧参数，并将 `delete_face`/`split_line`/`var_fillet`/分割实体节点纳入 `surface_producers` 契约**。在此基础上，当前分支 `fix/creo-ir-cut-revolve` 进一步补齐 **Creo → SolidWorks 通用 IR 复建能力**（回转轴重选、IR 坐标系法向补偿、圆角传播覆盖举证与端帽桥接守卫、非阻塞操作回执 `get_operation_status` 与写前 checkpoint v2、外挂修订补丁账本、紧包围盒与主惯性矩标准化），并在挖掘机履带底盘 526 节点原始 IR 实机复建中达成 **6/6 PASS（3 `core_strict` + 3 `approximated`）**。[实机冒烟基线](docs/LIVE_SMOKE_BASELINE.md) · [GitHub Release](https://github.com/wudahua/MCP_Solidworks_Mechdog/releases/tag/v0.26.12)
 
 > 让 AI 客户端通过 MCP，直接在 SolidWorks 里创建与逆向重建**原生可编辑的参数化特征树**——不是死网格，也不是脚本录屏模拟。
 
-**MCP_Solidworks_Mechdog** 是由 **[机械狗社区](https://mechdog.cn/about.html)** 发起并开源的本地 MCP 服务（stdio）。本仓库分叉自已归档的上游项目 [eyfel/mcp-server-solidworks](https://github.com/eyfel/mcp-server-solidworks)（SolidPilot，基线 `17656272`），围绕真实工程中的**执行可信度、逆向重建、大装配配合与 Feature Graph IR** 持续深度维护。它通过本机 .NET 4.8 单 STA 执行服务（默认端口 `localhost:5001`）封装 SolidWorks 官方 COM API（当前 80 个公开工具，并支持 `MECHDOG_MCP_DISCOVERY=search` 节省约 94.9% 上下文 Token），让 **WorkBuddy、Claude Desktop、Cursor、Codex** 等 AI 客户端能够直接在本机 SolidWorks 中生成、读取、修改、比较并校验 `.SLDPRT` / `.SLDASM` 原生模型。
+**MCP_Solidworks_Mechdog** 是由 **[机械狗社区](https://mechdog.cn/about.html)** 发起并开源的本地 MCP 服务（stdio）。本仓库分叉自已归档的上游项目 [eyfel/mcp-server-solidworks](https://github.com/eyfel/mcp-server-solidworks)（SolidPilot，基线 `17656272`），围绕真实工程中的**执行可信度、逆向重建、大装配配合与 Feature Graph IR** 持续深度维护。它通过本机 .NET 4.8 单 STA 执行服务（默认端口 `localhost:5001`）封装 SolidWorks 官方 COM API（当前 85 个公开工具，并支持 `MECHDOG_MCP_DISCOVERY=search` 节省约 94.9% 上下文 Token），让 **WorkBuddy、Claude Desktop、Cursor、Codex** 等 AI 客户端能够直接在本机 SolidWorks 中生成、读取、修改、比较并校验 `.SLDPRT` / `.SLDASM` 原生模型。
 
 - **适合**：参数化零件与多级装配建模、已有 `.SLDPRT`/`.SLDASM` 逆向分析与高保真 IR 重建回环、2.5D STEP/哑实体半自动反特征识别、钣金与基础曲面建模、批量改尺寸出变体与自动化质量/惯性核验。
 - **不适合**：高度依赖手工交互的高阶自由曲面造型（如 `Boundary-Surface` / `Surface-Fill` / `DeleteFace` 等，规划在后续版本推进）、无本机 SolidWorks 与许可的纯云端建模、多客户端并发操作同一 SolidWorks 进程。
@@ -26,7 +26,7 @@
 
 | 场景类别 | 支持能力与代表工具 |
 | --- | --- |
-| **Feature Graph IR 与逆向回环** | 声明式零件/装配整图编译、断点续跑、分析工件生成与重建比较：`submit_feature_graph`、`save_analysis`、`validate_ir`、`attach_ir`、`rebuild_from_ir`、`compare_parts`、`compare_assemblies` |
+| **Feature Graph IR 与逆向回环** | 声明式零件/装配整图编译、外挂修订补丁账本（`patch_file`）、写前幂等断点续建（`checkpoint_path`）、非阻塞操作回执查询、分析工件生成与重建比较：`submit_feature_graph`、`get_operation_status`、`save_analysis`、`validate_ir`、`attach_ir`、`rebuild_from_ir`、`compare_parts`、`compare_assemblies` |
 | **STEP / 哑实体反特征识别** | 单趟 STA 面/环/边提取、2.5D 半自动反特征（多台阶/圆孔/横孔/非圆通槽与盲腔/多实体/闭合性门禁）、**`quiddity 0.7.3` Rust 识别器融合（回转体 `revolve` + 圆角/倒角锚点）**、FeatureWorks 原生薄适配：`analyze_model(loops/decompose_25d/quiddity/step_fuse)`、`recognize_features` |
 | **草图与实体建模** | 2D/3D 参数化草图（直线/圆/三点弧/槽口/闭合样条/B-Spline 导出/跨基准面标注与 `FullyDefineSketch`）、拉伸/切除（含 `from_offset` / `region_anchors` / 薄壁 / 拔模）、旋转（多构造线自动轴回读）、扫描、放样、筋、异型孔向导（2D/3D）：`create_sketch`、`add_sketch_entities`、`add_dimension`、`extrude_feature`、`create_hole_wizard` |
 | **修饰、阵列与多实体** | 常半径/圆锥/完整圆角（`FullRound`）、倒角、抽壳、线性/圆周/曲线阵列（特征与多实体）、镜像、分割、组合、移动/复制实体：`add_edge_feature`、`shell_feature`、`create_pattern`、`surface_finish_feature(operation="mirror_body"\|"split_body"\|"combine"\|"move_copy_body")` |
@@ -162,12 +162,18 @@ if (-not $msbuild) { throw "MSBuild not found; install Visual Studio 2022 Build 
   - 向后兼容字段：`center`（三维模型坐标，米；旧版权重参考点，不保证在区域内）、`edge_count`、`perimeter`（米）。
   - 增量字段：坐标空间标记 `coordinate_space="sketch_local"`，`interior_point=[u,v]`（草图局部二维坐标，米，严格在外环内、所有孔外，`min_clearance` 米表示其到最近边界的距离），`interior_point_3d`（模型坐标米），`sketch_frame`（`origin` 米、`xdir/ydir/normal` 无量纲方向，均为模型空间向量，定义局部 `uv` 到模型坐标的映射），以及有序边界 `loops`（外环 `role="outer"` 在前、孔环 `role="hole"` 在后，含 `orientation`/`signed_area` 与按遍历顺序排列的 `edges`：`curve_id`、`u_min/u_max/start_param/end_param`（圆/弧参数为弧度）、`reversed`（`true` 表示沿源曲线参数递减方向遍历，`start_uv/end_uv` 始终以遍历顺序给出，坐标米）），并记录 `selection_index`（选区顺序）、`region_index`、`sketch_feature` 与 `owner_feature`。
   - 重选与失败语义：`SelectSketchRegions` 优先按 `sketch_local` 内部点包含关系匹配区域，不依赖 SW `GetSketchRegions()` 枚举序号，也不受锚点携带的旧 `center`/`region_index` 干扰；旧格式（仅 `center`）锚点继续按原逻辑匹配。导出或重选无法稳定求出唯一锚点时，明确返回/标记 `anchor_unresolved`（附原因），整组 `region_anchors` 失败关闭，绝不静默丢弃部分锚点或退回整张草图。
+- **回转轴重选与共线构造线匹配**：退出草图后按显式 Selection Mark 重选回转轴并在 `FeatureRevolve2` 前校验选择集，支持原始 IR 轴线段与实际构造线端点不同但共线的匹配，轴缺失或歧义时明确报错拒绝静默误选。
+- **草图坐标系法向补偿与冻结草图兼容**：`sketch_normal_reference="ir_frame"`（配合 `prefer_plane`）自动比对原始 IR `sketch.frame` 与 SolidWorks 实测草图法向并补偿拉伸/切除 `reversed`（排除 `mid_plane` 与 `through_all_both`）；`sketch_mode="frozen"` 提交原始 `crosscad-ir/1.0` 时自动旁路草图 `dimensions`/`constraints` 并输出审计提示。
+- **双向拉伸语义校验、重叠轮廓诊断与外挂修订补丁账本**：补齐 `depth2`/`end2`/`through_all_both` 回读与完整性校验、拉伸方向冲突检测（`EXTRUDE_DIRECTION_CONFLICT`）、重叠轮廓奇偶区域提示（`OVERLAPPING_CONTOURS_EVEN_ODD_ADVISORY`）及多区域选区计数核验（`REGION_SELECTION_MISMATCH`）；`submit_feature_graph(patch_file=...)` 支持外挂声明式补丁（`apply_ir_patch`），保持上游只读原始 IR 零修改并完整记录修订来源。
+- **圆角传播策略 `fillet_policy="verified"` 与覆盖举证**：支持 `legacy` / `strict` / `verified` 三种策略；对前序切向传播吞并的圆角通过邻接圆角面半径+空间距离几何举证判定 `ABSORBED` / `ALREADY_APPLIED`；内置平滑过渡轨排除、前序圆角端帽桥接限传播守卫（`g1_chain_crosses_prior_endcap_to_unscheduled_edge`）、被截短保留尖棱匹配（`okTrimmedShorter`）以及 `FALLBACK_NO_PROPAGATE` / `FALLBACK_PROPAGATE_REQUIRED` 自适应回退。
+- **非阻塞操作回执与写前幂等断点续建（Checkpoint v2）**：C# 执行层新增不阻塞 STA 线程的内存操作回执端点 `GET /api/tool/operations/{id}`（含 `RUNNING` 防驱逐保护）与 MCP 工具 `get_operation_status`，Python 客户端在 HTTP 超时或 `409` 时自动轮询回执恢复；`submit_feature_graph(checkpoint_path=..., resume=True)` 在发起写操作前持久化 `pending_node`、`operation_id`、`document`、`server_instance` 与 `graph_sha256`，执行服务重启后自动对账真实特征树（`COMPLETED_RECONCILED`），杜绝超时重复建模与跨文档误续建。
+- **有限面片解析、特征树高保真回读与标准化几何验收**：面解析器结合法向一致性、有限面片包围盒最近距离与平面/圆柱/圆锥评分消歧；特征回读修复正交化 `sketch.frame`、历史 `mirror.body_names`、圆角 `created_face_count`/`edges_unavailable` 以及曲线真实弧长 `length` 与端点弦长 `chord_length` 分离；`analyze_model("mass_properties", density=1.0, inertia_convention="physics_iso")` 直出归一化惯性张量、3×3 Jacobi 主惯性矩 `principal_moments`、主轴 `principal_axes` 与重根退化标记；零件与旋转组件总装支持 `bbox_mode="tight"` 精确解析极值包围盒；`near` 兼容数组/字符串并补充 `ReadFaces`/`ReadEdges` 分页游标 `next_offset`/`pagination_hint`；内置包根/`base_dir`/`ir_` 组件路径解析、`plan_safe_slices` 跨批次安全切片与 `scripts/evaluate_crosscad_rebuild.py` 包级验收评估器。
 
 ## 架构与离线验证
 
 ```text
 WorkBuddy / Claude / Cursor / Codex (MCP stdio)
-  → Python MCP Adapter (adapters/claude/server.py · 79 tools / search 5 tools)
+  → Python MCP Adapter (adapters/claude/server.py · 85 tools / search 5 tools)
   → Feature Graph IR + deterministic pycompiler (零二次 LLM 推理)
   → C# .NET 4.8 REST Execution Service (localhost:5001)
   → Single STA Thread → SolidWorks COM (动态 Interop 解析)
@@ -176,14 +182,14 @@ WorkBuddy / Claude / Cursor / Codex (MCP stdio)
 只有 C# 执行层接触 SolidWorks COM；离线回归命令：
 
 ```powershell
-# 全部适配器单元与契约测试（313 项）
-& .\.venv\Scripts\python.exe -m unittest discover -s .\adapters\claude\tests -p "test_*.py"
+# 一键离线全量门禁（47 项：含单元测试、编译器、契约检查与工作树零污染）
+& .\.venv\Scripts\python.exe .\scripts\crosscad_offline_gate.py
 
-# 79 工具 / 14 资源 / 2 模板 / VERSION 同步门禁
+# 85 工具 / 14 资源 / 2 模板 / VERSION 同步门禁
 & .\.venv\Scripts\python.exe .\adapters\claude\tests\test_schema_contract.py
 ```
 
-> 离线测试通过不代表 SolidWorks COM 行为已验证；真实几何与配合回归需在目标 SolidWorks 版本上运行 `scripts/live_smoke_suite.py`（12 项实机冒烟基线见 [docs/LIVE_SMOKE_BASELINE.md](docs/LIVE_SMOKE_BASELINE.md)）。
+> 离线测试通过不代表 SolidWorks COM 行为已验证；真实几何与配合回归需在目标 SolidWorks 版本上运行 `scripts/live_smoke_suite.py`（当前已扩充至 **`T1`–`T20` 共 20 项**，详见 [docs/LIVE_SMOKE_BASELINE.md](docs/LIVE_SMOKE_BASELINE.md)）。
 
 ---
 

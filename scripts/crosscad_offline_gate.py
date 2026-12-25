@@ -171,6 +171,38 @@ COMMANDS: list[tuple[str, list[str]]] = [
         "ps5_white_surface_edges_v02612",
         [str(ROOT / "adapters/claude/tests/test_v02612_ps5_white_surface_edges.py")],
     ),
+    (
+        "creo_ir_operation_receipts",
+        [str(ROOT / "adapters/claude/tests/test_operation_receipts.py")],
+    ),
+    (
+        "creo_ir_checkpoint_resume",
+        [str(ROOT / "adapters/claude/tests/test_idempotent_checkpoint_resume.py")],
+    ),
+    (
+        "creo_ir_fillet_policy",
+        [str(ROOT / "adapters/claude/tests/test_fillet_policy_coverage.py")],
+    ),
+    (
+        "creo_ir_face_and_readback",
+        [str(ROOT / "adapters/claude/tests/test_face_resolver_and_readback.py")],
+    ),
+    (
+        "creo_ir_mass_and_tight_bbox",
+        [str(ROOT / "adapters/claude/tests/test_mass_and_tight_bbox.py")],
+    ),
+    (
+        "creo_ir_package_patch_slicing",
+        [str(ROOT / "adapters/claude/tests/test_ir_package_patch_and_slicing.py")],
+    ),
+    (
+        "creo_ir_acceptance_helpers",
+        [str(ROOT / "adapters/claude/tests/test_undercarriage_acceptance_helpers.py")],
+    ),
+    (
+        "creo_ir_remaining_tasks_03_04_05_10",
+        [str(ROOT / "adapters/claude/tests/test_sw_remaining_tasks_03_04_05_10.py")],
+    ),
 ]
 
 

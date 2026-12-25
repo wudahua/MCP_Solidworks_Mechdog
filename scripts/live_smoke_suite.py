@@ -784,6 +784,59 @@ def t19_intersection_split_delete_face_and_chained_knit() -> dict:
                 pass
 
 
+def t20_crosscad_directions() -> dict:
+    """Verify measured geometry and both end conditions, using disposable parts only."""
+    from ir_execution_port import AdapterExecutionPort, compile_and_run
+
+    port = AdapterExecutionPort()
+
+    def execute(tool, **params):
+        response = port.execute(tool, params, port.get_state())
+        assert response["status"] == "COMPLETED", response
+        return response["cadState"]
+
+    def check(nodes, expected_volume, coordinate, expected_center, check_ends=False):
+        title = execute("open_new_part", close_previous=False)["activeDocument"]
+        assert title
+        try:
+            result = compile_and_run(port, {"schema_version": "crosscad-ir/1.0", "nodes": nodes})
+            assert result.status == "COMPLETED", result.to_dict()
+            mass = execute("analyze_model", analysis_type="mass_properties")["features"]
+            values = dict(item.split("=", 1) for item in mass if "=" in item)
+            assert math.isclose(float(values["volume"]), expected_volume, rel_tol=1e-7), values
+            assert abs(float(values[coordinate]) - expected_center) < 1e-8, values
+            if check_ends:
+                raw = execute("analyze_model", analysis_type="features")["features"][0]
+                ends = [f["extrude"] for f in json.loads(raw)["features"] if f.get("extrude")]
+                assert ends[0]["depth2"] == 0.01, ends
+                assert ends[1]["end"] == "through_all_both" and ends[1]["end2"] == "through_all", ends
+            return float(values[coordinate])
+        finally:
+            execute("close_document", document=title, save=False)
+
+    def circle(sid, x, diameter):
+        return {"id": sid, "type": "sketch", "ref": {"datum": "front"},
+                "frame": {"origin": [0, 0, 0], "xdir": [1, 0, 0], "ydir": [0, -1, 0]},
+                "profile": [{"kind": "circle", "cx": x, "cy": 0, "diameter": diameter}]}
+
+    # Two construction lines. The requested span differs from the actual line endpoints.
+    sketch = circle("s", 0.05, 0.01)
+    for x in (0, 0.03):
+        sketch["profile"].append({"kind": "line", "construction": True,
+                                  "x1": x, "y1": -0.08, "x2": x, "y2": 0.08})
+    cx = check([sketch, {"id": "r", "type": "revolve", "operation": "boss", "sketch": "s",
+                          "angle": math.tau, "axis": {"x1": 0.03, "y1": 0.02, "x2": 0.03, "y2": -0.02}}],
+               math.tau * 0.02 * math.pi * 0.005**2, "cx", 0.03)
+    cz = check([circle("s1", 0, 0.04),
+                {"id": "b", "type": "extrude", "operation": "boss", "sketch": "s1",
+                 "depth": 0.03, "depth2": 0.01},
+                circle("s2", 0, 0.01),
+                {"id": "c", "type": "extrude", "operation": "cut", "sketch": "s2",
+                 "end": "through_all_both"}],
+               math.pi * (0.02**2 - 0.005**2) * 0.04, "cz", -0.01, check_ends=True)
+    return {"revolve_cx": cx, "extrude_cz": cz}
+
+
 TESTS = [
     ("T1", "split_body", t1_split_body),
     ("T2", "convert_to_sheet_metal", t2_convert_to_sheet_metal),
@@ -804,6 +857,7 @@ TESTS = [
     ("T17", "tilted_plane_conic_boundary_surface", t17_tilted_plane_conic_boundary_surface),
     ("T18", "circular_surface_sweep_and_extend_edge_anchor", t18_circular_surface_sweep_and_extend_edge_anchor),
     ("T19", "intersection_split_delete_face_and_chained_knit", t19_intersection_split_delete_face_and_chained_knit),
+    ("T20", "crosscad_directions", t20_crosscad_directions),
 ]
 
 

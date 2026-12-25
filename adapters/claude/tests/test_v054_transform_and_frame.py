@@ -84,7 +84,7 @@ class TestV054TransformAndFrame(unittest.TestCase):
             if tool == "open_new_part":
                 return {"status": "COMPLETED", "cadState": {"activeDocument": "TempFailedPart"}}
             if tool == "close_document":
-                closed.append(params.get("title"))
+                closed.append(params.get("document") or params.get("title"))
                 return {"status": "COMPLETED", "cadState": {}}
             raise AssertionError(f"unexpected {tool}")
 

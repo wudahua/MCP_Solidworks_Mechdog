@@ -3,6 +3,7 @@ import subprocess
 import threading
 import time
 import httpx
+from functools import lru_cache
 from config import (
     EXECUTE_ENDPOINT,
     STATE_ENDPOINT,
@@ -23,10 +24,32 @@ class ExecutionLayerError(Exception):
     pass
 
 
+class UnconfirmedOperationError(ExecutionLayerError):
+    """Raised when a write request loses transport and its receipt is not yet terminal."""
+
+    def __init__(self, message: str, *, operation_id: str, tool_name: str,
+                 receipt_status: str = "UNKNOWN", server_instance: str | None = None):
+        super().__init__(message)
+        self.operation_id = operation_id
+        self.tool_name = tool_name
+        self.receipt_status = receipt_status
+        self.server_instance = server_instance
+
+
+RECEIPT_WAIT_TIMEOUT = float(os.getenv("RECEIPT_WAIT_TIMEOUT", "180"))
+RECEIPT_POLL_INTERVAL = 1.0
+
+
 # Serializes auto-start so two concurrent tool calls hitting a down server don't each
 # spawn a duplicate exe.
 _spawn_lock = threading.Lock()
 _health_fail_logged = False
+
+
+@lru_cache(maxsize=1)
+def _tls_context():
+    # Windows certificate loading can take a second per call, even on plain HTTP.
+    return httpx.create_ssl_context(trust_env=False)
 
 
 def _http_client(**kwargs) -> httpx.Client:
@@ -49,6 +72,7 @@ def _http_client(**kwargs) -> httpx.Client:
     if isinstance(timeout, (int, float)):
         # A caller passing its own httpx.Timeout has said exactly what it wants — leave it.
         kwargs["timeout"] = httpx.Timeout(timeout, connect=CONNECT_TIMEOUT)
+    kwargs.setdefault("verify", _tls_context())
     return httpx.Client(**kwargs)
 
 
@@ -170,11 +194,10 @@ def get_health() -> dict:
     return body
 
 
-def get_state() -> int:
+def get_state_info() -> dict:
     """
-    GET /api/tool/state — fetch the current authoritative state_version.
+    GET /api/tool/state — fetch authoritative state_version and server_instance.
 
-    Used to resync after a desync (e.g. execution server restarted on rebuild).
     Read-only on the server: no state_version check, no increment.
     """
     _log("-> get_state (resync)")
@@ -196,9 +219,54 @@ def get_state() -> int:
             f"Unexpected HTTP {response.status_code} from /state: {response.text}"
         )
 
-    sv = int(response.json().get("stateVersion", 0))
+    body = response.json()
+    sv = int(body.get("stateVersion", 0))
+    srv = body.get("server_instance")
     _log(f"<- get_state sv={sv}")
-    return sv
+    return {"stateVersion": sv, "server_instance": srv}
+
+
+def get_state() -> int:
+    """
+    GET /api/tool/state — fetch the current authoritative state_version.
+
+    Used to resync after a desync (e.g. execution server restarted on rebuild).
+    Read-only on the server: no state_version check, no increment.
+    """
+    return int(get_state_info()["stateVersion"])
+
+
+def operation_status(operation_id):
+    """Read a receipt without starting another executor or touching the CAD thread."""
+    import uuid
+    key = str(uuid.UUID(operation_id))
+    with _http_client(timeout=5.0) as client:
+        response = client.get(STATE_ENDPOINT.rsplit("/", 1)[0] + "/operations/" + key)
+    if response.status_code == 404:
+        try:
+            body = response.json()
+        except ValueError:
+            body = {}
+        out = dict(body) if isinstance(body, dict) else {}
+        out["status"] = "UNKNOWN"
+        out.setdefault("operationId", key)
+        return out
+    response.raise_for_status()
+    return response.json()
+
+
+def await_receipt(operation_id, seconds=None, poll_interval=None):
+    wait_s = RECEIPT_WAIT_TIMEOUT if seconds is None else float(seconds)
+    interval_s = RECEIPT_POLL_INTERVAL if poll_interval is None else float(poll_interval)
+    deadline = time.monotonic() + wait_s
+    while True:
+        try:
+            receipt = operation_status(operation_id)
+        except (httpx.HTTPError, ValueError):
+            return {"status": "UNKNOWN", "operationId": str(operation_id)}
+        if receipt.get("status") != "RUNNING" or time.monotonic() >= deadline:
+            return receipt
+        time.sleep(interval_s)
 
 
 def call_tool(tool_name: str, operation_id: str, state_version: int, params: dict) -> dict:
@@ -229,10 +297,39 @@ def call_tool(tool_name: str, operation_id: str, state_version: int, params: dic
 
     try:
         response = _request_with_autostart(_do, tool_name)
-    except httpx.TimeoutException:
-        _log(f"<- {tool_name} TIMEOUT after {effective_timeout}s")
-        raise ExecutionLayerError(
-            f"Request to solidworks-execution timed out after {effective_timeout}s."
+    except (httpx.TimeoutException, httpx.ReadError, httpx.RemoteProtocolError) as exc:
+        _log(f"<- {tool_name} interrupted op={operation_id}, checking receipt")
+        receipt = await_receipt(operation_id)
+        r_status = receipt.get("status")
+        if r_status in ("COMPLETED", "FAILED", "DUPLICATE"):
+            return receipt
+        raise UnconfirmedOperationError(
+            f"Unconfirmed {tool_name} after {type(exc).__name__}; operation_id={operation_id} "
+            f"status={r_status}. Check get_operation_status before retrying.",
+            operation_id=operation_id,
+            tool_name=tool_name,
+            receipt_status=str(r_status or "UNKNOWN"),
+            server_instance=receipt.get("server_instance"),
+        ) from exc
+
+    if response.status_code == 409:
+        try:
+            prior = response.json()
+        except ValueError:
+            prior = {"status": "UNKNOWN"}
+        if isinstance(prior, dict) and prior.get("status") == "RUNNING":
+            prior = await_receipt(operation_id)
+        p_status = prior.get("status") if isinstance(prior, dict) else "UNKNOWN"
+        if p_status in ("COMPLETED", "FAILED", "DUPLICATE"):
+            _log(f"<- {tool_name} HTTP_409 recovered {p_status} op={operation_id}")
+            return prior
+        raise UnconfirmedOperationError(
+            f"Unconfirmed {tool_name} after HTTP 409; operation_id={operation_id} "
+            f"status={p_status}. Check get_operation_status before retrying.",
+            operation_id=operation_id,
+            tool_name=tool_name,
+            receipt_status=str(p_status or "UNKNOWN"),
+            server_instance=prior.get("server_instance") if isinstance(prior, dict) else None,
         )
 
     if response.status_code == 400:
