@@ -3681,66 +3681,23 @@ def _ir_validation_errors(graph_obj) -> list:
     return validate_graph(graph_obj)
 
 
-def _resolve_relative_component_paths(graph_obj: dict, base_dir: str) -> dict:
+def _resolve_relative_component_paths(graph_obj: dict, base_dir: str, *, pkg_root: str = "", explicit_base: bool = False) -> dict:
     """Resolve relative component source.path (and crosscad-package/1 part_key via manifest.json)
     against base_dir (non-mutating copy)."""
     if not base_dir or not isinstance(graph_obj, dict):
         return graph_obj
-    nodes = graph_obj.get("nodes")
-    if not isinstance(nodes, list):
+    try:
+        compiler_dir = os.path.normpath(
+            os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "compiler", "solidworks")
+        )
+        if compiler_dir not in sys.path:
+            sys.path.insert(0, compiler_dir)
+        from pycompiler.compiler import resolve_package_component_paths
+        return resolve_package_component_paths(
+            graph_obj, base_dir=base_dir, pkg_root=pkg_root, explicit_base=explicit_base
+        )
+    except Exception:
         return graph_obj
-    abs_base = os.path.abspath(base_dir)
-    # v0.20.1 (Direction B): Load optional crosscad-package/1 manifest.json so part_key-only
-    # components (including nested subassemblies) resolve directly to their package IR files.
-    pkg_key_map: dict[str, str] = {}
-    manifest_path = os.path.join(abs_base, "manifest.json")
-    if os.path.isfile(manifest_path):
-        try:
-            with open(manifest_path, "r", encoding="utf-8-sig") as mfh:
-                mobj = json.load(mfh)
-            if isinstance(mobj, dict):
-                for rec in (mobj.get("parts") or []):
-                    if isinstance(rec, dict) and rec.get("part_key") and rec.get("ir_path"):
-                        pkg_key_map[str(rec["part_key"]).casefold()] = str(rec["ir_path"])
-                for rec in (mobj.get("assemblies") or []):
-                    if isinstance(rec, dict) and rec.get("asm_key") and rec.get("ir_path"):
-                        pkg_key_map[str(rec["asm_key"]).casefold()] = str(rec["ir_path"])
-        except Exception:
-            pkg_key_map = {}
-
-    changed = False
-    new_nodes = []
-    for n in nodes:
-        if isinstance(n, dict) and n.get("type") == "component":
-            n2 = dict(n)
-            src = n2.get("source")
-            if isinstance(src, dict):
-                p = str(src.get("path") or "").strip()
-                if not p and src.get("part_key") and pkg_key_map:
-                    rel_ir = pkg_key_map.get(str(src["part_key"]).strip().casefold())
-                    if rel_ir:
-                        src2 = dict(src)
-                        src2["path"] = os.path.normpath(os.path.join(abs_base, rel_ir))
-                        n2["source"] = src2
-                        changed = True
-                elif p and not os.path.isabs(p):
-                    src2 = dict(src)
-                    src2["path"] = os.path.normpath(os.path.join(abs_base, p))
-                    n2["source"] = src2
-                    changed = True
-            if isinstance(n2.get("subassembly_graph"), dict):
-                sub2 = _resolve_relative_component_paths(n2["subassembly_graph"], abs_base)
-                if sub2 is not n2["subassembly_graph"]:
-                    n2["subassembly_graph"] = sub2
-                    changed = True
-            new_nodes.append(n2)
-        else:
-            new_nodes.append(n)
-    if not changed:
-        return graph_obj
-    out = dict(graph_obj)
-    out["nodes"] = new_nodes
-    return out
 
 
 def _load_graph_input(graph: str = "", graph_file: str = "", base_dir: str = "") -> tuple[dict, str]:
@@ -3752,7 +3709,9 @@ def _load_graph_input(graph: str = "", graph_file: str = "", base_dir: str = "")
         return {}, "INVALID_PARAMETER | pass either graph OR graph_file, not both"
     if not has_str and not has_file:
         return {}, "MISSING_PARAMETER | either graph or graph_file is required"
-    resolved_base = base_dir.strip() if base_dir else ""
+    explicit_base = bool(base_dir and base_dir.strip())
+    resolved_base = base_dir.strip() if explicit_base else ""
+    detected_pkg_root = ""
     if has_file:
         gpath = os.path.abspath(graph_file.strip())
         if not os.path.isfile(gpath):
@@ -3762,18 +3721,16 @@ def _load_graph_input(graph: str = "", graph_file: str = "", base_dir: str = "")
                 graph_obj = json.load(fh)
         except Exception as ex:
             return {}, f"INVALID_JSON | failed to parse graph_file '{gpath}': {ex}"
+        gdir = os.path.dirname(gpath)
+        parent_dir = os.path.dirname(gdir)
+        # v0.20.1 / Commit 7: Auto-detect crosscad-package/1 root for both assemblies/ and parts/.
+        if (
+            os.path.basename(gdir).lower() in ("assemblies", "parts")
+            and os.path.isfile(os.path.join(parent_dir, "manifest.json"))
+        ):
+            detected_pkg_root = parent_dir
         if not resolved_base:
-            gdir = os.path.dirname(gpath)
-            parent_dir = os.path.dirname(gdir)
-            # v0.20.1 (Direction B): When loading <pkg>/assemblies/<asm>.ir.json without explicit
-            # base_dir, anchor relative paths (e.g. parts/<key>.ir.json) at the crosscad-package/1 root.
-            if (
-                os.path.basename(gdir).lower() == "assemblies"
-                and os.path.isfile(os.path.join(parent_dir, "manifest.json"))
-            ):
-                resolved_base = parent_dir
-            else:
-                resolved_base = gdir
+            resolved_base = detected_pkg_root or gdir
     else:
         try:
             graph_obj = json.loads(graph)
@@ -3781,8 +3738,11 @@ def _load_graph_input(graph: str = "", graph_file: str = "", base_dir: str = "")
             return {}, f"INVALID_JSON | {ex}"
     if not isinstance(graph_obj, dict):
         return {}, "INVALID_GRAPH | graph root must be a JSON object"
-    if resolved_base:
-        graph_obj = _resolve_relative_component_paths(graph_obj, resolved_base)
+    if resolved_base or detected_pkg_root:
+        graph_obj = _resolve_relative_component_paths(
+            graph_obj, resolved_base or detected_pkg_root,
+            pkg_root=detected_pkg_root, explicit_base=explicit_base,
+        )
     return graph_obj, ""
 
 
@@ -6854,6 +6814,7 @@ def submit_feature_graph(
     sketch_mode: Literal["frozen", "auto_dimension", "fully_defined"] = "frozen",
     graph_file: str = "",
     base_dir: str = "",
+    patch_file: str = "",
 ) -> str:
     """Build a part (or assembly) from a Feature Graph IR in ONE call — the deterministic
     compiler lowers each IR node to the right low-level tool sequence and resolves references
@@ -6915,12 +6876,35 @@ def submit_feature_graph(
             "FAILED | VALIDATION_FAILED | received a top-level save_analysis artifact instead of a Feature Graph IR; "
             "pass artifact['ir']['graph'] to submit_feature_graph or call rebuild_from_ir(artifact_path=...)."
         )
+    if isinstance(graph_obj, dict) and patch_file and patch_file.strip():
+        pf_path = os.path.abspath(patch_file.strip())
+        if not os.path.isfile(pf_path):
+            _fail(f"FAILED | FILE_NOT_FOUND | patch_file not found: {pf_path}")
+        try:
+            with open(pf_path, "r", encoding="utf-8-sig") as pfh:
+                patch_obj = json.load(pfh)
+            compiler_dir = os.path.normpath(
+                os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "compiler", "solidworks")
+            )
+            if compiler_dir not in sys.path:
+                sys.path.insert(0, compiler_dir)
+            from pycompiler.ir_schema import apply_ir_patch
+            part_key = ""
+            if graph_file and graph_file.strip():
+                part_key = os.path.splitext(os.path.basename(graph_file.strip()))[0]
+                if part_key.lower().endswith(".ir"):
+                    part_key = part_key[:-3]
+            graph_obj, _ = apply_ir_patch(graph_obj, patch_obj, part_key=part_key)
+        except Exception as pex:
+            _fail(f"FAILED | INVALID_PATCH | {pf_path}: {pex}")
     if defer_mate_rebuild and isinstance(graph_obj, dict) and not graph_obj.get("defer_mate_rebuild"):
         graph_obj = dict(graph_obj)
         graph_obj["defer_mate_rebuild"] = True
-    if isinstance(graph_obj, dict) and sketch_mode != "frozen":
+    if isinstance(graph_obj, dict):
         graph_obj = dict(graph_obj)
-        if sketch_mode == "fully_defined" and "fully_define_sketches" not in graph_obj:
+        if sketch_mode == "frozen":
+            graph_obj.setdefault("sketch_mode", "frozen")
+        elif sketch_mode == "fully_defined" and "fully_define_sketches" not in graph_obj:
             graph_obj["fully_define_sketches"] = True
         elif sketch_mode == "auto_dimension" and "auto_dimension_sketches" not in graph_obj:
             graph_obj["auto_dimension_sketches"] = True

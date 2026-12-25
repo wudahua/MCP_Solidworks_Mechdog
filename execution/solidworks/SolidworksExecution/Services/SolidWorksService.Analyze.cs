@@ -6238,6 +6238,7 @@ namespace SolidworksExecution.Services
                     ej["end"] = new JArray { R6(ep[0]), R6(ep[1]), R6(ep[2]) };
                     double dx = sp[0] - ep[0], dy = sp[1] - ep[1], dz = sp[2] - ep[2];
                     double chord = Math.Sqrt(dx * dx + dy * dy + dz * dz);
+                    ej["chord_length"] = R6(chord);
                     string edgeKind;
                     switch (curveType)
                     {
@@ -6325,7 +6326,7 @@ namespace SolidworksExecution.Services
                                     ej["length"] = R6(arcLen);
                             }
                         }
-                        if (!gotEdgeMid || chord <= 1e-9 || edgeKind == "arc")
+                        if (!gotEdgeMid || chord <= 1e-9 || edgeKind == "arc" || ej["length"] == null)
                         {
                             var curve = edge.IGetCurve();
                             if (curve != null)
@@ -6339,12 +6340,13 @@ namespace SolidworksExecution.Services
                                         gotEdgeMid = true;
                                     }
                                 }
-                                if (chord <= 1e-9)
+                                if (chord <= 1e-9 || ej["length"] == null)
                                 {
                                     try
                                     {
                                         double len = curve.GetLength3(uMin, uMax);
-                                        ej["length"] = R6(len);
+                                        if (len > 0.0)
+                                            ej["length"] = R6(len);
                                         if (edgeKind == "circle" && len > 0.0)
                                         {
                                             ej["radius"] = R6(len / (2.0 * Math.PI));

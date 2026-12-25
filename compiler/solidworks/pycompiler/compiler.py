@@ -18,7 +18,7 @@ import time
 
 from . import lowering
 from .errors import FeatureError
-from .ir_schema import normalize_crosscad_ir, validate
+from .ir_schema import apply_ir_patch, normalize_crosscad_ir, validate
 from .resolver import (resolve_center_on_face, resolve_component_entity_by_anchor,
                        resolve_edges_by_anchor, resolve_face_by_anchor, resolve_face_on_plane,
                        resolve_top_face)
@@ -37,12 +37,14 @@ class CompileResult(object):
         self.active_document = None        # last observed SolidWorks activeDocument title
         self.elapsed_s = 0.0
         self.warnings = []
+        self.applied_patches = []
+        self.bypassed_sketch_constraints = []
         self.checkpoint_path = None
         self.resume_from_node = None
         self.error = None                  # {code, message, [node_id, node_type, step]}
 
     def to_dict(self):
-        return {
+        out = {
             "status": self.status,
             "nodes_total": self.nodes_total,
             "nodes_completed": self.nodes_completed,
@@ -54,14 +56,20 @@ class CompileResult(object):
             "error": self.error,
             "node_log": self.node_log,
         }
+        if self.applied_patches:
+            out["applied_patches"] = self.applied_patches
+        if self.bypassed_sketch_constraints:
+            out["bypassed_sketch_constraints"] = self.bypassed_sketch_constraints
+        return out
 
     def summary(self):
         """One-line human-readable summary for the MCP result string."""
         doc_part = (" | document=%s" % self.active_document) if self.active_document else ""
+        patch_part = (" | patches=%d" % len(self.applied_patches)) if self.applied_patches else ""
         warn_part = (" | warnings=%d (%s)" % (len(self.warnings), "; ".join(self.warnings[:3]))) if self.warnings else ""
         if self.status == "COMPLETED":
-            return ("COMPLETED | IR built %d/%d nodes | exec_calls=%d%s | elapsed=%.2fs%s"
-                    % (self.nodes_completed, self.nodes_total, self.exec_calls, doc_part, self.elapsed_s, warn_part))
+            return ("COMPLETED | IR built %d/%d nodes | exec_calls=%d%s%s | elapsed=%.2fs%s"
+                    % (self.nodes_completed, self.nodes_total, self.exec_calls, doc_part, patch_part, self.elapsed_s, warn_part))
         err = self.error or {}
         if err.get("code") == "VALIDATION_FAILED":
             return "FAILED | VALIDATION_FAILED | %s | no execution performed" % err.get("message")
@@ -74,16 +82,23 @@ class CompileResult(object):
                 last_done = " | last_completed=%s%s" % (
                     rec.get("id"), (" (%s)" % last_feat) if last_feat else "")
                 break
+        if not last_done and err.get("last_completed_id"):
+            lf = err.get("last_completed_feature") or ""
+            last_done = " | last_completed=%s%s" % (
+                err.get("last_completed_id"), (" (%s)" % lf) if lf else "")
+        unacc_part = ""
+        if err.get("suspected_unaccounted_features"):
+            unacc_part = " | suspected_unaccounted=%s" % err.get("suspected_unaccounted_features")
         ckpt_part = ""
         if self.checkpoint_path:
             ckpt_part = " | checkpoint=%s" % self.checkpoint_path
             if self.resume_from_node:
                 ckpt_part += " | resume_from_node=%s" % self.resume_from_node
-        return ("FAILED | %s | node %s (%s)%s: %s | completed %d/%d nodes before failure%s%s "
+        return ("FAILED | %s | node %s (%s)%s: %s | completed %d/%d nodes before failure%s%s%s%s "
                 "(partial geometry may remain — CAD ops are not transactional)"
                 % (err.get("code"), node, err.get("node_type"),
                    (" step=%s" % step) if step else "", err.get("message"),
-                   self.nodes_completed, self.nodes_total, last_done, ckpt_part))
+                   self.nodes_completed, self.nodes_total, patch_part, last_done, unacc_part, ckpt_part))
 
 
 _MAX_SUBASSEMBLY_DEPTH = 8
@@ -385,7 +400,7 @@ def _compute_trailing_unaccounted(live_features, claimed_names, allow_skip_leadi
 def _build_checkpoint_payload(
     *, graph_sha, active_document, server_instance, completed_nodes, nodes_total,
     last_completed_id, node_features, state_version, sketch_frames=None,
-    fillet_feature_to_node=None,
+    fillet_feature_to_node=None, node_types=None,
     pending_node=None, pending_op_index=None, pending_tool=None,
     operation_id=None, completed_sub_ops=None,
 ):
@@ -406,11 +421,309 @@ def _build_checkpoint_payload(
         "state_version": state_version,
         "node_features": dict(node_features or {}),
     }
+    if node_types:
+        payload["node_types"] = dict(node_types)
     if sketch_frames:
         payload["sketch_frames"] = dict(sketch_frames)
     if fillet_feature_to_node:
         payload["fillet_feature_to_node"] = dict(fillet_feature_to_node)
     return payload
+
+
+def _load_manifest_key_map(root_dir):
+    """Return {stem_or_key_casefold: relative_ir_path} from manifest.json if present."""
+    if not root_dir:
+        return {}
+    manifest_path = os.path.join(root_dir, "manifest.json")
+    if not os.path.isfile(manifest_path):
+        return {}
+    key_map = {}
+    try:
+        with open(manifest_path, "r", encoding="utf-8-sig") as mfh:
+            mobj = json.load(mfh)
+        if isinstance(mobj, dict):
+            for rec in (mobj.get("parts") or []):
+                if isinstance(rec, dict) and rec.get("ir_path"):
+                    pk = rec.get("part_key")
+                    if pk:
+                        key_map[str(pk).strip().casefold()] = str(rec["ir_path"])
+                    sf = rec.get("source_filename")
+                    if sf:
+                        key_map[os.path.splitext(os.path.basename(str(sf)))[0].casefold()] = str(rec["ir_path"])
+            for rec in (mobj.get("assemblies") or []):
+                if isinstance(rec, dict) and rec.get("ir_path"):
+                    ak = rec.get("asm_key")
+                    if ak:
+                        key_map[str(ak).strip().casefold()] = str(rec["ir_path"])
+    except Exception:
+        return {}
+    return key_map
+
+
+def resolve_package_component_paths(graph_obj, base_dir="", graph_file="", pkg_root="", explicit_base=False):
+    """Resolve relative component source.path / part_key entries cleanly (non-mutating copy).
+
+    Priority for relative source.path `p`:
+      1. `<abs_base>/<p>` if it exists.
+      2. `ir_<basename>` or stripped `ir_` sibling in `<abs_base>` if it exists.
+      3. `manifest.json` `ir_path` fallback in `pkg_root` / `abs_base` ONLY when base_dir was
+         not explicitly pinned to a built-parts directory (or when source explicitly asked for
+         a `part_key` / `.json`).
+    """
+    if not isinstance(graph_obj, dict):
+        return graph_obj
+    nodes = graph_obj.get("nodes")
+    if not isinstance(nodes, list):
+        return graph_obj
+
+    resolved_base = base_dir.strip() if base_dir else ""
+    detected_pkg_root = pkg_root.strip() if pkg_root else ""
+    if graph_file:
+        gpath = os.path.abspath(graph_file)
+        gdir = os.path.dirname(gpath)
+        parent_dir = os.path.dirname(gdir)
+        if (
+            os.path.basename(gdir).lower() in ("assemblies", "parts")
+            and os.path.isfile(os.path.join(parent_dir, "manifest.json"))
+            and not detected_pkg_root
+        ):
+            detected_pkg_root = parent_dir
+        if not resolved_base:
+            resolved_base = detected_pkg_root or gdir
+    if not resolved_base and not detected_pkg_root:
+        return graph_obj
+    abs_base = os.path.abspath(resolved_base) if resolved_base else os.path.abspath(detected_pkg_root)
+    if not detected_pkg_root and os.path.isfile(os.path.join(abs_base, "manifest.json")):
+        detected_pkg_root = abs_base
+
+    pkg_key_map = _load_manifest_key_map(detected_pkg_root) if detected_pkg_root else {}
+    if not pkg_key_map and abs_base != detected_pkg_root:
+        pkg_key_map = _load_manifest_key_map(abs_base)
+    manifest_dir = detected_pkg_root if (detected_pkg_root and os.path.isfile(os.path.join(detected_pkg_root, "manifest.json"))) else abs_base
+
+    changed = False
+    new_nodes = []
+    for n in nodes:
+        if isinstance(n, dict) and n.get("type") == "component":
+            n2 = dict(n)
+            src = n2.get("source")
+            if isinstance(src, dict):
+                p = str(src.get("path") or "").strip()
+                if not p and src.get("part_key") and pkg_key_map:
+                    rel_ir = pkg_key_map.get(str(src["part_key"]).strip().casefold())
+                    if rel_ir:
+                        src2 = dict(src)
+                        src2["path"] = os.path.normpath(os.path.join(manifest_dir, rel_ir))
+                        n2["source"] = src2
+                        changed = True
+                elif p and not os.path.isabs(p):
+                    cand1 = os.path.normpath(os.path.join(abs_base, p))
+                    chosen = cand1
+                    if not os.path.isfile(cand1):
+                        p_dir = os.path.dirname(cand1)
+                        p_base = os.path.basename(cand1)
+                        alt_name = p_base[3:] if p_base.lower().startswith("ir_") else ("ir_" + p_base)
+                        cand2 = os.path.normpath(os.path.join(p_dir, alt_name))
+                        if os.path.isfile(cand2):
+                            chosen = cand2
+                        elif pkg_key_map and (not explicit_base or p.lower().endswith(".json")):
+                            stem = os.path.splitext(p_base)[0].casefold()
+                            rel_ir = pkg_key_map.get(stem)
+                            if rel_ir:
+                                cand3 = os.path.normpath(os.path.join(manifest_dir, rel_ir))
+                                if os.path.isfile(cand3):
+                                    chosen = cand3
+                    src2 = dict(src)
+                    src2["path"] = chosen
+                    n2["source"] = src2
+                    changed = True
+            if isinstance(n2.get("subassembly_graph"), dict):
+                sub2 = resolve_package_component_paths(
+                    n2["subassembly_graph"],
+                    base_dir=abs_base,
+                    pkg_root=detected_pkg_root,
+                    explicit_base=explicit_base,
+                )
+                if sub2 is not n2["subassembly_graph"]:
+                    n2["subassembly_graph"] = sub2
+                    changed = True
+            new_nodes.append(n2)
+        else:
+            new_nodes.append(n)
+    if not changed:
+        return graph_obj
+    out = dict(graph_obj)
+    out["nodes"] = new_nodes
+    return out
+
+
+_ACTIVE_SKETCH_CONSUMERS = frozenset((
+    "extrude", "revolve", "rib", "sweep", "sheet_metal", "sketched_bend",
+    "surface_extrude", "surface_revolve", "surface_sweep", "split_line", "projected_curve",
+))
+
+
+def analyze_node_dependencies(graph):
+    """Analyze node dependencies and unsplittable active-sketch / reference chains."""
+    nodes = [n for n in (graph.get("nodes") or []) if isinstance(n, dict)]
+    known_ids = {n.get("id") for n in nodes if n.get("id")}
+    id_to_idx = {n["id"]: i for i, n in enumerate(nodes) if n.get("id")}
+    deps = {}
+    unsplittable_groups = []
+    # Build union-find only for active-sketch -> immediately consuming feature edges.
+    parent = list(range(len(nodes)))
+
+    def _find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def _union(a, b):
+        ra, rb = _find(a), _find(b)
+        if ra != rb:
+            parent[rb] = ra
+
+    def _collect_refs(node):
+        refs = []
+        for sk_key in ("sketch", "path", "curve", "seed", "surface", "axis_ref", "plane_ref"):
+            v = node.get(sk_key)
+            if isinstance(v, str) and v in known_ids:
+                refs.append(v)
+        for list_key in ("profiles", "guide_curves", "features", "bodies", "tools", "surfaces"):
+            lst = node.get(list_key)
+            if isinstance(lst, list):
+                for item in lst:
+                    if isinstance(item, str) and item in known_ids:
+                        refs.append(item)
+        if node.get("type") == "mate" and isinstance(node.get("sides"), list):
+            for s in node["sides"]:
+                cid = s.get("component") if isinstance(s, dict) else None
+                if isinstance(cid, str) and cid != "@assembly":
+                    root_cid = cid.split("/", 1)[0]
+                    if root_cid in known_ids:
+                        refs.append(root_cid)
+        return list(dict.fromkeys(refs))
+
+    for i, node in enumerate(nodes):
+        nid = node.get("id")
+        if nid:
+            deps[nid] = _collect_refs(node)
+        ntype = node.get("type")
+        if ntype in _ACTIVE_SKETCH_CONSUMERS:
+            sk_id = node.get("sketch")
+            if isinstance(sk_id, str) and sk_id in id_to_idx:
+                _union(id_to_idx[sk_id], i)
+            if ntype in ("sweep", "surface_sweep"):
+                path_id = node.get("path")
+                if isinstance(path_id, str) and path_id in id_to_idx and id_to_idx[path_id] == i - 1:
+                    _union(i - 1, i)
+
+    groups_map = {}
+    for i, node in enumerate(nodes):
+        r = _find(i)
+        groups_map.setdefault(r, []).append(node.get("id"))
+    for indices in sorted(groups_map.keys()):
+        g = groups_map[indices]
+        if len(g) > 1:
+            unsplittable_groups.append(g)
+
+    # Atomic contiguous units preserve exact declaration order without splitting active sketches.
+    atomic_units = []
+    cur = []
+    cur_root = None
+    for i, node in enumerate(nodes):
+        r = _find(i)
+        if cur and r != cur_root:
+            atomic_units.append(cur)
+            cur = []
+        cur.append(i)
+        cur_root = r
+    if cur:
+        atomic_units.append(cur)
+
+    return {
+        "dependencies": deps,
+        "unsplittable_groups": unsplittable_groups,
+        "atomic_units": [[nodes[idx].get("id") for idx in unit] for unit in atomic_units],
+    }
+
+
+def plan_safe_slices(graph, max_nodes=40):
+    """Partition *graph* into ordered batch graphs without breaking active-sketch or seed refs.
+
+    Each returned slice graph automatically carries `external_refs` for upstream node IDs
+    referenced across slice boundaries so every slice passes `ir_schema.validate()`.
+    """
+    import copy
+
+    if max_nodes < 1:
+        raise ValueError("max_nodes must be >= 1")
+    nodes = [n for n in (graph.get("nodes") or []) if isinstance(n, dict)]
+    if not nodes:
+        return []
+    dep_info = analyze_node_dependencies(graph)
+    id_to_node = {n["id"]: n for n in nodes if n.get("id")}
+    id_to_idx = {n["id"]: i for i, n in enumerate(nodes) if n.get("id")}
+
+    # Convert atomic unit IDs back into index spans
+    units = []
+    for unit_ids in dep_info["atomic_units"]:
+        units.append([id_to_idx[nid] for nid in unit_ids if nid in id_to_idx])
+
+    base_meta = {
+        k: copy.deepcopy(v)
+        for k, v in graph.items()
+        if k not in ("nodes", "external_refs", "_applied_patches", "_bypassed_sketch_constraints")
+    }
+    base_ext = copy.deepcopy(graph.get("external_refs") or {})
+
+    slices = []
+    bucket = []
+    for unit in units:
+        if bucket and len(bucket) + len(unit) > max_nodes:
+            slice_nodes = [copy.deepcopy(nodes[i]) for i in bucket]
+            slice_ids = {n.get("id") for n in slice_nodes if n.get("id")}
+            ext = copy.deepcopy(base_ext)
+            for sn in slice_nodes:
+                for ref_id in dep_info["dependencies"].get(sn.get("id"), []):
+                    if ref_id not in slice_ids and ref_id in id_to_node and ref_id not in ext:
+                        ext[ref_id] = {"type": id_to_node[ref_id].get("type")}
+            s_obj = copy.deepcopy(base_meta)
+            if ext:
+                s_obj["external_refs"] = ext
+            s_obj["nodes"] = slice_nodes
+            s_obj["slice_index"] = len(slices)
+            slices.append(s_obj)
+            bucket = []
+        bucket.extend(unit)
+    if bucket:
+        slice_nodes = [copy.deepcopy(nodes[i]) for i in bucket]
+        slice_ids = {n.get("id") for n in slice_nodes if n.get("id")}
+        ext = copy.deepcopy(base_ext)
+        for sn in slice_nodes:
+            for ref_id in dep_info["dependencies"].get(sn.get("id"), []):
+                if ref_id not in slice_ids and ref_id in id_to_node and ref_id not in ext:
+                    ext[ref_id] = {"type": id_to_node[ref_id].get("type")}
+        s_obj = copy.deepcopy(base_meta)
+        if ext:
+            s_obj["external_refs"] = ext
+        s_obj["nodes"] = slice_nodes
+        s_obj["slice_index"] = len(slices)
+        slices.append(s_obj)
+    return slices
+
+
+def load_batch_context(path_or_dict):
+    """Load persisted cross-batch context (node_features, node_types, sketch_frames, fillet map)."""
+    if isinstance(path_or_dict, dict):
+        return dict(path_or_dict)
+    abs_path = os.path.abspath(str(path_or_dict))
+    with open(abs_path, "r", encoding="utf-8-sig") as fh:
+        data = json.load(fh)
+    if not isinstance(data, dict):
+        raise ValueError("batch context '%s' must be a JSON object" % abs_path)
+    return data
 
 
 def _extract_unconfirmed_op_id(exc):
@@ -428,10 +741,48 @@ def _extract_unconfirmed_op_id(exc):
 
 def compile_and_run(port, graph, *, require_sketch_frame=False,
                     checkpoint_path=None, resume=False,
+                    patch=None, prior_context=None,
                     _subassembly_cache=None, _depth=0):
     t_run_start = time.monotonic()
     result = CompileResult()
+    if patch is not None:
+        try:
+            patch_obj = json.load(open(patch, "r", encoding="utf-8-sig")) if isinstance(patch, str) else patch
+            graph, _ = apply_ir_patch(graph, patch_obj)
+        except Exception as pex:
+            result.status = "FAILED"
+            result.error = {"code": "INVALID_PATCH", "message": str(pex)}
+            result.elapsed_s = round(time.monotonic() - t_run_start, 3)
+            return result
+
+    ctx_obj = None
+    if prior_context is not None:
+        try:
+            ctx_obj = load_batch_context(prior_context)
+        except Exception as cex:
+            result.status = "FAILED"
+            result.error = {"code": "INVALID_CONTEXT", "message": str(cex)}
+            result.elapsed_s = round(time.monotonic() - t_run_start, 3)
+            return result
+
     graph = normalize_crosscad_ir(graph)
+    if isinstance(graph.get("_applied_patches"), list) and graph["_applied_patches"]:
+        result.applied_patches = list(graph["_applied_patches"])
+    if isinstance(graph.get("_bypassed_sketch_constraints"), list) and graph["_bypassed_sketch_constraints"]:
+        result.bypassed_sketch_constraints = list(graph["_bypassed_sketch_constraints"])
+        result.warnings.append(
+            "FROZEN_SKETCH_CONSTRAINTS_BYPASSED: bypassed parametric constraints/dimensions on %d frozen sketch(es)"
+            % len(result.bypassed_sketch_constraints)
+        )
+
+    # Auto-synthesize external_refs for validation when prior_context supplies upstream node types.
+    if ctx_obj and isinstance(ctx_obj.get("node_types"), dict):
+        merged_ext = dict(graph.get("external_refs") or {})
+        for eid, etype in ctx_obj["node_types"].items():
+            if eid not in merged_ext and etype:
+                merged_ext[eid] = {"type": etype, "feature_name": (ctx_obj.get("node_features") or {}).get(eid)}
+        if merged_ext:
+            graph["external_refs"] = merged_ext
 
     # S7 (v0.17.0): Large-assembly preflight advisory (>=50 components or >=100 mates).
     comp_cnt = sum(1 for n in graph.get("nodes", []) if n.get("type") == "component")
@@ -473,6 +824,7 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
     # non-empty cadState.features[0] among its ops) so later nodes can reference it by node id
     # (lowering.node_feature — e.g. a circular_pattern's seed), localization-proof.
     node_features = {}
+    node_types = {}
     node_defs = {}
     fillet_feature_to_node = {}
     use_ir_normal = graph.get("sketch_normal_reference") == "ir_frame"
@@ -483,9 +835,46 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
     component_entity_cache = {}
     subassembly_cache = {} if _subassembly_cache is None else _subassembly_cache
     ckpt_file = os.path.abspath(checkpoint_path) if checkpoint_path else None
+    _hash_graph = {
+        k: v for k, v in graph.items()
+        if k not in ("_applied_patches", "_bypassed_sketch_constraints")
+    }
     graph_sha = hashlib.sha256(
-        json.dumps(graph, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        json.dumps(_hash_graph, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     ).hexdigest() if ckpt_file else None
+
+    # Pre-seed cross-batch references from external_refs and/or prior_context.
+    if isinstance(graph.get("external_refs"), dict):
+        for _eid, _ev in graph["external_refs"].items():
+            if isinstance(_ev, dict):
+                if _ev.get("type"):
+                    node_types[_eid] = _ev["type"]
+                if _ev.get("feature_name"):
+                    node_features[_eid] = _ev["feature_name"]
+                if isinstance(_ev.get("frame"), dict):
+                    sketch_frames_meta[_eid] = dict(_ev["frame"])
+            elif isinstance(_ev, str):
+                node_types[_eid] = _ev
+    if ctx_obj:
+        if isinstance(ctx_obj.get("node_features"), dict):
+            node_features.update(ctx_obj["node_features"])
+        if isinstance(ctx_obj.get("node_types"), dict):
+            node_types.update(ctx_obj["node_types"])
+        if isinstance(ctx_obj.get("fillet_feature_to_node"), dict):
+            fillet_feature_to_node.update(ctx_obj["fillet_feature_to_node"])
+        if isinstance(ctx_obj.get("sketch_frames"), dict):
+            for _sk_id, _sf in ctx_obj["sketch_frames"].items():
+                if not isinstance(_sf, dict):
+                    continue
+                sketch_frames_meta[_sk_id] = dict(_sf)
+                if _sf.get("flipped") is True:
+                    sketch_normal_flipped[_sk_id] = True
+                _ref_f = _sf.get("ref_frame")
+                _meas_f = _sf.get("measured_frame")
+                if isinstance(_ref_f, dict) and isinstance(_meas_f, dict):
+                    _fn, _mir = _sketch_frame_transform(_ref_f, _meas_f)
+                    if _fn is not None:
+                        sketch_frame_fns[_sk_id] = _fn
     is_assembly_graph = any(isinstance(n, dict) and n.get("type") in ("component", "mate") for n in nodes)
     start_idx = 0
     last_completed_id = None
@@ -537,6 +926,8 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                 pid = prev_node.get("id")
                 if pid:
                     node_defs[pid] = prev_node
+                    if prev_node.get("type"):
+                        node_types[pid] = prev_node.get("type")
                 result.node_log.append({
                     "id": pid,
                     "type": prev_node.get("type"),
@@ -874,6 +1265,8 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
         ntype = node.get("type")
         if nid:
             node_defs[nid] = node
+            if ntype:
+                node_types[nid] = ntype
         if ntype == "component" and unclaimed_existing_comps:
             matched_existing = _match_existing_component(node)
             if matched_existing is not None:
@@ -1122,6 +1515,7 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                                 state_version=sv,
                                 sketch_frames=sketch_frames_meta,
                                 fillet_feature_to_node=fillet_feature_to_node,
+                                node_types=node_types,
                                 pending_node=nid,
                                 pending_op_index=_op_idx,
                                 pending_tool=_op_tool,
@@ -1399,6 +1793,7 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                         state_version=sv,
                         sketch_frames=sketch_frames_meta,
                         fillet_feature_to_node=fillet_feature_to_node,
+                        node_types=node_types,
                     ))
                 except OSError as ck_ex:
                     result.warnings.append("checkpoint write warning: %s" % ck_ex)
@@ -1416,10 +1811,30 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
             result.node_log.append(rec)
             result.status = "FAILED"
             result.resume_from_node = nid
-            result.error = {
+            err_obj = {
                 "code": fe.code, "message": fe.message,
                 "node_id": fe.node_id or nid, "node_type": ntype, "step": fe.step,
+                "last_completed_id": last_completed_id,
+                "last_completed_feature": node_features.get(last_completed_id) if last_completed_id else None,
             }
+            if (
+                not is_assembly_graph
+                and getattr(port, "supports_live_reconcile", False)
+                and hasattr(port, "probe_resume_model")
+                and fe.code != "COM_ATTACH_FAILED"
+            ):
+                try:
+                    _fprobe = port.probe_resume_model(sv, is_assembly=False)
+                    _ftrail = _compute_trailing_unaccounted(
+                        _fprobe.get("features") or [],
+                        node_features.values(),
+                        allow_skip_leading_defaults=(result.nodes_completed == 0),
+                    )
+                    if _ftrail:
+                        err_obj["suspected_unaccounted_features"] = [f["name"] for f in _ftrail]
+                except Exception:
+                    pass
+            result.error = err_obj
             result.final_state_version = sv
             result.elapsed_s = round(time.monotonic() - t_run_start, 3)
             return result
@@ -1431,7 +1846,7 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
             result.resume_from_node = nid
             unconf_op_id = _extract_unconfirmed_op_id(ex)
             if unconf_op_id:
-                result.error = {
+                err_obj = {
                     "code": "OPERATION_UNCONFIRMED",
                     "message": str(ex),
                     "node_id": nid,
@@ -1439,8 +1854,27 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                     "operation_id": unconf_op_id,
                 }
             else:
-                result.error = {"code": "NODE_UNEXPECTED", "message": str(ex),
-                                "node_id": nid, "node_type": ntype}
+                err_obj = {"code": "NODE_UNEXPECTED", "message": str(ex),
+                           "node_id": nid, "node_type": ntype}
+            err_obj["last_completed_id"] = last_completed_id
+            err_obj["last_completed_feature"] = node_features.get(last_completed_id) if last_completed_id else None
+            if (
+                not is_assembly_graph
+                and getattr(port, "supports_live_reconcile", False)
+                and hasattr(port, "probe_resume_model")
+            ):
+                try:
+                    _fprobe = port.probe_resume_model(sv, is_assembly=False)
+                    _ftrail = _compute_trailing_unaccounted(
+                        _fprobe.get("features") or [],
+                        node_features.values(),
+                        allow_skip_leading_defaults=(result.nodes_completed == 0),
+                    )
+                    if _ftrail:
+                        err_obj["suspected_unaccounted_features"] = [f["name"] for f in _ftrail]
+                except Exception:
+                    pass
+            result.error = err_obj
             result.final_state_version = sv
             result.elapsed_s = round(time.monotonic() - t_run_start, 3)
             return result

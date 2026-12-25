@@ -859,7 +859,8 @@
         "defer_mate_rebuild": "boolean (optional, default false — for assembly graphs, set rebuild=false on every mate node except the last so EditRebuild3 runs once instead of per mate)",
         "sketch_mode": "string (optional, v0.9.15, default 'frozen' — 'frozen' (exact coords, recommended for reverse/TXT rebuild) | 'fully_defined' (SolidWorks FullyDefineSketch relations + driving dims, recommended for forward/drawing modeling) | 'auto_dimension' (driving dims only))",
         "graph_file": "string (optional, v0.12.2 — path to a UTF-8 JSON file containing the Feature Graph; recommended for 20+ node graphs)",
-        "base_dir": "string (optional, v0.12.2 — base directory for resolving relative component source.path entries in assembly graphs; defaults to graph_file's parent directory)"
+        "base_dir": "string (optional, v0.12.2 — base directory for resolving relative component source.path entries in assembly graphs; defaults to graph_file's parent directory)",
+        "patch_file": "string (optional — path to a declarative UTF-8 JSON patch ledger applied non-destructively before validation/compilation and recorded in applied_patches)"
       }
     },
     "output": "Per-node report string: COMPLETED (nodes built) or FAILED (feature-level error + how far it got). Partial geometry may remain on failure (CAD ops are not transactional). Not itself in the state_version/idempotency envelope; its sub-ops are."

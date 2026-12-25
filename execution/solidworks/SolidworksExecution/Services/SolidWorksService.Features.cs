@@ -2553,6 +2553,7 @@ namespace SolidworksExecution.Services
                         double chord = Math.Sqrt(Math.Pow(ep[0] - sp[0], 2) + Math.Pow(ep[1] - sp[1], 2) + Math.Pow(ep[2] - sp[2], 2));
                         len = isLine ? chord : (curve != null ? curve.GetLength3(cpd.UMinValue, cpd.UMaxValue) : chord);
                         obj["length"] = Math.Round(len, 6);
+                        obj["chord_length"] = Math.Round(chord, 6);
                         if (isLine && chord > 1e-9)
                         {
                             obj["mid"] = new JArray(
@@ -3708,8 +3709,10 @@ namespace SolidworksExecution.Services
                                     double arcL = GetEdgeArcAndChordLength(allEdges[ei], out chordL, out eKind);
                                     if (!string.IsNullOrEmpty(wantKind) && wantKind != "other" && wantKind != "spline" && eKind != wantKind)
                                     {
-                                        if (!(wantKind == "arc" && eKind == "circle"))
+                                        bool circCompat = (wantKind == "arc" && eKind == "circle") || (wantKind == "circle" && eKind == "arc");
+                                        if (!circCompat)
                                             continue;
+                                        penalty += 0.0001;
                                     }
                                     if (wantDir != null)
                                     {
