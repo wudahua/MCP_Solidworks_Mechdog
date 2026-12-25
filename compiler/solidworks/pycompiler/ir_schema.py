@@ -1705,7 +1705,7 @@ def validate(graph, *, require_sketch_frame=False):
                 errors.append("%s: 'surfaces' must be a non-empty array of earlier surface-producing node ids." % label)
             else:
                 for sid in surfs:
-                    if not isinstance(sid, str) or not sid or seen.get(sid) not in SURFACE_PRODUCERS:
+                    if not isinstance(sid, str) or not sid or seen.get(sid) not in (SURFACE_PRODUCERS | BODY_PRODUCERS):
                         errors.append("%s: surface '%s' must reference an earlier surface-producing node (%s)."
                                       % (label, sid, "/".join(sorted(SURFACE_PRODUCERS))))
             for bk in ("try_to_form_solid", "merge_entities", "gap_control"):
@@ -1731,7 +1731,16 @@ def validate(graph, *, require_sketch_frame=False):
         elif ntype == "mirror_body":
             plane = node.get("plane")
             datum = plane.get("datum") if isinstance(plane, dict) else None
-            if datum not in DATUMS:
+            rpid = plane.get("ref_plane") if isinstance(plane, dict) else None
+            pframe = plane.get("frame") if isinstance(plane, dict) else None
+            if isinstance(pframe, dict) and all(
+                isinstance(pframe.get(k), list) and len(pframe[k]) == 3 for k in ("origin", "xdir", "ydir")
+            ):
+                pass
+            elif rpid is not None:
+                if not isinstance(rpid, str) or seen.get(rpid) != "ref_plane":
+                    errors.append("%s: plane.ref_plane '%s' must reference an earlier ref_plane node." % (label, rpid))
+            elif datum not in DATUMS:
                 errors.append("%s: plane.datum must be one of %s (got %r)." % (label, sorted(DATUMS), datum))
             bodies = node.get("bodies")
             valid_body_nodes = BODY_PRODUCERS | SURFACE_PRODUCERS | frozenset(("loft", "thicken", "combine"))
@@ -1781,7 +1790,7 @@ def validate(graph, *, require_sketch_frame=False):
             else:
                 tt = node.get("trim_tool")
                 tp = node.get("trim_plane")
-                valid_tools = SURFACE_PRODUCERS | frozenset(("sketch", "sketch_3d"))
+                valid_tools = SURFACE_PRODUCERS | BODY_PRODUCERS | frozenset(("sketch", "sketch_3d"))
                 has_tp = isinstance(tp, dict) and all(_is_point3(tp.get(k)) for k in ("origin", "xdir", "ydir"))
                 if not has_tp and (not isinstance(tt, str) or not tt or (tt not in DATUMS and seen.get(tt) not in valid_tools)):
                     errors.append("%s: 'trim_tool' must be a datum (%s) or an earlier surface/sketch node id (or supply 'trim_plane')."

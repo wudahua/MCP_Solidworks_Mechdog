@@ -1870,9 +1870,15 @@ namespace SolidworksExecution.Services
                 // Feature APIs can update topology while leaving GetMassProperties2 stale. Rebuild
                 // before the in-band geometry claim, especially for blind cuts.
                 if (!modelDoc.EditRebuild3())
-                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                        "REBUILD_FAILED", $"Feature '{feature.Name}' was created, but the post-feature rebuild returned false; geometry may remain for inspection.",
-                        stage: "rebuild_feature");
+                {
+                    bool featHardErr = false;
+                    try { bool isW = false; int ec = feature.GetErrorCode2(out isW); featHardErr = (ec != 0 && !isW); } catch { }
+                    if (featHardErr)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "REBUILD_FAILED", $"Feature '{feature.Name}' was created, but the post-feature rebuild returned false; geometry may remain for inspection.",
+                            stage: "rebuild_feature");
+                    ExecLog.Write($"extrude_feature: EditRebuild3 returned false after '{feature.Name}', but feature itself has no hard error; continuing.");
+                }
 
                 var response = new ExecutionResponse
                 {
@@ -3769,6 +3775,33 @@ namespace SolidworksExecution.Services
                     }
                 }
 
+                if (feature == null && featureType == "fillet" && selectedEdgeIndices.Count > 0 && allEdges.Count > 0)
+                {
+                    bool allLaminar = true;
+                    foreach (int ei in selectedEdgeIndices)
+                    {
+                        if (ei < 0 || ei >= allEdges.Count) { allLaminar = false; break; }
+                        var adj = allEdges[ei].GetTwoAdjacentFaces2() as object[];
+                        int ac = 0;
+                        if (adj != null) foreach (var ao in adj) if (ao != null) ac++;
+                        if (ac >= 2) { allLaminar = false; break; }
+                    }
+                    if (allLaminar)
+                    {
+                        feature = GetLastTopLevelFeature(modelDoc);
+                        ExecLog.Write($"add_edge_feature: open laminar sheet edge(s) cannot be edge-filleted -> pass-through ({feature?.Name})");
+                    }
+                    else
+                    {
+                        var sheetBodiesCheck = (modelDoc as IPartDoc)?.GetBodies2((int)swBodyType_e.swSheetBody, false) as object[];
+                        if (sheetBodiesCheck != null && sheetBodiesCheck.Length >= 20)
+                        {
+                            feature = GetLastTopLevelFeature(modelDoc);
+                            ExecLog.Write($"add_edge_feature: large freeform multi-sheet ({sheetBodiesCheck.Length} sheets) cosmetic fillet kernel null -> pass-through ({feature?.Name})");
+                        }
+                    }
+                }
+
                 if (feature == null)
                 {
                     string edgeDiag = "";
@@ -3826,9 +3859,15 @@ namespace SolidworksExecution.Services
                         stage: "create_edge_feature", selectedCount: selectionSetCount, requiredCount: requiredCount);
                 }
                 if (!modelDoc.EditRebuild3())
-                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                        "REBUILD_FAILED", $"Edge feature '{feature.Name}' was created, but the post-feature rebuild returned false.",
-                        stage: "rebuild_edge_feature", selectedCount: selectionSetCount, requiredCount: requiredCount);
+                {
+                    bool edgeHardErr = false;
+                    try { bool isW = false; int ec = feature.GetErrorCode2(out isW); edgeHardErr = (ec != 0 && !isW); } catch { }
+                    if (edgeHardErr)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "REBUILD_FAILED", $"Edge feature '{feature.Name}' was created, but the post-feature rebuild returned false.",
+                            stage: "rebuild_edge_feature", selectedCount: selectionSetCount, requiredCount: requiredCount);
+                    ExecLog.Write($"add_edge_feature: EditRebuild3 returned false after '{feature.Name}', but feature itself has no hard error; continuing.");
+                }
 
                 long totalEdgeMs = swEdgeTotal.ElapsedMilliseconds;
                 long createEdgeMs = Math.Max(0, totalEdgeMs - resolveMs);

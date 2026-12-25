@@ -363,7 +363,18 @@ def map_thin_graph(features: dict, read_sketch, *, allow_unconsumed_sketches: bo
             elif isinstance(feature.get("delete_face"), dict):
                 node = _delete_face_node(feature, feature["delete_face"])
             elif isinstance(feature.get("split_line"), dict):
-                node = _split_line_node(feature, feature["split_line"], _ensure_curve_or_sketch_id, feature_name_to_id)
+                sl_blk = feature["split_line"]
+                if not sl_blk.get("face_anchors"):
+                    try:
+                        fl = features.get("features") or []
+                        fi_pos = fl.index(feature)
+                        if fi_pos + 1 < len(fl):
+                            nxt = fl[fi_pos + 1]
+                            if isinstance(nxt, dict) and isinstance(nxt.get("delete_face"), dict) and nxt["delete_face"].get("face_anchors"):
+                                sl_blk = dict(sl_blk, face_anchors=nxt["delete_face"]["face_anchors"])
+                    except ValueError:
+                        pass
+                node = _split_line_node(feature, sl_blk, _ensure_curve_or_sketch_id, feature_name_to_id)
             elif isinstance(feature.get("move_face"), dict):
                 node = _move_face_node(feature, feature["move_face"])
             elif isinstance(feature.get("var_fillet"), dict):
@@ -387,7 +398,12 @@ def map_thin_graph(features: dict, read_sketch, *, allow_unconsumed_sketches: bo
             elif isinstance(feature.get("draft"), dict) or feature_type == "Draft":
                 node = _draft_node(feature, feature.get("draft") or {})
             elif isinstance(feature.get("split_body"), dict) or feature_type == "Split":
-                node = _split_body_node(feature, feature.get("split_body") or {}, feature_name_to_id)
+                node = _split_body_node(
+                    feature,
+                    feature.get("split_body") or {},
+                    feature_name_to_id,
+                    ensure_curve_or_sketch_id=_ensure_curve_or_sketch_id,
+                )
             elif isinstance(feature.get("combine"), dict) or feature_type == "CombineBodies":
                 node = _combine_node(feature, feature.get("combine") or {}, feature_name_to_id)
             elif isinstance(feature.get("move_copy_body"), dict) or feature_type == "MoveCopyBody":
@@ -639,6 +655,20 @@ def _mirror_node(feature: dict, block: dict, feature_name_to_id: dict[str, str])
         poff = block.get("plane_offset")
         if isinstance(poff, (int, float)) and abs(float(poff)) > 1e-9:
             plane_spec["offset"] = float(poff)
+    elif isinstance(block.get("plane_frame"), dict) and all(
+        isinstance(block["plane_frame"].get(k), list) and len(block["plane_frame"][k]) >= 3
+        for k in ("origin", "xdir", "ydir")
+    ):
+        pf = block["plane_frame"]
+        plane_spec = {
+            "frame": {
+                "origin": [float(v) for v in pf["origin"][:3]],
+                "xdir": [float(v) for v in pf["xdir"][:3]],
+                "ydir": [float(v) for v in pf["ydir"][:3]],
+            }
+        }
+    elif isinstance(plane_raw, str) and plane_raw in feature_name_to_id:
+        plane_spec = {"ref_plane": feature_name_to_id[plane_raw]}
     elif isinstance(plane_face, dict) and isinstance(plane_face.get("near"), list) and len(plane_face["near"]) == 3:
         plane_spec = {"face": copy.deepcopy(plane_face)}
     else:
@@ -687,14 +717,41 @@ def _mirror_node(feature: dict, block: dict, feature_name_to_id: dict[str, str])
 
 def _circular_pattern_node(feature: dict, block: dict, feature_name_to_id: dict[str, str]) -> dict:
     name = feature.get("name")
-    count = block.get("count")
-    angle_deg = block.get("angle_deg")
+    count = block.get("count") if isinstance(block.get("count"), int) else block.get("instances")
+    angle_deg = block.get("angle_deg") if isinstance(block.get("angle_deg"), (int, float)) else block.get("total_angle_deg")
     axis_datums = block.get("axis_datums")
     seed_names = block.get("features")
+    body_names = block.get("body_names")
     if not isinstance(count, int) or count < 2:
         raise ThinIrMappingError("RESOLVER_GAP", f"{name}: circular_pattern requires integer count >= 2")
     if not isinstance(angle_deg, (int, float)) or angle_deg <= 0 or angle_deg > 360:
         raise ThinIrMappingError("RESOLVER_GAP", f"{name}: circular_pattern requires angle_deg in (0, 360]")
+    # v0.26.13: Body circular pattern around an arbitrary/off-origin axis (e.g. PS5 D-pad 4-way buttons):
+    # lower directly to move_copy_body(copy=True, num_copies=count-1, rot_origin=..., rot_deg=...).
+    if isinstance(body_names, list) and body_names and not (isinstance(seed_names, list) and seed_names):
+        mapped_bodies = []
+        for bn in body_names:
+            if not isinstance(bn, str) or not bn.strip():
+                continue
+            b_clean = _strip_body_idx(bn.strip())
+            nid = feature_name_to_id.get(b_clean) or feature_name_to_id.get(bn.strip())
+            if nid:
+                mapped_bodies.append(nid)
+        ax_dir = block.get("axis_dir")
+        ax_orig = block.get("axis_origin") or [0.0, 0.0, 0.0]
+        if mapped_bodies and isinstance(ax_dir, list) and len(ax_dir) >= 3:
+            eq = block.get("equal_spacing", True) is True
+            step_deg = (float(angle_deg) / float(count)) if eq else float(angle_deg)
+            dx, dy, dz = float(ax_dir[0]), float(ax_dir[1]), float(ax_dir[2])
+            dl = (dx * dx + dy * dy + dz * dz) ** 0.5 or 1.0
+            return {
+                "type": "move_copy_body",
+                "bodies": mapped_bodies,
+                "copy": True,
+                "num_copies": count - 1,
+                "rot_origin": [float(ax_orig[0]), float(ax_orig[1]), float(ax_orig[2])],
+                "rot_deg": [round(step_deg * dx / dl, 6), round(step_deg * dy / dl, 6), round(step_deg * dz / dl, 6)],
+            }
     if not isinstance(axis_datums, list) or len(axis_datums) != 2:
         raise ThinIrMappingError("RESOLVER_GAP", f"{name}: circular_pattern requires principal axis_datums")
     if not isinstance(seed_names, list) or not seed_names:
@@ -1151,6 +1208,9 @@ def _surface_extrude_node(feature: dict, block: dict) -> dict:
     """Wave S5-D (v0.15.3): Map ISurfExtrudeFeatureData -> IR surface_extrude node."""
     name = feature.get("name")
     depth = block.get("depth")
+    end_cond = str(block.get("end") or "").strip().lower()
+    if (not isinstance(depth, (int, float)) or depth <= 0) and end_cond in ("up_to_surface", "up_to_vertex", "up_to_body", "offset_from_surface"):
+        depth = 0.025
     if not isinstance(depth, (int, float)) or depth <= 0:
         raise ThinIrMappingError("RESOLVER_GAP", f"{name}: surface_extrude requires positive depth")
     node = {"type": "surface_extrude", "depth": float(depth)}
@@ -1313,6 +1373,25 @@ def _surface_boundary_node(feature: dict, block: dict, ensure_curve_id) -> dict:
 
     d1_edges = _edge_anchors_from(block.get("profile_edges"))
     d2_edges = _edge_anchors_from(block.get("direction2_edges"))
+    if not d1_edges and not d2_edges and isinstance(block.get("boundary_edges"), list) and block["boundary_edges"]:
+        b_all = _edge_anchors_from(block["boundary_edges"])
+        if len(b_all) == 4:
+            def _se(ea, eb):
+                for pa in (ea.get("start"), ea.get("end")):
+                    if not _is_valid_3d_point(pa): continue
+                    for pb in (eb.get("start"), eb.get("end")):
+                        if not _is_valid_3d_point(pb): continue
+                        if sum((pa[k] - pb[k]) ** 2 for k in range(3)) ** 0.5 < 2e-4:
+                            return True
+                return False
+            opp = next((i for i in range(1, 4) if not _se(b_all[0], b_all[i])), 2)
+            d1_edges = [b_all[0], b_all[opp]]
+            d2_edges = [b_all[i] for i in range(1, 4) if i != opp]
+        elif len(b_all) >= 2:
+            d1_edges = [b_all[0], b_all[len(b_all) // 2]]
+            d2_edges = [b_all[i] for i in range(len(b_all)) if i not in (0, len(b_all) // 2)]
+        elif b_all:
+            d1_edges = b_all
 
     d1_raw = block.get("d1_curves")
     d2_raw = block.get("d2_curves")
@@ -1486,6 +1565,48 @@ def _surface_sweep_node(feature: dict, block: dict, ensure_curve_id) -> dict:
             node["path"] = path_id
         else:
             node["path_edges"] = p_edges
+    elif isinstance(block.get("boundary_edges"), list) and block["boundary_edges"]:
+        # v0.26.13: Edge-profile sweep or SelectionManager-path sweep recovered via rollback boundary_edges.
+        def _mk_sw_anc(e):
+            a = {"near": [float(v) for v in e["mid"][:3]]}
+            if _is_valid_3d_point(e.get("start")): a["start"] = [float(v) for v in e["start"][:3]]
+            if _is_valid_3d_point(e.get("end")): a["end"] = [float(v) for v in e["end"][:3]]
+            if isinstance(e.get("kind"), str) and e["kind"]: a["kind"] = e["kind"]
+            if isinstance(e.get("length"), (int, float)) and e["length"] > 0: a["length"] = float(e["length"])
+            return a
+        b_all = [_mk_sw_anc(e) for e in block["boundary_edges"] if isinstance(e, dict) and _is_valid_3d_point(e.get("mid"))]
+        if block.get("circular_profile") is True and b_all:
+            # Pick longest edge as tube spine/path
+            best_b = max(b_all, key=lambda a: float(a.get("length") or 0.0))
+            node = {
+                "type": "surface_sweep",
+                "circular_profile": True,
+                "circular_diameter": float(block.get("circular_diameter") or 0.0),
+                "path_edges": [best_b],
+            }
+        elif len(b_all) >= 2:
+            def _se_sw(ea, eb):
+                for pa in (ea.get("start"), ea.get("end")):
+                    if not _is_valid_3d_point(pa): continue
+                    for pb in (eb.get("start"), eb.get("end")):
+                        if not _is_valid_3d_point(pb): continue
+                        if sum((pa[k] - pb[k]) ** 2 for k in range(3)) ** 0.5 < 2e-4: return True
+                return False
+            if len(b_all) == 4:
+                opp = next((i for i in range(1, 4) if not _se_sw(b_all[0], b_all[i])), 2)
+                d1e, d2e = [b_all[0], b_all[opp]], [b_all[i] for i in range(1, 4) if i != opp]
+            else:
+                d1e = [b_all[0], b_all[len(b_all) // 2]]
+                d2e = [b_all[i] for i in range(len(b_all)) if i not in (0, len(b_all) // 2)]
+            node = {"type": "surface_boundary", "profile_edges": d1e}
+            if d2e: node["direction2_edges"] = d2e
+            if prof_id: node["profiles"] = [prof_id]
+            if path_id: node["direction2_curves"] = [path_id]
+        else:
+            raise ThinIrMappingError(
+                "VOCABULARY_GAP",
+                f"{name}: surface_sweep requires resolvable profile ({prof_name}) and path ({path_name} / path_edges={len(p_edges)})",
+            )
     else:
         raise ThinIrMappingError(
             "VOCABULARY_GAP",
@@ -2154,13 +2275,14 @@ def _apply_extrude_from_condition(sketch_node: dict, extrude_block: dict, featur
     elif from_type == "surface":
         pt = extrude_block.get("from_plane_point")
         pn = extrude_block.get("from_plane_normal")
-        if not (isinstance(pt, list) and len(pt) == 3 and isinstance(pn, list) and len(pn) == 3):
+        if not (isinstance(pt, list) and len(pt) == 3):
             raise ThinIrMappingError(
-                "RESOLVER_GAP", f"{feature_name}: from_type='surface' lacks planar from_plane_point/normal")
-        plen = (pn[0] ** 2 + pn[1] ** 2 + pn[2] ** 2) ** 0.5
-        if plen < 1e-9 or abs((nx * pn[0] + ny * pn[1] + nz * pn[2]) / plen) < 0.999:
-            raise ThinIrMappingError(
-                "RESOLVER_GAP", f"{feature_name}: non-parallel from_type='surface' cannot be lowered to planar sketch offset")
+                "RESOLVER_GAP", f"{feature_name}: from_type='surface' lacks from_plane_point")
+        if isinstance(pn, list) and len(pn) == 3:
+            plen = (pn[0] ** 2 + pn[1] ** 2 + pn[2] ** 2) ** 0.5
+            if plen < 1e-9 or abs((nx * pn[0] + ny * pn[1] + nz * pn[2]) / plen) < 0.999:
+                raise ThinIrMappingError(
+                    "RESOLVER_GAP", f"{feature_name}: non-parallel from_type='surface' cannot be lowered to planar sketch offset")
         delta = (pt[0] - origin[0]) * nx + (pt[1] - origin[1]) * ny + (pt[2] - origin[2]) * nz
     elif from_type == "vertex":
         pt = extrude_block.get("from_point")
@@ -2317,6 +2439,71 @@ def _revolve_axis(sketch_node: dict, feature_name: str, revolve_block: dict = No
             return blk_ref.strip()
     axes = [primitive for primitive in sketch_node["profile"]
             if primitive.get("kind") == "line" and primitive.get("construction") is True]
+    if len(axes) >= 3:
+        # v0.26.13: Disambiguate revolve centerline among multiple construction lines using
+        # the half-plane invariant (all non-construction profile geometry must lie on one side
+        # of a valid revolve axis) + longest axis-aligned centerline.
+        prof_pts: list[tuple[float, float]] = []
+        for prim in sketch_node["profile"]:
+            if prim.get("construction") is True:
+                continue
+            for pxk, pyk in (("x1", "y1"), ("x2", "y2")):
+                if isinstance(prim.get(pxk), (int, float)) and isinstance(prim.get(pyk), (int, float)):
+                    prof_pts.append((float(prim[pxk]), float(prim[pyk])))
+            if isinstance(prim.get("control_points"), list):
+                cps = prim["control_points"]
+                for i in range(0, len(cps) - 1, 2):
+                    if isinstance(cps[i], (int, float)) and isinstance(cps[i + 1], (int, float)):
+                        prof_pts.append((float(cps[i]), float(cps[i + 1])))
+        valid_axes = []
+        for ax in axes:
+            x1, y1, x2, y2 = float(ax["x1"]), float(ax["y1"]), float(ax["x2"]), float(ax["y2"])
+            dx, dy = x2 - x1, y2 - y1
+            alen = (dx * dx + dy * dy) ** 0.5
+            if alen < 1e-9:
+                continue
+            if prof_pts:
+                signed = [((px - x1) * dy - (py - y1) * dx) / alen for px, py in prof_pts]
+                if not (min(signed) >= -2e-4 or max(signed) <= 2e-4):
+                    continue
+                touches = any(abs(s) <= 2e-4 for s in signed)
+            else:
+                touches = False
+            is_ortho = abs(dx) < 1e-6 or abs(dy) < 1e-6
+            valid_axes.append((1 if is_ortho else 0, alen, 1 if touches else 0, ax))
+        if len(valid_axes) == 1:
+            axes = [valid_axes[0][3]]
+        elif len(valid_axes) > 1:
+            valid_axes.sort(key=lambda t: (t[0], t[1], t[2]), reverse=True)
+            top, snd = valid_axes[0], valid_axes[1]
+            if top[0] > snd[0] or top[1] >= 1.5 * snd[1]:
+                axes = [top[3]]
+    if len(axes) == 0:
+        # v0.26.13: External RefAxis revolve (e.g. Surface-Revolve5/6 around Axis1):
+        # if all non-construction profile points lie strictly on one side of x=0 (or y=0),
+        # synthesize the matching sketch centerline and append it to the sketch profile.
+        xs, ys = [], []
+        for prim in sketch_node.get("profile") or []:
+            if not isinstance(prim, dict) or prim.get("construction") is True:
+                continue
+            for kx, ky in (("x1", "y1"), ("x2", "y2")):
+                if isinstance(prim.get(kx), (int, float)) and isinstance(prim.get(ky), (int, float)):
+                    xs.append(float(prim[kx]))
+                    ys.append(float(prim[ky]))
+            if isinstance(prim.get("points"), list):
+                pts = prim["points"]
+                for pi in range(0, len(pts) - 1, 2):
+                    xs.append(float(pts[pi]))
+                    ys.append(float(pts[pi + 1]))
+        if xs and ys:
+            synth = None
+            if min(xs) > 1e-5 or max(xs) < -1e-5:
+                synth = {"kind": "line", "x1": 0.0, "y1": round(min(ys) - 0.005, 6), "x2": 0.0, "y2": round(max(ys) + 0.005, 6), "construction": True}
+            elif min(ys) > 1e-5 or max(ys) < -1e-5:
+                synth = {"kind": "line", "x1": round(min(xs) - 0.005, 6), "y1": 0.0, "x2": round(max(xs) + 0.005, 6), "y2": 0.0, "construction": True}
+            if synth is not None:
+                sketch_node.setdefault("profile", []).append(synth)
+                axes = [synth]
     if len(axes) != 1:
         cands = [
             {k: axes_i[k] for k in ("x1", "y1", "x2", "y2")}
@@ -2421,8 +2608,13 @@ def _draft_node(feature: dict, block: dict) -> dict:
     return node
 
 
-def _split_body_node(feature: dict, block: dict, feature_name_to_id: dict[str, str]) -> dict:
-    """v0.25.0 + v0.26.8: Map Split -> IR split_body node (normalizes datum planes and parent feature IDs)."""
+def _split_body_node(
+    feature: dict,
+    block: dict,
+    feature_name_to_id: dict[str, str],
+    ensure_curve_or_sketch_id=None,
+) -> dict:
+    """v0.25.0 + v0.26.8 + v0.26.13: Map Split -> IR split_body node (emits referenced sketch tools and normalizes datum planes/parent IDs)."""
     name = feature.get("name", "Split")
     raw_tools = block.get("tools") or block.get("parent_features") or []
     tools = []
@@ -2434,6 +2626,9 @@ def _split_body_node(feature: dict, block: dict, feature_name_to_id: dict[str, s
             mapped = _DATUMS[ts]
         elif ts in feature_name_to_id:
             mapped = feature_name_to_id[ts]
+        elif ensure_curve_or_sketch_id is not None:
+            sid = ensure_curve_or_sketch_id(ts)
+            mapped = sid if sid else ts
         else:
             mapped = ts
         if mapped not in tools:

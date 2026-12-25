@@ -133,7 +133,7 @@ class TestV0266SheetMirrorTrimAndBoundary(unittest.TestCase):
         self.assertIn("dir1_sequence", surface_cs)
         self.assertIn("InsertSplitLineIntersect(1)", surface_cs)
         self.assertIn("InsertExtendSurface(false, 0, 0.002)", surface_cs)
-        self.assertIn("cf.GetParents()", surface_cs)
+        self.assertIn("cur.Item1.GetChildren()", surface_cs)
 
 
 if __name__ == "__main__":

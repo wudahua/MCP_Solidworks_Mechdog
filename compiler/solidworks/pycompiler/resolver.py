@@ -835,12 +835,15 @@ def resolve_edges_by_anchor(port, state_version, anchors, node_id=None, allow_co
                         continue
                 snap_cands.append((d, i, clen, alen, ekind))
             snap_cands.sort(key=lambda x: x[0])
-            if len(snap_cands) == 1 or (len(snap_cands) > 1 and (snap_cands[1][0] - snap_cands[0][0]) > 1e-4):
-                in_ball = [snap_cands[0]]
+            if len(snap_cands) == 1 or (len(snap_cands) > 1 and (snap_cands[1][0] - snap_cands[0][0]) > 1e-4) or (
+                allow_coincident and len(snap_cands) > 1
+            ):
+                picked = next((c for c in snap_cands if c[1] not in taken), snap_cands[0])
+                in_ball = [picked]
                 snaps.append({
                     "anchor": k,
-                    "edge_index": snap_cands[0][1],
-                    "dist": round(snap_cands[0][0], 6),
+                    "edge_index": picked[1],
+                    "dist": round(picked[0], 6),
                     "disambiguated_by": "geometric_snap",
                 })
         # v0.26.5: Freeform / intersection-curve edge midpoint fallback.

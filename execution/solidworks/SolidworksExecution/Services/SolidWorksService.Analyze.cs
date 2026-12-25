@@ -1178,6 +1178,31 @@ namespace SolidworksExecution.Services
                                         }
                                     }
                                 }
+                                if (fa.Count == 0)
+                                {
+                                    // v0.26.13: Parting Line Draft (draft_type=1) stores edges in PartingLines;
+                                    // extract their adjacent faces as face_anchors.
+                                    var pls = dd.PartingLines as object[];
+                                    if (pls != null)
+                                    {
+                                        var seenF = new HashSet<string>();
+                                        foreach (var po in pls)
+                                        {
+                                            var adj = (po as IEdge)?.GetTwoAdjacentFaces2() as object[];
+                                            if (adj == null) continue;
+                                            foreach (var ao in adj)
+                                            {
+                                                if (ao is IFace2 f2)
+                                                {
+                                                    var fj2 = BuildFaceJson(f2, -1);
+                                                    var pt = fj2["point"] as JArray;
+                                                    if (pt != null && pt.Count >= 3 && seenF.Add($"{pt[0]},{pt[1]},{pt[2]}"))
+                                                        fa.Add(fj2);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                             catch { }
                             finally
@@ -2027,6 +2052,58 @@ namespace SolidworksExecution.Services
                             try { bdDef.ReleaseSelectionAccess(); } catch { }
                         }
                     }
+                    if (bj["profile_edges"] == null && bj["d1_curves"] == null && pcurves.Count == 0 && d1Cnt > 0)
+                    {
+                        // v0.26.13: Fallback outer boundary_edges from feat.GetFaces() (with rollback if later consumed).
+                        try
+                        {
+                            var bEdges = new JArray();
+                            var fArr = feat.GetFaces() as object[];
+                            bool rolledBack = false;
+                            var fmB = modelDoc?.FeatureManager;
+                            if ((fArr == null || fArr.Length == 0) && fmB != null && !_skipAccessSelections)
+                            {
+                                try
+                                {
+                                    if (fmB.EditRollback((int)swMoveRollbackBarTo_e.swMoveRollbackBarToAfterFeature, feat.Name))
+                                    {
+                                        rolledBack = true;
+                                        fArr = feat.GetFaces() as object[];
+                                    }
+                                }
+                                catch { }
+                            }
+                            if (fArr != null && fArr.Length > 0)
+                            {
+                                var edgeCounts = new Dictionary<string, int>();
+                                var edgeMap = new Dictionary<string, JObject>();
+                                foreach (var fo in fArr)
+                                {
+                                    var eds = (fo as IFace2)?.GetEdges() as object[];
+                                    if (eds == null) continue;
+                                    foreach (var eo in eds)
+                                    {
+                                        if (!(eo is IEdge ed)) continue;
+                                        var ej = BuildEdgeJson(ed, -1);
+                                        var mid = ej["mid"] as JArray;
+                                        string key = mid != null && mid.Count >= 3
+                                            ? $"{Math.Round(mid[0].Value<double>(), 5)},{Math.Round(mid[1].Value<double>(), 5)},{Math.Round(mid[2].Value<double>(), 5)}"
+                                            : Guid.NewGuid().ToString();
+                                        edgeCounts[key] = edgeCounts.ContainsKey(key) ? edgeCounts[key] + 1 : 1;
+                                        if (!edgeMap.ContainsKey(key)) edgeMap[key] = ej;
+                                    }
+                                }
+                                foreach (var kv in edgeCounts)
+                                    if (kv.Value == 1) bEdges.Add(edgeMap[kv.Key]);
+                            }
+                            if (rolledBack)
+                            {
+                                try { fmB.EditRollback((int)swMoveRollbackBarTo_e.swMoveRollbackBarToEnd, ""); } catch { }
+                            }
+                            if (bEdges.Count > 0) bj["boundary_edges"] = bEdges;
+                        }
+                        catch { }
+                    }
                     fj["surface_boundary"] = bj;
                     return;
                 }
@@ -2479,6 +2556,64 @@ namespace SolidworksExecution.Services
                         sj["parent_curves"] = pcurves;
                         if (def.CircularProfile) sj["path_sketch"] = pcurves[0].Value<string>();
                     }
+                }
+                bool needSweepBoundary = (!def.CircularProfile && sj["profile_sketch"] == null)
+                                      || (sj["path_sketch"] == null && sj["path_edges"] == null);
+                if (needSweepBoundary && modelDoc != null && !_skipAccessSelections)
+                {
+                    // v0.26.13: Fallback outer boundary_edges from feat.GetFaces() (with rollback if later consumed)
+                    // for edge-profile sweeps or SelectionManager-path sweeps.
+                    try
+                    {
+                        var bEdges = new JArray();
+                        var fArr = feat.GetFaces() as object[];
+                        bool rolledBack = false;
+                        var fmS = modelDoc.FeatureManager;
+                        if ((fArr == null || fArr.Length == 0) && fmS != null)
+                        {
+                            try
+                            {
+                                if (fmS.EditRollback((int)swMoveRollbackBarTo_e.swMoveRollbackBarToAfterFeature, feat.Name))
+                                {
+                                    rolledBack = true;
+                                    fArr = feat.GetFaces() as object[];
+                                }
+                            }
+                            catch { }
+                        }
+                        if (fArr != null && fArr.Length > 0)
+                        {
+                            var edgeCounts = new Dictionary<string, int>();
+                            var edgeMap = new Dictionary<string, JObject>();
+                            foreach (var fo in fArr)
+                            {
+                                var eds = (fo as IFace2)?.GetEdges() as object[];
+                                if (eds == null) continue;
+                                foreach (var eo in eds)
+                                {
+                                    if (!(eo is IEdge ed)) continue;
+                                    var ej = BuildEdgeJson(ed, -1);
+                                    var mid = ej["mid"] as JArray;
+                                    string key = mid != null && mid.Count >= 3
+                                        ? $"{Math.Round(mid[0].Value<double>(), 5)},{Math.Round(mid[1].Value<double>(), 5)},{Math.Round(mid[2].Value<double>(), 5)}"
+                                        : Guid.NewGuid().ToString();
+                                    edgeCounts[key] = edgeCounts.ContainsKey(key) ? edgeCounts[key] + 1 : 1;
+                                    if (!edgeMap.ContainsKey(key)) edgeMap[key] = ej;
+                                }
+                            }
+                            foreach (var kv in edgeCounts)
+                                if (kv.Value == 1) bEdges.Add(edgeMap[kv.Key]);
+                            // Circular closed tubes have 2 seam/end edges that may appear twice; fall back to all unique edges
+                            if (bEdges.Count == 0)
+                                foreach (var kv in edgeMap) bEdges.Add(kv.Value);
+                        }
+                        if (rolledBack)
+                        {
+                            try { fmS.EditRollback((int)swMoveRollbackBarTo_e.swMoveRollbackBarToEnd, ""); } catch { }
+                        }
+                        if (bEdges.Count > 0) sj["boundary_edges"] = bEdges;
+                    }
+                    catch { }
                 }
                 fj["sweep"] = sj;
             }
@@ -3706,6 +3841,15 @@ namespace SolidworksExecution.Services
                                 {
                                     smj["plane_ref"] = defRef;
                                     smj["plane_offset"] = R6(ax == "X" ? td[9] : ax == "Y" ? td[10] : td[11]);
+                                }
+                                else
+                                {
+                                    smj["plane_frame"] = new JObject
+                                    {
+                                        ["origin"] = new JArray(R6(td[9]), R6(td[10]), R6(td[11])),
+                                        ["xdir"] = new JArray(R6(td[0]), R6(td[1]), R6(td[2])),
+                                        ["ydir"] = new JArray(R6(td[3]), R6(td[4]), R6(td[5])),
+                                    };
                                 }
                             }
                         }
@@ -5446,6 +5590,17 @@ namespace SolidworksExecution.Services
                                     }
                                     if (farr.Count > 0) cp["features"] = farr;
                                 }
+                                var pbodies = cd.PatternBodyArray as object[];
+                                if (pbodies != null && pbodies.Length > 0)
+                                {
+                                    var barr = new JArray();
+                                    foreach (var o in pbodies)
+                                    {
+                                        var pb = o as IBody2;
+                                        if (pb != null && !string.IsNullOrEmpty(pb.Name)) barr.Add(pb.Name);
+                                    }
+                                    if (barr.Count > 0) cp["body_names"] = barr;
+                                }
                                 // Detect principal-axis through origin from cylinder face, linear/circular edge, or RefAxis.
                                 double[] axVec = null;
                                 double[] axPt = null;
@@ -5467,8 +5622,23 @@ namespace SolidworksExecution.Services
                                     if (av != null && av.Count >= 3) axVec = new[] { (double)av[0], (double)av[1], (double)av[2] };
                                     if (ac != null && ac.Count >= 3) axPt = new[] { (double)ac[0], (double)ac[1], (double)ac[2] };
                                 }
+                                else if (axObj is IRefAxis ra || (axObj as IFeature)?.GetSpecificFeature2() is IRefAxis)
+                                {
+                                    var refAx = (axObj as IRefAxis) ?? ((axObj as IFeature)?.GetSpecificFeature2() as IRefAxis);
+                                    var rps = refAx?.GetRefAxisParams() as double[];
+                                    if (rps != null && rps.Length >= 6)
+                                    {
+                                        axPt = new[] { rps[0], rps[1], rps[2] };
+                                        double dx = rps[3] - rps[0], dy = rps[4] - rps[1], dz = rps[5] - rps[2];
+                                        double dl = Math.Sqrt(dx * dx + dy * dy + dz * dz);
+                                        if (dl > 1e-12) axVec = new[] { dx / dl, dy / dl, dz / dl };
+                                    }
+                                }
                                 if (axVec != null)
                                 {
+                                    cp["axis_dir"] = new JArray(R6(axVec[0]), R6(axVec[1]), R6(axVec[2]));
+                                    if (axPt != null)
+                                        cp["axis_origin"] = new JArray(R6(axPt[0]), R6(axPt[1]), R6(axPt[2]));
                                     string pa = PrincipalAxis(axVec[0], axVec[1], axVec[2]);
                                     if (pa != null)
                                     {
@@ -5495,7 +5665,7 @@ namespace SolidworksExecution.Services
                             {
                                 if (acc) { try { cd.ReleaseSelectionAccess(); } catch { } }
                             }
-                            if (cp["features"] != null) fj["circular_pattern"] = cp;
+                            if (cp["features"] != null || cp["body_names"] != null) fj["circular_pattern"] = cp;
                         }
                     }
                 }

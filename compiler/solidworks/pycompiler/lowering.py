@@ -1241,10 +1241,32 @@ def lower_thicken(node, surface_body_name):
                "thicken %s t=%g side=%s" % (surface_body_name, float(node["thickness"]), params["side"]))]
 
 
-def lower_mirror_body(node, body_names):
+def lower_mirror_body(node, body_names, plane_name=None):
     """mirror_body -> surface_finish_feature(operation='mirror_body')."""
-    datum = node["plane"]["datum"]
-    plane_name = _PLANE[datum]
+    ops = []
+    pl = node.get("plane") or {}
+    pframe = pl.get("frame")
+    if isinstance(pframe, dict):
+        ops.append(Op("add_reference_geometry", {
+            "type": "plane",
+            "origin_json": json.dumps([float(v) for v in pframe["origin"][:3]]),
+            "xdir_json": json.dumps([float(v) for v in pframe["xdir"][:3]]),
+            "ydir_json": json.dumps([float(v) for v in pframe["ydir"][:3]]),
+        }, "mirror_body: fixed reference plane"))
+        plane_name = FROM_PREV_FEATURE
+    elif not plane_name:
+        datum = pl["datum"]
+        base_plane = _PLANE[datum]
+        off = float(pl.get("offset") or 0.0)
+        if abs(off) > 1e-9:
+            ops.append(Op("add_reference_geometry", {
+                "type": "plane",
+                "ref_plane_name": base_plane,
+                "offset": off,
+            }, "mirror_body: offset plane %s %+g m" % (base_plane, off)))
+            plane_name = FROM_PREV_FEATURE
+        else:
+            plane_name = base_plane
     params = {
         "operation": "mirror_body",
         "plane": plane_name,
@@ -1252,8 +1274,9 @@ def lower_mirror_body(node, body_names):
         "merge_solids": node.get("merge_solids", False) is True,
         "knit_surfaces": node.get("knit_surfaces", False) is True,
     }
-    return [Op("surface_finish_feature", params,
-               "mirror_body %s about %s" % (list(body_names), plane_name))]
+    ops.append(Op("surface_finish_feature", params,
+                  "mirror_body %s about %s" % (list(body_names), plane_name)))
+    return ops
 
 
 def lower_combine(node, main_body_name, tool_body_names):

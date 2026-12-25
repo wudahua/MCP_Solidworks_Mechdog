@@ -78,8 +78,8 @@ class TestV02611SurfaceFillAndDeepKnit(unittest.TestCase):
         surf_cs = (ROOT / "execution/solidworks/SolidworksExecution/Services/SolidWorksService.Surface.cs").read_text(encoding="utf-8")
         self.assertIn("constraint_curves", surf_cs)
         self.assertIn("gap-bridging InsertLoftRefSurface2", surf_cs)
-        self.assertIn("depth >= 24 || visited.Count >= 200", surf_cs)
-        self.assertIn("visited.Overlaps(bNameParentSet)", surf_cs)
+        self.assertIn("cur.Item2 >= 40", surf_cs)
+        self.assertIn("bDesc.Count < 400", surf_cs)
         self.assertIn("skipping unresolvable historical surface body", surf_cs)
 
 

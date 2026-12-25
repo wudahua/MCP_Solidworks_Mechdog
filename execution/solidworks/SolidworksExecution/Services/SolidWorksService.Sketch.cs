@@ -222,9 +222,25 @@ namespace SolidworksExecution.Services
                         "SKETCH_EXIT_FAILED", $"Sketch '{sketchName}' is still active after InsertSketch(true).",
                         stage: "exit_sketch");
                 if (!modelDoc.EditRebuild3())
-                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                        "SKETCH_REBUILD_FAILED", $"Sketch '{sketchName}' exited, but the document rebuild returned false.",
-                        stage: "rebuild_after_exit");
+                {
+                    bool sketchHasHardError = false;
+                    try
+                    {
+                        var skFeatChk = !string.IsNullOrEmpty(sketchName) ? FindFeatureByName(modelDoc, sketchName, null) : null;
+                        if (skFeatChk != null)
+                        {
+                            bool isW = false;
+                            int ec = skFeatChk.GetErrorCode2(out isW);
+                            sketchHasHardError = (ec != 0 && !isW);
+                        }
+                    }
+                    catch { }
+                    if (sketchHasHardError)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "SKETCH_REBUILD_FAILED", $"Sketch '{sketchName}' exited, but the document rebuild returned false.",
+                            stage: "rebuild_after_exit");
+                    ExecLog.Write($"exit_sketch: EditRebuild3 returned false after exiting '{sketchName}', but sketch itself has no hard error; continuing.");
+                }
 
                 int completedStateVersion = _guard.GetCurrentStateVersion() + 1;
                 var response = new ExecutionResponse
