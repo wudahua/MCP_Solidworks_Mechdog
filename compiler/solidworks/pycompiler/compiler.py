@@ -314,6 +314,115 @@ def _save_checkpoint(ckpt_path, payload):
     os.replace(tmp, full)
 
 
+def _norm_doc_title(name):
+    if not name:
+        return ""
+    s = os.path.basename(str(name).replace("\\", "/")).strip()
+    low = s.lower()
+    for ext in (".sldprt", ".sldasm", ".slddrw"):
+        if low.endswith(ext):
+            s = s[:-len(ext)]
+            break
+    return s.casefold()
+
+
+def _feature_type_matches_node(node_type, feat_type):
+    ft = str(feat_type or "").strip().lower()
+    nt = str(node_type or "").strip().lower()
+    if not ft or not nt:
+        return False
+    mapping = {
+        "fillet": ("fillet", "varfillet", "roundfillet", "simplefillet", "constantradiusfillet"),
+        "chamfer": ("chamfer",),
+        "extrude": ("extrusion", "ice", "boss", "cut", "thin"),
+        "revolve": ("revolution", "revcut", "revolve"),
+        "hole": ("holewzd", "hole", "ice", "extrusion"),
+        "shell": ("shell",),
+        "mirror": ("mirrorpattern", "mirrorstock", "mirror"),
+        "linear_pattern": ("lpattern", "linearpattern"),
+        "circular_pattern": ("cirpattern", "circularpattern"),
+        "curve_pattern": ("curvepattern",),
+        "sketch": ("profilefeature", "3dprofilefeature", "sketch"),
+        "reference_plane": ("refplane",),
+        "reference_axis": ("refaxis",),
+        "box": ("extrusion", "boss"),
+        "loft": ("blend", "loft"),
+        "sweep": ("sweep",),
+        "rib": ("rib",),
+    }
+    accepted = mapping.get(nt)
+    if not accepted:
+        return nt in ft
+    return any(tok in ft for tok in accepted)
+
+
+def _compute_trailing_unaccounted(live_features, claimed_names, allow_skip_leading_defaults=False):
+    if not live_features:
+        return []
+    claimed = {str(n) for n in claimed_names if n}
+    last_claimed_idx = -1
+    for i, feat in enumerate(live_features):
+        fname = feat.get("name") if isinstance(feat, dict) else None
+        if fname and str(fname) in claimed:
+            last_claimed_idx = i
+    if last_claimed_idx >= 0:
+        return [
+            f for f in live_features[last_claimed_idx + 1:]
+            if isinstance(f, dict) and f.get("name") and str(f["name"]) not in claimed
+        ]
+    out = []
+    for f in live_features:
+        if not isinstance(f, dict) or not f.get("name"):
+            continue
+        ftype = str(f.get("type") or "")
+        if allow_skip_leading_defaults and ftype in ("OriginProfileFeature", "RefPlane", "RefAxis", "RefPoint"):
+            continue
+        allow_skip_leading_defaults = False
+        out.append(f)
+    return out
+
+
+def _build_checkpoint_payload(
+    *, graph_sha, active_document, server_instance, completed_nodes, nodes_total,
+    last_completed_id, node_features, state_version, sketch_frames=None,
+    pending_node=None, pending_op_index=None, pending_tool=None,
+    operation_id=None, completed_sub_ops=None,
+):
+    payload = {
+        "checkpoint_schema": 2,
+        "graph_sha256": graph_sha,
+        "document": active_document,
+        "active_document": active_document,
+        "server_instance": server_instance,
+        "completed_nodes": completed_nodes,
+        "nodes_total": nodes_total,
+        "last_completed_id": last_completed_id,
+        "pending_node": pending_node,
+        "pending_op_index": pending_op_index,
+        "pending_tool": pending_tool,
+        "operation_id": operation_id,
+        "completed_sub_ops": list(completed_sub_ops or []),
+        "state_version": state_version,
+        "node_features": dict(node_features or {}),
+    }
+    if sketch_frames:
+        payload["sketch_frames"] = dict(sketch_frames)
+    return payload
+
+
+def _extract_unconfirmed_op_id(exc):
+    op_id = getattr(exc, "operation_id", None)
+    if op_id:
+        return str(op_id)
+    msg = str(exc)
+    if "operation_id=" in msg:
+        tail = msg.split("operation_id=", 1)[1].strip()
+        tok = tail.split()[0].rstrip(".;,")
+        if tok:
+            return tok
+    return None
+
+
 def compile_and_run(port, graph, *, require_sketch_frame=False,
                     checkpoint_path=None, resume=False,
                     _subassembly_cache=None, _depth=0):
@@ -344,8 +453,14 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
     result.nodes_total = len(nodes)
 
     # 2) Seed state_version from the authoritative source (also the basis for the post-run resync).
+    server_instance = None
     try:
-        sv = port.get_state()
+        if hasattr(port, "get_server_info") and getattr(port, "supports_live_reconcile", False):
+            _sinfo = port.get_server_info()
+            sv = int(_sinfo["stateVersion"])
+            server_instance = _sinfo.get("server_instance")
+        else:
+            sv = port.get_state()
     except Exception as ex:
         result.status = "FAILED"
         result.error = {"code": "STATE_SEED_FAILED", "message": str(ex)}
@@ -359,13 +474,20 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
     use_ir_normal = graph.get("sketch_normal_reference") == "ir_frame"
     sketch_normal_flipped = {}
     sketch_frame_fns = {}       # v0.9.16: sketch node id -> 2D frame transform fn (so revolve.axis transforms identically)
+    sketch_frames_meta = {}     # checkpoint v2: persist frame metadata so resume restores transform & normal flip
     component_entity_cache = {}
     subassembly_cache = {} if _subassembly_cache is None else _subassembly_cache
     ckpt_file = os.path.abspath(checkpoint_path) if checkpoint_path else None
     graph_sha = hashlib.sha256(
         json.dumps(graph, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     ).hexdigest() if ckpt_file else None
+    is_assembly_graph = any(isinstance(n, dict) and n.get("type") in ("component", "mate") for n in nodes)
     start_idx = 0
+    last_completed_id = None
+    resume_pending_node = None
+    resume_completed_sub_ops = {}  # op_index -> receipt dict (for single pending_node recovery)
+    resume_active_sketch = None
+
     if ckpt_file:
         result.checkpoint_path = ckpt_file
         if resume and os.path.isfile(ckpt_file):
@@ -384,10 +506,26 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                 }
                 return result
             start_idx = int(ck.get("completed_nodes") or 0)
+            last_completed_id = ck.get("last_completed_id")
             if isinstance(ck.get("node_features"), dict):
                 node_features.update(ck["node_features"])
-            if ck.get("active_document"):
-                result.active_document = ck["active_document"]
+            ck_doc = ck.get("document") or ck.get("active_document")
+            if ck_doc:
+                result.active_document = ck_doc
+            if isinstance(ck.get("sketch_frames"), dict):
+                for sk_id, sf in ck["sketch_frames"].items():
+                    if not isinstance(sf, dict):
+                        continue
+                    sketch_frames_meta[sk_id] = dict(sf)
+                    if sf.get("flipped") is True:
+                        sketch_normal_flipped[sk_id] = True
+                    ref_f = sf.get("ref_frame")
+                    meas_f = sf.get("measured_frame")
+                    if isinstance(ref_f, dict) and isinstance(meas_f, dict):
+                        fn, _mir = _sketch_frame_transform(ref_f, meas_f)
+                        if fn is not None:
+                            sketch_frame_fns[sk_id] = fn
+
             for prev_node in nodes[:start_idx]:
                 pid = prev_node.get("id")
                 if pid:
@@ -400,6 +538,209 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                     "ops": [],
                 })
             result.nodes_completed = start_idx
+
+            if getattr(port, "supports_live_reconcile", False) and hasattr(port, "probe_resume_model"):
+                probe = port.probe_resume_model(sv, is_assembly=is_assembly_graph)
+                if probe.get("server_instance"):
+                    server_instance = probe["server_instance"]
+                if isinstance(probe.get("state_version"), int):
+                    sv = probe["state_version"]
+                live_doc = probe.get("active_document")
+                resume_active_sketch = probe.get("active_sketch")
+
+                # Check 2: Active document identity must match checkpoint document.
+                if ck_doc and _norm_doc_title(ck_doc) != _norm_doc_title(live_doc):
+                    result.status = "FAILED"
+                    result.resume_from_node = ck.get("pending_node") or (nodes[start_idx].get("id") if start_idx < len(nodes) else None)
+                    result.error = {
+                        "code": "CHECKPOINT_DOCUMENT_MISMATCH",
+                        "message": (
+                            "checkpoint targets document '%s' but active SolidWorks document is '%s'; "
+                            "refusing unsafe resume" % (ck_doc, live_doc or "<none>")
+                        ),
+                    }
+                    result.final_state_version = sv
+                    return result
+                if probe.get("error"):
+                    result.status = "FAILED"
+                    result.error = {
+                        "code": "RESUME_UNSAFE",
+                        "message": "failed to probe active SolidWorks model before resume: %s" % probe["error"],
+                    }
+                    result.final_state_version = sv
+                    return result
+
+                # Check 3: Verify previously recorded features/sketches/refs still exist on part models.
+                live_features = probe.get("features") or []
+                if not is_assembly_graph and node_features:
+                    live_names = {str(f.get("name")) for f in live_features if isinstance(f, dict) and f.get("name")}
+                    missing_refs = [
+                        (nid_k, fname_v)
+                        for nid_k, fname_v in node_features.items()
+                        if fname_v and str(fname_v) not in live_names
+                    ]
+                    if missing_refs:
+                        result.status = "FAILED"
+                        result.resume_from_node = missing_refs[0][0]
+                        result.error = {
+                            "code": "CHECKPOINT_MODEL_DRIFT",
+                            "message": "recorded prior feature(s) missing from active model: %s" % (
+                                ", ".join("%s=%s" % pair for pair in missing_refs[:8])
+                            ),
+                        }
+                        result.final_state_version = sv
+                        return result
+
+                pending_node_id = ck.get("pending_node")
+                pending_op_id = ck.get("operation_id")
+                pending_op_idx = ck.get("pending_op_index")
+                ck_server = ck.get("server_instance")
+                same_server = bool(ck_server and server_instance and ck_server == server_instance)
+                ck_sub_ops = ck.get("completed_sub_ops") if isinstance(ck.get("completed_sub_ops"), list) else []
+
+                if not is_assembly_graph and (start_idx < len(nodes) or pending_node_id):
+                    trailing = _compute_trailing_unaccounted(
+                        live_features,
+                        node_features.values(),
+                        allow_skip_leading_defaults=(start_idx == 0),
+                    )
+                    trailing_names = [f["name"] for f in trailing]
+                    last_known_feat = node_features.get(last_completed_id) if last_completed_id else None
+
+                    if pending_node_id and start_idx < len(nodes) and nodes[start_idx].get("id") == pending_node_id:
+                        pnode = nodes[start_idx]
+                        p_type = pnode.get("type")
+                        saved_subs = {}
+                        for entry in ck_sub_ops:
+                            if isinstance(entry, dict) and isinstance(entry.get("op_index"), int) and isinstance(entry.get("receipt"), dict):
+                                saved_subs[entry["op_index"]] = entry["receipt"]
+
+                        if pending_op_id and same_server and hasattr(port, "get_operation_status"):
+                            try:
+                                op_receipt = port.get_operation_status(pending_op_id)
+                            except Exception:
+                                op_receipt = {"status": "UNKNOWN"}
+                            r_status = op_receipt.get("status")
+                            if r_status == "RUNNING":
+                                result.status = "FAILED"
+                                result.resume_from_node = pending_node_id
+                                result.error = {
+                                    "code": "OPERATION_STILL_RUNNING",
+                                    "message": "pending node '%s' (operation_id=%s) is still RUNNING; wait and retry resume" % (pending_node_id, pending_op_id),
+                                    "node_id": pending_node_id,
+                                    "operation_id": pending_op_id,
+                                }
+                                result.final_state_version = sv
+                                return result
+                            if r_status in ("COMPLETED", "DUPLICATE"):
+                                saved_subs[int(pending_op_idx or 0)] = op_receipt
+                                resume_pending_node = pending_node_id
+                                resume_completed_sub_ops = saved_subs
+                                result.warnings.append(
+                                    "resume recovered completed op %s (op_index=%s) for node '%s'"
+                                    % (pending_op_id, pending_op_idx, pending_node_id)
+                                )
+                            elif r_status == "FAILED":
+                                if not saved_subs and not trailing:
+                                    result.warnings.append(
+                                        "resume cleared failed op %s with no model side effects; replaying node '%s'"
+                                        % (pending_op_id, pending_node_id)
+                                    )
+                                elif saved_subs:
+                                    resume_pending_node = pending_node_id
+                                    resume_completed_sub_ops = saved_subs
+                                else:
+                                    result.status = "FAILED"
+                                    result.resume_from_node = pending_node_id
+                                    result.error = {
+                                        "code": "RESUME_UNSAFE",
+                                        "message": (
+                                            "pending node '%s' failed but model has unaccounted trailing feature(s): %s "
+                                            "(last_completed_feature=%s)" % (pending_node_id, trailing_names, last_known_feat)
+                                        ),
+                                        "node_id": pending_node_id,
+                                        "unaccounted_features": trailing_names,
+                                        "last_completed_feature": last_known_feat,
+                                    }
+                                    result.final_state_version = sv
+                                    return result
+                            else:
+                                # UNKNOWN receipt on same server -> fall through to tree reconciliation
+                                pending_op_id = None
+
+                        if pending_op_id is None or not same_server:
+                            # Service restarted or receipt UNKNOWN: reconcile against live SolidWorks tree.
+                            if not saved_subs and len(trailing) == 1 and not resume_active_sketch and _feature_type_matches_node(p_type, trailing[0].get("type")):
+                                claimed_name = trailing[0]["name"]
+                                node_features[pending_node_id] = claimed_name
+                                node_defs[pending_node_id] = pnode
+                                last_completed_id = pending_node_id
+                                result.node_log.append({
+                                    "id": pending_node_id,
+                                    "type": p_type,
+                                    "status": "COMPLETED_RECONCILED",
+                                    "feature_name": claimed_name,
+                                    "ops": [],
+                                })
+                                result.nodes_completed += 1
+                                start_idx += 1
+                                result.warnings.append(
+                                    "resume reconciled node '%s' to existing trailing feature '%s' after server restart/UNKNOWN receipt"
+                                    % (pending_node_id, claimed_name)
+                                )
+                                _save_checkpoint(ckpt_file, _build_checkpoint_payload(
+                                    graph_sha=graph_sha,
+                                    active_document=result.active_document,
+                                    server_instance=server_instance,
+                                    completed_nodes=result.nodes_completed,
+                                    nodes_total=result.nodes_total,
+                                    last_completed_id=last_completed_id,
+                                    node_features=node_features,
+                                    state_version=sv,
+                                    sketch_frames=sketch_frames_meta,
+                                ))
+                            elif not saved_subs and len(trailing) == 0 and not resume_active_sketch:
+                                result.warnings.append(
+                                    "resume found no unaccounted geometry for pending node '%s' after restart/UNKNOWN; safe to rerun"
+                                    % pending_node_id
+                                )
+                            else:
+                                result.status = "FAILED"
+                                result.resume_from_node = pending_node_id
+                                result.error = {
+                                    "code": "RESUME_UNSAFE",
+                                    "message": (
+                                        "cannot safely reconcile pending node '%s' (server_changed=%s, active_sketch=%s, "
+                                        "last_completed_feature=%s, unaccounted_features=%s)"
+                                        % (pending_node_id, not same_server, resume_active_sketch, last_known_feat, trailing_names)
+                                    ),
+                                    "node_id": pending_node_id,
+                                    "unaccounted_features": trailing_names,
+                                    "last_completed_feature": last_known_feat,
+                                }
+                                result.final_state_version = sv
+                                return result
+                    elif trailing:
+                        # No matching pending_node recorded, yet model has extra trailing features after last_completed_id
+                        result.status = "FAILED"
+                        result.resume_from_node = nodes[start_idx].get("id") if start_idx < len(nodes) else None
+                        result.error = {
+                            "code": "RESUME_UNSAFE",
+                            "message": (
+                                "model contains unaccounted trailing feature(s) %s after last_completed_feature=%s; "
+                                "refusing duplicate replay" % (trailing_names, last_known_feat)
+                            ),
+                            "unaccounted_features": trailing_names,
+                            "last_completed_feature": last_known_feat,
+                        }
+                        result.final_state_version = sv
+                        return result
+
+            if start_idx >= len(nodes) and not resume_pending_node:
+                result.status = "COMPLETED"
+                result.final_state_version = sv
+                result.elapsed_s = round(time.monotonic() - t_run_start, 3)
+                return result
 
     defer_mate_rebuild = bool(graph.get("defer_mate_rebuild"))
     last_mate_idx = max((i for i, n in enumerate(nodes) if isinstance(n, dict) and n.get("type") == "mate"), default=-1)
@@ -655,7 +996,26 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
             frame_mirror = False
             last_created_sketch = None
             created_sketches = []
-            for op in ops:
+            node_saved_subs = resume_completed_sub_ops if (resume_pending_node and nid == resume_pending_node) else {}
+            if resume_pending_node and nid == resume_pending_node:
+                resume_pending_node = None
+                resume_completed_sub_ops = {}
+            node_completed_sub_ops = []
+            if node_saved_subs and ntype == "sketch":
+                # If a sketch node resumed mid-way after create_sketch completed, verify active sketch matches.
+                first_sub = node_saved_subs.get(0)
+                expected_sk = ((first_sub.get("cadState") or {}).get("activeSketch")) if isinstance(first_sub, dict) else None
+                if expected_sk and resume_active_sketch and _norm_doc_title(expected_sk) != _norm_doc_title(resume_active_sketch):
+                    raise FeatureError(
+                        "active sketch '%s' does not match checkpointed sketch '%s'" % (resume_active_sketch, expected_sk),
+                        code="RESUME_UNSAFE", node_id=nid, node_type=ntype, step="resume_sketch",
+                    )
+                if expected_sk and not resume_active_sketch and len(node_saved_subs) < len(ops):
+                    raise FeatureError(
+                        "checkpointed sketch '%s' is no longer open; cannot safely continue mid-sketch" % expected_sk,
+                        code="RESUME_UNSAFE", node_id=nid, node_type=ntype, step="resume_sketch",
+                    )
+            for op_idx, op in enumerate(ops):
                 params = _fill_placeholders(
                     op, last_resp, node_features, nid, ntype,
                     last_created_sketch=last_created_sketch, created_sketches=created_sketches,
@@ -700,15 +1060,49 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                             "(set graph.auto_generated=true or compensate_flipped_face_normal=true to auto-flip)."
                         )
                         rec.setdefault("warnings", []).append(warn)
-                if op.tool == "add_sketch_entities" and isinstance(params.get("segments"), list):
-                    resp = port.execute(op.tool, params, sv)
+                def _persist_pending(op_id_val, _op_idx=op_idx, _op_tool=op.tool):
+                    if ckpt_file and not _op_tool.startswith("analyze_"):
+                        try:
+                            _save_checkpoint(ckpt_file, _build_checkpoint_payload(
+                                graph_sha=graph_sha,
+                                active_document=result.active_document,
+                                server_instance=server_instance,
+                                completed_nodes=result.nodes_completed,
+                                nodes_total=result.nodes_total,
+                                last_completed_id=last_completed_id,
+                                node_features=node_features,
+                                state_version=sv,
+                                sketch_frames=sketch_frames_meta,
+                                pending_node=nid,
+                                pending_op_index=_op_idx,
+                                pending_tool=_op_tool,
+                                operation_id=op_id_val,
+                                completed_sub_ops=node_completed_sub_ops,
+                            ))
+                        except OSError as ck_ex:
+                            result.warnings.append("checkpoint pre-write warning: %s" % ck_ex)
+
+                def _exec_op(tool_name, tool_params, cur_sv):
+                    if ckpt_file and hasattr(port, "execute_with_id") and getattr(port, "supports_live_reconcile", False):
+                        return port.execute_with_id(tool_name, tool_params, cur_sv, on_op_id=_persist_pending)
+                    return port.execute(tool_name, tool_params, cur_sv)
+
+                if op_idx in node_saved_subs:
+                    resp = node_saved_subs[op_idx]
+                    rec["recovered_sub_ops"] = rec.get("recovered_sub_ops", 0) + 1
+                    new_sv = resp.get("stateVersion")
+                    if isinstance(new_sv, int) and new_sv > sv:
+                        sv = new_sv
+                    last_resp = resp
+                elif op.tool == "add_sketch_entities" and isinstance(params.get("segments"), list):
+                    resp = _exec_op(op.tool, params, sv)
                     result.exec_calls += 1
                     if resp.get("status") != "COMPLETED":
                         # S7 fallback: if batch failed (bad segment or mock port without batch support),
                         # replay segments individually so the exact failing segment is diagnosed.
                         for seg_idx, seg_params in enumerate(params["segments"]):
                             seg_op = lowering.Op("add_sketch_entity", seg_params, "fallback segment #%d" % seg_idx)
-                            resp = port.execute("add_sketch_entity", seg_params, sv)
+                            resp = _exec_op("add_sketch_entity", seg_params, sv)
                             result.exec_calls += 1
                             sv = _advance(resp, sv, nid, ntype, seg_op)
                             last_resp = resp
@@ -716,10 +1110,14 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                         sv = _advance(resp, sv, nid, ntype, op)
                         last_resp = resp
                 else:
-                    resp = port.execute(op.tool, params, sv)
+                    resp = _exec_op(op.tool, params, sv)
                     result.exec_calls += 1
                     sv = _advance(resp, sv, nid, ntype, op)
                     last_resp = resp
+                if isinstance(resp, dict) and resp.get("server_instance"):
+                    server_instance = resp["server_instance"]
+                if ckpt_file and not op.tool.startswith("analyze_") and isinstance(resp, dict) and resp.get("status") in ("COMPLETED", "DUPLICATE"):
+                    node_completed_sub_ops.append({"op_index": op_idx, "tool": op.tool, "receipt": resp})
                 cad_state = resp.get("cadState") or {}
                 if cad_state.get("activeDocument"):
                     result.active_document = cad_state["activeDocument"]
@@ -757,6 +1155,7 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                         if (_mn[0] * _cn[0] + _mn[1] * _cn[1] + _mn[2] * _cn[2]) < -0.9:
                             sketch_normal_flipped[nid] = True
                             rec["sketch_normal_flipped"] = True
+                            sketch_frames_meta.setdefault(nid, {})["flipped"] = True
                 if op.tool in ("create_sketch", "create_3d_sketch"):
                     _sk_nm = ((resp.get("cadState") or {}).get("activeSketch"))
                     if _sk_nm:
@@ -784,6 +1183,11 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                         rec["sketch_normal_flipped"] = True
                     if nid and ntype == "sketch" and frame_fn is not None:
                         sketch_frame_fns[nid] = frame_fn
+                        sketch_frames_meta[nid] = {
+                            "ref_frame": src_frame,
+                            "measured_frame": measured,
+                            "flipped": bool(sketch_normal_flipped.get(nid)),
+                        }
                 elif _echoes_frame(op) and ntype == "sketch" and not src_frame:
                     ref_obj = node.get("ref") if isinstance(node.get("ref"), dict) else {}
                     if ref_obj.get("offset") or ref_obj.get("face"):
@@ -805,6 +1209,11 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                                 frame_fn, frame_mirror = fn, mir
                                 if nid:
                                     sketch_frame_fns[nid] = fn
+                                    sketch_frames_meta[nid] = {
+                                        "ref_frame": canon_frame,
+                                        "measured_frame": measured,
+                                        "flipped": bool(sketch_normal_flipped.get(nid)),
+                                    }
                                 auto_compensated = True
                                 rec["frame_compensation"] = {
                                     "code": "SKETCH_AXIS_FLIPPED_COMPENSATED",
@@ -871,20 +1280,23 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
             if nid and nid in node_features:
                 rec["feature_name"] = node_features[nid]
             rec["elapsed_s"] = round(time.monotonic() - t_node_start, 3)
-            rec["status"] = "COMPLETED"
+            rec["status"] = "COMPLETED_RECOVERED" if rec.get("recovered_sub_ops") else "COMPLETED"
             result.node_log.append(rec)
             result.nodes_completed += 1
+            last_completed_id = nid
             if ckpt_file:
                 try:
-                    _save_checkpoint(ckpt_file, {
-                        "graph_sha256": graph_sha,
-                        "active_document": result.active_document,
-                        "completed_nodes": result.nodes_completed,
-                        "nodes_total": result.nodes_total,
-                        "last_completed_id": nid,
-                        "node_features": node_features,
-                        "state_version": sv,
-                    })
+                    _save_checkpoint(ckpt_file, _build_checkpoint_payload(
+                        graph_sha=graph_sha,
+                        active_document=result.active_document,
+                        server_instance=server_instance,
+                        completed_nodes=result.nodes_completed,
+                        nodes_total=result.nodes_total,
+                        last_completed_id=last_completed_id,
+                        node_features=node_features,
+                        state_version=sv,
+                        sketch_frames=sketch_frames_meta,
+                    ))
                 except OSError as ck_ex:
                     result.warnings.append("checkpoint write warning: %s" % ck_ex)
         except FeatureError as fe:
@@ -906,8 +1318,18 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
             result.node_log.append(rec)
             result.status = "FAILED"
             result.resume_from_node = nid
-            result.error = {"code": "NODE_UNEXPECTED", "message": str(ex),
-                            "node_id": nid, "node_type": ntype}
+            unconf_op_id = _extract_unconfirmed_op_id(ex)
+            if unconf_op_id:
+                result.error = {
+                    "code": "OPERATION_UNCONFIRMED",
+                    "message": str(ex),
+                    "node_id": nid,
+                    "node_type": ntype,
+                    "operation_id": unconf_op_id,
+                }
+            else:
+                result.error = {"code": "NODE_UNEXPECTED", "message": str(ex),
+                                "node_id": nid, "node_type": ntype}
             result.final_state_version = sv
             result.elapsed_s = round(time.monotonic() - t_run_start, 3)
             return result

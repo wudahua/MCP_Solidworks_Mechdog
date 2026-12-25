@@ -13,6 +13,7 @@ This is the only place that wires the two together. It:
 pycompiler itself imports nothing from the adapter (no MCP SDK / httpx / server.py) — that one-way
 dependency is what keeps the compiler relocatable to a standalone service later (IR-ADR-003).
 """
+import json
 import os
 import sys
 import uuid
@@ -28,7 +29,7 @@ except ImportError:
     from pycompiler.compiler import compile_and_run
     from pycompiler.execution_port import ExecutionPort
 
-from execution_client import call_tool, get_state          # noqa: E402
+from execution_client import call_tool, get_state, get_state_info, operation_status  # noqa: E402
 
 
 def _is_state_mismatch(resp):
@@ -45,15 +46,93 @@ class AdapterExecutionPort(ExecutionPort):
     operation_id per sub-op keeps each individually idempotent on the server's OperationGuard.
     """
 
+    supports_live_reconcile = True
+
     def execute(self, tool, params, state_version):
-        resp = call_tool(tool, str(uuid.uuid4()), state_version, params)
+        return self.execute_with_id(tool, params, state_version)
+
+    def execute_with_id(self, tool, params, state_version, operation_id=None, on_op_id=None):
+        op_id = operation_id or str(uuid.uuid4())
+        if on_op_id is not None:
+            on_op_id(op_id)
+        resp = call_tool(tool, op_id, state_version, params)
         if _is_state_mismatch(resp):
             fresh = get_state()
-            resp = call_tool(tool, str(uuid.uuid4()), fresh, params)
+            retry_id = str(uuid.uuid4())
+            if on_op_id is not None:
+                on_op_id(retry_id)
+            resp = call_tool(tool, retry_id, fresh, params)
         return resp
 
     def get_state(self):
         return get_state()
+
+    def get_server_info(self):
+        return get_state_info()
+
+    def get_operation_status(self, operation_id):
+        return operation_status(operation_id)
+
+    def probe_resume_model(self, state_version, is_assembly=False):
+        srv_info = get_state_info()
+        sv = int(srv_info.get("stateVersion", state_version))
+        probe = {
+            "server_instance": srv_info.get("server_instance"),
+            "state_version": sv,
+            "active_document": None,
+            "document_type": None,
+            "active_sketch": None,
+            "features": [],
+            "components": [],
+            "error": None,
+        }
+        try:
+            if is_assembly:
+                resp = call_tool(
+                    "analyze_assembly",
+                    str(uuid.uuid4()),
+                    sv,
+                    {"analysis_type": "components"},
+                )
+            else:
+                resp = call_tool(
+                    "analyze_model",
+                    str(uuid.uuid4()),
+                    sv,
+                    {"analysis_type": "features", "lightweight": True, "limit": 2000},
+                )
+        except Exception as ex:  # noqa: BLE001
+            probe["error"] = str(ex)
+            return probe
+        if not isinstance(resp, dict):
+            probe["error"] = "invalid probe response"
+            return probe
+        cad_state = resp.get("cadState") or {}
+        if cad_state.get("activeDocument"):
+            probe["active_document"] = cad_state["activeDocument"]
+        if cad_state.get("documentType"):
+            probe["document_type"] = cad_state["documentType"]
+        if cad_state.get("activeSketch"):
+            probe["active_sketch"] = cad_state["activeSketch"]
+        if resp.get("server_instance"):
+            probe["server_instance"] = resp["server_instance"]
+        if isinstance(resp.get("stateVersion"), int):
+            probe["state_version"] = resp["stateVersion"]
+        if resp.get("status") != "COMPLETED":
+            err = resp.get("error") or {}
+            probe["error"] = f"{err.get('code') or 'PROBE_FAILED'}: {err.get('message') or ''}".strip()
+            return probe
+        feats = cad_state.get("features") or []
+        if feats:
+            try:
+                payload = json.loads(feats[0])
+            except (TypeError, ValueError):
+                payload = {}
+            if is_assembly:
+                probe["components"] = payload.get("components") or []
+            else:
+                probe["features"] = payload.get("features") or []
+        return probe
 
 
 def run_feature_graph(graph, *, checkpoint_path=None, resume=False):
