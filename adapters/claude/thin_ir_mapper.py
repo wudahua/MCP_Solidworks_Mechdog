@@ -151,12 +151,15 @@ def map_thin_graph(features: dict, read_sketch, *, allow_unconsumed_sketches: bo
             continue
         sft = sf.get("type")
         sn = sf.get("name") or ""
-        if sft in ("ProfileFeature", "BeltProfileFeature") and isinstance(sf.get("sketch"), dict) and sn:
-            all_sketches[sn] = sf
-            bn = _sketch_base_name(sn)
-            all_sketches_base.setdefault(bn, sf)
-        elif sft == "3DProfileFeature" and sn:
+        if sft == "3DProfileFeature" and sn:
             all_sketches_3d[sn] = sf
+        elif sft in ("ProfileFeature", "BeltProfileFeature") and isinstance(sf.get("sketch"), dict) and sn:
+            if sf["sketch"].get("is_3d"):
+                all_sketches_3d[sn] = sf
+            else:
+                all_sketches[sn] = sf
+                bn = _sketch_base_name(sn)
+                all_sketches_base.setdefault(bn, sf)
 
     nodes = []
     feature_name_to_id: dict[str, str] = {}
@@ -294,7 +297,7 @@ def map_thin_graph(features: dict, read_sketch, *, allow_unconsumed_sketches: bo
                     raise ThinIrMappingError(
                         "RESOLVER_GAP", f"{feature_name}: no immediately preceding unconsumed profile sketch")
                 sketch_id = "n%d" % (len(nodes) + 1)
-                if chosen_sketch.get("type") == "3DProfileFeature":
+                if chosen_sketch.get("type") == "3DProfileFeature" or (chosen_sketch.get("sketch") or {}).get("is_3d"):
                     sketch_node = _sketch_3d_node(chosen_sketch, sketch_id, read_sketch)
                 else:
                     sketch_node = _sketch_node(chosen_sketch, sketch_id, read_sketch)
@@ -365,7 +368,7 @@ def map_thin_graph(features: dict, read_sketch, *, allow_unconsumed_sketches: bo
             elif isinstance(feature.get("var_fillet"), dict):
                 node = _var_fillet_node(feature, feature["var_fillet"])
             elif isinstance(loft, dict) and loft.get("is_surface") is True:
-                node = _surface_loft_node(feature, loft, _ensure_curve_or_sketch_id)
+                node = _surface_loft_node(feature, loft, _ensure_curve_or_sketch_id, nodes=nodes)
             elif isinstance(loft, dict) and loft.get("is_surface") is not True:
                 node = _solid_loft_node(feature, loft, _ensure_curve_or_sketch_id, unrecovered)
             elif isinstance(feature.get("sweep"), dict) and feature["sweep"].get("is_surface") is True:
@@ -1488,8 +1491,12 @@ def _rib_node(feature: dict, block: dict, ensure_curve_id) -> dict:
     return node
 
 
-def _surface_loft_node(feature: dict, block: dict, ensure_curve_id) -> dict:
-    """v0.16.0 + v0.23.0: Map surface loft (BlendRefSurface) -> IR surface_boundary with guide_curves & tangency."""
+def _surface_loft_node(feature: dict, block: dict, ensure_curve_id, nodes: Optional[list] = None) -> dict:
+    """v0.16.0 + v0.23.0 + v0.26.7: Map surface loft (BlendRefSurface) -> IR surface_boundary with guide_curves & tangency.
+    When a 2-parent surface loft combines a multi-line disconnected 3DSketch (SelectionManager Open Group
+    profiles) with a single guide spline, split the disconnected lines into individual 1-line sketch_3d
+    profile nodes and place the guide spline in direction2_curves.
+    """
     name = feature.get("name")
     pcurves = [p for p in (block.get("parent_curves") or block.get("parent_features") or []) if isinstance(p, str)]
     cids = []
@@ -1501,9 +1508,46 @@ def _surface_loft_node(feature: dict, block: dict, ensure_curve_id) -> dict:
         raise ThinIrMappingError(
             "RESOLVER_GAP",
             f"{name}: surface loft requires >= 2 resolvable curve profiles (got {len(cids)} from {pcurves})")
-    node: dict[str, Any] = {"type": "surface_boundary", "profiles": cids}
     gcurves = block.get("guide_curves") or []
     gids = [cid for g in gcurves if isinstance(g, str) for cid in (ensure_curve_id(g),) if cid and cid not in cids]
+    if len(cids) == 2 and isinstance(nodes, list):
+        by_id = {nd.get("id"): nd for nd in nodes if isinstance(nd, dict)}
+        for idx_multi, idx_guide in ((0, 1), (1, 0)):
+            nd_m = by_id.get(cids[idx_multi])
+            if not isinstance(nd_m, dict) or nd_m.get("type") != "sketch_3d":
+                continue
+            lines = [e for e in (nd_m.get("profile") or []) if isinstance(e, dict) and not e.get("construction") and e.get("kind") == "line"]
+            non_c = [e for e in (nd_m.get("profile") or []) if isinstance(e, dict) and not e.get("construction")]
+            if len(lines) >= 2 and len(lines) == len(non_c):
+                # Check that lines are disconnected (no shared endpoints within 0.1 mm)
+                disconnected = True
+                for i in range(len(lines)):
+                    p1 = (lines[i]["x1"], lines[i]["y1"], lines[i]["z1"])
+                    p2 = (lines[i]["x2"], lines[i]["y2"], lines[i]["z2"])
+                    for j in range(i + 1, len(lines)):
+                        q1 = (lines[j]["x1"], lines[j]["y1"], lines[j]["z1"])
+                        q2 = (lines[j]["x2"], lines[j]["y2"], lines[j]["z2"])
+                        for a in (p1, p2):
+                            for b in (q1, q2):
+                                if ((a[0]-b[0])**2 + (a[1]-b[1])**2 + (a[2]-b[2])**2) ** 0.5 < 1e-4:
+                                    disconnected = False
+                                    break
+                            if not disconnected:
+                                break
+                        if not disconnected:
+                            break
+                    if not disconnected:
+                        break
+                if disconnected:
+                    split_ids = []
+                    for seg in lines:
+                        sid = "n%d" % (len(nodes) + 1)
+                        nodes.append({"id": sid, "type": "sketch_3d", "profile": [dict(seg)]})
+                        split_ids.append(sid)
+                    gids = [cids[idx_guide]] + [g for g in gids if g != cids[idx_guide]]
+                    cids = split_ids
+                    break
+    node: dict[str, Any] = {"type": "surface_boundary", "profiles": cids}
     if gids:
         node["direction2_curves"] = gids
     if block.get("merge_result") is True:
@@ -1661,6 +1705,12 @@ def _trim_surface_node(feature: dict, block: dict, feature_name_to_id: dict[str,
         if tn in _DATUMS:
             tool_id = _DATUMS[tn]
             break
+    if not tool_id:
+        for tn in tools_raw:
+            cid = ensure_curve_id(tn)
+            if cid:
+                tool_id = cid
+                break
     trim_plane = block.get("trim_plane")
     if not tool_id and isinstance(trim_plane, dict) and all(
         _is_valid_3d_point(trim_plane.get(k)) for k in ("origin", "xdir", "ydir")
@@ -1676,12 +1726,6 @@ def _trim_surface_node(feature: dict, block: dict, feature_name_to_id: dict[str,
             "keep_or_remove": "keep",
             "pick_points": pick_pts,
         }
-    if not tool_id:
-        for tn in tools_raw:
-            cid = ensure_curve_id(tn)
-            if cid:
-                tool_id = cid
-                break
     if not tool_id:
         for tn in tools_raw:
             if tn in feature_name_to_id:

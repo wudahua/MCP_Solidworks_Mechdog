@@ -147,6 +147,10 @@ COMMANDS: list[tuple[str, list[str]]] = [
         "sheet_mirror_trim_and_boundary_v0266",
         [str(ROOT / "adapters/claude/tests/test_v0266_sheet_mirror_trim_and_boundary.py")],
     ),
+    (
+        "untrim_loft_split_and_d2_ordering_v0267",
+        [str(ROOT / "adapters/claude/tests/test_v0267_untrim_loft_split_and_d2_ordering.py")],
+    ),
 ]
 
 

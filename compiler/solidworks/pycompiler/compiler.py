@@ -1445,10 +1445,74 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
                 raise FeatureError("surface_boundary profile '%s' has no recorded runtime sketch name" % pid,
                                    code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
             p_names.append(nm)
+        raw_d2_ids = list(node.get("direction2_curves") or [])
+        # v0.26.7: Apply the same spatial monotonic ordering to Direction-2 sketch curves
+        # (e.g. PS5 Boundary-Surface13: Sketch174/171/175/460 where Sketch460 at Z=-37.5mm
+        # was created last in FeatureManager order, causing a D2 bowtie if left unsorted).
+        if len(raw_d2_ids) >= 3 and isinstance(node_defs, dict):
+            def _d2_centroid_3d(pid):
+                nd = node_defs.get(pid)
+                if not isinstance(nd, dict):
+                    return None
+                nt = nd.get("type")
+                ents = [e for e in (nd.get("profile") or []) if isinstance(e, dict) and not e.get("construction")]
+                if not ents:
+                    return None
+                pts3 = []
+                if nt == "sketch_3d":
+                    for e in ents:
+                        arr = e.get("points") or e.get("control_points") or []
+                        if isinstance(arr, list) and len(arr) >= 6 and len(arr) % 3 == 0:
+                            pts3.extend([(float(arr[i]), float(arr[i + 1]), float(arr[i + 2])) for i in range(0, len(arr), 3)])
+                elif nt == "sketch" and isinstance(nd.get("frame"), dict):
+                    fr = nd["frame"]
+                    o, xd, yd = fr.get("origin"), fr.get("xdir"), fr.get("ydir")
+                    if o and xd and yd:
+                        for e in ents:
+                            arr = e.get("control_points") or e.get("points") or []
+                            if isinstance(arr, list) and len(arr) >= 4 and len(arr) % 2 == 0:
+                                for i in range(0, len(arr), 2):
+                                    u, v = float(arr[i]), float(arr[i + 1])
+                                    pts3.append((o[0] + u * xd[0] + v * yd[0], o[1] + u * xd[1] + v * yd[1], o[2] + u * xd[2] + v * yd[2]))
+                if not pts3:
+                    return None
+                n_p = float(len(pts3))
+                return (sum(p[0] for p in pts3) / n_p, sum(p[1] for p in pts3) / n_p, sum(p[2] for p in pts3) / n_p)
+
+            d2_cents = [_d2_centroid_3d(pid) for pid in raw_d2_ids]
+            if all(c is not None for c in d2_cents):
+                # Pick farthest pair of centroids as principal axis so out-of-order endpoints don't collapse the chord
+                best_pair = (0, len(d2_cents) - 1)
+                best_d2 = -1.0
+                for ii in range(len(d2_cents)):
+                    for jj in range(ii + 1, len(d2_cents)):
+                        dx = d2_cents[jj][0] - d2_cents[ii][0]
+                        dy = d2_cents[jj][1] - d2_cents[ii][1]
+                        dz = d2_cents[jj][2] - d2_cents[ii][2]
+                        dd = dx * dx + dy * dy + dz * dz
+                        if dd > best_d2:
+                            best_d2 = dd
+                            best_pair = (ii, jj)
+                if best_d2 > 1e-8:
+                    c0, c1 = d2_cents[best_pair[0]], d2_cents[best_pair[1]]
+                    vx, vy, vz = c1[0] - c0[0], c1[1] - c0[1], c1[2] - c0[2]
+                    proj = [((c[0] - c0[0]) * vx + (c[1] - c0[1]) * vy + (c[2] - c0[2]) * vz) for c in d2_cents]
+                    order = sorted(range(len(raw_d2_ids)), key=lambda i: proj[i])
+                    # If direction2_edges are appended after direction2_curves, orient so the end closest to direction2_edges[0] is last
+                    d2e_ancs = node.get("direction2_edges") or []
+                    if d2e_ancs and isinstance(d2e_ancs[0], dict) and isinstance(d2e_ancs[0].get("near"), list) and len(d2e_ancs[0]["near"]) == 3:
+                        en = d2e_ancs[0]["near"]
+                        ca, cb = d2_cents[order[0]], d2_cents[order[-1]]
+                        da = (ca[0] - en[0]) ** 2 + (ca[1] - en[1]) ** 2 + (ca[2] - en[2]) ** 2
+                        db = (cb[0] - en[0]) ** 2 + (cb[1] - en[1]) ** 2 + (cb[2] - en[2]) ** 2
+                        if da < db:
+                            order.reverse()
+                    raw_d2_ids = [raw_d2_ids[i] for i in order]
+
         d2_names = None
-        if node.get("direction2_curves"):
+        if raw_d2_ids:
             d2_names = []
-            for gid in node["direction2_curves"]:
+            for gid in raw_d2_ids:
                 nm = node_features.get(gid)
                 if not nm:
                     raise FeatureError("surface_boundary direction2_curve '%s' has no recorded runtime sketch name" % gid,
@@ -1497,6 +1561,14 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
                         raise
         if node.get("direction2_edges"):
             for anc in node["direction2_edges"]:
+                # v0.26.7: When D2 already has >= 2 sketch curves and a direction2_edge is co-located
+                # with an existing 3D sketch (<= 2mm, e.g. PS5 Loft20Edge == 3DSketch25), prefer the
+                # 3D sketch so InsertNetBlend2 / InsertLoftRefSurface2 receive uniform sketch profiles.
+                sk3_direct = _match_colocated_sketch_3d(anc) if (d2_names and len(d2_names) >= 2) else None
+                if sk3_direct:
+                    if sk3_direct not in d2_names:
+                        d2_names.append(sk3_direct)
+                    continue
                 try:
                     resolved_d2, _ = resolve_edges_by_anchor(
                         port, state_version, [anc], node_id=node.get("id"))

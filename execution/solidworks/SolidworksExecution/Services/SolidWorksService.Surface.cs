@@ -1429,6 +1429,89 @@ namespace SolidworksExecution.Services
                                     createdFeat = afterD1Only;
                             }
                         }
+                        // Swapped D2-as-D1 fallback (e.g. when D1 contains chained multi-segment surface edges
+                        // while D2 has >= 2 clean monotonic cross-section curves + edges).
+                        if (createdFeat == null && totalDir2 >= 2)
+                        {
+                            Action<bool> selectSwappedD2AsD1 = (bool includeD1SketchesAsD2) =>
+                            {
+                                modelDoc.ClearSelection2(true);
+                                bool firstSel = true;
+                                foreach (var d2n in dir2)
+                                {
+                                    if (SelectFeatureOrSketchByName(modelDoc, d2n, !firstSel, 1)) firstSel = false;
+                                }
+                                if (dir2EdgeIdx.Count > 0 && bAllEdges != null)
+                                {
+                                    var sd1s = modelDoc.ISelectionManager.CreateSelectData();
+                                    sd1s.Mark = 1;
+                                    foreach (int ei in dir2EdgeIdx)
+                                        if (ei >= 0 && ei < bAllEdges.Count && ((IEntity)bAllEdges[ei]).Select4(!firstSel, sd1s))
+                                            firstSel = false;
+                                }
+                                if (includeD1SketchesAsD2)
+                                {
+                                    foreach (var d1n in dir1)
+                                        SelectFeatureOrSketchByName(modelDoc, d1n, true, 2);
+                                }
+                            };
+                            if (dir1.Count > 0)
+                            {
+                                selectSwappedD2AsD1(true);
+                                createdFeat = featureMgr.InsertNetBlend2(
+                                    2, (short)totalDir2, (short)dir1.Count,
+                                    false, 1.0, false, mergeBody, false, true, false,
+                                    0.0, 0.0, false, 0, false, false, 0.0, false, 0.0, false, false) as IFeature;
+                                if (createdFeat != null && !isValidNewBoundaryFeat(createdFeat))
+                                    createdFeat = null;
+                                if (createdFeat == null)
+                                {
+                                    IFeature afterSw1 = GetLastTopLevelFeature(modelDoc);
+                                    if (isValidNewBoundaryFeat(afterSw1)) createdFeat = afterSw1;
+                                }
+                            }
+                            if (createdFeat == null)
+                            {
+                                selectSwappedD2AsD1(false);
+                                createdFeat = featureMgr.InsertNetBlend2(
+                                    2, (short)totalDir2, 0,
+                                    false, 1.0, false, mergeBody, false, true, false,
+                                    0.0, 0.0, false, 0, false, false, 0.0, false, 0.0, false, false) as IFeature;
+                                if (createdFeat != null && !isValidNewBoundaryFeat(createdFeat))
+                                    createdFeat = null;
+                                if (createdFeat == null)
+                                {
+                                    IFeature afterSw2 = GetLastTopLevelFeature(modelDoc);
+                                    if (isValidNewBoundaryFeat(afterSw2)) createdFeat = afterSw2;
+                                }
+                            }
+                            // InsertLoftRefSurface2 auto-aligns opposite-direction open cross-sections (unlike InsertNetBlend2)
+                            if (createdFeat == null)
+                            {
+                                selectSwappedD2AsD1(dir1.Count > 0);
+                                modelDoc.InsertLoftRefSurface2(false, true, false, 1.0, 0, 0);
+                                IFeature afterLoft1 = GetLastTopLevelFeature(modelDoc);
+                                if (isValidNewBoundaryFeat(afterLoft1)) createdFeat = afterLoft1;
+                            }
+                            if (createdFeat == null)
+                            {
+                                selectSwappedD2AsD1(false);
+                                modelDoc.InsertLoftRefSurface2(false, true, false, 1.0, 0, 0);
+                                IFeature afterLoft2 = GetLastTopLevelFeature(modelDoc);
+                                if (isValidNewBoundaryFeat(afterLoft2)) createdFeat = afterLoft2;
+                            }
+                            if (createdFeat == null && dir2.Count >= 2 && dir2EdgeIdx.Count > 0)
+                            {
+                                // Retry InsertLoftRefSurface2 with D2 sketches only (no mixed IEdge at Mark=1)
+                                modelDoc.ClearSelection2(true);
+                                bool fs = true;
+                                foreach (var d2n in dir2)
+                                    if (SelectFeatureOrSketchByName(modelDoc, d2n, !fs, 1)) fs = false;
+                                modelDoc.InsertLoftRefSurface2(false, true, false, 1.0, 0, 0);
+                                IFeature afterLoft3 = GetLastTopLevelFeature(modelDoc);
+                                if (isValidNewBoundaryFeat(afterLoft3)) createdFeat = afterLoft3;
+                            }
+                        }
                     }
                     modelDoc.ClearSelection2(true);
                     if (createdFeat == null)
@@ -3545,6 +3628,41 @@ namespace SolidworksExecution.Services
                                 {
                                     sb = b2;
                                     break;
+                                }
+                            }
+                            // Fallback: body renamed in-place by Trim/Split/Extend/Knit — trace GetFeatures() + GetParents()
+                            if (sb == null)
+                            {
+                                foreach (var bo in sbList)
+                                {
+                                    if (!(bo is IBody2 b2)) continue;
+                                    var bFeats = b2.GetFeatures() as object[];
+                                    if (bFeats == null) continue;
+                                    var vis = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                                    var q = new Queue<Tuple<IFeature, int>>();
+                                    foreach (var fo in bFeats)
+                                        if (fo is IFeature bf && vis.Add(bf.Name)) q.Enqueue(Tuple.Create(bf, 0));
+                                    bool hit = false;
+                                    while (q.Count > 0 && !hit)
+                                    {
+                                        var cur = q.Dequeue();
+                                        if (string.Equals(cur.Item1.Name, surfBody, StringComparison.OrdinalIgnoreCase))
+                                        { hit = true; break; }
+                                        if (cur.Item2 >= 8) continue;
+                                        object[] parents = null;
+                                        try { parents = cur.Item1.GetParents() as object[]; } catch { }
+                                        if (parents == null) continue;
+                                        foreach (var po in parents)
+                                        {
+                                            if (!(po is IFeature pf)) continue;
+                                            string ptn = "";
+                                            try { ptn = pf.GetTypeName2() ?? ""; } catch { }
+                                            if (ptn == "ProfileFeature" || ptn == "3DProfileFeature" || ptn == "RefPlane" || ptn == "OriginProfileFeature")
+                                                continue;
+                                            if (vis.Add(pf.Name)) q.Enqueue(Tuple.Create(pf, cur.Item2 + 1));
+                                        }
+                                    }
+                                    if (hit) { sb = b2; break; }
                                 }
                             }
                         }
