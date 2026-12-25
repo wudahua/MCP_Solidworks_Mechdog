@@ -827,6 +827,7 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
     node_types = {}
     node_defs = {}
     fillet_feature_to_node = {}
+    prev_solid_volume = None
     use_ir_normal = graph.get("sketch_normal_reference") == "ir_frame"
     graph_fillet_policy = graph.get("fillet_policy") or "legacy"
     sketch_normal_flipped = {}
@@ -1565,20 +1566,20 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                 if cad_state.get("activeDocument"):
                     result.active_document = cad_state["activeDocument"]
                 feats = cad_state.get("features") or []
-                if (
-                    ntype == "extrude"
-                    and op.tool == "extrude_feature"
-                    and node.get("operation") == "cut"
-                    and isinstance(resp, dict)
-                    and resp.get("status") == "COMPLETED"
-                    and isinstance(last_resp, dict)
-                ):
-                    _pre_v = ((last_resp.get("result_geometry") or {}).get("volume"))
-                    _post_v = ((resp.get("result_geometry") or {}).get("volume"))
-                    if isinstance(_pre_v, (int, float)) and isinstance(_post_v, (int, float)) and abs(float(_post_v) - float(_pre_v)) <= 1e-12:
-                        _zw = "ZERO_VOLUME_CHANGE_CUT_WARNING: node %s (cut) produced zero volume change (V=%s)." % (nid, _post_v)
+                _cur_vol = ((resp.get("result_geometry") or {}).get("volume")) if isinstance(resp, dict) else None
+                if isinstance(_cur_vol, (int, float)):
+                    if (
+                        ntype == "extrude"
+                        and op.tool == "extrude_feature"
+                        and node.get("operation") == "cut"
+                        and resp.get("status") == "COMPLETED"
+                        and prev_solid_volume is not None
+                        and abs(float(_cur_vol) - float(prev_solid_volume)) <= 1e-12
+                    ):
+                        _zw = "ZERO_VOLUME_CHANGE_CUT_WARNING: node %s (cut) produced zero volume change (V=%s)." % (nid, _cur_vol)
                         rec.setdefault("warnings", []).append(_zw)
                         result.warnings.append(_zw)
+                    prev_solid_volume = float(_cur_vol)
                 if nid and feats and feats[0] and op.tool not in ("add_sketch_entity", "add_sketch_entities", "add_3d_sketch_entity"):
                     node_features[nid] = feats[0]
                     if ntype == "fillet" and op.tool == "add_edge_feature":

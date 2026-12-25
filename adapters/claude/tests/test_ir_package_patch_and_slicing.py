@@ -314,6 +314,32 @@ class TestPackageResolutionSlicingAndFailureReport(unittest.TestCase):
         self.assertEqual(res.error["suspected_unaccounted_features"], ["圆角99"])
         self.assertIn("suspected_unaccounted=['圆角99']", res.summary())
 
+    def test_zero_volume_change_cut_warning_uses_previous_volume(self):
+        class _VolPort(_FakePort):
+            def __init__(self, volumes):
+                super().__init__()
+                self._vols = list(volumes)
+
+            def execute(self, tool, params, state_version):
+                resp = super().execute(tool, params, state_version)
+                if tool == "extrude_feature" and self._vols:
+                    resp["result_geometry"] = {"volume": self._vols.pop(0)}
+                return resp
+
+        graph = {
+            "units": "meters",
+            "nodes": [
+                {"id": "n1", "type": "sketch", "ref": {"datum": "front"}, "profile": [{"kind": "rectangle", "width": 0.1, "height": 0.1}]},
+                {"id": "n2", "type": "extrude", "sketch": "n1", "operation": "boss", "end": "blind", "depth": 0.05},
+                {"id": "n3", "type": "sketch", "ref": {"datum": "front", "offset": 0.05}, "profile": [{"kind": "circle", "diameter": 0.02}]},
+                {"id": "n4", "type": "extrude", "sketch": "n3", "operation": "cut", "end": "through_all"},
+            ],
+        }
+        r_ok = compile_and_run(_VolPort([0.5, 0.45]), graph)
+        self.assertFalse(any("ZERO_VOLUME_CHANGE_CUT_WARNING" in w for w in r_ok.warnings))
+        r_noop = compile_and_run(_VolPort([0.5, 0.5]), graph)
+        self.assertTrue(any("ZERO_VOLUME_CHANGE_CUT_WARNING" in w for w in r_noop.warnings))
+
 
 if __name__ == "__main__":
     unittest.main()

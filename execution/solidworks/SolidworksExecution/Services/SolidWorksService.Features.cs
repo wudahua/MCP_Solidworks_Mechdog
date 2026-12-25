@@ -3696,13 +3696,14 @@ namespace SolidworksExecution.Services
                                 var cands = new List<Tuple<double, double, int>>(); // (penalty, dist, edgeIdx)
                                 int nearestAny = -1;
                                 double nearestAnyDist = double.MaxValue;
+                                string nearestReject = null;
                                 for (int ei = 0; ei < allEdges.Count; ei++)
                                 {
                                     double d = DistancePointToEdge(allEdges[ei], ex, ey, ez);
-                                    if (d < nearestAnyDist) { nearestAnyDist = d; nearestAny = ei; }
+                                    if (d < nearestAnyDist) { nearestAnyDist = d; nearestAny = ei; nearestReject = null; }
                                     if (d > baseTol) continue;
                                     // Never match a smooth tangent rail of an already-applied fillet!
-                                    if (isSmoothRailIdx(ei)) continue;
+                                    if (isSmoothRailIdx(ei)) { if (ei == nearestAny) nearestReject = "smooth_rail"; continue; }
                                     double penalty = 0.0;
                                     double chordL;
                                     string eKind;
@@ -3711,7 +3712,10 @@ namespace SolidworksExecution.Services
                                     {
                                         bool circCompat = (wantKind == "arc" && eKind == "circle") || (wantKind == "circle" && eKind == "arc");
                                         if (!circCompat)
+                                        {
+                                            if (ei == nearestAny) nearestReject = $"kind({eKind}!={wantKind})";
                                             continue;
+                                        }
                                         penalty += 0.0001;
                                     }
                                     if (wantDir != null)
@@ -3723,7 +3727,11 @@ namespace SolidworksExecution.Services
                                             if (et != null)
                                             {
                                                 double align = Math.Abs(VecDot3(et, wantDir));
-                                                if (align < 0.90) continue;
+                                                if (align < 0.90)
+                                                {
+                                                    if (ei == nearestAny) nearestReject = $"dir(align={Math.Round(align, 3)})";
+                                                    continue;
+                                                }
                                                 penalty += (1.0 - align) * 0.002;
                                             }
                                         }
@@ -3757,7 +3765,11 @@ namespace SolidworksExecution.Services
                                                     if (bestNDot <= 0.0) { allOk = false; break; }
                                                     penalty += (1.0 - bestNDot) * 0.001;
                                                 }
-                                                if (!allOk) continue;
+                                                if (!allOk)
+                                                {
+                                                    if (ei == nearestAny) nearestReject = "normal";
+                                                    continue;
+                                                }
                                             }
                                         }
                                     }
@@ -3768,10 +3780,18 @@ namespace SolidworksExecution.Services
                                         bool okFullCirclePiR = Math.Abs(arcL - 2.0 * wl) <= Math.Max(2.0e-3, 0.10 * wl);
                                         bool okChord = Math.Abs(chordL - wl) <= Math.Max(1.5e-3, 0.05 * wl);
                                         bool okFinalLonger = (anchorSrc == "final") && (arcL >= wl - 1.5e-3);
-                                        if (!okExact && !okFullCirclePiR && !okChord && !okFinalLonger)
+                                        bool hasOrientDisc = (wantDir != null) || (wantNormals.Count > 0);
+                                        bool okTrimmedShorter = hasOrientDisc && (d <= 5.0e-4) && (arcL >= 2.0e-4) && (arcL < wl);
+                                        if (!okExact && !okFullCirclePiR && !okChord && !okFinalLonger && !okTrimmedShorter)
+                                        {
+                                            if (ei == nearestAny) nearestReject = $"len({Math.Round(arcL, 5)}!={Math.Round(wl, 5)})";
                                             continue;
+                                        }
                                         if (!okExact && !okFullCirclePiR && !okChord)
-                                            penalty += 0.0003;
+                                        {
+                                            double relDiff = Math.Min(1.0, Math.Abs(arcL - wl) / Math.Max(wl, 1e-6));
+                                            penalty += 0.0003 + 0.0003 * relDiff;
+                                        }
                                     }
                                     cands.Add(Tuple.Create(penalty + d, d, ei));
                                 }
@@ -3878,14 +3898,18 @@ namespace SolidworksExecution.Services
                                 {
                                     coordHadMiss = true;
                                     double repDist = nearestAny >= 0 ? Math.Round(nearestAnyDist, 6) : -1.0;
-                                    coordAnchorMatches.Add(new JObject
+                                    var missObj = new JObject
                                     {
                                         ["anchor"] = i,
                                         ["nearest_edge"] = nearestAny,
                                         ["distance"] = repDist,
                                         ["status"] = "miss",
-                                    });
-                                    coordFailures.Add($"anchor[{i}](miss,nearest_edge={nearestAny},d={repDist}m)");
+                                    };
+                                    if (!string.IsNullOrEmpty(nearestReject))
+                                        missObj["reason"] = nearestReject;
+                                    coordAnchorMatches.Add(missObj);
+                                    string rSuffix = !string.IsNullOrEmpty(nearestReject) ? $",reason={nearestReject}" : "";
+                                    coordFailures.Add($"anchor[{i}](miss,nearest_edge={nearestAny},d={repDist}m{rSuffix})");
                                 }
                             }
                         }
