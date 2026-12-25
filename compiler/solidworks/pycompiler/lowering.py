@@ -1165,12 +1165,15 @@ def lower_surface_revolve(node, sketch_name=None):
     return [Op("surface_feature", params, "surface_revolve angle=%gdeg" % angle_deg)]
 
 
-def lower_surface_sweep(node, sketch_name, path_name, guide_names=None):
+def lower_surface_sweep(node, sketch_name, path_name=None, guide_names=None, path_edge_indices=None):
     """surface_sweep -> surface_feature(feature_type='sweep')."""
     params = {
         "feature_type": "sweep",
-        "path_sketch": path_name,
     }
+    if path_name:
+        params["path_sketch"] = path_name
+    if path_edge_indices:
+        params["path_edge_indices"] = json.dumps(list(path_edge_indices))
     if node.get("circular_profile") is True:
         params["circular_profile"] = True
         params["circular_diameter"] = float(node["circular_diameter"])
@@ -1178,7 +1181,7 @@ def lower_surface_sweep(node, sketch_name, path_name, guide_names=None):
         params["sketch_name"] = sketch_name
     if guide_names:
         params["guide_curves"] = json.dumps(list(guide_names))
-    return [Op("surface_feature", params, "surface_sweep profile=%s path=%s" % (sketch_name or "circular", path_name))]
+    return [Op("surface_feature", params, "surface_sweep profile=%s path=%s" % (sketch_name or "circular", path_name or ("edges%s" % (path_edge_indices,))))]
 
 
 def lower_surface_loft(node, profile_names, guide_names=None):
@@ -1321,6 +1324,10 @@ def lower_surface_extend(node, surface_body_name=None, fallback_surface_body=Non
     e_idx = edge_indices if edge_indices is not None else node.get("edge_indices")
     if e_idx is not None:
         params["edge_indices"] = json.dumps([int(i) for i in e_idx])
+    elif isinstance(node.get("edge_anchors"), list) and node["edge_anchors"]:
+        anc0 = node["edge_anchors"][0]
+        if isinstance(anc0, dict) and isinstance(anc0.get("near"), list) and len(anc0["near"]) >= 3:
+            params["target_point"] = json.dumps([float(v) for v in anc0["near"][:3]])
     return [Op("surface_feature", params, "surface_extend d=%g" % params["distance"])]
 
 

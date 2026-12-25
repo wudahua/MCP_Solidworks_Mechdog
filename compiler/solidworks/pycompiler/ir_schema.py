@@ -70,7 +70,8 @@ PATTERN_DIRECTIONS = frozenset(("x", "y", "z"))
 BODY_PRODUCERS = frozenset(("box", "extrude", "revolve", "sweep", "move_copy_body", "split_body"))  # node types whose body a 'hole' may reference
 SURFACE_PRODUCERS = frozenset(("surface_extrude", "surface_revolve", "surface_sweep", "surface_loft", "surface_planar",
                                "surface_offset", "surface_extend", "surface_fill", "surface_boundary", "ruled_surface",
-                               "knit_surface", "mirror_body", "trim_surface", "move_copy_body", "untrim_surface", "fillet"))
+                               "knit_surface", "mirror_body", "trim_surface", "move_copy_body", "untrim_surface",
+                               "fillet", "var_fillet", "delete_face", "split_line", "split_body"))
 # Node types that CREATE a named feature — valid seeds for a linear/circular/curve pattern / mirror
 # (the compiler substitutes the seed's runtime-created feature name). Patterns themselves are
 # producers too: a grid composes as a pattern OF a pattern (the D2-less linear tool).
@@ -1305,14 +1306,18 @@ def validate(graph, *, require_sketch_frame=False):
                 errors.append("%s: 'distance' must be a number >= 0 meters (0 = copy surface)." % label)
             surf = node.get("surface")
             fidx = node.get("face_indices")
-            if surf is None and fidx is None:
-                errors.append("%s: requires either 'surface' (earlier surface node id) or 'face_indices' (non-empty int array)." % label)
+            fanc = node.get("face_anchors")
+            if surf is None and fidx is None and fanc is None:
+                errors.append("%s: requires 'surface', 'face_indices', or 'face_anchors'." % label)
             if surf is not None:
                 if not isinstance(surf, str) or seen.get(surf) not in SURFACE_PRODUCERS:
                     errors.append("%s: 'surface' (%r) must reference an earlier surface-producing node." % (label, surf))
             if fidx is not None:
                 if not isinstance(fidx, list) or not fidx or not all(isinstance(i, int) and not isinstance(i, bool) and i >= 0 for i in fidx):
                     errors.append("%s: 'face_indices' must be a non-empty array of non-negative integers." % label)
+            if fanc is not None:
+                if not isinstance(fanc, list) or not fanc or not all(isinstance(a, dict) and _is_point3(a.get("near")) for a in fanc):
+                    errors.append("%s: 'face_anchors' must be a non-empty array of face anchors with near=[x,y,z]." % label)
             if node.get("reversed") is not None and not isinstance(node.get("reversed"), bool):
                 errors.append("%s: 'reversed' must be a boolean." % label)
 
@@ -1368,6 +1373,8 @@ def validate(graph, *, require_sketch_frame=False):
         elif ntype == "surface_sweep":
             sk = node.get("sketch")
             pth = node.get("path")
+            p_edges = node.get("path_edges")
+            p_eidx = node.get("path_edge_indices")
             circ = node.get("circular_profile") is True
             if circ:
                 if not _is_pos_number(node.get("circular_diameter")):
@@ -1375,8 +1382,24 @@ def validate(graph, *, require_sketch_frame=False):
             else:
                 if not isinstance(sk, str) or seen.get(sk) not in ("sketch", "sketch_3d"):
                     errors.append("%s: 'sketch' must reference an earlier sketch or sketch_3d node." % label)
-            if not isinstance(pth, str) or seen.get(pth) not in ("sketch", "sketch_3d", "helix", "projected_curve", "intersection_curve"):
-                errors.append("%s: 'path' must reference an earlier sketch, sketch_3d, helix, or curve node." % label)
+            has_path = False
+            if pth is not None:
+                if not isinstance(pth, str) or seen.get(pth) not in ("sketch", "sketch_3d", "helix", "projected_curve", "intersection_curve"):
+                    errors.append("%s: 'path' must reference an earlier sketch, sketch_3d, helix, or curve node." % label)
+                else:
+                    has_path = True
+            if p_edges is not None:
+                if not isinstance(p_edges, list) or not p_edges or not all(isinstance(e, dict) and _is_point3(e.get("near")) for e in p_edges):
+                    errors.append("%s: 'path_edges' must be a non-empty array of edge anchors with near=[x,y,z]." % label)
+                else:
+                    has_path = True
+            if p_eidx is not None:
+                if not isinstance(p_eidx, list) or not p_eidx or not all(isinstance(i, int) and not isinstance(i, bool) and i >= 0 for i in p_eidx):
+                    errors.append("%s: 'path_edge_indices' must be a non-empty array of non-negative integers." % label)
+                else:
+                    has_path = True
+            if not has_path and pth is None and p_edges is None and p_eidx is None:
+                errors.append("%s: surface_sweep requires 'path', 'path_edges', or 'path_edge_indices'." % label)
             guides = node.get("guide_curves")
             if guides is not None:
                 if not isinstance(guides, list) or not guides:
@@ -1577,12 +1600,15 @@ def validate(graph, *, require_sketch_frame=False):
                 errors.append("%s: 'ruled_type' must be tangent|normal|tapered|perpendicular|sweep (got %r)." % (label, rt))
             surf = node.get("surface")
             eidx = node.get("edge_indices")
-            if surf is None and eidx is None:
-                errors.append("%s: requires 'surface' (earlier surface node id) or 'edge_indices'." % label)
+            eanc = node.get("edge_anchors")
+            if surf is None and eidx is None and eanc is None:
+                errors.append("%s: requires 'surface', 'edge_indices', or 'edge_anchors'." % label)
             if surf is not None and (not isinstance(surf, str) or seen.get(surf) not in SURFACE_PRODUCERS):
                 errors.append("%s: 'surface' (%r) must reference an earlier surface-producing node." % (label, surf))
             if eidx is not None and (not isinstance(eidx, list) or not eidx or not all(isinstance(i, int) and not isinstance(i, bool) and i >= 0 for i in eidx)):
                 errors.append("%s: 'edge_indices' must be a non-empty array of non-negative integers." % label)
+            if eanc is not None and (not isinstance(eanc, list) or not eanc or not all(isinstance(a, dict) and _is_point3(a.get("near")) for a in eanc)):
+                errors.append("%s: 'edge_anchors' must be a non-empty array of edge anchors with near=[x,y,z]." % label)
 
         elif ntype == "dome":
             # Wave S5-E (v0.15.5): Dome (InsertDome)

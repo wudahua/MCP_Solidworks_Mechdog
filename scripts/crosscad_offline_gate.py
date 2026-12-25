@@ -167,6 +167,10 @@ COMMANDS: list[tuple[str, list[str]]] = [
         "surface_fill_and_deep_knit_v02611",
         [str(ROOT / "adapters/claude/tests/test_v02611_surface_fill_and_deep_knit.py")],
     ),
+    (
+        "ps5_white_surface_edges_v02612",
+        [str(ROOT / "adapters/claude/tests/test_v02612_ps5_white_surface_edges.py")],
+    ),
 ]
 
 

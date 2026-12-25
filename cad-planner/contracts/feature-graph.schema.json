@@ -232,11 +232,14 @@
       "sweep"
     ],
     "surface_producers": [
+      "delete_face",
       "fillet",
       "knit_surface",
       "mirror_body",
       "move_copy_body",
       "ruled_surface",
+      "split_body",
+      "split_line",
       "surface_boundary",
       "surface_extend",
       "surface_extrude",
@@ -247,7 +250,8 @@
       "surface_revolve",
       "surface_sweep",
       "trim_surface",
-      "untrim_surface"
+      "untrim_surface",
+      "var_fillet"
     ],
     "feature_producers": [
       "belt_chain",

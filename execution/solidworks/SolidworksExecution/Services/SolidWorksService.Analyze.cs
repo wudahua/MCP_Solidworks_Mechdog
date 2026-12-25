@@ -1488,6 +1488,11 @@ namespace SolidworksExecution.Services
                         ["flip"] = offDef.Flip
                     };
                     string ps = null;
+                    var parentSurfs = new JArray();
+                    var seenPS = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    var fAnchors = new JArray();
+                    bool oacc = false;
+                    try { oacc = modelDoc != null && !_skipAccessSelections && offDef.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
                     try
                     {
                         var ents = offDef.Entities as object[];
@@ -1496,16 +1501,40 @@ namespace SolidworksExecution.Services
                             oj["entity_count"] = ents.Length;
                             foreach (var eo in ents)
                             {
+                                if (eo is IFace2 ef)
+                                {
+                                    var fj2 = BuildFaceJson(ef, -1);
+                                    if (fj2 != null) fAnchors.Add(fj2);
+                                }
+                                else if (eo is IBody2 eb)
+                                {
+                                    var bfa = eb.GetFaces() as object[];
+                                    if (bfa != null)
+                                    {
+                                        foreach (var fo in bfa)
+                                        {
+                                            if (fo is IFace2 bf2)
+                                            {
+                                                var fj2 = BuildFaceJson(bf2, -1);
+                                                if (fj2 != null) fAnchors.Add(fj2);
+                                            }
+                                        }
+                                    }
+                                }
                                 var b2 = (eo as IFace2)?.GetBody() as IBody2 ?? eo as IBody2;
                                 if (b2 != null && !string.IsNullOrEmpty(b2.Name))
                                 {
-                                    ps = b2.Name;
-                                    break;
+                                    if (string.IsNullOrEmpty(ps)) ps = b2.Name;
+                                    if (seenPS.Add(b2.Name)) parentSurfs.Add(b2.Name);
                                 }
                             }
                         }
                     }
                     catch { }
+                    finally
+                    {
+                        if (oacc) { try { offDef.ReleaseSelectionAccess(); } catch { } }
+                    }
                     if (string.IsNullOrEmpty(ps))
                     {
                         // Filter out non-surface modifier features (e.g. PLine / Split Line) when falling back to GetParents().
@@ -1521,14 +1550,16 @@ namespace SolidworksExecution.Services
                                     string pt = pf.GetTypeName2() ?? "";
                                     if (pt == "ProfileFeature" || pt == "3DProfileFeature" || pt == "RefPlane" || pt == "RefAxis" || pt == "PLine")
                                         continue;
-                                    ps = pf.Name;
-                                    break;
+                                    if (string.IsNullOrEmpty(ps)) ps = pf.Name;
+                                    if (seenPS.Add(pf.Name)) parentSurfs.Add(pf.Name);
                                 }
                             }
                         }
                         catch { }
                     }
                     if (!string.IsNullOrEmpty(ps)) oj["parent_surface"] = ps;
+                    if (parentSurfs.Count > 1) oj["parent_surfaces"] = parentSurfs;
+                    if (fAnchors.Count > 0) oj["face_anchors"] = fAnchors;
                     fj["surface_offset"] = oj;
                     return;
                 }
@@ -1682,6 +1713,32 @@ namespace SolidworksExecution.Services
                     };
                     var pfs = ParentFeatureNames(feat, curvesOnly: false);
                     if (pfs.Count > 0) rsj["parent_features"] = pfs;
+                    // v0.26.12: Extract exact driving edge anchors via AccessSelections + GetEdges()
+                    bool racc = false;
+                    try { racc = modelDoc != null && !_skipAccessSelections && rsDef.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
+                    try
+                    {
+                        rsDef.GetEdges(out object rEdgesObj, out object rFacesObj);
+                        var rEdges = rEdgesObj as object[];
+                        if (rEdges != null && rEdges.Length > 0)
+                        {
+                            var earr = new JArray();
+                            foreach (var eo in rEdges)
+                            {
+                                if (eo is IEdge ed)
+                                {
+                                    var ej = BuildEdgeJson(ed, -1);
+                                    if (ej != null) earr.Add(ej);
+                                }
+                            }
+                            if (earr.Count > 0) rsj["edge_anchors"] = earr;
+                        }
+                    }
+                    catch { }
+                    finally
+                    {
+                        if (racc) { try { rsDef.ReleaseSelectionAccess(); } catch { } }
+                    }
                     fj["ruled_surface"] = rsj;
                     return;
                 }
@@ -2344,8 +2401,53 @@ namespace SolidworksExecution.Services
                     catch { }
                     try
                     {
-                        string pathName = CurveFeatureName(def.Path);
-                        if (!string.IsNullOrEmpty(pathName)) sj["path_sketch"] = pathName;
+                        object pathObj = def.Path;
+                        string pathName = CurveFeatureName(pathObj);
+                        if (!string.IsNullOrEmpty(pathName))
+                        {
+                            sj["path_sketch"] = pathName;
+                        }
+                        else if (pathObj != null)
+                        {
+                            var pEdges = new JArray();
+                            if (pathObj is IEdge pe)
+                            {
+                                var ej = BuildEdgeJson(pe, -1);
+                                if (ej != null) pEdges.Add(ej);
+                            }
+                            else if (pathObj is object[] pArr)
+                            {
+                                foreach (var item in pArr)
+                                {
+                                    if (item is IEdge ie)
+                                    {
+                                        var ej = BuildEdgeJson(ie, -1);
+                                        if (ej != null) pEdges.Add(ej);
+                                    }
+                                    else if (sj["path_sketch"] == null)
+                                    {
+                                        string cn = CurveFeatureName(item);
+                                        if (!string.IsNullOrEmpty(cn)) sj["path_sketch"] = cn;
+                                    }
+                                }
+                            }
+                            else if (pathObj is ILoop ploop)
+                            {
+                                var le = ploop.GetEdges() as object[];
+                                if (le != null)
+                                {
+                                    foreach (var item in le)
+                                    {
+                                        if (item is IEdge ie)
+                                        {
+                                            var ej = BuildEdgeJson(ie, -1);
+                                            if (ej != null) pEdges.Add(ej);
+                                        }
+                                    }
+                                }
+                            }
+                            if (pEdges.Count > 0) sj["path_edges"] = pEdges;
+                        }
                     }
                     catch { }
                     try
@@ -2489,6 +2591,71 @@ namespace SolidworksExecution.Services
                     };
                     if (pcurves.Count > 0) lj0["parent_curves"] = pcurves;
                     if (pall.Count > 0) lj0["parent_features"] = pall;
+                    // v0.26.12: Extract outer boundary edges from the loft feature's own faces so
+                    // edge-based BlendRefSurface (Surface-Loft) features can be mapped to surface_boundary.
+                    // If downstream Knit/DeleteBody consumed the faces, briefly roll back to right after feat.
+                    try
+                    {
+                        var loftFaces = feat.GetFaces() as object[];
+                        bool rolledBackForLoft = false;
+                        if ((loftFaces == null || loftFaces.Length == 0) && modelDoc != null && !_skipAccessSelections)
+                        {
+                            try
+                            {
+                                rolledBackForLoft = modelDoc.FeatureManager.EditRollback(
+                                    (int)swMoveRollbackBarTo_e.swMoveRollbackBarToAfterFeature, feat.Name);
+                                if (rolledBackForLoft)
+                                    loftFaces = feat.GetFaces() as object[];
+                            }
+                            catch { }
+                        }
+                        try
+                        {
+                            if (loftFaces != null && loftFaces.Length > 0)
+                            {
+                                var edgeCounts = new Dictionary<string, int>();
+                                var edgeJsonByKey = new Dictionary<string, JObject>();
+                                var edgeOrder = new List<string>();
+                                foreach (var fo in loftFaces)
+                                {
+                                    var f2 = fo as IFace2;
+                                    var fedges = f2?.GetEdges() as object[];
+                                    if (fedges == null) continue;
+                                    foreach (var eo in fedges)
+                                    {
+                                        if (!(eo is IEdge ed)) continue;
+                                        var ej = BuildEdgeJson(ed, -1);
+                                        if (ej == null) continue;
+                                        var mid = ej["mid"] as JArray;
+                                        if (mid == null || mid.Count < 3) continue;
+                                        string key = $"{mid[0].Value<double>():F5},{mid[1].Value<double>():F5},{mid[2].Value<double>():F5}";
+                                        if (!edgeCounts.ContainsKey(key))
+                                        {
+                                            edgeCounts[key] = 0;
+                                            edgeJsonByKey[key] = ej;
+                                            edgeOrder.Add(key);
+                                        }
+                                        edgeCounts[key]++;
+                                    }
+                                }
+                                var bEdges = new JArray();
+                                foreach (var key in edgeOrder)
+                                {
+                                    if (edgeCounts[key] == 1)
+                                        bEdges.Add(edgeJsonByKey[key]);
+                                }
+                                if (bEdges.Count > 0) lj0["boundary_edges"] = bEdges;
+                            }
+                        }
+                        finally
+                        {
+                            if (rolledBackForLoft)
+                            {
+                                try { modelDoc.FeatureManager.EditRollback((int)swMoveRollbackBarTo_e.swMoveRollbackBarToEnd, ""); } catch { }
+                            }
+                        }
+                    }
+                    catch { }
                     fj["loft"] = lj0;
                     return;
                 }

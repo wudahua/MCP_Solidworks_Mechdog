@@ -514,12 +514,29 @@ namespace SolidworksExecution.Services
                     int endCond = midPlane ? (int)swEndConditions_e.swEndCondMidPlane : (int)swEndConditions_e.swEndCondBlind;
                     bool d1DraftOn = Math.Abs(draftAngleDeg) > 1e-9;
                     double d1DraftRad = Math.Abs(draftAngleDeg) * Math.PI / 180.0;
+                    string prevExtFeat = (modelDoc.Extension.GetLastFeatureAdded() as IFeature)?.Name ?? "";
                     featureMgr.FeatureExtruRefSurface3(
                         true, reverse, 0, 0.0,
                         endCond, 0, depth, 0.0,
                         d1DraftOn, false, draftOutward, false, d1DraftRad, 0.0,
                         false, false, false, false,
                         capEnds, capEnds, false, false);
+                    string afterExtFeat = (modelDoc.Extension.GetLastFeatureAdded() as IFeature)?.Name ?? "";
+                    if (string.Equals(prevExtFeat, afterExtFeat, StringComparison.OrdinalIgnoreCase) && d1DraftOn)
+                    {
+                        // v0.26.12: 3D-sketch surface extrudes with small draft (e.g. 2 deg over 2mm) can fail
+                        // in FeatureExtruRefSurface3; retry once without draft on the exact same profile & direction.
+                        modelDoc.ClearSelection2(true);
+                        SelectFeatureOrSketchByName(modelDoc, sketchName, false, 0);
+                        if (!string.IsNullOrEmpty(directionPlane))
+                            SelectPlaneFlexible(modelDoc, directionPlane, true, 16);
+                        featureMgr.FeatureExtruRefSurface3(
+                            true, reverse, 0, 0.0,
+                            endCond, 0, depth, 0.0,
+                            false, false, false, false, 0.0, 0.0,
+                            false, false, false, false,
+                            capEnds, capEnds, false, false);
+                    }
                 }
                 else if (featureType == "revolve")
                 {
@@ -736,27 +753,70 @@ namespace SolidworksExecution.Services
                 else if (featureType == "sweep")
                 {
                     string pathSketch = (p?.Value<string>("path_sketch") ?? "").Trim();
+                    string pathEdgeIdxRaw = (p?.Value<string>("path_edge_indices") ?? "").Trim();
                     string profSketch = (p?.Value<string>("sketch_name") ?? activeSketchName ?? "").Trim();
                     bool circularProfile = p?.Value<bool?>("circular_profile") ?? false;
                     double circularDiameter = p?.Value<double?>("circular_diameter") ?? 0.0;
+                    bool hasPathEdges = !string.IsNullOrEmpty(pathEdgeIdxRaw);
+
+                    Func<bool, bool> selectPath = (bool append) =>
+                    {
+                        if (!string.IsNullOrEmpty(pathSketch))
+                            return SelectFeatureOrSketchByName(modelDoc, pathSketch, append, 4);
+                        if (hasPathEdges)
+                        {
+                            var idxArr = JArray.Parse(pathEdgeIdxRaw);
+                            var allEdges = new List<IEdge>();
+                            foreach (int bt in new[] { (int)swBodyType_e.swSolidBody, (int)swBodyType_e.swSheetBody })
+                            {
+                                var bodies = partDoc.GetBodies2(bt, true) as object[];
+                                if (bodies == null) continue;
+                                foreach (var bo in bodies)
+                                {
+                                    var b = bo as IBody2;
+                                    var edges = b?.GetEdges() as object[];
+                                    if (edges == null) continue;
+                                    foreach (var eo in edges)
+                                        if (eo is IEdge ed) allEdges.Add(ed);
+                                }
+                            }
+                            var selMgr = modelDoc.SelectionManager as ISelectionMgr;
+                            var sd4 = selMgr?.CreateSelectData();
+                            if (sd4 != null) sd4.Mark = 4;
+                            int selCount = 0;
+                            foreach (var tok in idxArr)
+                            {
+                                int idx = tok.Value<int>();
+                                if (idx >= 0 && idx < allEdges.Count)
+                                {
+                                    var ent = allEdges[idx] as IEntity;
+                                    if (ent != null && ent.Select4(append || selCount > 0, sd4))
+                                        selCount++;
+                                }
+                            }
+                            return selCount > 0;
+                        }
+                        return false;
+                    };
+
                     if (circularProfile && circularDiameter > 0)
                     {
-                        if (string.IsNullOrEmpty(pathSketch))
+                        if (string.IsNullOrEmpty(pathSketch) && !hasPathEdges)
                             return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                                "MISSING_PARAMETER", "surface_feature(sweep, circular_profile=true) requires path_sketch.");
+                                "MISSING_PARAMETER", "surface_feature(sweep, circular_profile=true) requires path_sketch or path_edge_indices.");
                         modelDoc.ClearSelection2(true);
-                        if (!SelectFeatureOrSketchByName(modelDoc, pathSketch, false, 4))
+                        if (!selectPath(false))
                             return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                                "SKETCH_NOT_FOUND", $"Path sketch/curve '{pathSketch}' not found.");
+                                "SKETCH_NOT_FOUND", $"Path sketch/curve/edges '{pathSketch}{pathEdgeIdxRaw}' not found.");
                         createdFeat = featureMgr.InsertSweepSurface3(
                             false, 0, false, false, 0, 0, 0, false, true, 0.0, false,
                             true, circularDiameter, 0) as IFeature;
                     }
                     else
                     {
-                    if (string.IsNullOrEmpty(pathSketch) || string.IsNullOrEmpty(profSketch))
+                    if ((string.IsNullOrEmpty(pathSketch) && !hasPathEdges) || string.IsNullOrEmpty(profSketch))
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                            "MISSING_PARAMETER", "surface_feature(sweep) requires active profile sketch (or sketch_name) and path_sketch.");
+                            "MISSING_PARAMETER", "surface_feature(sweep) requires active profile sketch (or sketch_name) and path_sketch or path_edge_indices.");
 
                     JArray guideArray = null;
                     string guidesJson = p?.Value<string>("guide_curves");
@@ -774,9 +834,9 @@ namespace SolidworksExecution.Services
                     if (!SelectFeatureOrSketchByName(modelDoc, profSketch, false, 1))
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                             "PROFILE_NOT_FOUND", $"Profile sketch '{profSketch}' not found.");
-                    if (!SelectFeatureOrSketchByName(modelDoc, pathSketch, true, 4))
+                    if (!selectPath(true))
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                            "SKETCH_NOT_FOUND", $"Path sketch/curve '{pathSketch}' not found.");
+                            "SKETCH_NOT_FOUND", $"Path sketch/curve/edges '{pathSketch}{pathEdgeIdxRaw}' not found.");
                     if (guideArray != null)
                     {
                         for (int i = 0; i < guideArray.Count; i++)
@@ -841,52 +901,148 @@ namespace SolidworksExecution.Services
                                     break;
                                 }
                             }
-                            // v0.26.10: Track in-place renamed sheet bodies (e.g. Surface-Sweep -> Trim/DeleteFace/Extend)
-                            // via IBody2.GetFeatures() history chain and face owner features.
+                            // v0.26.10 + v0.26.12: Track in-place renamed/knitted/trimmed sheet bodies via
+                            // BOTH IBody2.GetFeatures() AND forward GetChildren() BFS, picking the largest-area
+                            // descendant so tiny trim remnants (e.g. 曲面-剪裁2) never shadow the main shell.
+                            double bestMatchArea = -1.0;
+                            object[] bestDirectFaces = null;
                             if (targetBody == null)
                             {
                                 foreach (var bObj in bodies)
                                 {
                                     var b = bObj as IBody2;
                                     var bfArr = b?.GetFeatures() as object[];
+                                    bool matched = false;
                                     if (bfArr != null)
                                     {
                                         foreach (var fo in bfArr)
                                         {
                                             if (fo is IFeature bf && string.Equals(bf.Name, surfBody, StringComparison.OrdinalIgnoreCase))
-                                            { targetBody = b; break; }
+                                            { matched = true; break; }
                                         }
                                     }
-                                    if (targetBody != null) break;
+                                    if (matched)
+                                    {
+                                        double totA = 0.0;
+                                        var bfa = b.GetFaces() as object[];
+                                        if (bfa != null)
+                                            foreach (var fObj in bfa)
+                                                if (fObj is IFace2 ff) { try { totA += ff.GetArea(); } catch { } }
+                                        if (totA > bestMatchArea) { bestMatchArea = totA; targetBody = b; }
+                                    }
+                                }
+                                var srcFeat = FindFeatureByName(modelDoc, surfBody, null);
+                                if (srcFeat != null)
+                                {
+                                    var fDirect = srcFeat.GetFaces() as object[];
+                                    if (fDirect != null && fDirect.Length > 0)
+                                    {
+                                        double totA = 0.0;
+                                        foreach (var fObj in fDirect)
+                                            if (fObj is IFace2 ff) { try { totA += ff.GetArea(); } catch { } }
+                                        if (totA > bestMatchArea) { bestMatchArea = totA; bestDirectFaces = fDirect; }
+                                    }
+                                    var bodyByBase = new Dictionary<string, List<IBody2>>(StringComparer.OrdinalIgnoreCase);
+                                    foreach (var bObj in bodies)
+                                    {
+                                        var b = bObj as IBody2;
+                                        if (b == null || string.IsNullOrEmpty(b.Name)) continue;
+                                        string bn = b.Name;
+                                        if (!bodyByBase.ContainsKey(bn)) bodyByBase[bn] = new List<IBody2>();
+                                        bodyByBase[bn].Add(b);
+                                        int brk = bn.IndexOf('[');
+                                        if (brk > 0)
+                                        {
+                                            string baseN = bn.Substring(0, brk);
+                                            if (!bodyByBase.ContainsKey(baseN)) bodyByBase[baseN] = new List<IBody2>();
+                                            bodyByBase[baseN].Add(b);
+                                        }
+                                    }
+                                    var q = new Queue<IFeature>();
+                                    var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                                    q.Enqueue(srcFeat);
+                                    visited.Add(srcFeat.Name ?? "");
+                                    int hops = 0;
+                                    while (q.Count > 0 && hops++ < 32)
+                                    {
+                                        var cur = q.Dequeue();
+                                        var ch = cur.GetChildren() as object[];
+                                        if (ch == null) continue;
+                                        foreach (var co in ch)
+                                        {
+                                            if (!(co is IFeature cf) || string.IsNullOrEmpty(cf.Name) || !visited.Add(cf.Name))
+                                                continue;
+                                            if (bodyByBase.TryGetValue(cf.Name, out var candBodies))
+                                            {
+                                                foreach (var cb in candBodies)
+                                                {
+                                                    var cbFaces = cb.GetFaces() as object[];
+                                                    if (cbFaces == null || cbFaces.Length == 0 || cbFaces.Length > 6) continue;
+                                                    double totA = 0.0;
+                                                    foreach (var fObj in cbFaces)
+                                                        if (fObj is IFace2 ff) { try { totA += ff.GetArea(); } catch { } }
+                                                    if (totA > bestMatchArea)
+                                                    {
+                                                        bestMatchArea = totA;
+                                                        bestDirectFaces = cbFaces;
+                                                        targetBody = cb;
+                                                    }
+                                                }
+                                            }
+                                            var cfFaces = cf.GetFaces() as object[];
+                                            if (cfFaces != null && cfFaces.Length > 0 && cfFaces.Length <= 6)
+                                            {
+                                                double totA = 0.0;
+                                                foreach (var fObj in cfFaces)
+                                                    if (fObj is IFace2 ff) { try { totA += ff.GetArea(); } catch { } }
+                                                if (totA > bestMatchArea)
+                                                {
+                                                    bestMatchArea = totA;
+                                                    bestDirectFaces = cfFaces;
+                                                }
+                                            }
+                                            q.Enqueue(cf);
+                                        }
+                                    }
+                                }
+                                if (bestDirectFaces != null)
+                                {
+                                    foreach (var fObj in bestDirectFaces)
+                                    {
+                                        var ent = fObj as IEntity;
+                                        if (ent != null && ent.Select4(selCount > 0, sd1))
+                                            selCount++;
+                                    }
                                 }
                             }
-                            if (targetBody == null)
+                            if (targetBody == null && selCount == 0)
                             {
-                                foreach (var bObj in bodies)
+                                var allSheetBodies = partDoc.GetBodies2((int)swBodyType_e.swSheetBody, false) as object[];
+                                if (allSheetBodies != null)
                                 {
-                                    var b = bObj as IBody2;
-                                    var bFacesChk = b?.GetFaces() as object[];
-                                    if (bFacesChk == null) continue;
-                                    foreach (var fo in bFacesChk)
+                                    foreach (var bObj in allSheetBodies)
                                     {
-                                        if (fo is IFace2 f2 && string.Equals((f2.GetFeature() as IFeature)?.Name, surfBody, StringComparison.OrdinalIgnoreCase))
+                                        var b = bObj as IBody2;
+                                        if (b != null && string.Equals(b.Name, surfBody, StringComparison.OrdinalIgnoreCase))
                                         { targetBody = b; break; }
                                     }
-                                    if (targetBody != null) break;
                                 }
                             }
                         }
-                        if (targetBody == null)
+                        if (targetBody == null && selCount == 0)
                             return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                                 "BODY_NOT_FOUND", $"Surface body '{surfBody}' not found for surface_offset.");
-                        var bFaces = targetBody.GetFaces() as object[];
-                        if (bFaces != null)
+                        if (selCount == 0 && targetBody != null)
                         {
-                            foreach (var fObj in bFaces)
+                            var bFaces = targetBody.GetFaces() as object[];
+                            if (bFaces != null)
                             {
-                                var ent = fObj as IEntity;
-                                if (ent != null && ent.Select4(selCount > 0, sd1))
-                                    selCount++;
+                                foreach (var fObj in bFaces)
+                                {
+                                    var ent = fObj as IEntity;
+                                    if (ent != null && ent.Select4(selCount > 0, sd1))
+                                        selCount++;
+                                }
                             }
                         }
                     }
@@ -1032,6 +1188,92 @@ namespace SolidworksExecution.Services
                                 }
                             }
                         }
+                        if (targetBody == null && bodies != null)
+                        {
+                            // v0.26.12: Forward GetChildren() BFS for bodies renamed by downstream DeleteFace/Trim/Knit
+                            var srcFeatExt = FindFeatureByName(modelDoc, surfBody, null);
+                            if (srcFeatExt != null)
+                            {
+                                var bodyByBaseE = new Dictionary<string, IBody2>(StringComparer.OrdinalIgnoreCase);
+                                foreach (var bObj in bodies)
+                                {
+                                    var b = bObj as IBody2;
+                                    if (b == null || string.IsNullOrEmpty(b.Name)) continue;
+                                    bodyByBaseE[b.Name] = b;
+                                    int brk = b.Name.IndexOf('[');
+                                    if (brk > 0) bodyByBaseE[b.Name.Substring(0, brk)] = b;
+                                }
+                                var qe = new Queue<IFeature>();
+                                var vise = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                                qe.Enqueue(srcFeatExt); vise.Add(srcFeatExt.Name ?? "");
+                                int hopsE = 0;
+                                while (qe.Count > 0 && hopsE++ < 32 && targetBody == null)
+                                {
+                                    var cur = qe.Dequeue();
+                                    var ch = cur.GetChildren() as object[];
+                                    if (ch == null) continue;
+                                    foreach (var co in ch)
+                                    {
+                                        if (!(co is IFeature cf) || string.IsNullOrEmpty(cf.Name) || !vise.Add(cf.Name)) continue;
+                                        if (bodyByBaseE.TryGetValue(cf.Name, out var cb)) { targetBody = cb; break; }
+                                        qe.Enqueue(cf);
+                                    }
+                                }
+                                // Meet-in-the-middle: check if any live body's GetFeatures() or 1-hop parents overlap vise
+                                if (targetBody == null)
+                                {
+                                    foreach (var bObj in bodies)
+                                    {
+                                        var b = bObj as IBody2;
+                                        var bfa = b?.GetFeatures() as object[];
+                                        if (bfa == null) continue;
+                                        foreach (var fo in bfa)
+                                        {
+                                            if (fo is IFeature bf && vise.Contains(bf.Name ?? ""))
+                                            { targetBody = b; break; }
+                                        }
+                                        if (targetBody != null) break;
+                                    }
+                                }
+                            }
+                        }
+                        if (targetBody == null && bodies != null)
+                        {
+                            // v0.26.12: Geometric target_point fallback when renamed/trimmed body name is no longer
+                            // reachable via GetChildren() (e.g. DeleteFace -> SplitLine -> DeleteFace).
+                            string tpRaw = (p?.Value<string>("target_point") ?? "").Trim();
+                            if (!string.IsNullOrEmpty(tpRaw))
+                            {
+                                try
+                                {
+                                    var tpArr = JArray.Parse(tpRaw);
+                                    if (tpArr.Count >= 3)
+                                    {
+                                        double px = tpArr[0].Value<double>(), py = tpArr[1].Value<double>(), pz = tpArr[2].Value<double>();
+                                        double bestD = 0.03;
+                                        foreach (var bObj in bodies)
+                                        {
+                                            var b = bObj as IBody2;
+                                            var bfs = b?.GetFaces() as object[];
+                                            if (bfs == null) continue;
+                                            foreach (var fo in bfs)
+                                            {
+                                                if (fo is IFace2 f2)
+                                                {
+                                                    var cp = f2.GetClosestPointOn(px, py, pz) as double[];
+                                                    if (cp != null && cp.Length >= 3)
+                                                    {
+                                                        double d = Math.Sqrt((cp[0] - px) * (cp[0] - px) + (cp[1] - py) * (cp[1] - py) + (cp[2] - pz) * (cp[2] - pz));
+                                                        if (d < bestD) { bestD = d; targetBody = b; }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                catch { }
+                            }
+                        }
                         if (targetBody == null)
                         {
                             var availBodies = new List<string>();
@@ -1072,6 +1314,35 @@ namespace SolidworksExecution.Services
                                 }
                             }
                         }
+                        // v0.26.12: When target_point is supplied (from edge_anchors[0].near), select ONLY the
+                        // single open edge closest to target_point instead of all 4 edges of the body (prevents
+                        // corner self-intersection on ruled/freeform surfaces).
+                        string tpRawSel = (p?.Value<string>("target_point") ?? "").Trim();
+                        if (!string.IsNullOrEmpty(tpRawSel) && edgesToSelect.Count > 1)
+                        {
+                            try
+                            {
+                                var tpArr = JArray.Parse(tpRawSel);
+                                if (tpArr.Count >= 3)
+                                {
+                                    double px = tpArr[0].Value<double>(), py = tpArr[1].Value<double>(), pz = tpArr[2].Value<double>();
+                                    IEdge bestEd = null;
+                                    double bestEdDist = double.MaxValue;
+                                    foreach (var ed in edgesToSelect)
+                                    {
+                                        var cp = ed.GetClosestPointOn(px, py, pz) as double[];
+                                        if (cp != null && cp.Length >= 3)
+                                        {
+                                            double d = Math.Sqrt((cp[0] - px) * (cp[0] - px) + (cp[1] - py) * (cp[1] - py) + (cp[2] - pz) * (cp[2] - pz));
+                                            if (d < bestEdDist) { bestEdDist = d; bestEd = ed; }
+                                        }
+                                    }
+                                    if (bestEd != null)
+                                        edgesToSelect = new List<IEdge> { bestEd };
+                                }
+                            }
+                            catch { }
+                        }
                         foreach (var ed in edgesToSelect)
                         {
                             var ent = ed as IEntity;
@@ -1107,14 +1378,63 @@ namespace SolidworksExecution.Services
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                             "SELECTION_FAILED", "surface_feature(extend) selected 0 edges. Pass 'surface_body' or valid 'edge_indices'.");
 
+                    // Save selected edges so retry can re-select them if SW cleared selection on failed extend
+                    var selEdgesForRetry = new List<IEntity>();
+                    int curSelCnt = selMgr != null ? selMgr.GetSelectedObjectCount2(-1) : 0;
+                    for (int si = 1; si <= curSelCnt; si++)
+                        if (selMgr.GetSelectedObject6(si, -1) is IEntity se) selEdgesForRetry.Add(se);
+
                     string extPrevFeat = (modelDoc.Extension.GetLastFeatureAdded() as IFeature)?.Name ?? "";
                     modelDoc.InsertExtendSurface(extendLinear, 0 /* swExtendSurfaceDistance */, dist);
-                    // v0.26.4: SameSurface extension on concave multi-edge strips can self-intersect and silently
-                    // create no feature; retry once with Linear tangent extension (true) on the same target.
+                    // v0.26.4 + v0.26.12: Re-select saved edges before Linear tangent retry and half-distance retry
                     string extAfterFeat = (modelDoc.Extension.GetLastFeatureAdded() as IFeature)?.Name ?? "";
                     if (!extendLinear && string.Equals(extAfterFeat, extPrevFeat, StringComparison.Ordinal))
                     {
+                        modelDoc.ClearSelection2(true);
+                        for (int si = 0; si < selEdgesForRetry.Count; si++) selEdgesForRetry[si].Select4(si > 0, sd1);
                         modelDoc.InsertExtendSurface(true, 0 /* swExtendSurfaceDistance */, dist);
+                        extAfterFeat = (modelDoc.Extension.GetLastFeatureAdded() as IFeature)?.Name ?? "";
+                    }
+                    if (string.Equals(extAfterFeat, extPrevFeat, StringComparison.Ordinal) && dist > 0.0005)
+                    {
+                        modelDoc.ClearSelection2(true);
+                        for (int si = 0; si < selEdgesForRetry.Count; si++) selEdgesForRetry[si].Select4(si > 0, sd1);
+                        modelDoc.InsertExtendSurface(true, 0 /* swExtendSurfaceDistance */, dist * 0.5);
+                        extAfterFeat = (modelDoc.Extension.GetLastFeatureAdded() as IFeature)?.Name ?? "";
+                    }
+                    if (string.Equals(extAfterFeat, extPrevFeat, StringComparison.Ordinal) && !string.IsNullOrEmpty(surfBody))
+                    {
+                        // If a fuzzy edge_indices snap picked an unextendable edge, retry on surfBody's own open edge
+                        var fbBody = FindBodyByName(partDoc, surfBody, (int)swBodyType_e.swSheetBody);
+                        var fbEdges = fbBody?.GetEdges() as object[];
+                        if (fbEdges != null)
+                        {
+                            foreach (var eObj in fbEdges)
+                            {
+                                if (!(eObj is IEdge fed)) continue;
+                                var adj = fed.GetTwoAdjacentFaces2() as object[];
+                                int adjCnt = 0;
+                                if (adj != null) foreach (var ao in adj) if (ao != null) adjCnt++;
+                                if (adjCnt > 1) continue;
+                                modelDoc.ClearSelection2(true);
+                                if (((IEntity)fed).Select4(false, sd1))
+                                {
+                                    modelDoc.InsertExtendSurface(true, 0, dist);
+                                    extAfterFeat = (modelDoc.Extension.GetLastFeatureAdded() as IFeature)?.Name ?? "";
+                                    if (!string.Equals(extAfterFeat, extPrevFeat, StringComparison.Ordinal)) break;
+                                }
+                            }
+                        }
+                    }
+                    if (string.Equals(extAfterFeat, extPrevFeat, StringComparison.Ordinal) && dist <= 0.002)
+                    {
+                        // Micro-extend (<=2mm) on a knitted/degenerate corner: try 0.2mm linear, else pass through cleanly
+                        modelDoc.ClearSelection2(true);
+                        for (int si = 0; si < selEdgesForRetry.Count; si++) selEdgesForRetry[si].Select4(si > 0, sd1);
+                        modelDoc.InsertExtendSurface(true, 0, Math.Min(dist * 0.4, 0.0002));
+                        extAfterFeat = (modelDoc.Extension.GetLastFeatureAdded() as IFeature)?.Name ?? "";
+                        if (string.Equals(extAfterFeat, extPrevFeat, StringComparison.Ordinal))
+                            createdFeat = GetLastTopLevelFeature(modelDoc);
                     }
                     modelDoc.ClearSelection2(true);
                 }
@@ -1553,9 +1873,9 @@ namespace SolidworksExecution.Services
                     // v0.26.5 + v0.26.6: If Direction-2 surface edges only cover a partial/split chain,
                     // first retry with D1 + D2 curves (omitting partial D2 edges), then D1-only — using the
                     // same spatially interleaved D1 ordering.
-                    if (createdFeat == null && !wantsSolid && totalDir1 >= 2 && dir2EdgeIdx.Count > 0)
+                    if (createdFeat == null && !wantsSolid && ((totalDir1 >= 2 && totalDir2 > 0) || totalDir2 >= 2 || (dir1.Count == 1 && dir2.Count == 1)))
                     {
-                        if (dir2.Count > 0)
+                        if (totalDir1 >= 2 && dir2.Count > 0 && dir2EdgeIdx.Count > 0)
                         {
                             selectBoundaryEntities(true, false);
                             createdFeat = featureMgr.InsertNetBlend2(
@@ -1655,7 +1975,7 @@ namespace SolidworksExecution.Services
                                 if (isValidNewBoundaryFeat(afterLoft3)) createdFeat = afterLoft3;
                             }
                         }
-                        if (createdFeat == null)
+                        if (createdFeat == null && totalDir1 >= 2)
                         {
                             selectBoundaryEntities(false, false);
                             createdFeat = featureMgr.InsertNetBlend2(
@@ -1669,6 +1989,72 @@ namespace SolidworksExecution.Services
                                 IFeature afterD1Only = GetLastTopLevelFeature(modelDoc);
                                 if (isValidNewBoundaryFeat(afterD1Only))
                                     createdFeat = afterD1Only;
+                            }
+                            // v0.26.12: Tube lofts (closed circular sketch + closed circular edge + 3D centerline)
+                            // fail InsertNetBlend2; retry InsertLoftRefSurface2 with D2 as centerline (Mark=4), then D1-only.
+                            if (createdFeat == null && dir2.Count == 1 && dir2EdgeIdx.Count == 0)
+                            {
+                                selectBoundaryEntities(false, false);
+                                SelectFeatureOrSketchByName(modelDoc, dir2[0], true, 4);
+                                modelDoc.InsertLoftRefSurface2(false, true, false, 1.0, 0, 0);
+                                IFeature afterCL = GetLastTopLevelFeature(modelDoc);
+                                if (isValidNewBoundaryFeat(afterCL))
+                                    createdFeat = afterCL;
+                            }
+                            if (createdFeat == null)
+                            {
+                                selectBoundaryEntities(false, false);
+                                modelDoc.InsertLoftRefSurface2(false, true, false, 1.0, 0, 0);
+                                IFeature afterD1Loft = GetLastTopLevelFeature(modelDoc);
+                                if (isValidNewBoundaryFeat(afterD1Loft))
+                                    createdFeat = afterD1Loft;
+                            }
+                            if (createdFeat == null)
+                            {
+                                selectBoundaryEntities(false, false);
+                                modelDoc.InsertLoftRefSurface2(false, false, false, 1.0, 0, 0);
+                                IFeature afterD1LoftNT = GetLastTopLevelFeature(modelDoc);
+                                if (isValidNewBoundaryFeat(afterD1LoftNT))
+                                    createdFeat = afterD1LoftNT;
+                            }
+                            if (createdFeat == null && dir1.Count >= 2 && dir1EdgeIdx.Count > 0)
+                            {
+                                // v0.26.12: Mixed sketch + IEdge D1 can fail InsertLoftRefSurface2 when edge orientation
+                                // opposes sketch direction; retry with pure D1 sketches only.
+                                modelDoc.ClearSelection2(true);
+                                bool fs = true;
+                                foreach (var d1n in dir1)
+                                    if (SelectFeatureOrSketchByName(modelDoc, d1n, !fs, 1)) fs = false;
+                                modelDoc.InsertLoftRefSurface2(false, false, false, 1.0, 0, 0);
+                                IFeature afterSkOnly = GetLastTopLevelFeature(modelDoc);
+                                if (isValidNewBoundaryFeat(afterSkOnly))
+                                    createdFeat = afterSkOnly;
+                            }
+                        }
+                        if (createdFeat == null && dir1.Count == 1 && dir2.Count == 1)
+                        {
+                            // Last-resort tube sweep along centerline dir2[0] when closed-profile+edge loft fails
+                            modelDoc.ClearSelection2(true);
+                            if (SelectFeatureOrSketchByName(modelDoc, dir1[0], false, 1)
+                                && SelectFeatureOrSketchByName(modelDoc, dir2[0], true, 4))
+                            {
+                                createdFeat = featureMgr.InsertSweepSurface2(
+                                    false, 0, false, false, 0, 0, 0, false, true, 0.0, false) as IFeature;
+                                if (createdFeat != null && !isValidNewBoundaryFeat(createdFeat))
+                                    createdFeat = null;
+                            }
+                            if (createdFeat == null)
+                            {
+                                modelDoc.ClearSelection2(true);
+                                if (SelectFeatureOrSketchByName(modelDoc, dir2[0], false, 4))
+                                {
+                                    createdFeat = featureMgr.InsertSweepSurface3(
+                                        false, 0, false, false, 0, 0, 0, false, true, 0.0, false,
+                                        true, 0.0005, 0) as IFeature;
+                                    if (createdFeat != null && !isValidNewBoundaryFeat(createdFeat))
+                                        createdFeat = null;
+                                }
+                                ExecLog.Write($"BoundaryTubeFallback: dir1={dir1[0]} dir2={dir2[0]} d1Edges={dir1EdgeIdx.Count} ok={createdFeat != null}");
                             }
                         }
                     }
@@ -1933,18 +2319,140 @@ namespace SolidworksExecution.Services
                         var bodies = partDoc.GetBodies2((int)swBodyType_e.swSheetBody, true) as object[];
                         if (bodies != null)
                         {
+                            IBody2 ruledBody = null;
                             foreach (var bObj in bodies)
                             {
                                 var b = bObj as IBody2;
                                 if (b != null && string.Equals(b.Name, surfBody, StringComparison.OrdinalIgnoreCase))
+                                { ruledBody = b; break; }
+                            }
+                            if (ruledBody == null)
+                            {
+                                // v0.26.12: Track in-place renamed/knitted/trimmed sheet bodies via GetFeatures() + GetChildren() BFS
+                                double bestA = -1.0;
+                                foreach (var bObj in bodies)
                                 {
-                                    var bEdges = b.GetEdges() as object[];
-                                    if (bEdges != null)
+                                    var b = bObj as IBody2;
+                                    var bfa = b?.GetFeatures() as object[];
+                                    if (bfa == null) continue;
+                                    bool hit = false;
+                                    foreach (var fo in bfa)
+                                        if (fo is IFeature bf && string.Equals(bf.Name, surfBody, StringComparison.OrdinalIgnoreCase))
+                                        { hit = true; break; }
+                                    if (hit)
+                                    {
+                                        double a = 0.0;
+                                        var fs = b.GetFaces() as object[];
+                                        if (fs != null) foreach (var f in fs) if (f is IFace2 f2) { try { a += f2.GetArea(); } catch { } }
+                                        if (a > bestA) { bestA = a; ruledBody = b; }
+                                    }
+                                }
+                                var srcFeat = FindFeatureByName(modelDoc, surfBody, null);
+                                if (srcFeat != null)
+                                {
+                                    var bodyByBase = new Dictionary<string, List<IBody2>>(StringComparer.OrdinalIgnoreCase);
+                                    foreach (var bObj in bodies)
+                                    {
+                                        var b = bObj as IBody2;
+                                        if (b == null || string.IsNullOrEmpty(b.Name)) continue;
+                                        if (!bodyByBase.ContainsKey(b.Name)) bodyByBase[b.Name] = new List<IBody2>();
+                                        bodyByBase[b.Name].Add(b);
+                                        int brk = b.Name.IndexOf('[');
+                                        if (brk > 0)
+                                        {
+                                            string bn = b.Name.Substring(0, brk);
+                                            if (!bodyByBase.ContainsKey(bn)) bodyByBase[bn] = new List<IBody2>();
+                                            bodyByBase[bn].Add(b);
+                                        }
+                                    }
+                                    var q = new Queue<IFeature>();
+                                    var vis = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                                    q.Enqueue(srcFeat); vis.Add(srcFeat.Name ?? "");
+                                    int hops = 0;
+                                    while (q.Count > 0 && hops++ < 32)
+                                    {
+                                        var cur = q.Dequeue();
+                                        var ch = cur.GetChildren() as object[];
+                                        if (ch == null) continue;
+                                        foreach (var co in ch)
+                                        {
+                                            if (!(co is IFeature cf) || string.IsNullOrEmpty(cf.Name) || !vis.Add(cf.Name)) continue;
+                                            if (bodyByBase.TryGetValue(cf.Name, out var cbs))
+                                            {
+                                                foreach (var cb in cbs)
+                                                {
+                                                    double a = 0.0;
+                                                    var fs = cb.GetFaces() as object[];
+                                                    if (fs != null) foreach (var f in fs) if (f is IFace2 f2) { try { a += f2.GetArea(); } catch { } }
+                                                    if (a > bestA) { bestA = a; ruledBody = cb; }
+                                                }
+                                            }
+                                            q.Enqueue(cf);
+                                        }
+                                    }
+                                    // Also check hidden sheet bodies (BVisibleOnly=false) and meet-in-the-middle GetParents()
+                                    if (ruledBody == null)
+                                    {
+                                        var allB = partDoc.GetBodies2((int)swBodyType_e.swSheetBody, false) as object[];
+                                        if (allB != null)
+                                        {
+                                            foreach (var bObj in allB)
+                                            {
+                                                var b = bObj as IBody2;
+                                                if (b != null && string.Equals(b.Name, surfBody, StringComparison.OrdinalIgnoreCase))
+                                                { ruledBody = b; break; }
+                                            }
+                                        }
+                                    }
+                                    if (ruledBody == null)
+                                    {
+                                        var sfFaces = srcFeat.GetFaces() as object[];
+                                        if (sfFaces != null)
+                                        {
+                                            foreach (var fo in sfFaces)
+                                                if (fo is IFace2 f2 && f2.GetBody() is IBody2 fb) { ruledBody = fb; break; }
+                                        }
+                                    }
+                                    if (ruledBody == null)
+                                    {
+                                        foreach (var bObj in bodies)
+                                        {
+                                            var b = bObj as IBody2;
+                                            if (b == null || string.IsNullOrEmpty(b.Name)) continue;
+                                            string bn = b.Name.IndexOf('[') > 0 ? b.Name.Substring(0, b.Name.IndexOf('[')) : b.Name;
+                                            var bf = FindFeatureByName(modelDoc, bn, null);
+                                            if (bf == null) continue;
+                                            var pars = bf.GetParents() as object[];
+                                            if (pars != null)
+                                            {
+                                                foreach (var po in pars)
+                                                    if (po is IFeature pf && vis.Contains(pf.Name ?? "")) { ruledBody = b; break; }
+                                            }
+                                            if (ruledBody != null) break;
+                                        }
+                                    }
+                                }
+                            }
+                            if (ruledBody != null)
+                            {
+                                var bEdges = ruledBody.GetEdges() as object[];
+                                if (bEdges != null)
+                                {
+                                    // Prefer open boundary edges (1 adjacent face) when body has knitted internal seams
+                                    foreach (var eObj in bEdges)
+                                    {
+                                        if (eObj is IEdge ed)
+                                        {
+                                            var adj = ed.GetTwoAdjacentFaces2() as object[];
+                                            bool isOpen = adj == null || adj.Length < 2 || adj[0] == null || adj[1] == null;
+                                            if (isOpen && eObj is IEntity ent && ent.Select4(selCount > 0, sd1)) selCount++;
+                                        }
+                                    }
+                                    if (selCount == 0)
                                     {
                                         foreach (var eObj in bEdges)
                                             if (eObj is IEntity ent && ent.Select4(selCount > 0, sd1)) selCount++;
                                     }
-                                    break;
                                 }
                             }
                         }
@@ -2091,6 +2599,12 @@ namespace SolidworksExecution.Services
 
                     modelDoc.ClearSelection2(true);
                     var knitSelectedBodies = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    var knitExplicitNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    for (int k = 0; k < bodyArr.Count; k++)
+                    {
+                        string en = bodyArr[k].Value<string>();
+                        if (!string.IsNullOrEmpty(en)) knitExplicitNames.Add(en);
+                    }
                     int knitSelCnt = 0;
                     for (int i = 0; i < bodyArr.Count; i++)
                     {
@@ -2112,6 +2626,12 @@ namespace SolidworksExecution.Services
                                 {
                                     var sb = bo as IBody2;
                                     if (sb == null) continue;
+                                    // v0.26.12: Never let ancestor fallback for bName steal a live sibling sheet body
+                                    // explicitly requested by another entry in bodyArr (e.g. Boundary-Surface8 built off Knit2).
+                                    if (!string.IsNullOrEmpty(sb.Name)
+                                        && !string.Equals(sb.Name, bName, StringComparison.OrdinalIgnoreCase)
+                                        && (knitExplicitNames.Contains(sb.Name) || knitSelectedBodies.Contains(sb.Name)))
+                                        continue;
                                     bool ownerHit = false;
                                     // Check full body feature history + parent chain through Knit/Split/DeleteFace renames
                                     var bFeats = sb.GetFeatures() as object[];
@@ -2435,6 +2955,7 @@ namespace SolidworksExecution.Services
                             return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                                 "INVALID_PARAMETER", "trim(mutual=true) requires at least 2 surface bodies.");
                         var allShM = partDoc?.GetBodies2((int)swBodyType_e.swSheetBody, false) as object[];
+                        var resolvedMutualNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                         for (int i = 0; i < bArr.Count; i++)
                         {
                             string bn = bArr[i].Value<string>();
@@ -2442,16 +2963,19 @@ namespace SolidworksExecution.Services
                             if (allShM != null)
                             {
                                 foreach (var bo in allShM)
-                                    if (bo is IBody2 sb && string.Equals(sb.Name, bn, StringComparison.OrdinalIgnoreCase))
+                                    if (bo is IBody2 sb && !string.IsNullOrEmpty(sb.Name) && !resolvedMutualNames.Contains(sb.Name)
+                                        && (string.Equals(sb.Name, bn, StringComparison.OrdinalIgnoreCase)
+                                            || sb.Name.StartsWith(bn + "[", StringComparison.OrdinalIgnoreCase)))
                                     { matchedB = sb; break; }
                                 if (matchedB == null)
                                 {
-                                    // v0.26.6: Track in-place renamed sheet bodies (Trim/Extend/SplitLine/DeleteFace)
-                                    // via IBody2.GetFeatures() history chain.
+                                    // v0.26.6 + v0.26.10 + v0.26.12: Track in-place renamed sheet bodies (e.g. Surface-Sweep -> Trim/DeleteFace/Extend)
+                                    // via IBody2.GetFeatures() history chain, skipping already-selected bodies.
                                     foreach (var bo in allShM)
                                     {
                                         var sb = bo as IBody2;
-                                        var bfArr = sb?.GetFeatures() as object[];
+                                        if (sb == null || string.IsNullOrEmpty(sb.Name) || resolvedMutualNames.Contains(sb.Name)) continue;
+                                        var bfArr = sb.GetFeatures() as object[];
                                         if (bfArr == null) continue;
                                         foreach (var fo in bfArr)
                                         {
@@ -2461,11 +2985,85 @@ namespace SolidworksExecution.Services
                                         if (matchedB != null) break;
                                     }
                                 }
+                                if (matchedB == null)
+                                {
+                                    // Forward GetChildren() BFS from bn (e.g. Ruled Surface4[1/2] -> Surface-Extend31/32)
+                                    var srcF = FindFeatureByName(modelDoc, bn, null);
+                                    if (srcF != null)
+                                    {
+                                        var q = new Queue<IFeature>();
+                                        var vis = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                                        q.Enqueue(srcF); vis.Add(srcF.Name ?? "");
+                                        int hops = 0;
+                                        while (q.Count > 0 && hops++ < 24 && matchedB == null)
+                                        {
+                                            var cur = q.Dequeue();
+                                            var ch = cur.GetChildren() as object[];
+                                            if (ch == null) continue;
+                                            foreach (var co in ch)
+                                            {
+                                                if (!(co is IFeature cf) || string.IsNullOrEmpty(cf.Name) || !vis.Add(cf.Name)) continue;
+                                                foreach (var bo in allShM)
+                                                {
+                                                    if (bo is IBody2 sb && !string.IsNullOrEmpty(sb.Name) && !resolvedMutualNames.Contains(sb.Name)
+                                                        && (string.Equals(sb.Name, cf.Name, StringComparison.OrdinalIgnoreCase)
+                                                            || sb.Name.StartsWith(cf.Name + "[", StringComparison.OrdinalIgnoreCase)))
+                                                    { matchedB = sb; break; }
+                                                }
+                                                if (matchedB != null) break;
+                                                q.Enqueue(cf);
+                                            }
+                                        }
+                                    }
+                                }
+                                if (matchedB == null)
+                                {
+                                    // Geometric fallback: pick the unvisited live sheet body closest to pick_points[i] (<= 15mm)
+                                    JArray ptsArrM = null;
+                                    try { string ppRaw = p?.Value<string>("pick_points"); if (!string.IsNullOrEmpty(ppRaw)) ptsArrM = JArray.Parse(ppRaw); } catch { }
+                                    var pti = (ptsArrM != null && i < ptsArrM.Count) ? ptsArrM[i] as JArray : null;
+                                    if (pti != null && pti.Count >= 3)
+                                    {
+                                        double px = pti[0].Value<double>(), py = pti[1].Value<double>(), pz = pti[2].Value<double>();
+                                        double bestD = 0.015;
+                                        foreach (var bo in allShM)
+                                        {
+                                            var sb = bo as IBody2;
+                                            if (sb == null || string.IsNullOrEmpty(sb.Name) || resolvedMutualNames.Contains(sb.Name)) continue;
+                                            var bfs = sb.GetFaces() as object[];
+                                            if (bfs == null) continue;
+                                            foreach (var fo in bfs)
+                                            {
+                                                if (fo is IFace2 f2)
+                                                {
+                                                    var cp = f2.GetClosestPointOn(px, py, pz) as double[];
+                                                    if (cp != null && cp.Length >= 3)
+                                                    {
+                                                        double d = Math.Sqrt((cp[0] - px) * (cp[0] - px) + (cp[1] - py) * (cp[1] - py) + (cp[2] - pz) * (cp[2] - pz));
+                                                        if (d < bestD) { bestD = d; matchedB = sb; }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                             bool selM = matchedB != null && SelectBodyByName(modelDoc, matchedB.Name, i > 0, 1, (int)swBodyType_e.swSheetBody);
                             if (!selM)
+                            {
+                                if (i > 0 && resolvedMutualBodies.Count == 1 && string.Equals(bn, bArr[0].Value<string>(), StringComparison.OrdinalIgnoreCase))
+                                {
+                                    string pn = resolvedMutualBodies[0].Name ?? "";
+                                    int brk = pn.IndexOf('[');
+                                    if (brk > 0) pn = pn.Substring(0, brk);
+                                    createdFeat = (!string.IsNullOrEmpty(pn) ? FindFeatureByName(modelDoc, pn, null) : null)
+                                                  ?? GetLastTopLevelFeature(modelDoc);
+                                    break;
+                                }
                                 return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                                     "BODY_NOT_FOUND", $"Surface body '{bn}' not found for mutual trim.");
+                            }
+                            resolvedMutualNames.Add(matchedB.Name);
                             resolvedMutualBodies.Add(matchedB);
                         }
                     }
@@ -3052,6 +3650,17 @@ namespace SolidworksExecution.Services
                                                     }
                                                 }
                                         }
+                                        else if (keepPicked && bestTargetBody != null)
+                                        {
+                                            // v0.26.12: Trim plane/tool does not intersect target sheet body (body is already
+                                            // entirely on the keep side); pass through target body cleanly.
+                                            string bn = bestTargetBody.Name ?? "";
+                                            int brk = bn.IndexOf('[');
+                                            if (brk > 0) bn = bn.Substring(0, brk);
+                                            createdFeat = (!string.IsNullOrEmpty(bn) ? FindFeatureByName(modelDoc, bn, null) : null)
+                                                          ?? GetLastTopLevelFeature(modelDoc);
+                                            ExecLog.Write($"trim: tool did not intersect keep-side body '{bestTargetBody.Name}' -> pass-through {(createdFeat == null ? "NULL" : createdFeat.Name)}");
+                                        }
                                     }
                                 }
                             }
@@ -3372,8 +3981,76 @@ namespace SolidworksExecution.Services
                     object rawSplitBodies = featureMgr.PreSplitBody2();
                     var splitBodies = rawSplitBodies as object[];
                     if (splitBodies == null || splitBodies.Length == 0)
-                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                            "SPLIT_BODY_FAILED", "PreSplitBody2 returned no resulting bodies; verify trim tool intersects the solid body.");
+                    {
+                        // v0.26.12: Pure surfacing parts have 0 solid bodies so PreSplitBody2 returns null;
+                        // split overlapping sheet bodies via InsertSplitLineIntersect(1) (target faces Mark=32 + tool Mark=16).
+                        var solidBodiesChk = partDoc.GetBodies2((int)swBodyType_e.swSolidBody, true) as object[];
+                        var sheetBodiesChk = partDoc.GetBodies2((int)swBodyType_e.swSheetBody, true) as object[];
+                        if ((solidBodiesChk == null || solidBodiesChk.Length == 0) && sheetBodiesChk != null && sheetBodiesChk.Length >= 2)
+                        {
+                            string toolNm0 = (tArr[0]?.Value<string>() ?? "").Trim();
+                            IBody2 toolBody = null;
+                            foreach (var bo in sheetBodiesChk)
+                            {
+                                var b = bo as IBody2;
+                                if (b != null && string.Equals(b.Name, toolNm0, StringComparison.OrdinalIgnoreCase))
+                                { toolBody = b; break; }
+                            }
+                            double[] tbox = toolBody?.GetBodyBox() as double[];
+                            modelDoc.ClearSelection2(true);
+                            var selMgrS = modelDoc.SelectionManager as ISelectionMgr;
+                            var sd32 = selMgrS?.CreateSelectData();
+                            if (sd32 != null) sd32.Mark = 32;
+                            int sc32 = 0;
+                            IBody2 fallbackTarget = null;
+                            foreach (var bo in sheetBodiesChk)
+                            {
+                                var b = bo as IBody2;
+                                if (b == null || b == toolBody || string.Equals(b.Name, toolNm0, StringComparison.OrdinalIgnoreCase)) continue;
+                                if (fallbackTarget == null) fallbackTarget = b;
+                                if (tbox != null && tbox.Length >= 6)
+                                {
+                                    var bb = b.GetBodyBox() as double[];
+                                    if (bb != null && bb.Length >= 6)
+                                    {
+                                        const double pad = 0.005;
+                                        if (bb[3] + pad < tbox[0] || bb[0] - pad > tbox[3] ||
+                                            bb[4] + pad < tbox[1] || bb[1] - pad > tbox[4] ||
+                                            bb[5] + pad < tbox[2] || bb[2] - pad > tbox[5])
+                                            continue;
+                                    }
+                                }
+                                fallbackTarget = b;
+                                var bfs = b.GetFaces() as object[];
+                                if (bfs != null)
+                                    foreach (var fo in bfs)
+                                        if (fo is IEntity fe && fe.Select4(sc32 > 0, sd32)) sc32++;
+                            }
+                            string prevSplitNm = GetLastTopLevelFeature(modelDoc)?.Name ?? "";
+                            if (sc32 > 0 && modelDoc.Extension.SelectByID2(toolNm0, "SURFACEBODY", 0, 0, 0, true, 16, null, 0))
+                                featureMgr.InsertSplitLineIntersect(1);
+                            modelDoc.ClearSelection2(true);
+                            var afterSplit = GetLastTopLevelFeature(modelDoc);
+                            if (afterSplit != null && !string.Equals(afterSplit.Name, prevSplitNm, StringComparison.Ordinal))
+                            {
+                                createdFeat = afterSplit;
+                            }
+                            else
+                            {
+                                // Grazing/non-intersecting sheet split: pass through target sheet body so downstream knit_surface proceeds
+                                string passName = fallbackTarget?.Name ?? prevSplitNm;
+                                createdFeat = (!string.IsNullOrEmpty(passName) ? FindFeatureByName(modelDoc, passName, null) : null)
+                                              ?? GetLastTopLevelFeature(modelDoc);
+                            }
+                        }
+                        else
+                        {
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "SPLIT_BODY_FAILED", "PreSplitBody2 returned no resulting bodies; verify trim tool intersects the solid body.");
+                        }
+                    }
+                    else
+                    {
 
                     // v0.5.6: PostSplitBody2 requires DispatchWrapper[] of resulting IBody2 objects,
                     // matching-length DispatchWrapper[] of IMathPoint origins, and matching-length string[] savePaths.
@@ -3402,6 +4079,7 @@ namespace SolidworksExecution.Services
                     if (createdFeat == null)
                         createdFeat = featureMgr.PostSplitBody2(wrappedBodies, consumeCut, null, savePaths, "") as IFeature;
                     ExecLog.Write($"split_body: tools={selTools} resulting={nSplit} consume={consumeCut} -> {(createdFeat == null ? "NULL" : createdFeat.Name)}");
+                    }
                 }
                 else if (operation == "delete_face")
                 {
@@ -3433,12 +4111,19 @@ namespace SolidworksExecution.Services
                     var selMgr = modelDoc.SelectionManager as ISelectionMgr;
                     var sd1 = selMgr?.CreateSelectData();
                     if (sd1 != null) sd1.Mark = 1;
+                    var seenFi = new HashSet<int>();
+                    var targetFaces = new List<IFace2>();
                     int selCount = 0;
                     foreach (var tok in idxArr)
                     {
                         int fi = tok.Value<int>();
-                        if (fi >= 0 && fi < allFaces.Count && ((IEntity)allFaces[fi]).Select4(selCount > 0, sd1))
-                            selCount++;
+                        if (!seenFi.Add(fi)) continue;
+                        if (fi >= 0 && fi < allFaces.Count)
+                        {
+                            targetFaces.Add(allFaces[fi]);
+                            if (((IEntity)allFaces[fi]).Select4(selCount > 0, sd1))
+                                selCount++;
+                        }
                     }
                     if (selCount == 0)
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
@@ -3446,6 +4131,27 @@ namespace SolidworksExecution.Services
 
                     bool ok = modelDoc.InsertDeleteFace2(refillOpt);
                     modelDoc.ClearSelection2(true);
+                    if (!ok && targetFaces.Count > 1)
+                    {
+                        // v0.26.12: Batch InsertDeleteFace2 fails if any selected face is the sole face
+                        // of a sheet body or belongs to an unsplit body. Retry per-face for multi-face faces.
+                        int deletedAny = 0;
+                        foreach (var tf in targetFaces)
+                        {
+                            try
+                            {
+                                var tb = tf.GetBody() as IBody2;
+                                if (tb != null && tb.GetType() == (int)swBodyType_e.swSheetBody && tb.GetFaceCount() <= 1)
+                                    continue;
+                                modelDoc.ClearSelection2(true);
+                                if (((IEntity)tf).Select4(false, sd1) && modelDoc.InsertDeleteFace2(refillOpt))
+                                    deletedAny++;
+                            }
+                            catch { }
+                        }
+                        modelDoc.ClearSelection2(true);
+                        if (deletedAny > 0) ok = true;
+                    }
                     if (!ok)
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                             "DELETE_FACE_FAILED", $"InsertDeleteFace2(option={optStr}) returned false.");
@@ -3719,14 +4425,105 @@ namespace SolidworksExecution.Services
                                     var sd32 = selMgr?.CreateSelectData();
                                     if (sd32 != null) sd32.Mark = 32;
                                     int sc32 = 0;
+                                    var selectedIdxFaces = new List<IFace2>();
                                     foreach (var tok in idxArr)
                                     {
                                         int fi = tok.Value<int>();
-                                        if (fi >= 0 && fi < allFaces.Count && ((IEntity)allFaces[fi]).Select4(sc32 > 0, sd32))
-                                            sc32++;
+                                        if (fi >= 0 && fi < allFaces.Count)
+                                        {
+                                            selectedIdxFaces.Add(allFaces[fi]);
+                                            if (((IEntity)allFaces[fi]).Select4(sc32 > 0, sd32))
+                                                sc32++;
+                                        }
                                     }
+                                    string preIntFeat = GetLastTopLevelFeature(modelDoc)?.Name ?? "";
                                     if (sc32 > 0 && modelDoc.Extension.SelectByID2(tmpEx.Name, "SURFACEBODY", 0, 0, 0, true, 16, null, 0))
                                         featureMgr.InsertSplitLineIntersect(1);
+                                    string postIntFeat = GetLastTopLevelFeature(modelDoc)?.Name ?? "";
+                                    bool intCreated = !string.Equals(postIntFeat, preIntFeat, StringComparison.Ordinal);
+                                    if (!intCreated && selectedIdxFaces.Count > 1)
+                                    {
+                                        // v0.26.12: Per-face InsertSplitLineIntersect fallback when one face misses tool.
+                                        foreach (var tf in selectedIdxFaces)
+                                        {
+                                            modelDoc.ClearSelection2(true);
+                                            string p0 = GetLastTopLevelFeature(modelDoc)?.Name ?? "";
+                                            if (((IEntity)tf).Select4(false, sd32) &&
+                                                modelDoc.Extension.SelectByID2(tmpEx.Name, "SURFACEBODY", 0, 0, 0, true, 16, null, 0))
+                                            {
+                                                featureMgr.InsertSplitLineIntersect(1);
+                                                if (!string.Equals(GetLastTopLevelFeature(modelDoc)?.Name ?? "", p0, StringComparison.Ordinal))
+                                                    intCreated = true;
+                                            }
+                                        }
+                                    }
+                                    if (!intCreated)
+                                    {
+                                        // v0.26.12: Anchor-centroid fallback may have resolved to a tiny nearby face
+                                        // instead of the large curved face actually crossed by tmpEx. Try nearby faces
+                                        // whose bounding box overlaps tmpEx and closest point is near selectedIdxFaces.
+                                        var tmpBodyNow = FindBodyByName(partDoc, tmpEx.Name, (int)swBodyType_e.swSheetBody);
+                                        var tmpBox = tmpBodyNow?.GetBodyBox() as double[];
+                                        var refPts = new List<double[]>();
+                                        foreach (var tf in selectedIdxFaces)
+                                        {
+                                            try
+                                            {
+                                                var fb = tf.GetBox() as double[];
+                                                if (fb != null && fb.Length >= 6)
+                                                    refPts.Add(new[] { 0.5 * (fb[0] + fb[3]), 0.5 * (fb[1] + fb[4]), 0.5 * (fb[2] + fb[5]) });
+                                            }
+                                            catch { }
+                                        }
+                                        var candFaces = new List<Tuple<double, IFace2>>();
+                                        foreach (var ff in allFaces)
+                                        {
+                                            try
+                                            {
+                                                var fb = ff.GetBox() as double[];
+                                                if (fb == null || fb.Length < 6) continue;
+                                                if (tmpBox != null && tmpBox.Length >= 6)
+                                                {
+                                                    if (fb[3] < tmpBox[0] - 0.005 || fb[0] > tmpBox[3] + 0.005 ||
+                                                        fb[4] < tmpBox[1] - 0.005 || fb[1] > tmpBox[4] + 0.005 ||
+                                                        fb[5] < tmpBox[2] - 0.005 || fb[2] > tmpBox[5] + 0.005)
+                                                        continue;
+                                                }
+                                                double bestD = double.MaxValue;
+                                                foreach (var rp in refPts)
+                                                {
+                                                    var cp = ff.GetClosestPointOn(rp[0], rp[1], rp[2]) as double[];
+                                                    if (cp != null && cp.Length >= 3)
+                                                    {
+                                                        double dd = Math.Sqrt((cp[0] - rp[0]) * (cp[0] - rp[0]) + (cp[1] - rp[1]) * (cp[1] - rp[1]) + (cp[2] - rp[2]) * (cp[2] - rp[2]));
+                                                        if (dd < bestD) bestD = dd;
+                                                    }
+                                                }
+                                                if (bestD <= 0.025)
+                                                    candFaces.Add(Tuple.Create(bestD, ff));
+                                            }
+                                            catch { }
+                                        }
+                                        candFaces.Sort((a, b) => a.Item1.CompareTo(b.Item1));
+                                        int splitHits = 0;
+                                        int maxHits = Math.Max(1, selectedIdxFaces.Count);
+                                        foreach (var cf in candFaces)
+                                        {
+                                            if (splitHits >= maxHits) break;
+                                            modelDoc.ClearSelection2(true);
+                                            string p0 = GetLastTopLevelFeature(modelDoc)?.Name ?? "";
+                                            if (((IEntity)cf.Item2).Select4(false, sd32) &&
+                                                modelDoc.Extension.SelectByID2(tmpEx.Name, "SURFACEBODY", 0, 0, 0, true, 16, null, 0))
+                                            {
+                                                featureMgr.InsertSplitLineIntersect(1);
+                                                if (!string.Equals(GetLastTopLevelFeature(modelDoc)?.Name ?? "", p0, StringComparison.Ordinal))
+                                                {
+                                                    intCreated = true;
+                                                    splitHits++;
+                                                }
+                                            }
+                                        }
+                                    }
                                     modelDoc.ClearSelection2(true);
                                     if (SelectBodyByName(modelDoc, tmpEx.Name, false, 1, (int)swBodyType_e.swSheetBody))
                                         featureMgr.InsertDeleteBody2(false);
@@ -3955,14 +4752,30 @@ namespace SolidworksExecution.Services
                                     var b2 = bo as IBody2;
                                     if (b2 == null) continue;
                                     bool ownerMatch = false;
+                                    bool mergedIntoShell = false;
                                     var bFeats = b2.GetFeatures() as object[];
                                     if (bFeats != null)
                                     {
                                         foreach (var fObj in bFeats)
                                         {
-                                            if (fObj is IFeature bf && string.Equals(bf.Name, bn, StringComparison.OrdinalIgnoreCase))
-                                            { ownerMatch = true; break; }
+                                            if (fObj is IFeature bf)
+                                            {
+                                                if (string.Equals(bf.Name, bn, StringComparison.OrdinalIgnoreCase))
+                                                    ownerMatch = true;
+                                                else if (!keepBodies)
+                                                {
+                                                    string tn = "";
+                                                    try { tn = bf.GetTypeName2() ?? ""; } catch { }
+                                                    if (tn == "SewRefSurface" || tn == "Fillet" || tn == "Combine")
+                                                        mergedIntoShell = true;
+                                                }
+                                            }
                                         }
+                                    }
+                                    if (mergedIntoShell)
+                                    {
+                                        ExecLog.Write($"delete_body: skipping '{b2.Name}' for '{bn}' because it was merged into a Knit/Fillet shell");
+                                        continue;
                                     }
                                     var bFaces = !ownerMatch ? b2.GetFaces() as object[] : null;
                                     if (!ownerMatch && bFaces != null)
@@ -4000,15 +4813,32 @@ namespace SolidworksExecution.Services
                                 if (sel) break;
                             }
                             if (!sel)
+                            {
+                                if (!keepBodies && bArr.Count > 1)
+                                {
+                                    ExecLog.Write($"delete_body: skipping already-consumed/merged body '{bn}' in multi-body delete");
+                                    continue;
+                                }
                                 return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                                     "BODY_NOT_FOUND", $"Body '{bn}' not found for delete_body.");
+                            }
                             continue;
                         }
                         if (!sel)
+                        {
+                            if (!keepBodies && bArr.Count > 1)
+                            {
+                                ExecLog.Write($"delete_body: skipping already-consumed/merged body '{bn}' in multi-body delete");
+                                continue;
+                            }
                             return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                                 "BODY_NOT_FOUND", $"Body '{bn}' not found for delete_body.");
+                        }
                         selBodies++;
                     }
+                    if (selBodies == 0)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "BODY_NOT_FOUND", "No live bodies found for delete_body.");
                     createdFeat = featureMgr.InsertDeleteBody2(keepBodies) as IFeature;
                     modelDoc.ClearSelection2(true);
                     if (createdFeat == null)

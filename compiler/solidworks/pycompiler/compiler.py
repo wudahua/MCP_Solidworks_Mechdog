@@ -653,8 +653,12 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
             frame_fn = None  # 2D coord transform for this node's entities (sketch frame fix)
             frame_mirror = False
             last_created_sketch = None
+            created_sketches = []
             for op in ops:
-                params = _fill_placeholders(op, last_resp, node_features, nid, ntype, last_created_sketch=last_created_sketch)
+                params = _fill_placeholders(
+                    op, last_resp, node_features, nid, ntype,
+                    last_created_sketch=last_created_sketch, created_sketches=created_sketches,
+                )
                 if frame_fn is not None and op.tool == "add_sketch_entity":
                     params = _transform_entity_params(params, frame_fn, frame_mirror)
                 elif frame_fn is not None and op.tool == "add_sketch_entities" and isinstance(params.get("segments"), list):
@@ -753,10 +757,11 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                         if (_mn[0] * _cn[0] + _mn[1] * _cn[1] + _mn[2] * _cn[2]) < -0.9:
                             sketch_normal_flipped[nid] = True
                             rec["sketch_normal_flipped"] = True
-                if op.tool == "create_sketch":
+                if op.tool in ("create_sketch", "create_3d_sketch"):
                     _sk_nm = ((resp.get("cadState") or {}).get("activeSketch"))
                     if _sk_nm:
                         last_created_sketch = _sk_nm
+                        created_sketches.append(_sk_nm)
                 src_frame = node.get("frame") or (
                     node["ref"].get("frame") if isinstance(node.get("ref"), dict) else None
                 )
@@ -1113,7 +1118,7 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
             for fset in node["face_sets"]:
                 rset = []
                 for fa in fset:
-                    fi, _ev = resolve_face_by_anchor(port, state_version, fa, node_id=node.get("id"))
+                    fi, _ev = resolve_face_by_anchor(port, state_version, fa, node_id=node.get("id"), allow_nearest_non_planar=True)
                     rset.append(fi)
                 resolved_sets.append(rset)
             return lowering.lower_fillet(node, full_round_face_sets=resolved_sets)
@@ -1291,12 +1296,61 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
     if ntype == "surface_sweep":
         circ = node.get("circular_profile") is True
         sk_name = None if circ else node_features.get(node["sketch"])
-        path_name = node_features.get(node["path"])
+        path_name = node_features.get(node["path"]) if node.get("path") else None
+        path_edge_indices = None
         if not circ and not sk_name:
             raise FeatureError("surface_sweep profile '%s' has no recorded runtime sketch name" % node["sketch"],
                                code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
-        if not path_name:
+        if node.get("path") and not path_name:
             raise FeatureError("surface_sweep path '%s' has no recorded runtime sketch/curve name" % node["path"],
+                               code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
+        if not path_name:
+            if isinstance(node.get("path_edges"), list) and node["path_edges"]:
+                try:
+                    path_edge_indices, _sv = resolve_edges_by_anchor(
+                        port, state_version, node["path_edges"], node_id=node.get("id"), allow_coincident=True
+                    )
+                except FeatureError:
+                    wide_anchors = [
+                        dict(a, snap_tol=max(float(a.get("snap_tol", 0.0) or 0.0), 0.005))
+                        if isinstance(a, dict) else a
+                        for a in node["path_edges"]
+                    ]
+                    try:
+                        path_edge_indices, _sv = resolve_edges_by_anchor(
+                            port, state_version, wide_anchors, node_id=node.get("id"), allow_coincident=True
+                        )
+                    except FeatureError:
+                        # v0.26.12: Fallback to colocated sketch_3d whose curve passes near path_edges[0]
+                        anc0 = node["path_edges"][0] if node["path_edges"] else None
+                        near = anc0.get("near") if isinstance(anc0, dict) else None
+                        if isinstance(near, list) and len(near) == 3 and isinstance(node_defs, dict):
+                            nx, ny, nz = float(near[0]), float(near[1]), float(near[2])
+                            best_sk = None
+                            for cand_id, cand_def in node_defs.items():
+                                if not isinstance(cand_def, dict) or cand_def.get("type") != "sketch_3d":
+                                    continue
+                                cand_nm = node_features.get(cand_id)
+                                if not cand_nm:
+                                    continue
+                                for ent in (cand_def.get("profile") or []):
+                                    if not isinstance(ent, dict) or ent.get("construction") is True:
+                                        continue
+                                    pts = ent.get("points")
+                                    if isinstance(pts, list) and len(pts) >= 6 and len(pts) % 3 == 0:
+                                        for j in range(0, len(pts) - 2, 3):
+                                            dx, dy, dz = pts[j] - nx, pts[j+1] - ny, pts[j+2] - nz
+                                            d = (dx*dx + dy*dy + dz*dz) ** 0.5
+                                            if d <= 0.008 and (best_sk is None or d < best_sk[0]):
+                                                best_sk = (d, cand_nm)
+                            if best_sk is not None:
+                                path_name = best_sk[1]
+                        if not path_name:
+                            raise
+            elif isinstance(node.get("path_edge_indices"), list) and node["path_edge_indices"]:
+                path_edge_indices = list(node["path_edge_indices"])
+        if not path_name and not path_edge_indices:
+            raise FeatureError("surface_sweep requires path or resolvable path_edges",
                                code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
         guide_names = None
         if node.get("guide_curves"):
@@ -1307,7 +1361,9 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
                     raise FeatureError("surface_sweep guide_curve '%s' has no recorded runtime sketch name" % gid,
                                        code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
                 guide_names.append(gnm)
-        return lowering.lower_surface_sweep(node, sk_name, path_name, guide_names=guide_names)
+        return lowering.lower_surface_sweep(
+            node, sk_name, path_name=path_name, path_edge_indices=path_edge_indices, guide_names=guide_names
+        )
     if ntype == "surface_loft":
         names = []
         for pid in node["profiles"]:
@@ -1334,14 +1390,27 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
                                code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
         return lowering.lower_surface_planar(node, nm)
     if ntype == "surface_offset":
+        resolved_fidx = None
+        if isinstance(node.get("face_anchors"), list) and node["face_anchors"]:
+            fidx_list = []
+            for anc in node["face_anchors"]:
+                try:
+                    fi, _info = resolve_face_by_anchor(port, state_version, anc, node_id=node.get("id"), allow_nearest_non_planar=True)
+                    if fi not in fidx_list:
+                        fidx_list.append(fi)
+                except FeatureError:
+                    pass
+            if fidx_list:
+                resolved_fidx = fidx_list
         s_nm = None
-        if node.get("surface"):
+        if not resolved_fidx and node.get("surface"):
             sid = node["surface"]
             s_nm = node_features.get(sid)
             if not s_nm:
                 raise FeatureError("surface_offset target '%s' has no recorded runtime surface name" % sid,
                                    code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
-        return lowering.lower_surface_offset(node, surface_body_name=s_nm)
+        node_eff = dict(node, face_indices=resolved_fidx) if resolved_fidx else node
+        return lowering.lower_surface_offset(node_eff, surface_body_name=s_nm)
     if ntype == "surface_extend":
         s_nm = None
         fallback_s_nm = None
@@ -1368,10 +1437,20 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
         if isinstance(node.get("edge_anchors"), list) and node["edge_anchors"]:
             try:
                 resolved_ext_edges, _ev = resolve_edges_by_anchor(
-                    port, state_version, node["edge_anchors"], node_id=node.get("id")
+                    port, state_version, node["edge_anchors"], node_id=node.get("id"), allow_coincident=True
                 )
             except FeatureError:
-                resolved_ext_edges = None
+                try:
+                    wide_ext = [
+                        dict(a, snap_tol=max(float(a.get("snap_tol", 0.0) or 0.0), 0.005))
+                        if isinstance(a, dict) else a
+                        for a in node["edge_anchors"]
+                    ]
+                    resolved_ext_edges, _ev = resolve_edges_by_anchor(
+                        port, state_version, wide_ext, node_id=node.get("id"), allow_coincident=True
+                    )
+                except FeatureError:
+                    resolved_ext_edges = None
         return lowering.lower_surface_extend(
             node,
             surface_body_name=s_nm,
@@ -1555,32 +1634,102 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
                         continue
                     pts = ent.get("points")
                     if isinstance(pts, list) and len(pts) >= 6 and len(pts) % 3 == 0:
-                        mid_i = (len(pts) // 3 // 2) * 3
-                        dx, dy, dz = pts[mid_i] - nx, pts[mid_i + 1] - ny, pts[mid_i + 2] - nz
-                        d = (dx * dx + dy * dy + dz * dz) ** 0.5
-                        if d <= 0.002 and (best is None or d < best[0]):
-                            best = (d, cand_nm)
+                        ast, aen = anchor.get("start"), anchor.get("end")
+                        if isinstance(ast, list) and len(ast) >= 3 and isinstance(aen, list) and len(aen) >= 3:
+                            p0, p1 = pts[:3], pts[-3:]
+                            d_f2 = sum((p0[k]-ast[k])**2 for k in range(3)) ** 0.5 + sum((p1[k]-aen[k])**2 for k in range(3)) ** 0.5
+                            d_r2 = sum((p0[k]-aen[k])**2 for k in range(3)) ** 0.5 + sum((p1[k]-ast[k])**2 for k in range(3)) ** 0.5
+                            if min(d_f2, d_r2) > 0.006:
+                                continue
+                            for j in range(0, len(pts) - 2, 3):
+                                dx, dy, dz = pts[j] - nx, pts[j + 1] - ny, pts[j + 2] - nz
+                                d = (dx * dx + dy * dy + dz * dz) ** 0.5
+                                if d <= 0.008 and (best is None or d < best[0]):
+                                    best = (d, cand_nm)
+                        else:
+                            mid_i = (len(pts) // 3 // 2) * 3
+                            dx, dy, dz = pts[mid_i] - nx, pts[mid_i + 1] - ny, pts[mid_i + 2] - nz
+                            d = (dx * dx + dy * dy + dz * dz) ** 0.5
+                            if d <= 0.002 and (best is None or d < best[0]):
+                                best = (d, cand_nm)
             return best[1] if best is not None else None
 
+        pre_ops = []
+        synth_idx = 0
+        synth_mids = {}
+
+        def _synth_curve_from_anchor(anchor):
+            nonlocal synth_idx
+            if not isinstance(anchor, dict):
+                return None
+            st, md, en = anchor.get("start"), anchor.get("near"), anchor.get("end")
+            if not (isinstance(st, list) and len(st) >= 3 and isinstance(md, list) and len(md) >= 3 and isinstance(en, list) and len(en) >= 3):
+                return None
+            # Never synthesize a degenerate open spline for a closed edge (start == end, e.g. circle/loop);
+            # return None so 5mm wide_anc snaps to the actual closed surface edge.
+            chord = sum((float(st[k]) - float(en[k])) ** 2 for k in range(3)) ** 0.5
+            if chord < 1e-4:
+                return None
+            sag = sum((float(md[k]) - 0.5 * (float(st[k]) + float(en[k]))) ** 2 for k in range(3)) ** 0.5
+            if anchor.get("kind") == "line" or chord < 0.002 or sag < 5e-5:
+                seg = {"kind": "line", "x1": float(st[0]), "y1": float(st[1]), "z1": float(st[2]),
+                       "x2": float(en[0]), "y2": float(en[1]), "z2": float(en[2])}
+            else:
+                seg = {"kind": "spline", "points": [
+                    float(st[0]), float(st[1]), float(st[2]),
+                    float(md[0]), float(md[1]), float(md[2]),
+                    float(en[0]), float(en[1]), float(en[2]),
+                ]}
+            sk3_node = {"id": f"__synth_{synth_idx}", "type": "sketch_3d", "profile": [seg]}
+            pre_ops.extend(lowering.lower_sketch_3d(sk3_node))
+            tok = f"<<SYNTH_SKETCH_{synth_idx}>>"
+            synth_mids[tok] = (float(md[0]), float(md[1]), float(md[2]))
+            synth_idx += 1
+            return tok
+
+        # Record edge midpoints for any resolved profile_edges so mixed edge+sketch+synth D1 can be sorted monotonically
+        edge_idx_to_mid = {}
         p_eidx = [int(i) for i in (node.get("profile_edge_indices") or [])]
         d2_eidx = [int(i) for i in (node.get("dir2_edge_indices") or [])]
         if node.get("profile_edges"):
             for anc in node["profile_edges"]:
                 try:
                     resolved_p, _ = resolve_edges_by_anchor(
-                        port, state_version, [anc], node_id=node.get("id"))
+                        port, state_version, [anc], node_id=node.get("id"), allow_coincident=True)
                     p_eidx.extend(resolved_p)
+                    if isinstance(anc, dict) and isinstance(anc.get("near"), list) and len(anc["near"]) >= 3:
+                        for ei in resolved_p:
+                            edge_idx_to_mid[ei] = (float(anc["near"][0]), float(anc["near"][1]), float(anc["near"][2]))
                 except FeatureError:
                     sk3_nm = _match_colocated_sketch_3d(anc)
-                    if sk3_nm:
+                    if sk3_nm and sk3_nm not in p_names and (not d2_names or sk3_nm not in d2_names):
                         if node.get("profile_edges_first"):
                             p_names.insert(0, sk3_nm)
                         else:
                             p_names.append(sk3_nm)
-                    elif len(p_names) + len(p_eidx) >= 2:
-                        continue
                     else:
-                        raise
+                        # v0.26.12: Prefer exact start/mid/end 3D curve synthesis over fuzzy 5mm edge snap
+                        # so we never accidentally snap to an unrelated nearby circle/fillet edge.
+                        synth_tok = _synth_curve_from_anchor(anc)
+                        if synth_tok:
+                            if node.get("profile_edges_first"):
+                                p_names.insert(0, synth_tok)
+                            else:
+                                p_names.append(synth_tok)
+                        else:
+                            try:
+                                wide_anc = {k: v for k, v in anc.items() if k != "kind"} if isinstance(anc, dict) else anc
+                                if isinstance(wide_anc, dict):
+                                    wide_anc["snap_tol"] = max(float(wide_anc.get("snap_tol", 0.0) or 0.0), 0.005)
+                                resolved_pw, _ = resolve_edges_by_anchor(
+                                    port, state_version, [wide_anc], node_id=node.get("id"), allow_coincident=True)
+                                for ei in resolved_pw:
+                                    if ei not in p_eidx:
+                                        p_eidx.append(ei)
+                            except FeatureError:
+                                if len(p_names) + len(p_eidx) >= 2 or (len(p_names) + len(p_eidx) >= 1 and (d2_names or d2_eidx or node.get("direction2_edges"))):
+                                    continue
+                                raise
         if node.get("direction2_edges"):
             for anc in node["direction2_edges"]:
                 # v0.26.7: When D2 already has >= 2 sketch curves and a direction2_edge is co-located
@@ -1593,22 +1742,37 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
                     continue
                 try:
                     resolved_d2, _ = resolve_edges_by_anchor(
-                        port, state_version, [anc], node_id=node.get("id"))
+                        port, state_version, [anc], node_id=node.get("id"), allow_coincident=True)
                     d2_eidx.extend(resolved_d2)
                 except FeatureError:
                     sk3_nm = _match_colocated_sketch_3d(anc)
-                    if sk3_nm:
+                    if sk3_nm and sk3_nm not in p_names and (not d2_names or sk3_nm not in d2_names):
                         if d2_names is None:
                             d2_names = []
                         d2_names.append(sk3_nm)
-                    elif len(p_names) + len(p_eidx) >= 2:
-                        continue
                     else:
-                        raise
+                        synth_tok = _synth_curve_from_anchor(anc)
+                        if synth_tok:
+                            if d2_names is None:
+                                d2_names = []
+                            d2_names.append(synth_tok)
+                        else:
+                            try:
+                                wide_anc = {k: v for k, v in anc.items() if k != "kind"} if isinstance(anc, dict) else anc
+                                if isinstance(wide_anc, dict):
+                                    wide_anc["snap_tol"] = max(float(wide_anc.get("snap_tol", 0.0) or 0.0), 0.005)
+                                resolved_d2w, _ = resolve_edges_by_anchor(
+                                    port, state_version, [wide_anc], node_id=node.get("id"), allow_coincident=True)
+                                for ei in resolved_d2w:
+                                    if ei not in d2_eidx:
+                                        d2_eidx.append(ei)
+                            except FeatureError:
+                                if len(p_names) + len(p_eidx) >= 2 or (len(p_names) + len(p_eidx) >= 1 and (d2_names or d2_eidx or node.get("direction2_edges"))):
+                                    continue
+                                raise
         # v0.26.6: Pure-Python mixed Direction-1 interleaving + disconnected multi-spline sketch isolation.
         # Only activates when a sketch profile lies strictly between outer profile_edges (e.g. PS5 n89
         # centreFrontSurf: left edge at X=-38mm, center sketch at X=0, right edge at X=+38mm).
-        pre_ops = []
         dir1_sequence = None
         if len(p_names) == 1 and len(p_eidx) >= 2 and len(node.get("profile_edges") or []) == len(p_eidx) and isinstance(node_defs, dict):
             edge_pts = [tuple(float(v) for v in anc["near"][:3]) for anc in node["profile_edges"]]
@@ -1680,6 +1844,53 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
                     items.sort(key=lambda it: (it[1][0] - pA[0]) * vx + (it[1][1] - pA[1]) * vy + (it[1][2] - pA[2]) * vz)
                     dir1_sequence = [it[0] for it in items]
 
+        # v0.26.12: When mixed sketch + synthesized 3D curves (+ optional resolved edges) produce >= 3 D1 items,
+        # sort them monotonically along the farthest-pair 3D axis so profile_edges_first never produces a bowtie.
+        if dir1_sequence is None and len(p_names) + len(p_eidx) >= 3 and (synth_mids or edge_idx_to_mid) and isinstance(node_defs, dict):
+            nm_to_mid = dict(synth_mids)
+            for pid in raw_pids:
+                pnm = node_features.get(pid)
+                pdef = node_defs.get(pid)
+                if pnm and isinstance(pdef, dict) and pnm not in nm_to_mid:
+                    if pdef.get("type") == "sketch_3d":
+                        for ent in (pdef.get("profile") or []):
+                            if not isinstance(ent, dict) or ent.get("construction"):
+                                continue
+                            if ent.get("kind") == "line":
+                                nm_to_mid[pnm] = (
+                                    0.5 * (float(ent["x1"]) + float(ent["x2"])),
+                                    0.5 * (float(ent["y1"]) + float(ent["y2"])),
+                                    0.5 * (float(ent["z1"]) + float(ent["z2"])),
+                                )
+                                break
+                            pts = ent.get("points")
+                            if isinstance(pts, list) and len(pts) >= 6:
+                                mi = (len(pts) // 3 // 2) * 3
+                                nm_to_mid[pnm] = (float(pts[mi]), float(pts[mi + 1]), float(pts[mi + 2]))
+                                break
+                    elif pdef.get("type") == "sketch" and isinstance(pdef.get("frame"), dict):
+                        o = pdef["frame"].get("origin")
+                        if isinstance(o, list) and len(o) >= 3:
+                            nm_to_mid[pnm] = (float(o[0]), float(o[1]), float(o[2]))
+            if all(nm in nm_to_mid for nm in p_names) and all(ei in edge_idx_to_mid for ei in p_eidx):
+                all_items = [(f"sketch:{nm}", nm_to_mid[nm]) for nm in p_names] + [(f"edge:{ei}", edge_idx_to_mid[ei]) for ei in p_eidx]
+                bp, md2 = (0, 1), -1.0
+                for ia in range(len(all_items)):
+                    for ib in range(ia + 1, len(all_items)):
+                        pa, pb = all_items[ia][1], all_items[ib][1]
+                        d2 = sum((pb[k] - pa[k]) ** 2 for k in range(3))
+                        if d2 > md2:
+                            md2 = d2
+                            bp = (ia, ib)
+                if md2 > 1e-10:
+                    pA, pB = all_items[bp[0]][1], all_items[bp[1]][1]
+                    vx, vy, vz = pB[0] - pA[0], pB[1] - pA[1], pB[2] - pA[2]
+                    all_items.sort(key=lambda it: (it[1][0] - pA[0]) * vx + (it[1][1] - pA[1]) * vy + (it[1][2] - pA[2]) * vz)
+                    if not p_eidx:
+                        p_names = [it[0].split("sketch:", 1)[1] for it in all_items]
+                    else:
+                        dir1_sequence = [it[0] for it in all_items]
+
         return pre_ops + lowering.lower_surface_boundary(
             node, p_names, dir2_names=d2_names,
             profile_edge_indices=p_eidx or None,
@@ -1729,7 +1940,7 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
     if ntype == "delete_face":
         if not node.get("face_indices") and node.get("faces"):
             fidx = [
-                int(resolve_face_by_anchor(port, state_version, anc, node_id=node.get("id"))[0])
+                int(resolve_face_by_anchor(port, state_version, anc, node_id=node.get("id"), allow_nearest_non_planar=True)[0])
                 for anc in node["faces"]
             ]
             node = dict(node, face_indices=fidx)
@@ -1744,7 +1955,7 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
     if ntype == "split_line":
         if not node.get("face_indices") and node.get("faces"):
             fidx = [
-                int(resolve_face_by_anchor(port, state_version, anc, node_id=node.get("id"))[0])
+                int(resolve_face_by_anchor(port, state_version, anc, node_id=node.get("id"), allow_nearest_non_planar=True)[0])
                 for anc in node["faces"]
             ]
             node = dict(node, face_indices=fidx)
@@ -1772,7 +1983,7 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
     if ntype == "move_face":
         if not node.get("face_indices") and node.get("faces"):
             fidx = [
-                int(resolve_face_by_anchor(port, state_version, anc, node_id=node.get("id"))[0])
+                int(resolve_face_by_anchor(port, state_version, anc, node_id=node.get("id"), allow_nearest_non_planar=True)[0])
                 for anc in node["faces"]
             ]
             node = dict(node, face_indices=fidx)
@@ -1783,14 +1994,35 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
             node = dict(node, edge_indices=list(eidx))
         return lowering.lower_var_fillet(node)
     if ntype == "ruled_surface":
+        resolved_re = None
+        if isinstance(node.get("edge_anchors"), list) and node["edge_anchors"]:
+            re_list = []
+            for anc in node["edge_anchors"]:
+                try:
+                    ri, _ = resolve_edges_by_anchor(port, state_version, [anc], node_id=node.get("id"), allow_coincident=True)
+                    for ei in ri:
+                        if ei not in re_list:
+                            re_list.append(ei)
+                except FeatureError:
+                    try:
+                        wa = dict(anc, snap_tol=max(float(anc.get("snap_tol", 0.0) or 0.0), 0.012)) if isinstance(anc, dict) else anc
+                        ri, _ = resolve_edges_by_anchor(port, state_version, [wa], node_id=node.get("id"), allow_coincident=True)
+                        for ei in ri:
+                            if ei not in re_list:
+                                re_list.append(ei)
+                    except FeatureError:
+                        pass
+            if re_list:
+                resolved_re = re_list
         s_nm = None
-        if node.get("surface"):
+        if not resolved_re and node.get("surface"):
             sid = node["surface"]
             s_nm = node_features.get(sid)
             if not s_nm:
                 raise FeatureError("ruled_surface target '%s' has no recorded runtime surface name" % sid,
                                    code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
-        return lowering.lower_ruled_surface(node, surface_body_name=s_nm)
+        node_eff = dict(node, edge_indices=resolved_re) if resolved_re else node
+        return lowering.lower_ruled_surface(node_eff, surface_body_name=s_nm)
     if ntype == "dome":
         return lowering.lower_dome(node)
     if ntype == "delete_body":
@@ -1810,7 +2042,7 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
         if node.get("faces") and not node.get("face_indices"):
             fidx = []
             for fa in node["faces"]:
-                fi, _ = resolve_face_by_anchor(port, state_version, fa, node_id=node.get("id"))
+                fi, _ = resolve_face_by_anchor(port, state_version, fa, node_id=node.get("id"), allow_nearest_non_planar=True)
                 fidx.append(fi)
         sname = node_features.get(node["surface"]) if node.get("surface") else None
         return lowering.lower_untrim_surface(node, surface_name=sname, face_indices=fidx)
@@ -1819,7 +2051,7 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
         if node.get("faces") and not node.get("face_indices"):
             fidx = []
             for fa in node["faces"]:
-                fi, _ = resolve_face_by_anchor(port, state_version, fa, node_id=node.get("id"))
+                fi, _ = resolve_face_by_anchor(port, state_version, fa, node_id=node.get("id"), allow_nearest_non_planar=True)
                 fidx.append(fi)
         return lowering.lower_draft(node, face_indices=fidx)
     if ntype == "trim_surface":
@@ -1894,14 +2126,22 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
     raise FeatureError("unknown node type '%s'" % ntype, code="UNKNOWN_NODE_TYPE", node_id=node.get("id"))
 
 
-def _fill_placeholders(op, last_resp, node_features, nid, ntype, last_created_sketch=None):
+def _fill_placeholders(op, last_resp, node_features, nid, ntype, last_created_sketch=None, created_sketches=None):
     """Substitute runtime-name sentinels in op params (returns a copy only when needed):
       - FROM_PREV_FEATURE -> the PREVIOUS op's created feature name (cadState.features[0]) —
         how an offset plane's / pattern axis's RUNTIME name (localized, 'Düzlem1'/'Eksen1')
         reaches the very next op;
+      - <<SYNTH_SKETCH_k>> -> the k-th sketch created in pre_ops for this node;
       - node_feature(id) -> the feature name recorded when node <id> executed — how a
         circular_pattern references its seed feature across nodes."""
     def _fill(v):
+        if isinstance(v, str) and "<<SYNTH_SKETCH_" in v and created_sketches:
+            out_s = v
+            for idx_s, sk_nm_s in enumerate(created_sketches):
+                tok = f"<<SYNTH_SKETCH_{idx_s}>>"
+                if tok in out_s:
+                    out_s = out_s.replace(tok, sk_nm_s)
+            v = out_s
         if v == lowering.FROM_PREV_FEATURE or (isinstance(v, str) and lowering.FROM_PREV_FEATURE in v):
             feats = ((last_resp or {}).get("cadState") or {}).get("features") or []
             prev_nm = feats[0] if (feats and feats[0]) else last_created_sketch
@@ -1924,7 +2164,7 @@ def _fill_placeholders(op, last_resp, node_features, nid, ntype, last_created_sk
 
     if not any(
         v == lowering.FROM_PREV_FEATURE
-        or (isinstance(v, str) and lowering.FROM_PREV_FEATURE in v)
+        or (isinstance(v, str) and (lowering.FROM_PREV_FEATURE in v or "<<SYNTH_SKETCH_" in v))
         or lowering.parse_node_feature(v) is not None
         for v in op.params.values()
     ):

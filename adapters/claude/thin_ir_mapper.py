@@ -1171,18 +1171,29 @@ def _surface_extrude_node(feature: dict, block: dict) -> dict:
 
 
 def _surface_offset_node(feature: dict, block: dict, feature_name_to_id: dict[str, str]) -> dict:
-    """Wave S5-D (v0.15.3): Map ISurfaceOffsetFeatureData -> IR surface_offset node."""
+    """Wave S5-D (v0.15.3) + v0.26.12: Map ISurfaceOffsetFeatureData -> IR surface_offset node (with face_anchors)."""
     name = feature.get("name")
     dist = block.get("distance")
     if not isinstance(dist, (int, float)) or dist < 0:
         raise ThinIrMappingError("RESOLVER_GAP", f"{name}: surface_offset requires distance >= 0")
     ps = block.get("parent_surface")
     sid = feature_name_to_id.get(ps) if isinstance(ps, str) else None
-    if not sid:
+    f_anchors = []
+    for fa in (block.get("face_anchors") or []):
+        if isinstance(fa, dict) and _is_valid_3d_point(fa.get("point")):
+            anc = {"near": [float(v) for v in fa["point"][:3]]}
+            if isinstance(fa.get("normal"), list) and len(fa["normal"]) >= 3:
+                anc["normal"] = [float(v) for v in fa["normal"][:3]]
+            f_anchors.append(anc)
+    if not sid and not f_anchors:
         raise ThinIrMappingError(
             "RESOLVER_GAP",
             f"{name}: surface_offset parent_surface {ps!r} was not mapped to an earlier surface node")
-    node = {"type": "surface_offset", "surface": sid, "distance": float(dist)}
+    node: dict[str, Any] = {"type": "surface_offset", "distance": float(dist)}
+    if sid:
+        node["surface"] = sid
+    if f_anchors:
+        node["face_anchors"] = f_anchors
     if block.get("flip") is True:
         node["reversed"] = True
     return node
@@ -1289,6 +1300,10 @@ def _surface_boundary_node(feature: dict, block: dict, ensure_curve_id) -> dict:
         for e in (raw_list or []):
             if isinstance(e, dict) and _is_valid_3d_point(e.get("mid")):
                 anc: dict = {"near": [float(v) for v in e["mid"]]}
+                if _is_valid_3d_point(e.get("start")):
+                    anc["start"] = [float(v) for v in e["start"][:3]]
+                if _is_valid_3d_point(e.get("end")):
+                    anc["end"] = [float(v) for v in e["end"][:3]]
                 if isinstance(e.get("kind"), str) and e["kind"]:
                     anc["kind"] = e["kind"]
                 if isinstance(e.get("length"), (int, float)) and not isinstance(e.get("length"), bool) and e["length"] > 0:
@@ -1424,31 +1439,57 @@ def _solid_loft_node(feature: dict, block: dict, ensure_curve_id, unrecovered=No
 
 
 def _surface_sweep_node(feature: dict, block: dict, ensure_curve_id) -> dict:
-    """v0.24.0: Map SweepRefSurface (sweep with is_surface=True) -> IR surface_sweep node."""
+    """v0.24.0 / v0.26.12: Map SweepRefSurface (sweep with is_surface=True) -> IR surface_sweep node (including edge paths)."""
     name = feature.get("name", "Surface-Sweep")
     prof_name = block.get("profile_sketch")
     path_name = block.get("path_sketch")
     pcurves = block.get("parent_curves") or []
-    if (not prof_name or not path_name) and len(pcurves) >= 2:
+    p_edges = []
+    for e in (block.get("path_edges") or []):
+        if isinstance(e, dict) and _is_valid_3d_point(e.get("mid")):
+            anc = {"near": [float(v) for v in e["mid"][:3]]}
+            if isinstance(e.get("kind"), str) and e["kind"]:
+                anc["kind"] = e["kind"]
+            if isinstance(e.get("length"), (int, float)) and e["length"] > 0:
+                anc["length"] = float(e["length"])
+            p_edges.append(anc)
+    if (not prof_name or (not path_name and not p_edges)) and len(pcurves) >= 2:
         prof_name = prof_name or pcurves[0]
-        path_name = path_name or pcurves[1]
-    elif not path_name and len(pcurves) == 1 and block.get("circular_profile") is True:
+        if not path_name and not p_edges:
+            cand = pcurves[1]
+            # Don't confuse base sketch of a `<N>` derived profile (e.g. Sketch329<4> & Sketch329) with path
+            if isinstance(prof_name, str) and prof_name.startswith(cand + "<"):
+                pass
+            else:
+                path_name = cand
+    elif not path_name and not p_edges and len(pcurves) == 1 and block.get("circular_profile") is True:
         path_name = pcurves[0]
     prof_id = ensure_curve_id(prof_name) if prof_name else None
+    if not prof_id and isinstance(prof_name, str) and "<" in prof_name:
+        prof_id = ensure_curve_id(prof_name.split("<", 1)[0])
     path_id = ensure_curve_id(path_name) if path_name else None
-    if block.get("circular_profile") is True and path_id:
+    if not path_id and isinstance(path_name, str) and "<" in path_name:
+        path_id = ensure_curve_id(path_name.split("<", 1)[0])
+    if block.get("circular_profile") is True and (path_id or p_edges):
         node: dict[str, Any] = {
             "type": "surface_sweep",
-            "path": path_id,
             "circular_profile": True,
             "circular_diameter": float(block.get("circular_diameter") or 0.0),
         }
-    elif prof_id and path_id:
-        node = {"type": "surface_sweep", "sketch": prof_id, "path": path_id}
+        if path_id:
+            node["path"] = path_id
+        else:
+            node["path_edges"] = p_edges
+    elif prof_id and (path_id or p_edges):
+        node = {"type": "surface_sweep", "sketch": prof_id}
+        if path_id:
+            node["path"] = path_id
+        else:
+            node["path_edges"] = p_edges
     else:
         raise ThinIrMappingError(
             "VOCABULARY_GAP",
-            f"{name}: surface_sweep requires resolvable profile ({prof_name}) and path ({path_name}) sketches")
+            f"{name}: surface_sweep requires resolvable profile ({prof_name}) and path ({path_name} / path_edges={len(p_edges)})")
     gcurves = block.get("guide_curves") or []
     gids = [cid for g in gcurves if isinstance(g, str) for cid in (ensure_curve_id(g),) if cid]
     if gids:
@@ -1534,24 +1575,111 @@ def _rib_node(feature: dict, block: dict, ensure_curve_id) -> dict:
 
 
 def _surface_loft_node(feature: dict, block: dict, ensure_curve_id, nodes: Optional[list] = None) -> dict:
-    """v0.16.0 + v0.23.0 + v0.26.7: Map surface loft (BlendRefSurface) -> IR surface_boundary with guide_curves & tangency.
-    When a 2-parent surface loft combines a multi-line disconnected 3DSketch (SelectionManager Open Group
-    profiles) with a single guide spline, split the disconnected lines into individual 1-line sketch_3d
-    profile nodes and place the guide spline in direction2_curves.
+    """v0.16.0 + v0.23.0 + v0.26.7 + v0.26.12: Map surface loft (BlendRefSurface) -> IR surface_boundary
+    with guide_curves, tangency, and outer boundary_edges fallback for edge-based lofts.
     """
     name = feature.get("name")
-    pcurves = [p for p in (block.get("parent_curves") or block.get("parent_features") or []) if isinstance(p, str)]
+    pcurves = [p for p in (block.get("parent_curves") or []) if isinstance(p, str)]
     cids = []
     for pn in pcurves:
         cid = ensure_curve_id(pn)
+        if not cid and "<" in pn:
+            cid = ensure_curve_id(pn.split("<", 1)[0])
         if cid and cid not in cids:
             cids.append(cid)
+    # v0.26.12: Edge-based BlendRefSurface fallback using outer boundary_edges of the loft's faces.
+    raw_bedges = [e for e in (block.get("boundary_edges") or []) if isinstance(e, dict) and _is_valid_3d_point(e.get("mid"))]
+    if len(cids) < 2 and raw_bedges:
+        def _mk_anc(e):
+            anc = {"near": [float(v) for v in e["mid"][:3]]}
+            if _is_valid_3d_point(e.get("start")):
+                anc["start"] = [float(v) for v in e["start"][:3]]
+            if _is_valid_3d_point(e.get("end")):
+                anc["end"] = [float(v) for v in e["end"][:3]]
+            if isinstance(e.get("kind"), str) and e["kind"]:
+                anc["kind"] = e["kind"]
+            if isinstance(e.get("length"), (int, float)) and e["length"] > 0:
+                anc["length"] = float(e["length"])
+            return anc
+
+        def _shares_endpoint(ea, eb, tol=2e-4):
+            pts_a = [ea.get("start"), ea.get("end")]
+            pts_b = [eb.get("start"), eb.get("end")]
+            for pa in pts_a:
+                if not _is_valid_3d_point(pa):
+                    continue
+                for pb in pts_b:
+                    if not _is_valid_3d_point(pb):
+                        continue
+                    if ((pa[0]-pb[0])**2 + (pa[1]-pb[1])**2 + (pa[2]-pb[2])**2) ** 0.5 < tol:
+                        return True
+            return False
+
+        # Partition boundary edges into opposite pairs (D1 profile_edges vs D2 direction2_edges)
+        d1_edges, d2_edges = [], []
+        if len(raw_bedges) == 4:
+            e0 = raw_bedges[0]
+            opp_idx = next((i for i in range(1, 4) if not _shares_endpoint(e0, raw_bedges[i])), 2)
+            d1_edges = [_mk_anc(e0), _mk_anc(raw_bedges[opp_idx])]
+            d2_edges = [_mk_anc(raw_bedges[i]) for i in range(1, 4) if i != opp_idx]
+        elif len(raw_bedges) >= 2:
+            d1_edges = [_mk_anc(raw_bedges[0]), _mk_anc(raw_bedges[len(raw_bedges) // 2])]
+            d2_edges = [_mk_anc(raw_bedges[i]) for i in range(len(raw_bedges)) if i not in (0, len(raw_bedges) // 2)]
+        else:
+            d1_edges = [_mk_anc(raw_bedges[0])]
+
+        node: dict[str, Any] = {"type": "surface_boundary", "profiles": list(cids)}
+        if d1_edges:
+            node["profile_edges"] = d1_edges
+        if d2_edges:
+            node["direction2_edges"] = d2_edges
+        if block.get("maintain_tangency") is True:
+            node["merge_tangent_faces"] = True
+        return node
     if len(cids) < 2:
         raise ThinIrMappingError(
             "RESOLVER_GAP",
-            f"{name}: surface loft requires >= 2 resolvable curve profiles (got {len(cids)} from {pcurves})")
+            f"{name}: surface loft requires >= 2 resolvable curve profiles (got {len(cids)} from {pcurves}, boundary_edges={len(raw_bedges)})")
     gcurves = block.get("guide_curves") or []
     gids = [cid for g in gcurves if isinstance(g, str) for cid in (ensure_curve_id(g),) if cid and cid not in cids]
+    # v0.26.12: When BlendRefSurface lacks ILoftFeatureData (definition_available=False) and mixes
+    # >= 2 planar 2D sketch cross-sections with 1+ 3D sketch splines, the 3D sketch(es) are guide
+    # curves (direction2_curves), not cross-section profiles (e.g. PS5 Surface-Loft1).
+    if block.get("definition_available") is False and not gids and isinstance(nodes, list):
+        by_id_p = {nd.get("id"): nd for nd in nodes if isinstance(nd, dict)}
+        sk2 = [cid for cid in cids if (by_id_p.get(cid) or {}).get("type") == "sketch"]
+        sk3 = [cid for cid in cids if (by_id_p.get(cid) or {}).get("type") == "sketch_3d"]
+        if len(cids) >= 3 and len(sk2) >= 2 and sk3 and len(sk2) + len(sk3) == len(cids):
+            cids = sk2
+            gids = sk3
+        elif len(cids) == 2 and len(sk2) == 1 and len(sk3) == 1 and raw_bedges:
+            # v0.26.12: Tube loft between 1 2D sketch profile + 1 surface edge profile along 1 3D guide spline
+            # (e.g. PS5 Surface-Loft8: Sketch359 -> Surface-Sweep9 end edge along 3DSketch51).
+            sk2_orig = ((by_id_p.get(sk2[0]) or {}).get("frame") or {}).get("origin")
+            best_e = raw_bedges[0]
+            if _is_valid_3d_point(sk2_orig) and len(raw_bedges) >= 2:
+                best_e = max(
+                    raw_bedges,
+                    key=lambda e: sum((e["mid"][k] - sk2_orig[k]) ** 2 for k in range(3)),
+                )
+            anc_e = {"near": [float(v) for v in best_e["mid"][:3]]}
+            if _is_valid_3d_point(best_e.get("start")):
+                anc_e["start"] = [float(v) for v in best_e["start"][:3]]
+            if _is_valid_3d_point(best_e.get("end")):
+                anc_e["end"] = [float(v) for v in best_e["end"][:3]]
+            if isinstance(best_e.get("kind"), str) and best_e["kind"]:
+                anc_e["kind"] = best_e["kind"]
+            if isinstance(best_e.get("length"), (int, float)) and best_e["length"] > 0:
+                anc_e["length"] = float(best_e["length"])
+            node = {
+                "type": "surface_boundary",
+                "profiles": sk2,
+                "profile_edges": [anc_e],
+                "direction2_curves": sk3,
+            }
+            if block.get("maintain_tangency") is True:
+                node["merge_tangent_faces"] = True
+            return node
     if len(cids) == 2 and isinstance(nodes, list):
         by_id = {nd.get("id"): nd for nd in nodes if isinstance(nd, dict)}
         for idx_multi, idx_guide in ((0, 1), (1, 0)):
@@ -1710,14 +1838,26 @@ def _ruled_surface_node(feature: dict, block: dict, feature_name_to_id: dict[str
         raise ThinIrMappingError("RESOLVER_GAP", f"{name}: ruled_surface requires positive distance")
     pfs = [p for p in (block.get("parent_features") or []) if isinstance(p, str)]
     sid = next((feature_name_to_id[p] for p in pfs if p in feature_name_to_id), None)
-    if not sid:
+    e_anchors = []
+    for ea in (block.get("edge_anchors") or []):
+        if isinstance(ea, dict) and _is_valid_3d_point(ea.get("mid")):
+            anc = {"near": [float(v) for v in ea["mid"][:3]]}
+            if isinstance(ea.get("kind"), str) and ea["kind"]:
+                anc["kind"] = ea["kind"]
+            if isinstance(ea.get("length"), (int, float)) and ea["length"] > 0:
+                anc["length"] = float(ea["length"])
+            e_anchors.append(anc)
+    if not sid and not e_anchors:
         raise ThinIrMappingError("RESOLVER_GAP", f"{name}: ruled_surface lacks mapped parent surface node (parents={pfs})")
-    node = {
+    node: dict[str, Any] = {
         "type": "ruled_surface",
-        "surface": sid,
         "ruled_type": str(block.get("ruled_type") or "normal"),
         "distance": float(dist),
     }
+    if sid:
+        node["surface"] = sid
+    if e_anchors:
+        node["edge_anchors"] = e_anchors
     if block.get("trim_and_knit") is True:
         node["trim_and_knit"] = True
     if block.get("connect_surface") is False:
@@ -1761,10 +1901,17 @@ def _trim_surface_node(
     is_mutual = str(block.get("trim_type") or "standard").lower() == "mutual"
     if is_mutual:
         sbs = []
+        mapped_raw = []
         for tn in tools_raw:
             sid = feature_name_to_id.get(tn)
-            if sid and sid not in sbs:
-                sbs.append(sid)
+            if sid:
+                mapped_raw.append(sid)
+                if sid not in sbs:
+                    sbs.append(sid)
+        # v0.26.12: Multi-body surface features (e.g. Ruled Surface with connect_surface=False)
+        # can mutually trim their own 2+ sheet bodies (tools=['Ruled Surface5', 'Ruled Surface5']).
+        if len(sbs) < 2 and len(mapped_raw) >= 2:
+            sbs = mapped_raw
         if len(sbs) < 2:
             raise ThinIrMappingError(
                 "RESOLVER_GAP",

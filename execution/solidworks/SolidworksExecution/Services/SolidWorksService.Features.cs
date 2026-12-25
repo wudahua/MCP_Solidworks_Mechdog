@@ -2605,6 +2605,35 @@ namespace SolidworksExecution.Services
                                 }
                             }
                         }
+                        if (set1Faces.Count == 1 && set2Faces.Count == 1)
+                        {
+                            var b1s = set1Faces[0].GetBox() as double[];
+                            var b2s = set2Faces[0].GetBox() as double[];
+                            if (b1s != null && b2s != null && b1s.Length >= 6 && b2s.Length >= 6 &&
+                                Math.Abs(b1s[0] - b2s[0]) < 1e-5 && Math.Abs(b1s[1] - b2s[1]) < 1e-5 && Math.Abs(b1s[2] - b2s[2]) < 1e-5 &&
+                                Math.Abs(b1s[3] - b2s[3]) < 1e-5 && Math.Abs(b1s[4] - b2s[4]) < 1e-5 && Math.Abs(b1s[5] - b2s[5]) < 1e-5)
+                            {
+                                // v0.26.12: Both anchors resolved to the same face; expand Set 2 to adjacent faces.
+                                var adjExp = new List<IFace2>();
+                                var eArrS = set1Faces[0].GetEdges() as object[];
+                                if (eArrS != null)
+                                    foreach (var eo in eArrS)
+                                    {
+                                        var adj = (eo as IEdge)?.GetTwoAdjacentFaces2() as object[];
+                                        if (adj == null) continue;
+                                        foreach (var ao in adj)
+                                            if (ao is IFace2 af && !ReferenceEquals(af, set1Faces[0]))
+                                                adjExp.Add(af);
+                                    }
+                                if (adjExp.Count > 0) set2Faces = adjExp;
+                            }
+                        }
+                        if (set2Faces.Count == 0 && set1Faces.Count > 0)
+                        {
+                            // v0.26.12: Both anchors resolved to the same 1-face sheet body; keep set1 as placeholder
+                            // so Fallback E2/E3 can locate the adjacent multi-face knitted sheet body seam.
+                            set2Faces = new List<IFace2>(set1Faces);
+                        }
                         if (set2Faces.Count == 0)
                             return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                                 "FACE_NOT_FOUND", "Face fillet could not find adjacent Set 2 faces on the target body.");
@@ -2779,6 +2808,302 @@ namespace SolidworksExecution.Services
                                         }
                                     }
                                 }
+                            }
+                        }
+                        if (ffFeat == null)
+                        {
+                            // v0.26.12 Fallback D: Try without TrimAndAttach(64) and with gentle radius step-down
+                            // for freeform sheet-body face fillets where local curvature is slightly tighter than nominal rFace.
+                            foreach (double rScale in new[] { 1.0, 0.75, 0.5, 0.25, 0.15 })
+                            {
+                                double rTry = rFace * rScale;
+                                if (rTry < 1e-4) continue;
+                                foreach (int oTry in (rScale == 1.0 ? new[] { optsFR } : new[] { optsFF, optsFR }))
+                                {
+                                    foreach (bool swap in new[] { false, true })
+                                    {
+                                        modelDoc.ClearSelection2(true);
+                                        int sc = 0;
+                                        var first = swap ? set2Faces : set1Faces;
+                                        var second = swap ? set1Faces : set2Faces;
+                                        foreach (var f1 in first) if ((f1 as IEntity)?.Select4(sc > 0, sd2) ?? false) sc++;
+                                        foreach (var f2 in second) if ((f2 as IEntity)?.Select4(sc > 0, sd4) ?? false) sc++;
+                                        ffFeat = modelDoc.FeatureManager.FeatureFillet3(
+                                            oTry, rTry, 0.0, conicTypeFF != 0 ? conicRhoFF : 0.0,
+                                            (int)swFeatureFilletType_e.swFeatureFilletType_Face,
+                                            0, conicTypeFF,
+                                            null, null, null, null, null, null, null) as IFeature;
+                                        if (ffFeat != null)
+                                        {
+                                            ExecLog.Write($"add_edge_feature face_fillet(Fallback D r={rTry:F5} opts={oTry} swap={swap}): -> {ffFeat.Name}");
+                                            break;
+                                        }
+                                    }
+                                    if (ffFeat != null) break;
+                                }
+                                if (ffFeat != null) break;
+                            }
+                        }
+                        if (ffFeat == null && set1Faces.Count > 0 && set2Faces.Count > 0)
+                        {
+                            // v0.26.12 Fallback E: If set1 and set2 belong to two sheet/solid bodies whose direct pair failed
+                            // (e.g. centroid-based face resolution picked a neighbor face on the same body),
+                            // find the closest face-pair between body(set1) and body(set2) (or adjacent faces of set1/set2).
+                            // v0.26.12 Fallback E: First try adjacent faces on the same body as set1Faces[0]
+                            // (handles centroid-anchor mis-resolution of set2 to another body), ordered by proximity to set2Faces[0].
+                            var b2Box = set2Faces[0].GetBox() as double[];
+                            double[] b2Ctr = (b2Box != null && b2Box.Length >= 6)
+                                ? new[] { 0.5 * (b2Box[0] + b2Box[3]), 0.5 * (b2Box[1] + b2Box[4]), 0.5 * (b2Box[2] + b2Box[5]) }
+                                : null;
+                            var adj1List = new List<Tuple<double, IFace2>>();
+                            var eArrS1 = set1Faces[0].GetEdges() as object[];
+                            if (eArrS1 != null)
+                            {
+                                foreach (var eo in eArrS1)
+                                {
+                                    var adj = (eo as IEdge)?.GetTwoAdjacentFaces2() as object[];
+                                    if (adj == null) continue;
+                                    foreach (var ao in adj)
+                                    {
+                                        if (!(ao is IFace2 af) || ReferenceEquals(af, set1Faces[0])) continue;
+                                        double dist = 0.0;
+                                        if (b2Ctr != null)
+                                        {
+                                            var ab = af.GetBox() as double[];
+                                            if (ab != null && ab.Length >= 6)
+                                            {
+                                                double dx = 0.5 * (ab[0] + ab[3]) - b2Ctr[0];
+                                                double dy = 0.5 * (ab[1] + ab[4]) - b2Ctr[1];
+                                                double dz = 0.5 * (ab[2] + ab[5]) - b2Ctr[2];
+                                                dist = Math.Sqrt(dx * dx + dy * dy + dz * dz);
+                                            }
+                                        }
+                                        adj1List.Add(Tuple.Create(dist, af));
+                                    }
+                                }
+                            }
+                            adj1List.Sort((a, b) => a.Item1.CompareTo(b.Item1));
+                            foreach (var pair in adj1List)
+                            {
+                                foreach (double rScale in new[] { 1.0, 0.75, 0.5, 0.25, 0.15 })
+                                {
+                                    foreach (bool swap in new[] { false, true })
+                                    {
+                                        modelDoc.ClearSelection2(true);
+                                        var fA = swap ? pair.Item2 : set1Faces[0];
+                                        var fB = swap ? set1Faces[0] : pair.Item2;
+                                        if (((fA as IEntity)?.Select4(false, sd2) ?? false) &&
+                                            ((fB as IEntity)?.Select4(true, sd4) ?? false))
+                                        {
+                                            ffFeat = modelDoc.FeatureManager.FeatureFillet3(
+                                                optsFF, rFace * rScale, 0.0, conicTypeFF != 0 ? conicRhoFF : 0.0,
+                                                (int)swFeatureFilletType_e.swFeatureFilletType_Face,
+                                                0, conicTypeFF,
+                                                null, null, null, null, null, null, null) as IFeature;
+                                            if (ffFeat != null)
+                                            {
+                                                ExecLog.Write($"add_edge_feature face_fillet(Fallback E set1-adj r={rFace * rScale:F5} swap={swap}): -> {ffFeat.Name}");
+                                                break;
+                                            }
+                                        }
+                                    }
+                                    if (ffFeat != null) break;
+                                }
+                                if (ffFeat != null) break;
+                            }
+                            if (ffFeat == null)
+                            {
+                                // v0.26.12 Fallback E2: Cross-body sheet face fillet — find faces on other bodies
+                                // whose bounding box is within 2*rFace of set1Faces[0], sorted by proximity to set2Faces[0].
+                                var s1Box = set1Faces[0].GetBox() as double[];
+                                var s1Body = set1Faces[0].GetBody() as IBody2;
+                                double pad = Math.Max(0.01, 2.0 * rFace);
+                                var crossCands = new List<Tuple<double, IFace2>>();
+                                if (s1Box != null && s1Box.Length >= 6)
+                                {
+                                    foreach (var candF in allFacesFR)
+                                    {
+                                        if (ReferenceEquals(candF, set1Faces[0])) continue;
+                                        var cb = candF.GetBody() as IBody2;
+                                        if (s1Body != null && cb != null && string.Equals(s1Body.Name, cb.Name, StringComparison.Ordinal)) continue;
+                                        var fbox = candF.GetBox() as double[];
+                                        if (fbox == null || fbox.Length < 6) continue;
+                                        if (fbox[3] < s1Box[0] - pad || fbox[0] > s1Box[3] + pad ||
+                                            fbox[4] < s1Box[1] - pad || fbox[1] > s1Box[4] + pad ||
+                                            fbox[5] < s1Box[2] - pad || fbox[2] > s1Box[5] + pad)
+                                            continue;
+                                        double dist = 0.0;
+                                        if (b2Ctr != null)
+                                        {
+                                            var cp = candF.GetClosestPointOn(b2Ctr[0], b2Ctr[1], b2Ctr[2]) as double[];
+                                            if (cp != null && cp.Length >= 3)
+                                                dist = Math.Sqrt((cp[0] - b2Ctr[0]) * (cp[0] - b2Ctr[0]) + (cp[1] - b2Ctr[1]) * (cp[1] - b2Ctr[1]) + (cp[2] - b2Ctr[2]) * (cp[2] - b2Ctr[2]));
+                                        }
+                                        crossCands.Add(Tuple.Create(dist, candF));
+                                    }
+                                    crossCands.Sort((a, b) => a.Item1.CompareTo(b.Item1));
+                                    int triedCross = 0;
+                                    foreach (var cc in crossCands)
+                                    {
+                                        if (triedCross++ >= 6) break;
+                                        foreach (double rScale in new[] { 1.0, 0.5, 0.25 })
+                                        {
+                                            foreach (bool swap in new[] { false, true })
+                                            {
+                                                modelDoc.ClearSelection2(true);
+                                                var fA = swap ? cc.Item2 : set1Faces[0];
+                                                var fB = swap ? set1Faces[0] : cc.Item2;
+                                                if (((fA as IEntity)?.Select4(false, sd2) ?? false) &&
+                                                    ((fB as IEntity)?.Select4(true, sd4) ?? false))
+                                                {
+                                                    ffFeat = modelDoc.FeatureManager.FeatureFillet3(
+                                                        optsFF, rFace * rScale, 0.0, conicTypeFF != 0 ? conicRhoFF : 0.0,
+                                                        (int)swFeatureFilletType_e.swFeatureFilletType_Face,
+                                                        0, conicTypeFF,
+                                                        null, null, null, null, null, null, null) as IFeature;
+                                                    if (ffFeat != null)
+                                                    {
+                                                        ExecLog.Write($"add_edge_feature face_fillet(Fallback E2 cross-body r={rFace * rScale:F5} swap={swap}): -> {ffFeat.Name}");
+                                                        break;
+                                                    }
+                                                }
+                                            }
+                                            if (ffFeat != null) break;
+                                        }
+                                        if (ffFeat != null) break;
+                                    }
+                                }
+                            }
+                            if (ffFeat == null)
+                            {
+                                // v0.26.12 Fallback E3: When centroid anchor landed on an unknitted 1-face sheet
+                                // instead of an adjacent multi-face knitted sheet body, find adjacent face pairs
+                                // on the closest multi-face sheet body near set1/set2 and try face fillet there.
+                                var s1Box3 = set1Faces[0].GetBox() as double[];
+                                double[] s1Ctr3 = (s1Box3 != null && s1Box3.Length >= 6)
+                                    ? new[] { 0.5 * (s1Box3[0] + s1Box3[3]), 0.5 * (s1Box3[1] + s1Box3[4]), 0.5 * (s1Box3[2] + s1Box3[5]) }
+                                    : null;
+                                var sheetBodies3 = (modelDoc as IPartDoc)?.GetBodies2((int)swBodyType_e.swSheetBody, true) as object[];
+                                var multiCands = new List<Tuple<double, IFace2, IFace2>>();
+                                if (sheetBodies3 != null && s1Ctr3 != null)
+                                {
+                                    foreach (var sbObj in sheetBodies3)
+                                    {
+                                        var sb3 = sbObj as IBody2;
+                                        if (sb3 == null || sb3.GetFaceCount() < 2) continue;
+                                        var sbFaces = sb3.GetFaces() as object[];
+                                        if (sbFaces == null) continue;
+                                        foreach (var fo in sbFaces)
+                                        {
+                                            if (!(fo is IFace2 fA)) continue;
+                                            var cpA = fA.GetClosestPointOn(s1Ctr3[0], s1Ctr3[1], s1Ctr3[2]) as double[];
+                                            if (cpA == null || cpA.Length < 3) continue;
+                                            double dA = Math.Sqrt((cpA[0] - s1Ctr3[0]) * (cpA[0] - s1Ctr3[0]) + (cpA[1] - s1Ctr3[1]) * (cpA[1] - s1Ctr3[1]) + (cpA[2] - s1Ctr3[2]) * (cpA[2] - s1Ctr3[2]));
+                                            if (dA > 0.030) continue;
+                                            var eArrA = fA.GetEdges() as object[];
+                                            if (eArrA == null) continue;
+                                            foreach (var eo in eArrA)
+                                            {
+                                                var adj = (eo as IEdge)?.GetTwoAdjacentFaces2() as object[];
+                                                if (adj == null) continue;
+                                                foreach (var ao in adj)
+                                                {
+                                                    if (!(ao is IFace2 fB) || ReferenceEquals(fA, fB)) continue;
+                                                    double dB = dA;
+                                                    if (b2Ctr != null)
+                                                    {
+                                                        var cpB = fB.GetClosestPointOn(b2Ctr[0], b2Ctr[1], b2Ctr[2]) as double[];
+                                                        if (cpB != null && cpB.Length >= 3)
+                                                            dB += Math.Sqrt((cpB[0] - b2Ctr[0]) * (cpB[0] - b2Ctr[0]) + (cpB[1] - b2Ctr[1]) * (cpB[1] - b2Ctr[1]) + (cpB[2] - b2Ctr[2]) * (cpB[2] - b2Ctr[2]));
+                                                    }
+                                                    multiCands.Add(Tuple.Create(dB, fA, fB));
+                                                }
+                                            }
+                                        }
+                                    }
+                                    multiCands.Sort((a, b) => a.Item1.CompareTo(b.Item1));
+                                    int triedM = 0;
+                                    foreach (var mc in multiCands)
+                                    {
+                                        if (triedM++ >= 6) break;
+                                        foreach (double rScale in new[] { 1.0, 0.5, 0.25 })
+                                        {
+                                            foreach (int oTry in new[] { optsFF, optsFR })
+                                            {
+                                                modelDoc.ClearSelection2(true);
+                                                if (((mc.Item2 as IEntity)?.Select4(false, sd2) ?? false) &&
+                                                    ((mc.Item3 as IEntity)?.Select4(true, sd4) ?? false))
+                                                {
+                                                    ffFeat = modelDoc.FeatureManager.FeatureFillet3(
+                                                        oTry, rFace * rScale, 0.0, conicTypeFF != 0 ? conicRhoFF : 0.0,
+                                                        (int)swFeatureFilletType_e.swFeatureFilletType_Face,
+                                                        0, conicTypeFF,
+                                                        null, null, null, null, null, null, null) as IFeature;
+                                                    if (ffFeat != null)
+                                                    {
+                                                        ExecLog.Write($"add_edge_feature face_fillet(Fallback E3 multi-sheet r={rFace * rScale:F5} opts={oTry}): -> {ffFeat.Name}");
+                                                        break;
+                                                    }
+                                                }
+                                            }
+                                            if (ffFeat != null) break;
+                                        }
+                                        if (ffFeat != null) break;
+                                    }
+                                }
+                            }
+                            if (ffFeat == null)
+                            {
+                            var b1 = set1Faces[0].GetBody() as IBody2;
+                            var b2 = set2Faces[0].GetBody() as IBody2;
+                            var cand1 = new List<IFace2>(set1Faces);
+                            var cand2 = new List<IFace2>(set2Faces);
+                            if (b1 != null)
+                            {
+                                var bf1 = b1.GetFaces() as object[];
+                                if (bf1 != null) foreach (var fo in bf1) if (fo is IFace2 ff && !cand1.Contains(ff)) cand1.Add(ff);
+                            }
+                            if (b2 != null)
+                            {
+                                var bf2 = b2.GetFaces() as object[];
+                                if (bf2 != null) foreach (var fo in bf2) if (fo is IFace2 ff && !cand2.Contains(ff)) cand2.Add(ff);
+                            }
+                            foreach (var f1 in cand1)
+                            {
+                                var eArr1 = f1.GetEdges() as object[];
+                                if (eArr1 == null) continue;
+                                foreach (var eo in eArr1)
+                                {
+                                    var adj = (eo as IEdge)?.GetTwoAdjacentFaces2() as object[];
+                                    if (adj == null) continue;
+                                    foreach (var ao in adj)
+                                    {
+                                        if (!(ao is IFace2 af) || ReferenceEquals(af, f1)) continue;
+                                        if (!cand2.Contains(af)) continue;
+                                        foreach (double rScale in new[] { 1.0, 0.5, 0.25 })
+                                        {
+                                            modelDoc.ClearSelection2(true);
+                                            if (((f1 as IEntity)?.Select4(false, sd2) ?? false) &&
+                                                ((af as IEntity)?.Select4(true, sd4) ?? false))
+                                            {
+                                                ffFeat = modelDoc.FeatureManager.FeatureFillet3(
+                                                    optsFF, rFace * rScale, 0.0, conicTypeFF != 0 ? conicRhoFF : 0.0,
+                                                    (int)swFeatureFilletType_e.swFeatureFilletType_Face,
+                                                    0, conicTypeFF,
+                                                    null, null, null, null, null, null, null) as IFeature;
+                                                if (ffFeat != null)
+                                                {
+                                                    ExecLog.Write($"add_edge_feature face_fillet(Fallback E body-adj r={rFace * rScale:F5}): -> {ffFeat.Name}");
+                                                    break;
+                                                }
+                                            }
+                                        }
+                                        if (ffFeat != null) break;
+                                    }
+                                    if (ffFeat != null) break;
+                                }
+                                if (ffFeat != null) break;
+                            }
                             }
                         }
                         modelDoc.ClearSelection2(true);

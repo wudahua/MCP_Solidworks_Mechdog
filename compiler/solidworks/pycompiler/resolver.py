@@ -157,7 +157,7 @@ def _face_resolution(face, resolution, near=None, plane_distance=None, coplanar_
     return info
 
 
-def resolve_face_by_anchor(port, state_version, anchor, node_id=None):
+def resolve_face_by_anchor(port, state_version, anchor, node_id=None, allow_nearest_non_planar=False):
     """Resolve {face_index:N} OR {near:[x,y,z]} to a planar face with full evidence.
 
     A direct face_index is useful when the original analyze read already has stable topology.
@@ -309,7 +309,9 @@ def resolve_face_by_anchor(port, state_version, anchor, node_id=None):
                     )
             if np_all:
                 np_all.sort(key=lambda x: x[0])
-                if np_all[0][0] <= 0.015 and (len(np_all) == 1 or (np_all[1][0] - np_all[0][0]) >= 0.003):
+                if (np_all[0][0] <= 0.015 and (len(np_all) == 1 or (np_all[1][0] - np_all[0][0]) >= 0.003)) or (
+                    allow_nearest_non_planar and np_all[0][0] <= 0.025
+                ):
                     best_np = np_all[0]
                     return best_np[1], _face_resolution(
                         best_np[2], "near_non_planar_wide", near=near, plane_distance=best_np[0],
@@ -741,7 +743,7 @@ def _is_num(v):
     return isinstance(v, (int, float)) and not isinstance(v, bool)
 
 
-def resolve_edges_by_anchor(port, state_version, anchors, node_id=None):
+def resolve_edges_by_anchor(port, state_version, anchors, node_id=None, allow_coincident=False):
     """Edge anchors -> edge indices (for add_edge_feature edge_indices).
 
     ONE analyze_model(edges) read serves all anchors. Per anchor: edges whose MID lies within
@@ -902,9 +904,15 @@ def resolve_edges_by_anchor(port, state_version, anchors, node_id=None):
             if narrowed:
                 in_ball = narrowed
         if len(in_ball) > 1:
-            raise FeatureError("edge anchor %d %s matched %d edge midpoints within %g m — ambiguous"
-                               % (k, list(near), len(in_ball), _EDGE_TOL),
-                               code="REFERENCE_AMBIGUOUS", node_id=node_id, step=step)
+            if allow_coincident:
+                # Coincident seam edges on adjacent unknitted sheet bodies share identical geometry;
+                # pick the closest midpoint when all candidates are within 0.1mm.
+                in_ball.sort(key=lambda x: x[0])
+                in_ball = [in_ball[0]]
+            else:
+                raise FeatureError("edge anchor %d %s matched %d edge midpoints within %g m — ambiguous"
+                                   % (k, list(near), len(in_ball), _EDGE_TOL),
+                                   code="REFERENCE_AMBIGUOUS", node_id=node_id, step=step)
         idx = in_ball[0][1]
         if idx < 0:
             raise FeatureError("edge anchor %d resolved to an edge with no valid index" % k,
