@@ -1068,6 +1068,28 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                     params = dict(params)
                     params["axis_x1"], params["axis_y1"] = nx1, ny1
                     params["axis_x2"], params["axis_y2"] = nx2, ny2
+                # Task 03 diagnostic: single-sided through_all cut/boss on multi-contour sketch without explicit region or reversed.
+                if (
+                    ntype == "extrude"
+                    and op.tool == "extrude_feature"
+                    and node.get("end") == "through_all"
+                    and "reversed" not in node
+                    and not node.get("region_anchors")
+                    and not node.get("region_indices")
+                ):
+                    _sk_def = node_defs.get(node.get("sketch")) if isinstance(node_defs, dict) else None
+                    _prof = (_sk_def.get("profile") or []) if isinstance(_sk_def, dict) else []
+                    _closed_prims = sum(1 for pr in _prof if isinstance(pr, dict) and pr.get("kind") in ("circle", "rectangle", "ellipse", "slot", "slot_arc"))
+                    _line_prims = sum(1 for pr in _prof if isinstance(pr, dict) and pr.get("kind") in ("line", "arc", "arc_3point", "spline"))
+                    if _closed_prims >= 2 or (_closed_prims >= 1 and _line_prims >= 2):
+                        _dw = (
+                            "SINGLE_SIDED_THROUGH_ALL_MULTI_CONTOUR_ADVISORY: node %s uses single-sided "
+                            "end='through_all' without explicit 'reversed' on a multi-contour sketch '%s'; "
+                            "verify whether end='through_all_both' or explicit region_anchors is intended."
+                            % (nid, node.get("sketch"))
+                        )
+                        rec.setdefault("warnings", []).append(_dw)
+                        result.warnings.append(_dw)
                 # Compensate once, even when both legacy and IR options are set.
                 if (
                     ntype == "extrude"
@@ -1149,6 +1171,20 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                 if cad_state.get("activeDocument"):
                     result.active_document = cad_state["activeDocument"]
                 feats = cad_state.get("features") or []
+                if (
+                    ntype == "extrude"
+                    and op.tool == "extrude_feature"
+                    and node.get("operation") == "cut"
+                    and isinstance(resp, dict)
+                    and resp.get("status") == "COMPLETED"
+                    and isinstance(last_resp, dict)
+                ):
+                    _pre_v = ((last_resp.get("result_geometry") or {}).get("volume"))
+                    _post_v = ((resp.get("result_geometry") or {}).get("volume"))
+                    if isinstance(_pre_v, (int, float)) and isinstance(_post_v, (int, float)) and abs(float(_post_v) - float(_pre_v)) <= 1e-12:
+                        _zw = "ZERO_VOLUME_CHANGE_CUT_WARNING: node %s (cut) produced zero volume change (V=%s)." % (nid, _post_v)
+                        rec.setdefault("warnings", []).append(_zw)
+                        result.warnings.append(_zw)
                 if nid and feats and feats[0] and op.tool not in ("add_sketch_entity", "add_sketch_entities", "add_3d_sketch_entity"):
                     node_features[nid] = feats[0]
                     if ntype == "fillet" and op.tool == "add_edge_feature":
@@ -1473,9 +1509,24 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
             # exists — matches original authoring; a scaffolding plane only as the fallback.
             # v0.8.2: Skipped when graph.prefer_plane=True or ref.prefer_plane=True / use_face=False
             # (eliminates 75-150s ReadFaces + 85s on_face sketch overhead on 500-800+ face parts).
+            _pref_n = None
+            _near_pt = None
+            _fr = node.get("frame") or (ref.get("frame") if isinstance(ref, dict) else None)
+            if isinstance(_fr, dict):
+                _xd, _yd, _og = _fr.get("xdir"), _fr.get("ydir"), _fr.get("origin")
+                if isinstance(_xd, list) and len(_xd) >= 3 and isinstance(_yd, list) and len(_yd) >= 3:
+                    _pref_n = [
+                        _xd[1] * _yd[2] - _xd[2] * _yd[1],
+                        _xd[2] * _yd[0] - _xd[0] * _yd[2],
+                        _xd[0] * _yd[1] - _xd[1] * _yd[0],
+                    ]
+                if isinstance(_og, list) and len(_og) >= 3:
+                    _near_pt = _og
             face_index = resolve_face_on_plane(port, state_version,
                                                ref.get("datum", "top"), offset,
-                                               node_id=node.get("id"))
+                                               node_id=node.get("id"),
+                                               preferred_normal=_pref_n,
+                                               near_point=_near_pt)
         return lowering.lower_sketch(
             node, face_index=face_index,
             auto_dimension_default=auto_dimension_sketches,

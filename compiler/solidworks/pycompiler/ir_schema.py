@@ -415,8 +415,8 @@ def validate(graph, *, require_sketch_frame=False):
             if depth2 is not None:
                 if not _is_pos_number(depth2):
                     errors.append("%s: 'depth2' must be a positive number (meters)." % label)
-                elif node.get("end") == "mid_plane":
-                    errors.append("%s: 'depth2' conflicts with end='mid_plane'." % label)
+                elif node.get("end") in ("mid_plane", "through_all_both"):
+                    errors.append("%s: 'depth2' conflicts with end='%s'." % (label, node.get("end")))
             _check_extrude_end(node, op, label, errors)
             _check_thin(node, label, errors)
 

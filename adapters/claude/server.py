@@ -6794,7 +6794,7 @@ def _run_graph(graph_obj, fresh_document, *, close_previous: bool = False,
             for e in result.node_log
             if isinstance(e, dict) and e.get("id") and (e.get("feature_name") or e.get("feature"))
         }
-        if nf and len(nf) <= 40:
+        if nf and len(nf) <= 300:
             summary += " | node_features=" + json.dumps(nf, ensure_ascii=False, separators=(",", ":"))
     _res_err = getattr(result, "error", None)
     unconfirmed = (

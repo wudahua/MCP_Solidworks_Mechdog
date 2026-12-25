@@ -823,6 +823,7 @@ namespace SolidworksExecution.Services
             {
                 var seen = new HashSet<string>();
                 var seenDims = new HashSet<string>();
+                var priorFeatureNames = new HashSet<string>(StringComparer.Ordinal);
                 var feat = modelDoc.FirstFeature() as IFeature;
                 int guard = 0;
                 while (feat != null && guard++ < 5000)
@@ -843,11 +844,12 @@ namespace SolidworksExecution.Services
                             }
                             else
                             {
-                                featArr.Add(BuildFeatureJson(feat, modelDoc, seenDims, false));
+                                featArr.Add(BuildFeatureJson(feat, modelDoc, seenDims, false, priorFeatureNames));
                             }
                         }
                         meaningful++;
                     }
+                    priorFeatureNames.Add(feat.Name);
 
                     var sub = feat.GetFirstSubFeature() as IFeature;
                     int subGuard = 0;
@@ -864,13 +866,14 @@ namespace SolidworksExecution.Services
                                 }
                                 else
                                 {
-                                    var sj = BuildFeatureJson(sub, modelDoc, seenDims, false);
+                                    var sj = BuildFeatureJson(sub, modelDoc, seenDims, false, priorFeatureNames);
                                     sj["in_folder"] = feat.Name;
                                     featArr.Add(sj);
                                 }
                             }
                             meaningful++;
                         }
+                        priorFeatureNames.Add(sub.Name);
                         sub = sub.GetNextSubFeature() as IFeature;
                     }
 
@@ -909,7 +912,7 @@ namespace SolidworksExecution.Services
         // seenDims: cross-feature dimension dedup (null = no dedup, e.g. a single-sketch read).
         // fullSketch: true = emit every sketch segment (the 'sketch' detail mode); false = a compact
         // summary (counts + an inline circle for the common single-full-circle profile, no segments).
-        private JObject BuildFeatureJson(IFeature feat, IModelDoc2 modelDoc, HashSet<string> seenDims, bool fullSketch)
+        private JObject BuildFeatureJson(IFeature feat, IModelDoc2 modelDoc, HashSet<string> seenDims, bool fullSketch, HashSet<string> priorFeatureNames = null)
         {
             var fj = new JObject();
             fj["name"] = feat.Name;
@@ -947,7 +950,7 @@ namespace SolidworksExecution.Services
             else if (type == "EdgeFlange")
                 TryReadEdgeFlange(feat, modelDoc, fj);
             else if (type == "MirrorPattern" || type == "MirrorSolid")
-                TryReadMirror(feat, modelDoc, fj);
+                TryReadMirror(feat, modelDoc, fj, priorFeatureNames);
             else if (type == "HoleWzd")
                 TryReadHoleWizard(feat, modelDoc, fj);
 
@@ -3677,7 +3680,7 @@ namespace SolidworksExecution.Services
         // reproducible without guessing what it mirrors. Plane/PatternFeatureArray sit behind
         // AccessSelections (temporarily rolls the model back); always released in finally — same
         // non-destructive discipline as feature_map. Best-effort: a failure just omits the block.
-        private void TryReadMirror(IFeature feat, IModelDoc2 modelDoc, JObject fj)
+        private void TryReadMirror(IFeature feat, IModelDoc2 modelDoc, JObject fj, HashSet<string> priorFeatureNames = null)
         {
             try
             {
@@ -3730,14 +3733,54 @@ namespace SolidworksExecution.Services
                             {
                                 var bnames = new JArray();
                                 bool anySheet = false;
+                                bool anyUnresolvedBodyName = false;
                                 foreach (var bo in pbArr)
                                 {
                                     var b2 = bo as IBody2;
                                     var bn = b2?.Name;
-                                    if (!string.IsNullOrEmpty(bn)) bnames.Add(bn);
+                                    if (!string.IsNullOrEmpty(bn))
+                                    {
+                                        if (priorFeatureNames == null || priorFeatureNames.Contains(bn))
+                                        {
+                                            bnames.Add(bn);
+                                        }
+                                        else
+                                        {
+                                            // Avoid leaking a post-mirror feature name (e.g. merged body renamed to tail fillet)
+                                            string priorHit = null;
+                                            try
+                                            {
+                                                var bFeats = b2.GetFeatures() as object[];
+                                                if (bFeats != null)
+                                                {
+                                                    foreach (var bfo in bFeats)
+                                                    {
+                                                        var bf = bfo as IFeature;
+                                                        if (bf != null && !string.IsNullOrEmpty(bf.Name) && priorFeatureNames.Contains(bf.Name))
+                                                            priorHit = bf.Name;
+                                                    }
+                                                }
+                                            }
+                                            catch { }
+                                            if (priorHit != null)
+                                            {
+                                                bnames.Add(priorHit);
+                                                smj["body_names_source"] = "history_before_mirror";
+                                            }
+                                            else
+                                            {
+                                                anyUnresolvedBodyName = true;
+                                            }
+                                        }
+                                    }
                                     try { if (b2 != null && b2.GetType() == (int)swBodyType_e.swSheetBody) anySheet = true; } catch { }
                                 }
                                 if (bnames.Count > 0) smj["body_names"] = bnames;
+                                else if (anyUnresolvedBodyName)
+                                {
+                                    smj["body_names_unavailable"] = true;
+                                    smj["body_names_unavailable_reason"] = "rollback_skipped_merged_body";
+                                }
                                 if (anySheet) smj["is_surface_body"] = true;
                             }
                         }
@@ -3904,8 +3947,19 @@ namespace SolidworksExecution.Services
                 try { if (!def.KeepFeatures) flj["keep_features"] = false; } catch { }
                 try { if (def.ConstantWidth) flj["constant_width"] = true; } catch { }
                 try { int ft = def.Type; if (ft != 0) flj["fillet_type"] = ft; } catch { }
+                try
+                {
+                    var outFaces = feat.GetFaces() as object[];
+                    flj["created_face_count"] = outFaces?.Length ?? 0;
+                }
+                catch { }
                 bool acc = false;
                 try { acc = !_skipAccessSelections && def.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
+                if (!acc)
+                {
+                    flj["edges_unavailable"] = true;
+                    flj["edges_unavailable_reason"] = _skipAccessSelections ? "rollback_budget_skipped" : "access_selections_failed";
+                }
                 if (acc)
                 {
                     try
@@ -4062,6 +4116,11 @@ namespace SolidworksExecution.Services
                         {
                             flj["edge_count"] = earr.Count;
                             flj["edges"] = earr;
+                        }
+                        else if (flj["face_set1"] == null && flj["faces"] == null)
+                        {
+                            flj["edges_unavailable"] = true;
+                            flj["edges_unavailable_reason"] = "empty_selection_readback";
                         }
                         if (srcFaces > 0 || srcLoops > 0 || srcFeatures > 0)
                         {
@@ -4538,6 +4597,44 @@ namespace SolidworksExecution.Services
                 // reversed=true means opposite. For cuts, raw SW ReverseDirection is inverted above
                 // so `rev` denotes the material-removal direction along the same canonical normal.
                 ej["reversed"] = rev;
+                ej["reverse_native"] = ed.ReverseDirection;
+                try
+                {
+                    ISketch skParent = null;
+                    var parentsW = feat.GetParents() as object[];
+                    if (parentsW != null)
+                        foreach (var po in parentsW)
+                            if (po is IFeature pf && pf.GetTypeName2() == "ProfileFeature")
+                            { skParent = pf.GetSpecificFeature2() as ISketch; if (skParent != null) break; }
+                    if (skParent == null)
+                    {
+                        var sfW = feat.GetFirstSubFeature() as IFeature;
+                        int sgW = 0;
+                        while (sfW != null && sgW++ < 20)
+                        {
+                            if (sfW.GetTypeName2() == "ProfileFeature")
+                            { skParent = sfW.GetSpecificFeature2() as ISketch; if (skParent != null) break; }
+                            sfW = sfW.GetNextSubFeature() as IFeature;
+                        }
+                    }
+                    if (skParent != null)
+                    {
+                        var sp = ReadSketchPlane(skParent);
+                        double[] nVec = null;
+                        string pref = sp?.Value<string>("ref");
+                        if (pref == "Front Plane") nVec = new[] { 0.0, 0.0, 1.0 };
+                        else if (pref == "Top Plane") nVec = new[] { 0.0, 1.0, 0.0 };
+                        else if (pref == "Right Plane") nVec = new[] { 1.0, 0.0, 0.0 };
+                        else if (sp?["normal"] is JArray na && na.Count >= 3)
+                            nVec = new[] { na[0].Value<double>(), na[1].Value<double>(), na[2].Value<double>() };
+                        if (nVec != null)
+                        {
+                            double sgn = rev ? -1.0 : 1.0;
+                            ej["world_direction"] = new JArray { R6(nVec[0] * sgn), R6(nVec[1] * sgn), R6(nVec[2] * sgn) };
+                        }
+                    }
+                }
+                catch { }
                 if (ed2 != null && ed2.IsThinFeature())
                 {
                     int thinType = ed2.ThinWallType;
@@ -4773,25 +4870,58 @@ namespace SolidworksExecution.Services
                 double[] d = s2m.ArrayData as double[];
                 if (d == null || d.Length < 12) return null;
                 double ox = d[9], oy = d[10], oz = d[11];
+                double xx = d[0], xy = d[1], xz = d[2];
+                double yx = d[3], yy = d[4], yz = d[5];
                 double nx = d[6], ny = d[7], nz = d[8];
+                bool frameRepaired = false;
+                double xLen = Math.Sqrt(xx * xx + xy * xy + xz * xz);
+                double yLen = Math.Sqrt(yx * yx + yy * yy + yz * yz);
+                double zLen = Math.Sqrt(nx * nx + ny * ny + nz * nz);
+                double xyDot = (xLen > 1e-9 && yLen > 1e-9) ? (xx * yx + xy * yy + xz * yz) / (xLen * yLen) : 1.0;
+                if (xLen < 0.9 || yLen < 0.9 || Math.Abs(xyDot) >= 0.05)
+                {
+                    frameRepaired = true;
+                    // Recover normal from z-column or sketch reference entity
+                    if (zLen >= 0.9) { nx /= zLen; ny /= zLen; nz /= zLen; }
+                    else
+                    {
+                        try
+                        {
+                            int rt = 0;
+                            object refEnt = sketch.GetReferenceEntity(ref rt);
+                            if (refEnt is IRefPlane rp && rp.Transform?.ArrayData is double[] rd && rd.Length >= 12)
+                            { nx = rd[6]; ny = rd[7]; nz = rd[8]; }
+                            else if (refEnt is IFace2 rf && rf.Normal is double[] rn && rn.Length >= 3)
+                            { nx = rn[0]; ny = rn[1]; nz = rn[2]; }
+                        }
+                        catch { }
+                        double nzL = Math.Sqrt(nx * nx + ny * ny + nz * nz);
+                        if (nzL > 1e-9) { nx /= nzL; ny /= nzL; nz /= nzL; }
+                        else { nx = 0.0; ny = 0.0; nz = 1.0; }
+                    }
+                    // Gram-Schmidt orthonormal right-handed basis
+                    if (xLen > 1e-9) { xx /= xLen; xy /= xLen; xz /= xLen; }
+                    else
+                    {
+                        if (Math.Abs(nx) < 0.9) { xx = 1.0; xy = 0.0; xz = 0.0; }
+                        else { xx = 0.0; xy = 1.0; xz = 0.0; }
+                    }
+                    double proj = xx * nx + xy * ny + xz * nz;
+                    xx -= proj * nx; xy -= proj * ny; xz -= proj * nz;
+                    double rxL = Math.Sqrt(xx * xx + xy * xy + xz * xz);
+                    if (rxL > 1e-9) { xx /= rxL; xy /= rxL; xz /= rxL; }
+                    yx = ny * xz - nz * xy;
+                    yy = nz * xx - nx * xz;
+                    yz = nx * xy - ny * xx;
+                }
                 var pj = new JObject();
-                // The FULL sketch frame (in-plane axes + origin in model space, columns of the
-                // sketch→model rotation). {ref, offset} alone is LOSSY: it drops the support's
-                // normal SIGN and the in-plane axis orientation — a sketch on a -Y-normal face is
-                // the MIRROR of one on a +Y-normal plane at the same height, so replaying its 2D
-                // coordinates without the frame builds the pockets in the wrong place (found live
-                // on 2-1's Sketch5). The compiler compares this recorded frame against the frame
-                // create_sketch MEASURES on the rebuild and transforms coordinates — no assumptions.
-                // ArrayData layout is COLUMN-major w.r.t. sketch axes (proven empirically on the
-                // 2-1 rebuild): sketch x-axis = d[0..2], y = d[3..5], normal = d[6..8].
-                // The diagonal d[2],d[5],d[8] is not a normal; R10 exposed its -Y false
-                // reading on Top Plane, which incorrectly flipped a base extrude.
                 pj["frame"] = new JObject
                 {
                     ["origin"] = new JArray { R6(ox), R6(oy), R6(oz) },
-                    ["xdir"] = new JArray { R6(d[0]), R6(d[1]), R6(d[2]) },
-                    ["ydir"] = new JArray { R6(d[3]), R6(d[4]), R6(d[5]) },
+                    ["xdir"] = new JArray { R6(xx), R6(xy), R6(xz) },
+                    ["ydir"] = new JArray { R6(yx), R6(yy), R6(yz) },
                 };
+                if (frameRepaired) pj["frame_repaired"] = true;
                 string axisName = PrincipalAxis(nx, ny, nz);
                 string refName = DefaultPlaneForAxis(axisName);
                 if (refName != null)
@@ -6148,8 +6278,22 @@ namespace SolidworksExecution.Services
                     catch { }
                 }
                 try { fj["area"] = Math.Round(face.GetArea(), Math.Max(9, _analysisPrecision)); } catch { }
+                try
+                {
+                    var fbox = face.GetBox() as double[];
+                    if (fbox != null && fbox.Length >= 6)
+                    {
+                        fj["bbox"] = new JArray
+                        {
+                            R6(fbox[0]), R6(fbox[1]), R6(fbox[2]),
+                            R6(fbox[3]), R6(fbox[4]), R6(fbox[5])
+                        };
+                    }
+                }
+                catch { }
                 if (planar)
                 {
+                    fj["kind"] = "plane";
                     // Plane normal (model space) — the sketch-plane direction for on_face.
                     var n = face.Normal as double[];
                     if (n != null && n.Length >= 3)
@@ -6259,9 +6403,22 @@ namespace SolidworksExecution.Services
                         var uv2 = face.GetUVBounds() as double[];
                         if (uv2 != null && uv2.Length >= 4)
                         {
-                            var pt2 = surf.Evaluate((uv2[0] + uv2[1]) / 2.0, (uv2[2] + uv2[3]) / 2.0, 0, 0) as double[];
+                            double uMid = (uv2[0] + uv2[1]) / 2.0;
+                            double vMid = (uv2[2] + uv2[3]) / 2.0;
+                            var pt2 = surf.Evaluate(uMid, vMid, 0, 0) as double[];
                             if (pt2 != null && pt2.Length >= 3)
+                            {
                                 fj["point"] = new JArray { R6(pt2[0]), R6(pt2[1]), R6(pt2[2]) };
+                                if (pt2.Length >= 6)
+                                {
+                                    double nl = Math.Sqrt(pt2[3] * pt2[3] + pt2[4] * pt2[4] + pt2[5] * pt2[5]);
+                                    if (nl > 1e-12)
+                                    {
+                                        double sgn = face.FaceInSurfaceSense() ? -1.0 : 1.0;
+                                        fj["normal"] = new JArray { R6(sgn * pt2[3] / nl), R6(sgn * pt2[4] / nl), R6(sgn * pt2[5] / nl) };
+                                    }
+                                }
+                            }
                         }
                     }
                     catch { }
@@ -6451,6 +6608,16 @@ namespace SolidworksExecution.Services
                     (fj) => (fj["normal"] as JArray) != null
                         ? new[] { fj["normal"][0].Value<double>(), fj["normal"][1].Value<double>(), fj["normal"][2].Value<double>() }
                         : null);
+                foreach (var tok in filtered)
+                {
+                    if (tok is JObject fo && fo["bbox"] is JArray bb && bb.Count >= 6)
+                    {
+                        double dx = Math.Max(Math.Max(bb[0].Value<double>() - near[0], 0.0), near[0] - bb[3].Value<double>());
+                        double dy = Math.Max(Math.Max(bb[1].Value<double>() - near[1], 0.0), near[1] - bb[4].Value<double>());
+                        double dz = Math.Max(Math.Max(bb[2].Value<double>() - near[2], 0.0), near[2] - bb[5].Value<double>());
+                        fo["finite_dist"] = R6(Math.Sqrt(dx * dx + dy * dy + dz * dz));
+                    }
+                }
                 root["face_count"] = filtered.Count;
                 root["total_face_count"] = totalCount;
                 root["near"] = new JArray { R6(near[0]), R6(near[1]), R6(near[2]) };
