@@ -70,7 +70,7 @@ PATTERN_DIRECTIONS = frozenset(("x", "y", "z"))
 BODY_PRODUCERS = frozenset(("box", "extrude", "revolve", "sweep", "move_copy_body", "split_body"))  # node types whose body a 'hole' may reference
 SURFACE_PRODUCERS = frozenset(("surface_extrude", "surface_revolve", "surface_sweep", "surface_loft", "surface_planar",
                                "surface_offset", "surface_extend", "surface_fill", "surface_boundary", "ruled_surface",
-                               "knit_surface", "mirror_body", "trim_surface", "move_copy_body", "untrim_surface"))
+                               "knit_surface", "mirror_body", "trim_surface", "move_copy_body", "untrim_surface", "fillet"))
 # Node types that CREATE a named feature — valid seeds for a linear/circular/curve pattern / mirror
 # (the compiler substitutes the seed's runtime-created feature name). Patterns themselves are
 # producers too: a grid composes as a pattern OF a pattern (the D2-less linear tool).
@@ -1337,8 +1337,9 @@ def validate(graph, *, require_sketch_frame=False):
             # Stage S5 (v0.15.0): Filled Surface (InsertFillSurface2)
             bounds = node.get("boundaries")
             eidx = node.get("edge_indices")
-            if bounds is None and eidx is None:
-                errors.append("%s: requires either 'boundaries' (sketch/sketch_3d/curve node ids) or 'edge_indices'." % label)
+            b_edges = node.get("boundary_edges")
+            if bounds is None and eidx is None and b_edges is None:
+                errors.append("%s: requires 'boundaries', 'boundary_edges', or 'edge_indices'." % label)
             if bounds is not None:
                 if not isinstance(bounds, list) or not bounds:
                     errors.append("%s: 'boundaries' must be a non-empty array of earlier sketch/sketch_3d/curve node ids." % label)
@@ -1346,6 +1347,17 @@ def validate(graph, *, require_sketch_frame=False):
                     for bid in bounds:
                         if not isinstance(bid, str) or seen.get(bid) not in ("sketch", "sketch_3d", "projected_curve", "intersection_curve"):
                             errors.append("%s: boundary '%s' must reference an earlier sketch, sketch_3d, projected_curve, or intersection_curve node." % (label, bid))
+            if b_edges is not None:
+                if not isinstance(b_edges, list) or not b_edges:
+                    errors.append("%s: 'boundary_edges' must be a non-empty array of edge anchors." % label)
+            c_curves = node.get("constraint_curves")
+            if c_curves is not None:
+                if not isinstance(c_curves, list) or not c_curves:
+                    errors.append("%s: 'constraint_curves' must be a non-empty array of earlier sketch/curve node ids." % label)
+                else:
+                    for cid in c_curves:
+                        if not isinstance(cid, str) or seen.get(cid) not in ("sketch", "sketch_3d", "projected_curve", "intersection_curve"):
+                            errors.append("%s: constraint_curve '%s' must reference an earlier sketch/curve node." % (label, cid))
             if eidx is not None:
                 if not isinstance(eidx, list) or not eidx or not all(isinstance(i, int) and not isinstance(i, bool) and i >= 0 for i in eidx):
                     errors.append("%s: 'edge_indices' must be a non-empty array of non-negative integers." % label)

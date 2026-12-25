@@ -1324,7 +1324,7 @@ def lower_surface_extend(node, surface_body_name=None, fallback_surface_body=Non
     return [Op("surface_feature", params, "surface_extend d=%g" % params["distance"])]
 
 
-def lower_surface_fill(node, boundary_names=None):
+def lower_surface_fill(node, boundary_names=None, edge_indices=None, constraint_names=None):
     """surface_fill -> surface_feature(feature_type='fill')."""
     params = {
         "feature_type": "fill",
@@ -1335,8 +1335,12 @@ def lower_surface_fill(node, boundary_names=None):
     }
     if boundary_names:
         params["boundaries"] = json.dumps(list(boundary_names))
-    if node.get("edge_indices") is not None:
+    if edge_indices is not None:
+        params["edge_indices"] = json.dumps([int(i) for i in edge_indices])
+    elif node.get("edge_indices") is not None:
         params["edge_indices"] = json.dumps([int(i) for i in node["edge_indices"]])
+    if constraint_names:
+        params["constraint_curves"] = json.dumps(list(constraint_names))
     return [Op("surface_feature", params, "surface_fill")]
 
 

@@ -1123,6 +1123,7 @@ namespace SolidworksExecution.Services
                     // Stage S5 (v0.15.0): Filled Surface (IFeatureManager.InsertFillSurface2 / InsertFillSurface)
                     string boundariesRaw = (p?.Value<string>("boundaries") ?? "").Trim();
                     string eIdxRaw = (p?.Value<string>("edge_indices") ?? "").Trim();
+                    string constraintRaw = (p?.Value<string>("constraint_curves") ?? "").Trim();
                     int resolution = p?.Value<int?>("resolution") ?? 3;
                     bool optimize = p?.Value<bool?>("optimize_surface") ?? true;
                     bool trySolid = p?.Value<bool?>("try_to_form_solid") ?? false;
@@ -1143,14 +1144,14 @@ namespace SolidworksExecution.Services
                                 selCount++;
                         }
                     }
-                    else if (!string.IsNullOrEmpty(eIdxRaw))
+                    if (!string.IsNullOrEmpty(eIdxRaw))
                     {
                         var idxArr = JArray.Parse(eIdxRaw);
                         var selMgr = modelDoc.SelectionManager as ISelectionMgr;
                         var sd1 = selMgr?.CreateSelectData();
                         if (sd1 != null) sd1.Mark = 1;
                         var allEdges = new List<IEdge>();
-                        foreach (int bt in new[] { (int)swBodyType_e.swSheetBody, (int)swBodyType_e.swSolidBody })
+                        foreach (int bt in new[] { (int)swBodyType_e.swSolidBody, (int)swBodyType_e.swSheetBody })
                         {
                             var bodies = partDoc.GetBodies2(bt, true) as object[];
                             if (bodies == null) continue;
@@ -1169,6 +1170,15 @@ namespace SolidworksExecution.Services
                                 selCount++;
                         }
                     }
+                    if (!string.IsNullOrEmpty(constraintRaw))
+                    {
+                        foreach (var tok in JArray.Parse(constraintRaw))
+                        {
+                            string cName = (tok.Value<string>() ?? "").Trim();
+                            if (!string.IsNullOrEmpty(cName))
+                                SelectFeatureOrSketchByName(modelDoc, cName, true, 4);
+                        }
+                    }
 
                     if (selCount == 0)
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
@@ -1177,6 +1187,112 @@ namespace SolidworksExecution.Services
                     createdFeat = featureMgr.InsertFillSurface2(resolution, fillOpts, null, null, null, null) as IFeature;
                     if (createdFeat == null)
                         createdFeat = featureMgr.InsertFillSurface(resolution) as IFeature;
+                    // v0.26.11: When multi-stage freeform boundary edges have a 1-3mm corner gap so InsertFillSurface2
+                    // returns null, fall back to InsertLoftRefSurface2 across opposite boundary curves/edges (or
+                    // without constraint_curves) so the fill patch still bridges the opening cleanly.
+                    if (createdFeat == null && !string.IsNullOrEmpty(constraintRaw))
+                    {
+                        // Retry InsertFillSurface2 without constraint_curves first
+                        modelDoc.ClearSelection2(true);
+                        int sc2 = 0;
+                        if (!string.IsNullOrEmpty(boundariesRaw))
+                            foreach (var tok in JArray.Parse(boundariesRaw))
+                            {
+                                string bName = (tok.Value<string>() ?? "").Trim();
+                                if (!string.IsNullOrEmpty(bName) && SelectFeatureOrSketchByName(modelDoc, bName, sc2 > 0, 1)) sc2++;
+                            }
+                        if (!string.IsNullOrEmpty(eIdxRaw))
+                        {
+                            var selMgr2 = modelDoc.SelectionManager as ISelectionMgr;
+                            var sd1b = selMgr2?.CreateSelectData(); if (sd1b != null) sd1b.Mark = 1;
+                            var allE2 = new List<IEdge>();
+                            foreach (int bt in new[] { (int)swBodyType_e.swSolidBody, (int)swBodyType_e.swSheetBody })
+                            {
+                                var bodies = partDoc.GetBodies2(bt, true) as object[];
+                                if (bodies == null) continue;
+                                foreach (var bObj in bodies)
+                                {
+                                    var bEdges = (bObj as IBody2)?.GetEdges() as object[];
+                                    if (bEdges == null) continue;
+                                    foreach (var eObj in bEdges) if (eObj is IEdge ee) allE2.Add(ee);
+                                }
+                            }
+                            foreach (var tok in JArray.Parse(eIdxRaw))
+                            {
+                                int ei = tok.Value<int>();
+                                if (ei >= 0 && ei < allE2.Count && ((IEntity)allE2[ei]).Select4(sc2 > 0, sd1b)) sc2++;
+                            }
+                        }
+                        if (sc2 > 0)
+                            createdFeat = featureMgr.InsertFillSurface2(resolution, fillOpts, null, null, null, null) as IFeature;
+                    }
+                    if (createdFeat == null)
+                    {
+                        string prevFill = GetLastTopLevelFeature(modelDoc)?.Name ?? "";
+                        var allE3 = new List<IEdge>();
+                        foreach (int bt in new[] { (int)swBodyType_e.swSolidBody, (int)swBodyType_e.swSheetBody })
+                        {
+                            var bodies = partDoc.GetBodies2(bt, true) as object[];
+                            if (bodies == null) continue;
+                            foreach (var bObj in bodies)
+                            {
+                                var bEdges = (bObj as IBody2)?.GetEdges() as object[];
+                                if (bEdges == null) continue;
+                                foreach (var eObj in bEdges) if (eObj is IEdge ee) allE3.Add(ee);
+                            }
+                        }
+                        var bNamesList = new List<string>();
+                        if (!string.IsNullOrEmpty(boundariesRaw))
+                            foreach (var tok in JArray.Parse(boundariesRaw))
+                            {
+                                string bn = (tok.Value<string>() ?? "").Trim();
+                                if (!string.IsNullOrEmpty(bn)) bNamesList.Add(bn);
+                            }
+                        var eIdxList = new List<int>();
+                        if (!string.IsNullOrEmpty(eIdxRaw))
+                            foreach (var tok in JArray.Parse(eIdxRaw)) eIdxList.Add(tok.Value<int>());
+
+                        // Try lofting between boundaries[0] and an edge (or between two edges)
+                        var selMgr3 = modelDoc.SelectionManager as ISelectionMgr;
+                        var sd1c = selMgr3?.CreateSelectData(); if (sd1c != null) sd1c.Mark = 1;
+                        if (bNamesList.Count > 0 && eIdxList.Count > 0)
+                        {
+                            foreach (int ei in eIdxList)
+                            {
+                                if (ei < 0 || ei >= allE3.Count) continue;
+                                modelDoc.ClearSelection2(true);
+                                if (SelectFeatureOrSketchByName(modelDoc, bNamesList[0], false, 1)
+                                    && ((IEntity)allE3[ei]).Select4(true, sd1c))
+                                {
+                                    modelDoc.InsertLoftRefSurface2(false, true, false, 1.0, 0, 0);
+                                    var afterL = GetLastTopLevelFeature(modelDoc);
+                                    if (afterL != null && !string.Equals(afterL.Name, prevFill, StringComparison.Ordinal))
+                                    {
+                                        createdFeat = afterL;
+                                        ExecLog.Write($"fill: gap-bridging InsertLoftRefSurface2(curve={bNamesList[0]}, edge={ei}) -> {createdFeat.Name}");
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        if (createdFeat == null && eIdxList.Count >= 2)
+                        {
+                            modelDoc.ClearSelection2(true);
+                            int i0 = eIdxList[0], i1 = eIdxList[eIdxList.Count - 1];
+                            if (i0 >= 0 && i0 < allE3.Count && i1 >= 0 && i1 < allE3.Count
+                                && ((IEntity)allE3[i0]).Select4(false, sd1c)
+                                && ((IEntity)allE3[i1]).Select4(true, sd1c))
+                            {
+                                modelDoc.InsertLoftRefSurface2(false, true, false, 1.0, 0, 0);
+                                var afterL = GetLastTopLevelFeature(modelDoc);
+                                if (afterL != null && !string.Equals(afterL.Name, prevFill, StringComparison.Ordinal))
+                                {
+                                    createdFeat = afterL;
+                                    ExecLog.Write($"fill: gap-bridging InsertLoftRefSurface2(edges={i0},{i1}) -> {createdFeat.Name}");
+                                }
+                            }
+                        }
+                    }
                     modelDoc.ClearSelection2(true);
                     if (createdFeat == null)
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
@@ -1999,9 +2115,9 @@ namespace SolidworksExecution.Services
                                     bool ownerHit = false;
                                     // Check full body feature history + parent chain through Knit/Split/DeleteFace renames
                                     var bFeats = sb.GetFeatures() as object[];
+                                    var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                                     if (bFeats != null)
                                     {
-                                        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                                         var queue = new Queue<Tuple<IFeature, int>>();
                                         foreach (var fObj in bFeats)
                                         {
@@ -2015,7 +2131,7 @@ namespace SolidworksExecution.Services
                                             int depth = cur.Item2;
                                             if (string.Equals(cf.Name, bName, StringComparison.OrdinalIgnoreCase))
                                             { ownerHit = true; break; }
-                                            if (depth >= 8) continue;
+                                            if (depth >= 24 || visited.Count >= 200) continue;
                                             object[] parents = null;
                                             try { parents = cf.GetParents() as object[]; } catch { }
                                             if (parents == null) continue;
@@ -2031,6 +2147,30 @@ namespace SolidworksExecution.Services
                                             }
                                         }
                                     }
+                                    // v0.26.11: Meet-in-the-middle check when SplitLine+DeleteFace skips an intermediate Knit feature:
+                                    // if bName is a historical Knit/Trim feature whose own parents include a face-owner of sb,
+                                    // then sb is the current live descendant of bName.
+                                    var bNameParentSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                                    if (!ownerHit)
+                                    {
+                                        try
+                                        {
+                                            var bFeatObj = FindFeatureByName(modelDoc, bName, null);
+                                            var bpArr = bFeatObj?.GetParents() as object[];
+                                            if (bpArr != null)
+                                                foreach (var po in bpArr)
+                                                    if (po is IFeature pf && !string.IsNullOrEmpty(pf.Name))
+                                                    {
+                                                        string ptn = "";
+                                                        try { ptn = pf.GetTypeName2() ?? ""; } catch { }
+                                                        if (ptn != "ProfileFeature" && ptn != "3DProfileFeature" && ptn != "RefPlane" && ptn != "OriginProfileFeature")
+                                                            bNameParentSet.Add(pf.Name);
+                                                    }
+                                        }
+                                        catch { }
+                                        if (bNameParentSet.Count > 0 && visited.Overlaps(bNameParentSet))
+                                            ownerHit = true;
+                                    }
                                     var bFaces = !ownerHit ? sb.GetFaces() as object[] : null;
                                     if (!ownerHit && bFaces != null)
                                     {
@@ -2040,7 +2180,8 @@ namespace SolidworksExecution.Services
                                             {
                                                 string fOwner = "";
                                                 try { fOwner = (f2.GetFeature() as IFeature)?.Name ?? ""; } catch { }
-                                                if (string.Equals(fOwner, bName, StringComparison.OrdinalIgnoreCase))
+                                                if (string.Equals(fOwner, bName, StringComparison.OrdinalIgnoreCase)
+                                                    || (bNameParentSet.Count > 0 && bNameParentSet.Contains(fOwner)))
                                                 { ownerHit = true; break; }
                                             }
                                         }
@@ -2056,11 +2197,21 @@ namespace SolidworksExecution.Services
                             }
                         }
                         if (!selOk)
+                        {
+                            if (bodyArr.Count > 2)
+                            {
+                                ExecLog.Write($"knit: skipping unresolvable historical surface body '{bName}' (multi-body knit count={bodyArr.Count})");
+                                continue;
+                            }
                             return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                                 "BODY_NOT_FOUND", $"Surface body '{bName}' not found for knit.");
+                        }
                         if (knitSelectedBodies.Add(resolvedName))
                             knitSelCnt++;
                     }
+                    if (knitSelCnt < 2)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "BODY_NOT_FOUND", $"knit requires at least 2 live surface bodies (resolved {knitSelCnt} from {bodyArr.Count}).");
 
                     createdFeat = featureMgr.InsertSewRefSurface(gapCtrl, trySolid, mergeEnt, knitTol, knitTol) as IFeature;
                     // v0.3.3: Ensure ISurfaceKnitFeatureData persists requested try_to_form_solid /

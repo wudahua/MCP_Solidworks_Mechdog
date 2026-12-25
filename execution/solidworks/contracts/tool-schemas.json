@@ -1271,6 +1271,7 @@
         "edge_indices": "string (optional JSON array of edge indices; extend/fill)",
         "extend_linear": "boolean (optional, default false = SameSurface, true = Linear; extend)",
         "boundaries": "string (optional JSON array of sketch/3D sketch names; fill)",
+        "constraint_curves": "string (optional JSON array of constraint sketch/curve names; fill)",
         "resolution": "integer 1..5 (optional, default 3; fill)",
         "optimize_surface": "boolean (optional, default true; fill)",
         "try_to_form_solid": "boolean (optional, default false; fill)",

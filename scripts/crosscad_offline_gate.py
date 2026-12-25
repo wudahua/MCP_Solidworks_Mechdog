@@ -163,6 +163,10 @@ COMMANDS: list[tuple[str, list[str]]] = [
         "face_fillet_and_surface_trim_v02610",
         [str(ROOT / "adapters/claude/tests/test_v02610_face_fillet_and_surface_trim.py")],
     ),
+    (
+        "surface_fill_and_deep_knit_v02611",
+        [str(ROOT / "adapters/claude/tests/test_v02611_surface_fill_and_deep_knit.py")],
+    ),
 ]
 
 

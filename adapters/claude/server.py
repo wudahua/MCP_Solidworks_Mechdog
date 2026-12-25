@@ -1235,6 +1235,7 @@ def surface_feature(
     edge_indices: str = "",
     extend_linear: bool = False,
     boundaries: str = "",
+    constraint_curves: str = "",
     resolution: Annotated[int, Field(ge=1, le=5, description="Filled surface resolution (default 3)")] = 3,
     optimize_surface: bool = True,
     try_to_form_solid: bool = False,
@@ -1313,6 +1314,8 @@ def surface_feature(
             params["surface_body"] = surface_body.strip()
         if edge_indices and edge_indices.strip():
             params["edge_indices"] = edge_indices.strip()
+        if constraint_curves and constraint_curves.strip():
+            params["constraint_curves"] = constraint_curves.strip()
     elif feature_type == "fill":
         params["resolution"] = resolution
         params["optimize_surface"] = optimize_surface
@@ -1322,6 +1325,8 @@ def surface_feature(
             params["boundaries"] = boundaries.strip()
         if edge_indices and edge_indices.strip():
             params["edge_indices"] = edge_indices.strip()
+        if constraint_curves and constraint_curves.strip():
+            params["constraint_curves"] = constraint_curves.strip()
     elif feature_type == "boundary":
         if profiles and profiles.strip():
             params["profiles"] = profiles.strip()
@@ -1373,6 +1378,8 @@ def surface_feature(
             params["surface_body"] = surface_body.strip()
         if edge_indices and edge_indices.strip():
             params["edge_indices"] = edge_indices.strip()
+        if constraint_curves and constraint_curves.strip():
+            params["constraint_curves"] = constraint_curves.strip()
     return _call("surface_feature", params)
 
 

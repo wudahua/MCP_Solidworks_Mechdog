@@ -1603,24 +1603,54 @@ def _surface_loft_node(feature: dict, block: dict, ensure_curve_id, nodes: Optio
 
 
 def _surface_fill_node(feature: dict, block: dict, ensure_curve_id) -> dict:
-    """v0.16.0: Map IFillSurfaceFeatureData -> IR surface_fill node."""
+    """v0.16.0 / v0.26.11: Map IFillSurfaceFeatureData -> IR surface_fill node (curves + boundary_edges + constraint_curves)."""
     name = feature.get("name")
-    pfs = [p for p in (block.get("parent_features") or []) if isinstance(p, str)]
-    cids = []
-    for pn in pfs:
-        cid = ensure_curve_id(pn)
-        if cid and cid not in cids:
-            cids.append(cid)
-    if not cids:
+    b_edges = []
+    for e in (block.get("boundary_edges") or []):
+        if isinstance(e, dict) and _is_valid_3d_point(e.get("mid")):
+            anc = {"near": [float(v) for v in e["mid"][:3]]}
+            if isinstance(e.get("kind"), str) and e["kind"]:
+                anc["kind"] = e["kind"]
+            if isinstance(e.get("length"), (int, float)) and e["length"] > 0:
+                anc["length"] = float(e["length"])
+            b_edges.append(anc)
+    cc_raw = [c for c in (block.get("constraint_curves") or []) if isinstance(c, str)]
+    cc_ids = []
+    for cn in cc_raw:
+        cid = ensure_curve_id(cn)
+        if cid and cid not in cc_ids:
+            cc_ids.append(cid)
+    b_curves_raw = [c for c in (block.get("boundary_curves") or []) if isinstance(c, str)]
+    if b_curves_raw or b_edges:
+        cids = []
+        for pn in b_curves_raw:
+            cid = ensure_curve_id(pn)
+            if cid and cid not in cids:
+                cids.append(cid)
+    else:
+        pfs = [p for p in (block.get("parent_features") or []) if isinstance(p, str)]
+        cids = []
+        for pn in pfs:
+            if pn in cc_raw:
+                continue
+            cid = ensure_curve_id(pn)
+            if cid and cid not in cids:
+                cids.append(cid)
+    if not cids and not b_edges:
         raise ThinIrMappingError(
             "RESOLVER_GAP",
-            f"{name}: surface_fill requires >= 1 resolvable boundary curve/sketch (got parents={pfs})")
+            f"{name}: surface_fill requires >= 1 resolvable boundary curve/sketch or boundary_edges (got parents={block.get('parent_features')})")
     node = {
         "type": "surface_fill",
-        "boundaries": cids,
         "resolution": int(block.get("resolution") or 3),
         "optimize_surface": bool(block.get("optimize_surface", True)),
     }
+    if cids:
+        node["boundaries"] = cids
+    if b_edges:
+        node["boundary_edges"] = b_edges
+    if cc_ids:
+        node["constraint_curves"] = cc_ids
     if block.get("try_to_form_solid") is True:
         node["try_to_form_solid"] = True
     if block.get("merge") is True:

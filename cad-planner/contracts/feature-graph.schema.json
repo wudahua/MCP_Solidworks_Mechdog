@@ -232,6 +232,7 @@
       "sweep"
     ],
     "surface_producers": [
+      "fillet",
       "knit_surface",
       "mirror_body",
       "move_copy_body",
@@ -724,7 +725,9 @@
     },
     "surface_fill": {
       "description": "Filled Surface (Stage S5: InsertFillSurface2).",
-      "boundaries": "array of earlier sketch/sketch_3d/projected_curve/intersection_curve node ids (optional if edge_indices given)",
+      "boundaries": "array of earlier sketch/sketch_3d/projected_curve/intersection_curve node ids (optional if boundary_edges or edge_indices given)",
+      "boundary_edges": "array of {near:[x,y,z]} edge anchors (optional; may be mixed with boundaries)",
+      "constraint_curves": "array of earlier sketch/curve node ids for interior constraint curves (optional)",
       "edge_indices": "array of non-negative ints (optional)",
       "resolution": "integer 1..5 (optional, default 3)",
       "optimize_surface": "boolean (optional, default true)",

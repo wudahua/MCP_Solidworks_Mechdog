@@ -1601,6 +1601,64 @@ namespace SolidworksExecution.Services
                     };
                     var pfs = ParentFeatureNames(feat, curvesOnly: false);
                     if (pfs.Count > 0) flj["parent_features"] = pfs;
+                    bool fillAcc = false;
+                    try { fillAcc = !_skipAccessSelections && fillDef.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
+                    if (fillAcc)
+                    {
+                        try
+                        {
+                            object bTypesObj = null;
+                            var bEnts = fillDef.GetPatchBoundary(out bTypesObj) as object[];
+                            var bEdges = new JArray();
+                            var bCurves = new JArray();
+                            var seenCurveNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                            if (bEnts != null)
+                            {
+                                foreach (var bo in bEnts)
+                                {
+                                    if (bo is IEdge bed)
+                                    {
+                                        var ej = BuildEdgeJson(bed, -1);
+                                        if (ej != null) bEdges.Add(ej);
+                                    }
+                                    else if (bo is ISketchSegment bseg)
+                                    {
+                                        var skFeat = bseg.GetSketch() as IFeature;
+                                        string sn = skFeat?.Name ?? "";
+                                        if (!string.IsNullOrEmpty(sn) && seenCurveNames.Add(sn)) bCurves.Add(sn);
+                                    }
+                                    else if (bo is IFeature bf)
+                                    {
+                                        string bn = bf.Name ?? "";
+                                        if (!string.IsNullOrEmpty(bn) && seenCurveNames.Add(bn)) bCurves.Add(bn);
+                                    }
+                                }
+                            }
+                            if (bEdges.Count > 0) flj["boundary_edges"] = bEdges;
+                            if (bCurves.Count > 0) flj["boundary_curves"] = bCurves;
+
+                            object ccTypesObj = null;
+                            var cCurves = fillDef.GetConstraintCurves(out ccTypesObj) as object[];
+                            var ccArr = new JArray();
+                            var seenCC = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                            if (cCurves != null)
+                            {
+                                foreach (var co in cCurves)
+                                {
+                                    string cn = "";
+                                    if (co is ISketchSegment cseg) cn = (cseg.GetSketch() as IFeature)?.Name ?? "";
+                                    else if (co is IFeature cf) cn = cf.Name ?? "";
+                                    if (!string.IsNullOrEmpty(cn) && seenCC.Add(cn)) ccArr.Add(cn);
+                                }
+                            }
+                            if (ccArr.Count > 0) flj["constraint_curves"] = ccArr;
+                        }
+                        catch { }
+                        finally
+                        {
+                            try { fillDef.ReleaseSelectionAccess(); } catch { }
+                        }
+                    }
                     fj["surface_fill"] = flj;
                     return;
                 }

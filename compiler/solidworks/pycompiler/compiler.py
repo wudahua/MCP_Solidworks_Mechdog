@@ -1388,7 +1388,27 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
                     raise FeatureError("surface_fill boundary '%s' has no recorded runtime sketch name" % bid,
                                        code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
                 b_names.append(nm)
-        return lowering.lower_surface_fill(node, boundary_names=b_names)
+        c_names = None
+        if node.get("constraint_curves"):
+            c_names = []
+            for cid in node["constraint_curves"]:
+                nm = node_features.get(cid)
+                if not nm:
+                    raise FeatureError("surface_fill constraint_curve '%s' has no recorded runtime sketch name" % cid,
+                                       code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
+                c_names.append(nm)
+        b_edge_indices = None
+        if node.get("boundary_edges"):
+            fill_anchors = [
+                dict(a, snap_tol=max(float(a.get("snap_tol", 0.0) or 0.0), 0.005))
+                if isinstance(a, dict) else a
+                for a in node["boundary_edges"]
+            ]
+            b_edge_indices, _be_info = resolve_edges_by_anchor(port, state_version, fill_anchors,
+                                                               node_id=node.get("id"))
+        return lowering.lower_surface_fill(
+            node, boundary_names=b_names, edge_indices=b_edge_indices, constraint_names=c_names,
+        )
     if ntype == "surface_boundary":
         raw_pids = list(node.get("profiles") or [])
         # v0.26.5: When >= 3 sketch profiles are supplied in FeatureManager creation order
@@ -1557,6 +1577,8 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
                             p_names.insert(0, sk3_nm)
                         else:
                             p_names.append(sk3_nm)
+                    elif len(p_names) + len(p_eidx) >= 2:
+                        continue
                     else:
                         raise
         if node.get("direction2_edges"):
@@ -1579,6 +1601,8 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
                         if d2_names is None:
                             d2_names = []
                         d2_names.append(sk3_nm)
+                    elif len(p_names) + len(p_eidx) >= 2:
+                        continue
                     else:
                         raise
         # v0.26.6: Pure-Python mixed Direction-1 interleaving + disconnected multi-spline sketch isolation.
