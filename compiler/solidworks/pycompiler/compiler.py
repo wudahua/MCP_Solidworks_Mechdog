@@ -385,6 +385,7 @@ def _compute_trailing_unaccounted(live_features, claimed_names, allow_skip_leadi
 def _build_checkpoint_payload(
     *, graph_sha, active_document, server_instance, completed_nodes, nodes_total,
     last_completed_id, node_features, state_version, sketch_frames=None,
+    fillet_feature_to_node=None,
     pending_node=None, pending_op_index=None, pending_tool=None,
     operation_id=None, completed_sub_ops=None,
 ):
@@ -407,6 +408,8 @@ def _build_checkpoint_payload(
     }
     if sketch_frames:
         payload["sketch_frames"] = dict(sketch_frames)
+    if fillet_feature_to_node:
+        payload["fillet_feature_to_node"] = dict(fillet_feature_to_node)
     return payload
 
 
@@ -471,7 +474,9 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
     # (lowering.node_feature — e.g. a circular_pattern's seed), localization-proof.
     node_features = {}
     node_defs = {}
+    fillet_feature_to_node = {}
     use_ir_normal = graph.get("sketch_normal_reference") == "ir_frame"
+    graph_fillet_policy = graph.get("fillet_policy") or "legacy"
     sketch_normal_flipped = {}
     sketch_frame_fns = {}       # v0.9.16: sketch node id -> 2D frame transform fn (so revolve.axis transforms identically)
     sketch_frames_meta = {}     # checkpoint v2: persist frame metadata so resume restores transform & normal flip
@@ -509,6 +514,8 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
             last_completed_id = ck.get("last_completed_id")
             if isinstance(ck.get("node_features"), dict):
                 node_features.update(ck["node_features"])
+            if isinstance(ck.get("fillet_feature_to_node"), dict):
+                fillet_feature_to_node.update(ck["fillet_feature_to_node"])
             ck_doc = ck.get("document") or ck.get("active_document")
             if ck_doc:
                 result.active_document = ck_doc
@@ -974,6 +981,23 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                     port, node, node["source"]["path"].strip(), sv, subassembly_cache, _depth, require_sketch_frame, rec
                 )
                 result.exec_calls += part_calls
+            upcoming_fillet_targets = []
+            if ntype == "fillet":
+                for fn in nodes[idx_node + 1:]:
+                    if not isinstance(fn, dict) or fn.get("type") != "fillet":
+                        continue
+                    if fn.get("mode") in ("full_round", "face"):
+                        continue
+                    for fe in (fn.get("edges") or []):
+                        if isinstance(fe, dict) and isinstance(fe.get("near"), list) and len(fe["near"]) >= 3:
+                            upcoming_fillet_targets.append({
+                                "id": fn.get("id"),
+                                "near": [float(fe["near"][0]), float(fe["near"][1]), float(fe["near"][2])],
+                            })
+                            if len(upcoming_fillet_targets) >= 80:
+                                break
+                    if len(upcoming_fillet_targets) >= 80:
+                        break
             ops = _plan_node(port, node, sv, node_features, rec,
                              component_entity_cache=component_entity_cache,
                              node_defs=node_defs,
@@ -982,7 +1006,9 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                              direct_edge_coords=bool(graph.get("direct_edge_coords")),
                              auto_dimension_sketches=bool(graph.get("auto_dimension_sketches")),
                              fully_define_sketches=bool(graph.get("fully_define_sketches")),
-                             disable_sketch_batch=(nid in curve_path_sketches))  # may do a live (read-only) resolve
+                             disable_sketch_batch=(nid in curve_path_sketches),  # may do a live (read-only) resolve
+                             fillet_policy=graph_fillet_policy,
+                             watch_targets=upcoming_fillet_targets or None)
             if defer_mate_rebuild and ntype == "mate" and idx_node != last_mate_idx and "rebuild" not in node:
                 for _op in ops:
                     if _op.tool == "add_mate":
@@ -1073,6 +1099,7 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                                 node_features=node_features,
                                 state_version=sv,
                                 sketch_frames=sketch_frames_meta,
+                                fillet_feature_to_node=fillet_feature_to_node,
                                 pending_node=nid,
                                 pending_op_index=_op_idx,
                                 pending_tool=_op_tool,
@@ -1124,6 +1151,42 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                 feats = cad_state.get("features") or []
                 if nid and feats and feats[0] and op.tool not in ("add_sketch_entity", "add_sketch_entities", "add_3d_sketch_entity"):
                     node_features[nid] = feats[0]
+                    if ntype == "fillet" and op.tool == "add_edge_feature":
+                        fillet_feature_to_node[feats[0]] = nid
+                if ntype == "fillet" and op.tool == "add_edge_feature" and isinstance(resp, dict):
+                    _rg = resp.get("result_geometry") or {}
+                    if isinstance(_rg.get("fillet_audit"), dict):
+                        rec["fillet_audit"] = _rg["fillet_audit"]
+                    if _rg.get("fillet_outcome") == "COVERED_BY_PRIOR_FILLET":
+                        _covering = list(_rg.get("covering_features") or [])
+                        _abs_cf = next((cf for cf in _covering if cf in fillet_feature_to_node), None)
+                        if _abs_cf is not None:
+                            rec["fillet_outcome"] = "ABSORBED"
+                            rec["absorbed_by"] = fillet_feature_to_node[_abs_cf]
+                            rec["absorbed_by_feature"] = _abs_cf
+                            _fw = "node %s (fillet): ABSORBED by %s (%s) with geometric coverage evidence" % (
+                                nid, fillet_feature_to_node[_abs_cf], _abs_cf
+                            )
+                        else:
+                            rec["fillet_outcome"] = "ALREADY_APPLIED"
+                            rec["covering_features"] = _covering
+                            _fw = "node %s (fillet): ALREADY_APPLIED by existing fillet feature(s) %s" % (
+                                nid, _covering
+                            )
+                        rec.setdefault("warnings", []).append(_fw)
+                        result.warnings.append(_fw)
+                    else:
+                        if _rg.get("fillet_execution_mode"):
+                            rec["fillet_execution_mode"] = _rg["fillet_execution_mode"]
+                            if _rg["fillet_execution_mode"] == "FALLBACK_NO_PROPAGATE":
+                                _fw = "node %s (fillet): FALLBACK_NO_PROPAGATE succeeded after propagate_tangent=true returned null" % nid
+                                rec.setdefault("warnings", []).append(_fw)
+                                result.warnings.append(_fw)
+                        if _rg.get("propagation_clamped_reason"):
+                            rec["propagation_clamped_reason"] = _rg["propagation_clamped_reason"]
+                            _fw = "node %s (fillet): propagation clamped (%s)" % (nid, _rg["propagation_clamped_reason"])
+                            rec.setdefault("warnings", []).append(_fw)
+                            result.warnings.append(_fw)
                 if op.tool in ("create_sketch", "create_3d_sketch"):
                     # A sketch's runtime NAME (renumbered/localized on the rebuild) lives in
                     # cadState.activeSketch, not features — record it so a later loft/sweep can
@@ -1280,7 +1343,10 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
             if nid and nid in node_features:
                 rec["feature_name"] = node_features[nid]
             rec["elapsed_s"] = round(time.monotonic() - t_node_start, 3)
-            rec["status"] = "COMPLETED_RECOVERED" if rec.get("recovered_sub_ops") else "COMPLETED"
+            if rec.get("fillet_outcome") in ("ABSORBED", "ALREADY_APPLIED"):
+                rec["status"] = rec["fillet_outcome"]
+            else:
+                rec["status"] = "COMPLETED_RECOVERED" if rec.get("recovered_sub_ops") else "COMPLETED"
             result.node_log.append(rec)
             result.nodes_completed += 1
             last_completed_id = nid
@@ -1296,12 +1362,21 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                         node_features=node_features,
                         state_version=sv,
                         sketch_frames=sketch_frames_meta,
+                        fillet_feature_to_node=fillet_feature_to_node,
                     ))
                 except OSError as ck_ex:
                     result.warnings.append("checkpoint write warning: %s" % ck_ex)
         except FeatureError as fe:
             rec["elapsed_s"] = round(time.monotonic() - t_node_start, 3)
-            rec["status"] = "FAILED"
+            if ntype == "fillet":
+                if fe.code in ("AMBIGUOUS", "REFERENCE_AMBIGUOUS"):
+                    rec["status"] = "AMBIGUOUS"
+                elif fe.code in ("EDGE_NOT_FOUND", "EDGE_SELECTION_FAILED", "REFERENCE_UNRESOLVED"):
+                    rec["status"] = "EDGE_NOT_FOUND"
+                else:
+                    rec["status"] = "FAILED"
+            else:
+                rec["status"] = "FAILED"
             result.node_log.append(rec)
             result.status = "FAILED"
             result.resume_from_node = nid
@@ -1369,7 +1444,7 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
     return result
 
 
-def _plan_node(port, node, state_version, node_features, rec=None, component_entity_cache=None, node_defs=None, resolved_subasm_path=None, prefer_plane=False, direct_edge_coords=False, auto_dimension_sketches=False, fully_define_sketches=False, disable_sketch_batch=False):
+def _plan_node(port, node, state_version, node_features, rec=None, component_entity_cache=None, node_defs=None, resolved_subasm_path=None, prefer_plane=False, direct_edge_coords=False, auto_dimension_sketches=False, fully_define_sketches=False, disable_sketch_batch=False, fillet_policy=None, watch_targets=None):
     ntype = node["type"]
     if ntype == "box":
         return lowering.lower_box(node)
@@ -1557,6 +1632,25 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
                 if rec is not None:
                     rec["resolution"] = {"edge_conditions_face": f_ev}
             return lower_fn(node, resolved_conditions=cond)
+        eff_policy = node.get("fillet_policy") or fillet_policy or "legacy"
+        if ntype == "fillet" and eff_policy in ("strict", "verified") and isinstance(node.get("edges"), list):
+            rich_edges = []
+            for e in node["edges"]:
+                if not isinstance(e, dict) or not (isinstance(e.get("near"), list) and len(e["near"]) >= 3):
+                    rich_edges = None
+                    break
+                entry = {"ex": float(e["near"][0]), "ey": float(e["near"][1]), "ez": float(e["near"][2])}
+                for opt_k in ("kind", "length", "radius", "dir", "adjacent_normals", "anchor_source", "snap_tol"):
+                    if e.get(opt_k) is not None:
+                        entry[opt_k] = e[opt_k]
+                rich_edges.append(entry)
+            if rich_edges is not None:
+                return lower_fn(
+                    node,
+                    direct_edges=rich_edges,
+                    fillet_policy=eff_policy,
+                    watch_targets=watch_targets,
+                )
         # v0.9.10: Opt-in direct_edge_coords fast path — pass pure [x,y,z] coordinates directly
         # to C# add_edge_feature(edges_json=...) and skip per-node analyze_model(edges) HTTP round-trips.
         use_direct = bool(direct_edge_coords or node.get("direct_edge_coords") is True)

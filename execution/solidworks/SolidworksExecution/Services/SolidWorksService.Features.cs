@@ -2218,6 +2218,283 @@ namespace SolidworksExecution.Services
             return true;
         }
 
+        private class PriorFilletFaceInfo
+        {
+            public IFace2 Face;
+            public string FeatureName;
+            public double Radius;
+            public string SurfaceType;
+            public double[] Box;
+        }
+
+        private static bool PointInExpandedBox(double px, double py, double pz, double[] box, double pad)
+        {
+            if (box == null || box.Length < 6) return true;
+            return px >= box[0] - pad && px <= box[3] + pad
+                && py >= box[1] - pad && py <= box[4] + pad
+                && pz >= box[2] - pad && pz <= box[5] + pad;
+        }
+
+        private static bool BoxesClose(double[] a, double[] b, double tol = 1e-4)
+        {
+            if (a == null || b == null || a.Length < 6 || b.Length < 6) return true;
+            return Math.Abs(a[0] - b[0]) <= tol && Math.Abs(a[1] - b[1]) <= tol && Math.Abs(a[2] - b[2]) <= tol
+                && Math.Abs(a[3] - b[3]) <= tol && Math.Abs(a[4] - b[4]) <= tol && Math.Abs(a[5] - b[5]) <= tol;
+        }
+
+        private static double VecDot3(double[] a, double[] b)
+        {
+            return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        }
+
+        private static double[] VecNorm3(double[] v)
+        {
+            if (v == null || v.Length < 3) return null;
+            double len = Math.Sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+            if (len < 1e-12) return null;
+            return new[] { v[0] / len, v[1] / len, v[2] / len };
+        }
+
+        private static double[] FaceNormalAtPoint(IFace2 face, double px, double py, double pz)
+        {
+            if (face == null) return null;
+            try
+            {
+                var surf = face.IGetSurface();
+                if (surf != null)
+                {
+                    if (surf.IsPlane())
+                    {
+                        var pn = face.Normal as double[];
+                        return VecNorm3(pn);
+                    }
+                    var uv = face.GetClosestPointOn(px, py, pz) as double[];
+                    if (uv != null && uv.Length >= 5)
+                    {
+                        var eval = surf.Evaluate(uv[3], uv[4], 0, 0) as double[];
+                        if (eval != null && eval.Length >= 6)
+                        {
+                            var n = VecNorm3(new[] { eval[3], eval[4], eval[5] });
+                            if (n != null && face.FaceInSurfaceSense())
+                                return new[] { -n[0], -n[1], -n[2] };
+                            return n;
+                        }
+                    }
+                }
+            }
+            catch { }
+            try { return VecNorm3(face.Normal as double[]); } catch { return null; }
+        }
+
+        private static double[] EdgePointAndTangentAt(IEdge edge, double px, double py, double pz)
+        {
+            // Returns [cx, cy, cz, tx, ty, tz] or null.
+            try
+            {
+                var cp = edge.GetClosestPointOn(px, py, pz) as double[];
+                if (cp == null || cp.Length < 3) return null;
+                double cx = cp[0], cy = cp[1], cz = cp[2];
+                var cpd = edge.GetCurveParams3();
+                var curve = edge.IGetCurve();
+                if (curve != null && curve.IsLine() && cpd != null)
+                {
+                    var sp = cpd.StartPoint as double[];
+                    var ep = cpd.EndPoint as double[];
+                    if (sp != null && ep != null && sp.Length >= 3 && ep.Length >= 3)
+                    {
+                        var t = VecNorm3(new[] { ep[0] - sp[0], ep[1] - sp[1], ep[2] - sp[2] });
+                        if (t != null) return new[] { cx, cy, cz, t[0], t[1], t[2] };
+                    }
+                }
+                if (cpd != null)
+                {
+                    double u = (cpd.UMinValue + cpd.UMaxValue) * 0.5;
+                    if (cp.Length >= 4) u = cp[3];
+                    else if (curve != null)
+                    {
+                        try
+                        {
+                            var rv = curve.GetClosestPointOn(px, py, pz) as double[];
+                            if (rv != null && rv.Length >= 4) u = rv[3];
+                        }
+                        catch { }
+                    }
+                    var ev = edge.Evaluate2(u, 1) as double[];
+                    if (ev != null && ev.Length >= 6)
+                    {
+                        var t = VecNorm3(new[] { ev[3], ev[4], ev[5] });
+                        if (t != null) return new[] { cx, cy, cz, t[0], t[1], t[2] };
+                    }
+                }
+                return new[] { cx, cy, cz, 0.0, 0.0, 0.0 };
+            }
+            catch { return null; }
+        }
+
+        private static double GetEdgeArcAndChordLength(IEdge edge, out double chordLen, out string kind)
+        {
+            chordLen = 0.0;
+            kind = "other";
+            try
+            {
+                var curve = edge.IGetCurve();
+                bool isLine = curve != null && curve.IsLine();
+                bool isCircle = !isLine && curve != null && curve.IsCircle();
+                kind = isLine ? "line" : isCircle ? "circle" : "other";
+                var cpd = edge.GetCurveParams3();
+                if (cpd != null)
+                {
+                    var sp = cpd.StartPoint as double[];
+                    var ep = cpd.EndPoint as double[];
+                    if (sp != null && sp.Length >= 3 && ep != null && ep.Length >= 3)
+                        chordLen = Math.Sqrt(Math.Pow(ep[0] - sp[0], 2) + Math.Pow(ep[1] - sp[1], 2) + Math.Pow(ep[2] - sp[2], 2));
+                    if (isLine && chordLen > 0) return chordLen;
+                    if (curve != null)
+                        return Math.Abs(curve.GetLength3(cpd.UMinValue, cpd.UMaxValue));
+                }
+            }
+            catch { }
+            return chordLen;
+        }
+
+        private static double ExtractSurfaceRadius(IFace2 face, out string surfType)
+        {
+            surfType = "other";
+            try
+            {
+                var surf = face?.IGetSurface();
+                if (surf == null) return 0.0;
+                if (surf.IsPlane()) { surfType = "plane"; return 0.0; }
+                if (surf.IsCylinder())
+                {
+                    surfType = "cylinder";
+                    var cp = surf.CylinderParams as double[];
+                    return (cp != null && cp.Length >= 7) ? Math.Abs(cp[6]) : 0.0;
+                }
+                if (surf.IsTorus())
+                {
+                    surfType = "torus";
+                    var tp = surf.TorusParams as double[];
+                    return (tp != null && tp.Length >= 8) ? Math.Abs(tp[7]) : 0.0;
+                }
+                if (surf.IsSphere())
+                {
+                    surfType = "sphere";
+                    var sp = surf.SphereParams as double[];
+                    return (sp != null && sp.Length >= 4) ? Math.Abs(sp[3]) : 0.0;
+                }
+                if (surf.IsCone()) { surfType = "cone"; return 0.0; }
+            }
+            catch { }
+            return 0.0;
+        }
+
+        private List<PriorFilletFaceInfo> CollectPriorFilletFaces(IModelDoc2 modelDoc)
+        {
+            var list = new List<PriorFilletFaceInfo>();
+            var feat = modelDoc.FirstFeature() as IFeature;
+            int guard = 0;
+            while (feat != null && guard++ < 5000)
+            {
+                string ftype = feat.GetTypeName2() ?? "";
+                if (ftype.IndexOf("Fillet", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    double nomRadius = 0.0;
+                    try
+                    {
+                        var def = feat.GetDefinition() as ISimpleFilletFeatureData2;
+                        if (def != null && def.DefaultRadius > 0.0)
+                            nomRadius = def.DefaultRadius;
+                    }
+                    catch { }
+                    try
+                    {
+                        var faces = feat.GetFaces() as object[];
+                        if (faces != null)
+                        {
+                            foreach (var fo in faces)
+                            {
+                                var fc = fo as IFace2;
+                                if (fc == null) continue;
+                                string stype;
+                                double sr = ExtractSurfaceRadius(fc, out stype);
+                                double[] fbox = null;
+                                try { fbox = fc.GetBox() as double[]; } catch { }
+                                list.Add(new PriorFilletFaceInfo
+                                {
+                                    Face = fc,
+                                    FeatureName = feat.Name,
+                                    Radius = nomRadius > 0.0 ? nomRadius : sr,
+                                    SurfaceType = stype,
+                                    Box = fbox,
+                                });
+                            }
+                        }
+                    }
+                    catch { }
+                }
+                feat = feat.GetNextFeature() as IFeature;
+            }
+            return list;
+        }
+
+        private bool IsFaceInSet(IFace2 target, List<PriorFilletFaceInfo> priorFaces, out PriorFilletFaceInfo hit, double[] targetBox = null)
+        {
+            hit = null;
+            if (target == null || priorFaces == null || priorFaces.Count == 0) return false;
+            double[] tb = targetBox;
+            if (tb == null)
+            {
+                try { tb = target.GetBox() as double[]; } catch { }
+            }
+            foreach (var pf in priorFaces)
+            {
+                if (pf.Face == null) continue;
+                if (!BoxesClose(tb, pf.Box, 1e-4)) continue;
+                try
+                {
+                    if (_solidWorks.IsSame(target, pf.Face) == (int)swObjectEquality.swObjectSame)
+                    {
+                        hit = pf;
+                        return true;
+                    }
+                }
+                catch { }
+            }
+            return false;
+        }
+
+        private bool IsSmoothFilletRail(IEdge edge, List<PriorFilletFaceInfo> priorFaces)
+        {
+            if (edge == null || priorFaces == null || priorFaces.Count == 0) return false;
+            try
+            {
+                var adj = edge.GetTwoAdjacentFaces2() as object[];
+                if (adj == null || adj.Length < 2) return false;
+                var f1 = adj[0] as IFace2;
+                var f2 = adj[1] as IFace2;
+                if (f1 == null || f2 == null) return false;
+                double[] b1 = null, b2 = null;
+                try { b1 = f1.GetBox() as double[]; } catch { }
+                try { b2 = f2.GetBox() as double[]; } catch { }
+                PriorFilletFaceInfo h1, h2;
+                if (!IsFaceInSet(f1, priorFaces, out h1, b1) && !IsFaceInSet(f2, priorFaces, out h2, b2))
+                    return false;
+                var cpd = edge.GetCurveParams3();
+                double px = 0, py = 0, pz = 0;
+                if (cpd != null)
+                {
+                    var mid = edge.Evaluate2((cpd.UMinValue + cpd.UMaxValue) * 0.5, 0) as double[];
+                    if (mid != null && mid.Length >= 3) { px = mid[0]; py = mid[1]; pz = mid[2]; }
+                }
+                var n1 = FaceNormalAtPoint(f1, px, py, pz);
+                var n2 = FaceNormalAtPoint(f2, px, py, pz);
+                if (n1 == null || n2 == null) return false;
+                return VecDot3(n1, n2) >= 0.98;
+            }
+            catch { return false; }
+        }
+
         private static double DistancePointToEdge(IEdge edge, double px, double py, double pz)
         {
             try
@@ -3241,8 +3518,36 @@ namespace SolidworksExecution.Services
                 }
 
                 bool resolveOnly = p?.Value<bool?>("resolve_only") ?? false;
+                string filletPolicy = (p?.Value<string>("fillet_policy") ?? "legacy").Trim().ToLowerInvariant();
+                if (featureType != "fillet") filletPolicy = "legacy";
+                if (filletPolicy != "legacy" && filletPolicy != "strict" && filletPolicy != "verified")
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "INVALID_PARAMETER", $"fillet_policy must be 'legacy', 'strict', or 'verified' (got '{filletPolicy}').");
+                string watchTargetsJson = p?.Value<string>("watch_targets_json");
+                JArray watchTargets = null;
+                if (!string.IsNullOrWhiteSpace(watchTargetsJson))
+                {
+                    try { watchTargets = JArray.Parse(watchTargetsJson); } catch { watchTargets = null; }
+                }
+
+                List<PriorFilletFaceInfo> priorFilletFaces = (featureType == "fillet" && filletPolicy != "legacy")
+                    ? CollectPriorFilletFaces(modelDoc)
+                    : new List<PriorFilletFaceInfo>();
+                var smoothRailCache = new Dictionary<int, bool>();
+                var coveredAnchors = new JArray();
+                var coveringFeaturesSet = new HashSet<string>(StringComparer.Ordinal);
+                bool allAnchorsAmbiguous = false;
                 var selectedEdgeIndices = new List<int>();
                 var allEdges = new List<IEdge>();
+                Func<int, bool> isSmoothRailIdx = (idx) =>
+                {
+                    if (priorFilletFaces.Count == 0 || idx < 0 || idx >= allEdges.Count) return false;
+                    bool cached;
+                    if (smoothRailCache.TryGetValue(idx, out cached)) return cached;
+                    bool val = IsSmoothFilletRail(allEdges[idx], priorFilletFaces);
+                    smoothRailCache[idx] = val;
+                    return val;
+                };
                 JArray coordAnchorMatches = null;
                 var coordFailures = new List<string>();
                 bool coordHadMiss = false;
@@ -3350,64 +3655,297 @@ namespace SolidworksExecution.Services
                         foreach (var token in indexArray) selectedEdgeIndices.Add(token.Value<int>());
                     else if (hasCoordinateSelection)
                     {
-                        // v0.4.3: Resolve edges_json via 3D geometric closest-point matching against allEdges
-                        // instead of viewport-ray SelectByID2, with per-anchor status and nearest-edge diagnostics.
-                        const double coordMatchTol = 1e-3;
-                        coordAnchorMatches = new JArray();
-                        var seen = new HashSet<int>();
-                        for (int i = 0; i < edgeArray.Count; i++)
+                        if (filletPolicy != "legacy")
                         {
-                            double ex = edgeArray[i].Value<double>("ex");
-                            double ey = edgeArray[i].Value<double>("ey");
-                            double ez = edgeArray[i].Value<double>("ez");
-                            int bestIdx = -1;
-                            double bestDist = double.MaxValue;
-                            for (int ei = 0; ei < allEdges.Count; ei++)
+                            coordAnchorMatches = new JArray();
+                            var seen = new HashSet<int>();
+                            for (int i = 0; i < edgeArray.Count; i++)
                             {
-                                double d = DistancePointToEdge(allEdges[ei], ex, ey, ez);
-                                if (d < bestDist)
+                                var aObj = edgeArray[i] as JObject;
+                                double ex = edgeArray[i].Value<double>("ex");
+                                double ey = edgeArray[i].Value<double>("ey");
+                                double ez = edgeArray[i].Value<double>("ez");
+                                string wantKind = aObj?.Value<string>("kind")?.Trim().ToLowerInvariant();
+                                double? wantLen = aObj?.Value<double?>("length");
+                                string anchorSrc = aObj?.Value<string>("anchor_source")?.Trim().ToLowerInvariant();
+                                double? explicitSnapTol = aObj?.Value<double?>("snap_tol");
+                                var dirTok = aObj?["dir"] as JArray;
+                                double[] wantDir = (dirTok != null && dirTok.Count >= 3)
+                                    ? VecNorm3(new[] { dirTok[0].Value<double>(), dirTok[1].Value<double>(), dirTok[2].Value<double>() })
+                                    : null;
+                                var adjNToks = aObj?["adjacent_normals"] as JArray;
+                                var wantNormals = new List<double[]>();
+                                if (adjNToks != null)
                                 {
-                                    bestDist = d;
-                                    bestIdx = ei;
+                                    foreach (var nt in adjNToks)
+                                    {
+                                        var na = nt as JArray;
+                                        if (na != null && na.Count >= 3)
+                                        {
+                                            var vn = VecNorm3(new[] { na[0].Value<double>(), na[1].Value<double>(), na[2].Value<double>() });
+                                            if (vn != null) wantNormals.Add(vn);
+                                        }
+                                    }
                                 }
-                            }
-                            if (bestIdx >= 0 && bestDist <= coordMatchTol)
-                            {
-                                if (seen.Add(bestIdx))
+                                bool hasDisc = !string.IsNullOrEmpty(wantKind) || wantLen.HasValue || wantDir != null || wantNormals.Count > 0;
+                                double baseTol = (wantKind == "other" || wantKind == "spline") ? 2.0e-3 : (hasDisc ? 1.5e-3 : 1.0e-3);
+                                if (explicitSnapTol.HasValue && explicitSnapTol.Value > baseTol)
+                                    baseTol = explicitSnapTol.Value;
+
+                                var cands = new List<Tuple<double, double, int>>(); // (penalty, dist, edgeIdx)
+                                int nearestAny = -1;
+                                double nearestAnyDist = double.MaxValue;
+                                for (int ei = 0; ei < allEdges.Count; ei++)
                                 {
-                                    selectedEdgeIndices.Add(bestIdx);
+                                    double d = DistancePointToEdge(allEdges[ei], ex, ey, ez);
+                                    if (d < nearestAnyDist) { nearestAnyDist = d; nearestAny = ei; }
+                                    if (d > baseTol) continue;
+                                    // Never match a smooth tangent rail of an already-applied fillet!
+                                    if (isSmoothRailIdx(ei)) continue;
+                                    double penalty = 0.0;
+                                    double chordL;
+                                    string eKind;
+                                    double arcL = GetEdgeArcAndChordLength(allEdges[ei], out chordL, out eKind);
+                                    if (!string.IsNullOrEmpty(wantKind) && wantKind != "other" && wantKind != "spline" && eKind != wantKind)
+                                    {
+                                        if (!(wantKind == "arc" && eKind == "circle"))
+                                            continue;
+                                    }
+                                    if (wantDir != null)
+                                    {
+                                        var ptTan = EdgePointAndTangentAt(allEdges[ei], ex, ey, ez);
+                                        if (ptTan != null)
+                                        {
+                                            double[] et = VecNorm3(new[] { ptTan[3], ptTan[4], ptTan[5] });
+                                            if (et != null)
+                                            {
+                                                double align = Math.Abs(VecDot3(et, wantDir));
+                                                if (align < 0.90) continue;
+                                                penalty += (1.0 - align) * 0.002;
+                                            }
+                                        }
+                                    }
+                                    if (wantNormals.Count > 0)
+                                    {
+                                        var adjFaces = allEdges[ei].GetTwoAdjacentFaces2() as object[];
+                                        if (adjFaces != null && adjFaces.Length > 0)
+                                        {
+                                            var eNorms = new List<double[]>();
+                                            foreach (var afo in adjFaces)
+                                            {
+                                                var vn = FaceNormalAtPoint(afo as IFace2, ex, ey, ez);
+                                                if (vn != null) eNorms.Add(vn);
+                                            }
+                                            if (eNorms.Count > 0)
+                                            {
+                                                bool allOk = true;
+                                                foreach (var wn in wantNormals)
+                                                {
+                                                    double bestNDot = 0.0;
+                                                    foreach (var en in eNorms)
+                                                    {
+                                                        double dp = VecDot3(en, wn);
+                                                        if (dp >= 0.80 || Math.Abs(dp) >= 0.85)
+                                                        {
+                                                            double score = dp >= 0.80 ? dp : Math.Abs(dp) * 0.95;
+                                                            if (score > bestNDot) bestNDot = score;
+                                                        }
+                                                    }
+                                                    if (bestNDot <= 0.0) { allOk = false; break; }
+                                                    penalty += (1.0 - bestNDot) * 0.001;
+                                                }
+                                                if (!allOk) continue;
+                                            }
+                                        }
+                                    }
+                                    if (wantLen.HasValue && wantLen.Value > 0.0)
+                                    {
+                                        double wl = wantLen.Value;
+                                        bool okExact = Math.Abs(arcL - wl) <= Math.Max(1.5e-3, 0.05 * wl);
+                                        bool okFullCirclePiR = Math.Abs(arcL - 2.0 * wl) <= Math.Max(2.0e-3, 0.10 * wl);
+                                        bool okChord = Math.Abs(chordL - wl) <= Math.Max(1.5e-3, 0.05 * wl);
+                                        bool okFinalLonger = (anchorSrc == "final") && (arcL >= wl - 1.5e-3);
+                                        if (!okExact && !okFullCirclePiR && !okChord && !okFinalLonger)
+                                            continue;
+                                        if (!okExact && !okFullCirclePiR && !okChord)
+                                            penalty += 0.0003;
+                                    }
+                                    cands.Add(Tuple.Create(penalty + d, d, ei));
+                                }
+                                cands.Sort((a, b) => a.Item1.CompareTo(b.Item1));
+                                if (cands.Count >= 2 && (cands[1].Item1 - cands[0].Item1) <= 2e-4)
+                                {
+                                    allAnchorsAmbiguous = true;
+                                    coordFailures.Add($"anchor[{i}](ambiguous,cands=[{cands[0].Item3},{cands[1].Item3}],d={Math.Round(cands[0].Item2, 6)}m)");
                                     coordAnchorMatches.Add(new JObject
                                     {
                                         ["anchor"] = i,
-                                        ["edge"] = bestIdx,
-                                        ["distance"] = Math.Round(bestDist, 6),
-                                        ["status"] = "matched"
+                                        ["status"] = "ambiguous",
+                                        ["candidates"] = new JArray(cands[0].Item3, cands[1].Item3),
                                     });
+                                    continue;
+                                }
+                                if (cands.Count >= 1)
+                                {
+                                    int bestIdx = cands[0].Item3;
+                                    double bestDist = cands[0].Item2;
+                                    if (seen.Add(bestIdx))
+                                    {
+                                        selectedEdgeIndices.Add(bestIdx);
+                                        coordAnchorMatches.Add(new JObject
+                                        {
+                                            ["anchor"] = i,
+                                            ["edge"] = bestIdx,
+                                            ["distance"] = Math.Round(bestDist, 6),
+                                            ["status"] = "matched",
+                                        });
+                                    }
+                                    else
+                                    {
+                                        coordAnchorMatches.Add(new JObject
+                                        {
+                                            ["anchor"] = i,
+                                            ["edge"] = bestIdx,
+                                            ["distance"] = Math.Round(bestDist, 6),
+                                            ["status"] = "duplicate",
+                                        });
+                                        coordFailures.Add($"anchor[{i}]->edge[{bestIdx}](duplicate,d={Math.Round(bestDist, 6)}m)");
+                                    }
+                                    continue;
+                                }
+
+                                // Zero sharp edge matched: in 'verified' mode, check geometric proof of coverage
+                                // by a prior fillet face with matching radius before skipping!
+                                PriorFilletFaceInfo covFace = null;
+                                double covFaceDist = double.MaxValue;
+                                double covEdgeDist = double.MaxValue;
+                                if (filletPolicy == "verified" && priorFilletFaces.Count > 0)
+                                {
+                                    double covPad = 2.6 * radVal;
+                                    foreach (var pf in priorFilletFaces)
+                                    {
+                                        if (pf.Face == null) continue;
+                                        if (!PointInExpandedBox(ex, ey, ez, pf.Box, covPad)) continue;
+                                        double rTol = Math.Max(5e-4, 0.08 * radVal);
+                                        if (pf.Radius > 0.0 && Math.Abs(pf.Radius - radVal) > rTol)
+                                            continue;
+                                        try
+                                        {
+                                            var cp = pf.Face.GetClosestPointOn(ex, ey, ez) as double[];
+                                            if (cp == null || cp.Length < 3) continue;
+                                            double fd = Math.Sqrt(Math.Pow(cp[0] - ex, 2) + Math.Pow(cp[1] - ey, 2) + Math.Pow(cp[2] - ez, 2));
+                                            if (fd > 2.2 * radVal || fd >= covFaceDist) continue;
+                                            double minRailD = double.MaxValue;
+                                            var fes = pf.Face.GetEdges() as object[];
+                                            if (fes != null)
+                                            {
+                                                foreach (var feo in fes)
+                                                {
+                                                    double ed = DistancePointToEdge(feo as IEdge, ex, ey, ez);
+                                                    if (ed < minRailD) minRailD = ed;
+                                                }
+                                            }
+                                            if (minRailD <= 2.5 * radVal)
+                                            {
+                                                covFaceDist = fd;
+                                                covEdgeDist = minRailD;
+                                                covFace = pf;
+                                            }
+                                        }
+                                        catch { }
+                                    }
+                                }
+                                if (covFace != null)
+                                {
+                                    coveringFeaturesSet.Add(covFace.FeatureName);
+                                    var covObj = new JObject
+                                    {
+                                        ["anchor"] = i,
+                                        ["status"] = "covered",
+                                        ["covering_feature"] = covFace.FeatureName,
+                                        ["fillet_radius"] = Math.Round(covFace.Radius, 6),
+                                        ["face_distance"] = Math.Round(covFaceDist, 6),
+                                        ["rail_distance"] = Math.Round(covEdgeDist, 6),
+                                        ["surface_type"] = covFace.SurfaceType,
+                                    };
+                                    coveredAnchors.Add(covObj);
+                                    coordAnchorMatches.Add(covObj);
                                 }
                                 else
                                 {
+                                    coordHadMiss = true;
+                                    double repDist = nearestAny >= 0 ? Math.Round(nearestAnyDist, 6) : -1.0;
                                     coordAnchorMatches.Add(new JObject
                                     {
                                         ["anchor"] = i,
-                                        ["edge"] = bestIdx,
-                                        ["distance"] = Math.Round(bestDist, 6),
-                                        ["status"] = "duplicate"
+                                        ["nearest_edge"] = nearestAny,
+                                        ["distance"] = repDist,
+                                        ["status"] = "miss",
                                     });
-                                    coordFailures.Add($"anchor[{i}]->edge[{bestIdx}](duplicate,d={Math.Round(bestDist, 6)}m)");
+                                    coordFailures.Add($"anchor[{i}](miss,nearest_edge={nearestAny},d={repDist}m)");
                                 }
                             }
-                            else
+                        }
+                        else
+                        {
+                            // v0.4.3 legacy coordinate matching preserved verbatim.
+                            const double coordMatchTol = 1e-3;
+                            coordAnchorMatches = new JArray();
+                            var seen = new HashSet<int>();
+                            for (int i = 0; i < edgeArray.Count; i++)
                             {
-                                coordHadMiss = true;
-                                double repDist = bestIdx >= 0 ? Math.Round(bestDist, 6) : -1.0;
-                                coordAnchorMatches.Add(new JObject
+                                double ex = edgeArray[i].Value<double>("ex");
+                                double ey = edgeArray[i].Value<double>("ey");
+                                double ez = edgeArray[i].Value<double>("ez");
+                                int bestIdx = -1;
+                                double bestDist = double.MaxValue;
+                                for (int ei = 0; ei < allEdges.Count; ei++)
                                 {
-                                    ["anchor"] = i,
-                                    ["nearest_edge"] = bestIdx,
-                                    ["distance"] = repDist,
-                                    ["status"] = "miss"
-                                });
-                                coordFailures.Add($"anchor[{i}](miss,nearest_edge={bestIdx},d={repDist}m)");
+                                    double d = DistancePointToEdge(allEdges[ei], ex, ey, ez);
+                                    if (d < bestDist)
+                                    {
+                                        bestDist = d;
+                                        bestIdx = ei;
+                                    }
+                                }
+                                if (bestIdx >= 0 && bestDist <= coordMatchTol)
+                                {
+                                    if (seen.Add(bestIdx))
+                                    {
+                                        selectedEdgeIndices.Add(bestIdx);
+                                        coordAnchorMatches.Add(new JObject
+                                        {
+                                            ["anchor"] = i,
+                                            ["edge"] = bestIdx,
+                                            ["distance"] = Math.Round(bestDist, 6),
+                                            ["status"] = "matched"
+                                        });
+                                    }
+                                    else
+                                    {
+                                        coordAnchorMatches.Add(new JObject
+                                        {
+                                            ["anchor"] = i,
+                                            ["edge"] = bestIdx,
+                                            ["distance"] = Math.Round(bestDist, 6),
+                                            ["status"] = "duplicate"
+                                        });
+                                        coordFailures.Add($"anchor[{i}]->edge[{bestIdx}](duplicate,d={Math.Round(bestDist, 6)}m)");
+                                    }
+                                }
+                                else
+                                {
+                                    coordHadMiss = true;
+                                    double repDist = bestIdx >= 0 ? Math.Round(bestDist, 6) : -1.0;
+                                    coordAnchorMatches.Add(new JObject
+                                    {
+                                        ["anchor"] = i,
+                                        ["nearest_edge"] = bestIdx,
+                                        ["distance"] = repDist,
+                                        ["status"] = "miss"
+                                    });
+                                    coordFailures.Add($"anchor[{i}](miss,nearest_edge={bestIdx},d={repDist}m)");
+                                }
                             }
                         }
                     }
@@ -3458,15 +3996,54 @@ namespace SolidworksExecution.Services
                     };
                 }
 
+                if (hasCoordinateSelection && filletPolicy == "verified" && coveredAnchors.Count == edgeArray.Count && edgeArray.Count > 0)
+                {
+                    modelDoc.ClearSelection2(true);
+                    var covGeom = new JObject
+                    {
+                        ["fillet_outcome"] = "COVERED_BY_PRIOR_FILLET",
+                        ["fillet_policy"] = filletPolicy,
+                        ["covering_features"] = new JArray(coveringFeaturesSet),
+                        ["coverage_evidence"] = coveredAnchors,
+                    };
+                    var covResp = new ExecutionResponse
+                    {
+                        OperationId = request.OperationId,
+                        Status = "COMPLETED",
+                        Verified = true,
+                        StateVersion = _guard.GetCurrentStateVersion(),
+                        CadState = new CadState
+                        {
+                            StateVersion = _guard.GetCurrentStateVersion(),
+                            ActiveDocument = modelDoc.GetTitle(),
+                            DocumentType = "PART",
+                            ActiveSketch = null,
+                            Features = new List<string>(),
+                            Dimensions = new List<string>(),
+                            SelectionMode = selectionMode,
+                            SelectedCount = 0,
+                        },
+                        ResultGeometry = covGeom,
+                        Error = null,
+                    };
+                    return covResp;
+                }
+
                 if (hasCoordinateSelection && coordFailures.Count > 0)
                 {
                     string failSummary = string.Join("; ", coordFailures.Take(10));
                     if (coordFailures.Count > 10) failSummary += $"; ...(+{coordFailures.Count - 10} more)";
+                    string errCode = allAnchorsAmbiguous
+                        ? "AMBIGUOUS"
+                        : (filletPolicy != "legacy" && coordHadMiss ? "EDGE_NOT_FOUND" : (coordHadMiss ? "EDGE_SELECTION_FAILED" : "SELECTION_INCOMPLETE"));
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                        coordHadMiss ? "EDGE_SELECTION_FAILED" : "SELECTION_INCOMPLETE",
+                        errCode,
                         $"edges_json matched {selectedEdgeIndices.Count}/{edgeArray.Count} unique edge(s): {failSummary}",
                         stage: "select_edges", selectedCount: selectedEdgeIndices.Count, requiredCount: edgeArray.Count);
                 }
+
+                if (hasCoordinateSelection && coveredAnchors.Count > 0 && selectedEdgeIndices.Count > 0)
+                    requiredCount = selectedEdgeIndices.Count;
 
                 if (selectAllEdges || hasEdgeConditions || hasIndexedSelection || hasCoordinateSelection)
                 {
@@ -3584,13 +4161,92 @@ namespace SolidworksExecution.Services
                 }
 
                 bool propagateTangent = p?.Value<bool?>("propagate_tangent") ?? true;
+                if (filletPolicy == "strict")
+                    propagateTangent = false;
+                string propagationClampedReason = null;
+                string filletExecutionMode = "NORMAL";
+
+                // Local G1 tangent-chain BFS over IEdge references (max 32 edges, zero full-model IsSame scan).
+                // Simultaneously collects the small candidate set for preEdgeSnapshot so coverage audit stays O(1).
+                var preEdgeSnapshot = new List<JObject>();
+                var chainEdges = new List<IEdge>();
+                if (featureType == "fillet" && filletPolicy != "legacy" && selectedEdgeIndices.Count > 0)
+                {
+                    foreach (int sei in selectedEdgeIndices)
+                    {
+                        if (sei >= 0 && sei < allEdges.Count)
+                            chainEdges.Add(allEdges[sei]);
+                    }
+                    if (propagateTangent)
+                    {
+                        try
+                        {
+                            var queueEdges = new Queue<IEdge>(chainEdges);
+                            int bfsSteps = 0;
+                            while (queueEdges.Count > 0 && bfsSteps++ < 32 && chainEdges.Count < 32)
+                            {
+                                var curE = queueEdges.Dequeue();
+                                foreach (var vObj in new object[] { curE.GetStartVertex(), curE.GetEndVertex() })
+                                {
+                                    var v = vObj as IVertex;
+                                    if (v == null) continue;
+                                    var vPt = v.GetPoint() as double[];
+                                    if (vPt == null || vPt.Length < 3) continue;
+                                    var curPT = EdgePointAndTangentAt(curE, vPt[0], vPt[1], vPt[2]);
+                                    if (curPT == null) continue;
+                                    var curT = VecNorm3(new[] { curPT[3], curPT[4], curPT[5] });
+                                    if (curT == null) continue;
+                                    var vEdges = v.GetEdges() as object[];
+                                    if (vEdges == null) continue;
+                                    foreach (var neo in vEdges)
+                                    {
+                                        var ne = neo as IEdge;
+                                        if (ne == null) continue;
+                                        bool seenChain = false;
+                                        for (int ci = 0; ci < chainEdges.Count; ci++)
+                                        {
+                                            if (ReferenceEquals(ne, chainEdges[ci])
+                                                || _solidWorks.IsSame(ne, chainEdges[ci]) == (int)swObjectEquality.swObjectSame)
+                                            { seenChain = true; break; }
+                                        }
+                                        if (seenChain) continue;
+                                        var nPT = EdgePointAndTangentAt(ne, vPt[0], vPt[1], vPt[2]);
+                                        if (nPT == null) continue;
+                                        var nT = VecNorm3(new[] { nPT[3], nPT[4], nPT[5] });
+                                        if (nT == null) continue;
+                                        if (Math.Abs(VecDot3(curT, nT)) >= 0.9935)
+                                        {
+                                            if (filletPolicy == "verified" && priorFilletFaces.Count > 0 && IsSmoothFilletRail(ne, priorFilletFaces))
+                                            {
+                                                propagateTangent = false;
+                                                propagationClampedReason = "g1_chain_reaches_prior_fillet_rail";
+                                                break;
+                                            }
+                                            if (chainEdges.Count < 32)
+                                            {
+                                                chainEdges.Add(ne);
+                                                queueEdges.Enqueue(ne);
+                                            }
+                                        }
+                                    }
+                                    if (!propagateTangent) break;
+                                }
+                                if (!propagateTangent) break;
+                            }
+                        }
+                        catch { }
+                    }
+                    for (int ci = 0; ci < chainEdges.Count; ci++)
+                    {
+                        int snapIdx = (ci < selectedEdgeIndices.Count) ? selectedEdgeIndices[ci] : -1;
+                        preEdgeSnapshot.Add(DescribeEdgeCompact(chainEdges[ci], snapIdx));
+                    }
+                }
+
                 bool? keepFeaturesParam = p?.Value<bool?>("keep_features");
                 IFeature feature;
                 if (featureType == "fillet")
                 {
-                    // Options must include swFeatureFilletUniformRadius (2) for a constant-radius fillet;
-                    // Propagate (1) is controlled by propagate_tangent (default true).
-                    // v0.8.7: KeepFeatures defaults to true (matching SolidWorks UI default).
                     bool keepFeatures = keepFeaturesParam ?? true;
                     int conicType = p?.Value<int?>("conic_type") ?? 0;
                     double conicRho = p?.Value<double?>("conic_rho") ?? 0.0;
@@ -3603,58 +4259,75 @@ namespace SolidworksExecution.Services
                     if (conicType == 2 && conicRho <= 0.0)
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                             "INVALID_PARAMETER", $"conic_rho must be > 0 (meters) when conic_type == 2 (ConicRadius, got {conicRho}).");
-                    int filletOpts = (int)swFeatureFilletOptions_e.swFeatureFilletUniformRadius;
-                    if (propagateTangent)
-                        filletOpts |= (int)swFeatureFilletOptions_e.swFeatureFilletPropagate;
-                    if (keepFeatures)
-                        filletOpts |= (int)swFeatureFilletOptions_e.swFeatureFilletKeepFeatures;
-                    feature = modelDoc.FeatureManager.FeatureFillet3(
-                        filletOpts,
-                        radiusOrDist.Value,   // R1
-                        0.0,                  // R2
-                        conicType != 0 ? conicRho : 0.0, // Rho (v0.9.1 conic fillet)
-                        (int)swFeatureFilletType_e.swFeatureFilletType_Simple,
-                        0,                    // OverflowType
-                        conicType,            // ConicRhoType (0=Circular, 1=ConicRho, 2=ConicRadius, 3=CurvatureContinuous)
-                        null, null, null,     // Radii, Dist2Arr, RhoArr
-                        null, null, null, null // SetBackDistances, PointRadiusArray, PointDist2Array, PointRhoArray
-                    ) as IFeature;
-                    ExecLog.Write($"add_edge_feature fillet(FeatureFillet3): opts={filletOpts} propagate={propagateTangent} keep={keepFeatures} r={radiusOrDist.Value} conic=({conicType},{conicRho}) -> {(feature == null ? "NULL" : feature.Name)}");
-                    // v0.6.0: Automatic fallback to modern CreateDefinition(swFmFillet) / ISimpleFilletFeatureData2
-                    // when legacy FeatureFillet3 returns null (e.g. mixed circle + line/arc multi-edge sets).
-                    if (feature == null)
+
+                    Func<bool, IFeature> tryCreateFillet = (useProp) =>
                     {
-                        try
+                        int fOpts = (int)swFeatureFilletOptions_e.swFeatureFilletUniformRadius;
+                        if (useProp) fOpts |= (int)swFeatureFilletOptions_e.swFeatureFilletPropagate;
+                        if (keepFeatures) fOpts |= (int)swFeatureFilletOptions_e.swFeatureFilletKeepFeatures;
+                        IFeature fOut = modelDoc.FeatureManager.FeatureFillet3(
+                            fOpts,
+                            radiusOrDist.Value,
+                            0.0,
+                            conicType != 0 ? conicRho : 0.0,
+                            (int)swFeatureFilletType_e.swFeatureFilletType_Simple,
+                            0,
+                            conicType,
+                            null, null, null,
+                            null, null, null, null) as IFeature;
+                        ExecLog.Write($"add_edge_feature fillet(FeatureFillet3): opts={fOpts} propagate={useProp} keep={keepFeatures} r={radiusOrDist.Value} conic=({conicType},{conicRho}) -> {(fOut == null ? "NULL" : fOut.Name)}");
+                        if (fOut == null)
                         {
-                            if (selectedEdgeIndices.Count > 0 && allEdges.Count > 0)
+                            try
                             {
-                                modelDoc.ClearSelection2(true);
-                                for (int ri = 0; ri < selectedEdgeIndices.Count; ri++)
+                                if (selectedEdgeIndices.Count > 0 && allEdges.Count > 0)
                                 {
-                                    string tmpReason;
-                                    SelectEdgeWithMark(modelDoc, allEdges[selectedEdgeIndices[ri]], ri > 0, out tmpReason);
+                                    modelDoc.ClearSelection2(true);
+                                    for (int ri = 0; ri < selectedEdgeIndices.Count; ri++)
+                                    {
+                                        string tmpReason;
+                                        SelectEdgeWithMark(modelDoc, allEdges[selectedEdgeIndices[ri]], ri > 0, out tmpReason);
+                                    }
+                                }
+                                var filletData = modelDoc.FeatureManager.CreateDefinition((int)swFeatureNameID_e.swFmFillet) as ISimpleFilletFeatureData2;
+                                if (filletData != null)
+                                {
+                                    filletData.Initialize((int)swSimpleFilletType_e.swConstRadiusFillet);
+                                    filletData.AsymmetricFillet = false;
+                                    filletData.DefaultRadius = radiusOrDist.Value;
+                                    filletData.PropagateToTangentFaces = useProp;
+                                    filletData.OverflowType = (int)swFilletOverFlowType_e.swFilletOverFlowType_Default;
+                                    try { filletData.KeepFeatures = keepFeatures; } catch { }
+                                    if (conicType != 0)
+                                    {
+                                        try { filletData.ConicTypeForCrossSectionProfile = conicType; } catch { }
+                                    }
+                                    fOut = modelDoc.FeatureManager.CreateFeature(filletData) as IFeature;
+                                    ExecLog.Write($"add_edge_feature fillet(CreateDefinition fallback): propagate={useProp} r={radiusOrDist.Value} -> {(fOut == null ? "NULL" : fOut.Name)}");
                                 }
                             }
-                            var filletData = modelDoc.FeatureManager.CreateDefinition((int)swFeatureNameID_e.swFmFillet) as ISimpleFilletFeatureData2;
-                            if (filletData != null)
+                            catch (Exception exDef)
                             {
-                                filletData.Initialize((int)swSimpleFilletType_e.swConstRadiusFillet);
-                                filletData.AsymmetricFillet = false;
-                                filletData.DefaultRadius = radiusOrDist.Value;
-                                filletData.PropagateToTangentFaces = propagateTangent;
-                                filletData.OverflowType = (int)swFilletOverFlowType_e.swFilletOverFlowType_Default;
-                                try { filletData.KeepFeatures = keepFeatures; } catch { }
-                                if (conicType != 0)
-                                {
-                                    try { filletData.ConicTypeForCrossSectionProfile = conicType; } catch { }
-                                }
-                                feature = modelDoc.FeatureManager.CreateFeature(filletData) as IFeature;
-                                ExecLog.Write($"add_edge_feature fillet(CreateDefinition fallback): propagate={propagateTangent} r={radiusOrDist.Value} -> {(feature == null ? "NULL" : feature.Name)}");
+                                ExecLog.Write($"add_edge_feature fillet(CreateDefinition fallback) exception: {exDef.Message}");
                             }
                         }
-                        catch (Exception exDef)
+                        return fOut;
+                    };
+
+                    feature = tryCreateFillet(propagateTangent);
+                    if (feature == null && propagateTangent && filletPolicy == "verified" && selectedEdgeIndices.Count > 0)
+                    {
+                        modelDoc.ClearSelection2(true);
+                        for (int ri = 0; ri < selectedEdgeIndices.Count; ri++)
                         {
-                            ExecLog.Write($"add_edge_feature fillet(CreateDefinition fallback) exception: {exDef.Message}");
+                            string tmpReason;
+                            SelectEdgeWithMark(modelDoc, allEdges[selectedEdgeIndices[ri]], ri > 0, out tmpReason);
+                        }
+                        feature = tryCreateFillet(false);
+                        if (feature != null)
+                        {
+                            propagateTangent = false;
+                            filletExecutionMode = "FALLBACK_NO_PROPAGATE";
                         }
                     }
                 }
@@ -3817,7 +4490,145 @@ namespace SolidworksExecution.Services
                 resultGeometry["selected_edge_indices"] = new JArray(selectedEdgeIndices);
                 resultGeometry["timing_ms"] = new JObject { ["resolve"] = resolveMs, ["create"] = createEdgeMs, ["total"] = totalEdgeMs };
                 if (featureType == "fillet")
+                {
                     resultGeometry["propagate_tangent"] = propagateTangent;
+                    if (filletPolicy != "legacy")
+                    {
+                        resultGeometry["fillet_policy"] = filletPolicy;
+                        resultGeometry["fillet_execution_mode"] = filletExecutionMode;
+                        if (propagationClampedReason != null)
+                            resultGeometry["propagation_clamped_reason"] = propagationClampedReason;
+                        var audit = new JObject
+                        {
+                            ["radius"] = radVal,
+                            ["propagate_tangent"] = propagateTangent,
+                            ["selected_edge_indices"] = new JArray(selectedEdgeIndices),
+                        };
+                        if (preDiagDescs != null)
+                            audit["selected_edges"] = new JArray(preDiagDescs);
+                        if (coveredAnchors.Count > 0)
+                            audit["partially_covered_anchors"] = coveredAnchors;
+                        try
+                        {
+                            // Local O(1) post-fillet audit restricted to createdFaces and their 1-ring neighbor faces.
+                            var createdFacesObjAudit = feature.GetFaces() as object[];
+                            double[] featUnionBox = null;
+                            var localPostEdges = new List<IEdge>();
+                            var localFaceBoxes = new List<double[]>();
+                            if (createdFacesObjAudit != null)
+                            {
+                                foreach (var cfo in createdFacesObjAudit)
+                                {
+                                    var cf = cfo as IFace2;
+                                    if (cf == null) continue;
+                                    double[] cb = null;
+                                    try { cb = cf.GetBox() as double[]; } catch { }
+                                    if (cb != null && cb.Length >= 6)
+                                    {
+                                        if (featUnionBox == null)
+                                            featUnionBox = new[] { cb[0], cb[1], cb[2], cb[3], cb[4], cb[5] };
+                                        else
+                                        {
+                                            if (cb[0] < featUnionBox[0]) featUnionBox[0] = cb[0];
+                                            if (cb[1] < featUnionBox[1]) featUnionBox[1] = cb[1];
+                                            if (cb[2] < featUnionBox[2]) featUnionBox[2] = cb[2];
+                                            if (cb[3] > featUnionBox[3]) featUnionBox[3] = cb[3];
+                                            if (cb[4] > featUnionBox[4]) featUnionBox[4] = cb[4];
+                                            if (cb[5] > featUnionBox[5]) featUnionBox[5] = cb[5];
+                                        }
+                                    }
+                                    var cEdges = cf.GetEdges() as object[];
+                                    if (cEdges == null) continue;
+                                    foreach (var ceo in cEdges)
+                                    {
+                                        var ce = ceo as IEdge;
+                                        if (ce == null) continue;
+                                        if (localPostEdges.Count < 160) localPostEdges.Add(ce);
+                                        if (localFaceBoxes.Count < 24)
+                                        {
+                                            var adj = ce.GetTwoAdjacentFaces2() as object[];
+                                            if (adj != null)
+                                            {
+                                                foreach (var ao in adj)
+                                                {
+                                                    var af = ao as IFace2;
+                                                    if (af == null) continue;
+                                                    double[] ab = null;
+                                                    try { ab = af.GetBox() as double[]; } catch { }
+                                                    bool dupFace = false;
+                                                    for (int fi = 0; fi < localFaceBoxes.Count; fi++)
+                                                        if (BoxesClose(ab, localFaceBoxes[fi], 1e-5)) { dupFace = true; break; }
+                                                    if (dupFace) continue;
+                                                    localFaceBoxes.Add(ab);
+                                                    var aEdges = af.GetEdges() as object[];
+                                                    if (aEdges != null)
+                                                        foreach (var aeo in aEdges)
+                                                            if (aeo is IEdge ae && localPostEdges.Count < 200)
+                                                                localPostEdges.Add(ae);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if (preEdgeSnapshot.Count > 0 && featUnionBox != null && localPostEdges.Count > 0)
+                            {
+                                var consumedArr = new JArray();
+                                double padC = 2.5 * radVal;
+                                foreach (var preE in preEdgeSnapshot)
+                                {
+                                    var midArr = preE["mid"] as JArray;
+                                    if (midArr == null || midArr.Count < 3) continue;
+                                    double mx = midArr[0].Value<double>(), my = midArr[1].Value<double>(), mz = midArr[2].Value<double>();
+                                    if (!PointInExpandedBox(mx, my, mz, featUnionBox, padC)) continue;
+                                    bool stillThere = false;
+                                    for (int pi = 0; pi < localPostEdges.Count; pi++)
+                                    {
+                                        if (DistancePointToEdge(localPostEdges[pi], mx, my, mz) <= 2e-4)
+                                        { stillThere = true; break; }
+                                    }
+                                    if (!stillThere)
+                                    {
+                                        consumedArr.Add(preE);
+                                        if (consumedArr.Count >= 40) break;
+                                    }
+                                }
+                                audit["consumed_edges"] = consumedArr;
+                            }
+                            if (watchTargets != null && watchTargets.Count > 0 && featUnionBox != null)
+                            {
+                                var upArr = new JArray();
+                                double padW = 2.6 * radVal;
+                                foreach (var wt in watchTargets)
+                                {
+                                    var nArr = wt["near"] as JArray;
+                                    if (nArr == null || nArr.Count < 3) continue;
+                                    double wx = nArr[0].Value<double>(), wy = nArr[1].Value<double>(), wz = nArr[2].Value<double>();
+                                    if (!PointInExpandedBox(wx, wy, wz, featUnionBox, padW))
+                                    {
+                                        upArr.Add(new JObject { ["id"] = wt["id"], ["status"] = "untouched" });
+                                        continue;
+                                    }
+                                    double minD = double.MaxValue;
+                                    for (int pi = 0; pi < localPostEdges.Count; pi++)
+                                    {
+                                        double d = DistancePointToEdge(localPostEdges[pi], wx, wy, wz);
+                                        if (d < minD) minD = d;
+                                    }
+                                    upArr.Add(new JObject
+                                    {
+                                        ["id"] = wt["id"],
+                                        ["status"] = minD <= 1.5e-3 ? "intact" : "consumed",
+                                        ["nearest_dist"] = minD < double.MaxValue ? Math.Round(minD, 6) : -1.0,
+                                    });
+                                }
+                                audit["upcoming_targets"] = upArr;
+                            }
+                        }
+                        catch { }
+                        resultGeometry["fillet_audit"] = audit;
+                    }
+                }
                 // v0.3.2: Echo newly created chamfer/fillet faces (normal, area, bbox) so asymmetric chamfers
                 // (e.g. 0.5mm x 88deg) immediately reveal which face absorbed D1 without a separate faces read.
                 try

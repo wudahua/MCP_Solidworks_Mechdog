@@ -12,6 +12,7 @@
     "nodes": "array of feature nodes (ordered; order defines build sequence — tree order is law, recipe.md C1)",
     "source_mode": "string (optional — pass 'reverse' to fail closed with MISSING_SKETCH_FRAME when an offset/face sketch omits an explicit 3D frame)",
     "sketch_normal_reference": "legacy | ir_frame. ir_frame interprets extrude.reversed against sketch.frame or ref.frame X cross Y (canonical datum when absent). Default for crosscad-ir/1.0 unless auto_generated is true or compensate_flipped_face_normal is specified. Legacy retains existing direction flags.",
+    "fillet_policy": "legacy | strict | verified. Controls tangent propagation clamping, smooth-fillet-rail exclusion, coverage absorption proof (ABSORBED / ALREADY_APPLIED), and null-kernel no-propagate fallback. Default for crosscad-ir/1.0 unless auto_generated is true.",
     "prefer_plane": "boolean. Use an offset datum plane instead of automatically snapping to a solid face.",
     "require_sketch_frame": "boolean (optional, default false — explicit equivalent of source_mode='reverse' for strict sketch-frame enforcement)",
     "material": "object (optional, PART graphs only — {name: 'exact library material name, e.g. 1060 Alloy', library?: 'material database, default SolidWorks Materials'}. Material is DOCUMENT state, not a tree feature, so it lives at graph level, never as a node; the compiler applies it via ONE set_part_material call AFTER the last node. Rejected on assembly graphs.)",

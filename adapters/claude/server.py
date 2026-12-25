@@ -1654,6 +1654,8 @@ def add_edge_feature(
     conic_rho: float = 0.0,
     full_round_faces_json: str = "",
     resolve_only: bool = False,
+    fillet_policy: Literal["legacy", "strict", "verified"] = "legacy",
+    watch_targets_json: str = "",
 ) -> str:
     """Apply a 3D edge modifier to solid body edges (post-extrusion). Distinct from sketch fillet/chamfer.
     feature_type='fillet': rounds selected edge(s) with given radius_or_distance. Optional conic_type
@@ -1714,6 +1716,10 @@ def add_edge_feature(
         params["conic_rho"] = conic_rho
     if resolve_only:
         params["resolve_only"] = True
+    if feature_type == "fillet" and fillet_policy != "legacy":
+        params["fillet_policy"] = fillet_policy
+    if feature_type == "fillet" and watch_targets_json:
+        params["watch_targets_json"] = watch_targets_json
     if feature_type == "chamfer":
         params["chamfer_type"] = chamfer_type
         params["angle"] = angle

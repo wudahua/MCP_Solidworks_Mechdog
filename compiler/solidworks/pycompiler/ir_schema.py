@@ -112,6 +112,7 @@ def _is_face_anchor(v):
     return has_near != has_index and ("near" in v) == has_near and ("face_index" in v) == has_index
 
 
+FILLET_POLICIES = frozenset({"legacy", "strict", "verified"})
 _EDGE_CONDITION_KEYS = frozenset({
     "kind", "axis", "min_length", "max_length", "near", "max_distance",
     "center", "center_tol", "radius", "radius_tol", "face_index", "face", "loop",
@@ -225,6 +226,8 @@ def normalize_crosscad_ir(graph):
         # SW reverse graphs already encode directions against canonical datums.
         if not out.get("auto_generated") and "compensate_flipped_face_normal" not in out:
             out.setdefault("sketch_normal_reference", "ir_frame")
+        if not out.get("auto_generated"):
+            out.setdefault("fillet_policy", "verified")
     for node in out.get("nodes") or []:
         if not isinstance(node, dict):
             continue
@@ -250,6 +253,9 @@ def validate(graph, *, require_sketch_frame=False):
 
     if graph.get("sketch_normal_reference", "legacy") not in ("legacy", "ir_frame"):
         errors.append("graph.sketch_normal_reference must be 'legacy' or 'ir_frame'.")
+
+    if graph.get("fillet_policy", "legacy") not in FILLET_POLICIES:
+        errors.append("graph.fillet_policy must be one of %s." % sorted(FILLET_POLICIES))
 
     strict_frame = bool(
         require_sketch_frame
@@ -760,6 +766,8 @@ def validate(graph, *, require_sketch_frame=False):
                         errors.append("%s.remove_faces[%d]: must be an integer >= 0 or a face anchor ({near:[x,y,z]} or {face_index:N})." % (label, rj))
 
         elif ntype == "fillet":
+            if node.get("fillet_policy") is not None and node.get("fillet_policy") not in FILLET_POLICIES:
+                errors.append("%s: 'fillet_policy' must be one of %s." % (label, sorted(FILLET_POLICIES)))
             if node.get("propagate_tangent") is not None and not isinstance(node.get("propagate_tangent"), bool):
                 errors.append("%s: 'propagate_tangent' must be a boolean." % label)
             if node.get("keep_features") is not None and not isinstance(node.get("keep_features"), bool):

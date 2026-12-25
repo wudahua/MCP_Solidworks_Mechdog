@@ -1028,9 +1028,11 @@ def lower_hole_3d(node, face_index=None, principal_datum=None):
                "hole_3d: create_hole_wizard d=%g at (%g,%g,%g)" % (diam, px, py, pz))]
 
 
-def lower_fillet(node, edge_indices=None, resolved_conditions=None, full_round_face_sets=None, direct_edges=None):
+def lower_fillet(node, edge_indices=None, resolved_conditions=None, full_round_face_sets=None, direct_edges=None,
+                 fillet_policy=None, watch_targets=None):
     """fillet -> ONE add_edge_feature over resolved edge_indices, edge_conditions, select_all_edges,
     or full_round_face_sets (3 face-index lists, v0.9.7)."""
+    eff_policy = node.get("fillet_policy") or fillet_policy or "legacy"
     if full_round_face_sets is not None:
         is_face = node.get("mode") == "face"
         params = {
@@ -1046,8 +1048,14 @@ def lower_fillet(node, edge_indices=None, resolved_conditions=None, full_round_f
                    "%s fillet on %d face sets %s" % ("face" if is_face else "full-round", len(full_round_face_sets), full_round_face_sets))]
     params = {"feature_type": "fillet",
               "radius_or_distance": float(node["radius"])}
-    if node.get("propagate_tangent") is not None:
+    if eff_policy == "strict":
+        params["propagate_tangent"] = False
+    elif node.get("propagate_tangent") is not None:
         params["propagate_tangent"] = bool(node["propagate_tangent"])
+    if eff_policy and eff_policy != "legacy":
+        params["fillet_policy"] = eff_policy
+    if watch_targets:
+        params["watch_targets_json"] = json.dumps(watch_targets)
     if node.get("keep_features") is not None:
         params["keep_features"] = bool(node["keep_features"])
     if node.get("conic_type") is not None and int(node["conic_type"]) != 0:
