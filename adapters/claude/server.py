@@ -268,6 +268,8 @@ def analyze_assembly(
     offset: Annotated[int, Field(ge=0, description="0-based pagination offset for components/mates/faces/edges on large assemblies")] = 0,
     limit: Annotated[int, Field(ge=0, description="Max items to return for components/mates/faces/edges (0 = all)")] = 0,
     space: Literal["component", "world"] = "component",
+    bbox_mode: Literal["auto", "conservative", "tight"] = "auto",
+    precision: Annotated[int, Field(ge=6, le=12, description="Decimal places for assembly geometry bbox; default 6, strict comparison typically 9")] = 6,
 ) -> str:
     """Analyze an ASSEMBLY document (read-only, does NOT change state).
     document: optional title or full path of an open assembly document (defaults to active).
@@ -303,6 +305,10 @@ def analyze_assembly(
         params["limit"] = limit
     if space == "world":
         params["space"] = "world"
+    if bbox_mode != "auto":
+        params["bbox_mode"] = bbox_mode
+    if precision != 6:
+        params["precision"] = precision
     return _call("analyze_assembly", params)
 
 
@@ -2075,6 +2081,9 @@ def analyze_model(
     offset: Annotated[int, Field(ge=0, description="0-based pagination offset for features/faces/edges/feature_map/loops on large parts (default 0)")] = 0,
     limit: Annotated[int, Field(ge=0, description="Max items to return for features/faces/edges/feature_map/loops (0 = all; e.g. 8-25 to prevent 120s timeout on 600+ face parts)")] = 0,
     lightweight: bool = False,
+    density: Annotated[float, Field(ge=0, description="Optional override density in kg/m^3 for mass_properties (0 = use document material density; pass 1.0 for unit-density baseline comparison)")] = 0.0,
+    inertia_convention: Literal["solidworks_engineering", "physics_iso"] = "solidworks_engineering",
+    bbox_mode: Literal["auto", "conservative", "tight"] = "auto",
 ) -> str:
     """Analyze the active SolidWorks PART or ASSEMBLY document (read-only, does NOT change state).
     analysis_type='mass_properties': returns volume, surface_area, center of gravity (cx, cy, cz), mass,
@@ -2249,6 +2258,12 @@ def analyze_model(
         params["limit"] = limit
     if lightweight:
         params["lightweight"] = True
+    if density and density > 0:
+        params["density"] = density
+    if inertia_convention != "solidworks_engineering":
+        params["inertia_convention"] = inertia_convention
+    if bbox_mode != "auto":
+        params["bbox_mode"] = bbox_mode
     return _call("analyze_model", params)
 
 
