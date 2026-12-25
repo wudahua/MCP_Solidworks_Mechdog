@@ -24,6 +24,75 @@ namespace SolidworksExecution.Services
                  : modelDoc is IAssemblyDoc ? "ASSEMBLY" : "PART";
         }
 
+        // v0.26.9: Higher-accuracy mass properties (swMassPropertyAccuracyLevel_Higher = 2).
+        // Default IModelDoc2.GetMassProperties2 uses accuracy 0/1 quadrature on curved faces, whose
+        // residual depends on UV parameterization and can differ by ~2e-4 kg*m^2 between congruent
+        // bodies. Verified on analytic tilted elliptical cylinder: inertia-product integration error
+        // drops 18.2x (2.007e-4 -> 1.102e-5) and volume error drops 16.5x. Falls back to legacy API on failure.
+        private static object GetMassPropertiesHigherAccuracy(IModelDoc2 modelDoc, ref int massStatus)
+        {
+            int unusedAcc;
+            return GetMassPropertiesHigherAccuracy(modelDoc, ref massStatus, out unusedAcc);
+        }
+
+        private static object GetMassPropertiesHigherAccuracy(IModelDoc2 modelDoc, ref int massStatus, out int usedAccuracy)
+        {
+            usedAccuracy = -1;
+            try
+            {
+                IModelDocExtension ext = modelDoc.Extension;
+                if (ext != null)
+                {
+                    int extStatus = 0;
+                    object rawExt = ext.GetMassProperties2(
+                        (int)swMassPropertyAccuracyLevel_e.swMassPropertyAccuracyLevel_Higher,
+                        out extStatus,
+                        false);
+                    double[] d = rawExt as double[];
+                    if (d != null && d.Length >= 6)
+                    {
+                        massStatus = extStatus;
+                        usedAccuracy = (int)swMassPropertyAccuracyLevel_e.swMassPropertyAccuracyLevel_Higher;
+                        return d;
+                    }
+                    if (rawExt is object[] oa && oa.Length >= 6)
+                    {
+                        massStatus = extStatus;
+                        usedAccuracy = (int)swMassPropertyAccuracyLevel_e.swMassPropertyAccuracyLevel_Higher;
+                        return oa;
+                    }
+                }
+            }
+            catch { }
+            return modelDoc.GetMassProperties2(ref massStatus);
+        }
+
+        // Per-body higher-accuracy volume/area via IMassProperty2 (CreateMassProperty2).
+        // SelectedItems uses IBody2[] so interop marshals VT_ARRAY|VT_DISPATCH (an object[]
+        // marshals as VT_VARIANT and SolidWorks throws 'memory locked' 0x8002000D).
+        private static bool TryGetBodyMassPropsHigherAccuracy(IModelDoc2 modelDoc, IBody2 body, out double volume, out double area)
+        {
+            volume = 0.0;
+            area = 0.0;
+            try
+            {
+                if (modelDoc == null || modelDoc.Extension == null || body == null)
+                    return false;
+                IMassProperty2 mp2 = modelDoc.Extension.CreateMassProperty2() as IMassProperty2;
+                if (mp2 == null)
+                    return false;
+                mp2.UseSystemUnits = true;
+                mp2.AccuracyLevel = (int)swMassPropertyAccuracyLevel_e.swMassPropertyAccuracyLevel_Higher;
+                mp2.SelectedItems = new IBody2[] { body };
+                if (!mp2.Recalculate())
+                    return false;
+                volume = mp2.Volume;
+                area = mp2.SurfaceArea;
+                return volume > 0.0;
+            }
+            catch { return false; }
+        }
+
         // -----------------------------------------------------------------------
         // M16 — analyze_model
         // -----------------------------------------------------------------------
@@ -76,7 +145,8 @@ namespace SolidworksExecution.Services
                     // [0]=CG.x, [1]=CG.y, [2]=CG.z, [3]=volume, [4]=surface_area, [5]=mass, [6+]=moments.
                     // (Verified empirically against a 50mm cube: [0.025,0.025,0.025,0.000125,0.015,...].)
                     int massStatus = 0;
-                    object rawProps = modelDoc.GetMassProperties2(ref massStatus);
+                    int mpAccLevel = -1;
+                    object rawProps = GetMassPropertiesHigherAccuracy(modelDoc, ref massStatus, out mpAccLevel);
                     double[] props = rawProps as double[];
                     if (props == null && rawProps is object[] objArr)
                         props = System.Array.ConvertAll(objArr, o => (double)o);
@@ -91,7 +161,7 @@ namespace SolidworksExecution.Services
                             {
                                 asmDoc.ResolveAllLightWeightComponents(false);
                                 modelDoc.ForceRebuild3(false);
-                                rawProps = modelDoc.GetMassProperties2(ref massStatus);
+                                rawProps = GetMassPropertiesHigherAccuracy(modelDoc, ref massStatus, out mpAccLevel);
                                 props = rawProps as double[];
                                 if (props == null && rawProps is object[] objArr2)
                                     props = System.Array.ConvertAll(objArr2, o => (double)o);
@@ -137,33 +207,34 @@ namespace SolidworksExecution.Services
                     //   [0..2] = cx, cy, cz (m)
                     //   [3] = volume (m^3), [4] = surface_area (m^2), [5] = mass (kg)
                     //   [6..11] = Ixx, Iyy, Izz, Ixy, Izx, Iyz (kg*m^2, about center of mass, aligned with output CS)
-                    results.Add($"volume={props[3]:G9}");
-                    results.Add($"surface_area={props[4]:G9}");
-                    results.Add($"cx={props[0]:G9}");
-                    results.Add($"cy={props[1]:G9}");
-                    results.Add($"cz={props[2]:G9}");
+                    results.Add(string.Format(System.Globalization.CultureInfo.InvariantCulture, "volume={0:R}", props[3]));
+                    results.Add(string.Format(System.Globalization.CultureInfo.InvariantCulture, "surface_area={0:R}", props[4]));
+                    results.Add(string.Format(System.Globalization.CultureInfo.InvariantCulture, "cx={0:R}", props[0]));
+                    results.Add(string.Format(System.Globalization.CultureInfo.InvariantCulture, "cy={0:R}", props[1]));
+                    results.Add(string.Format(System.Globalization.CultureInfo.InvariantCulture, "cz={0:R}", props[2]));
                     if (props.Length >= 6)
                     {
-                        results.Add($"mass={props[5]:G9}");
+                        results.Add(string.Format(System.Globalization.CultureInfo.InvariantCulture, "mass={0:R}", props[5]));
                         double density = props[3] > 0.0 ? props[5] / props[3] : 0.0;
-                        results.Add($"density={density:G9}");
+                        results.Add(string.Format(System.Globalization.CultureInfo.InvariantCulture, "density={0:R}", density));
                     }
                     if (props.Length >= 12)
                     {
-                        results.Add($"Ixx={props[6]:G9}");
-                        results.Add($"Iyy={props[7]:G9}");
-                        results.Add($"Izz={props[8]:G9}");
-                        results.Add($"Ixy={props[9]:G9}");
-                        results.Add($"Ixz={props[10]:G9}");
-                        results.Add($"Iyz={props[11]:G9}");
+                        results.Add(string.Format(System.Globalization.CultureInfo.InvariantCulture, "Ixx={0:R}", props[6]));
+                        results.Add(string.Format(System.Globalization.CultureInfo.InvariantCulture, "Iyy={0:R}", props[7]));
+                        results.Add(string.Format(System.Globalization.CultureInfo.InvariantCulture, "Izz={0:R}", props[8]));
+                        results.Add(string.Format(System.Globalization.CultureInfo.InvariantCulture, "Ixy={0:R}", props[9]));
+                        results.Add(string.Format(System.Globalization.CultureInfo.InvariantCulture, "Ixz={0:R}", props[10]));
+                        results.Add(string.Format(System.Globalization.CultureInfo.InvariantCulture, "Iyz={0:R}", props[11]));
                         results.Add("inertia_frame=center_of_mass_aligned");
                         // v0.9.12: Explicit product-of-inertia sign convention. SolidWorks GetMassProperties2
                         // reports engineering products (+integral(xy dm)), whereas the standard physics/ISO
                         // inertia tensor uses negated off-diagonal terms (-integral(xy dm)).
                         results.Add("inertia_product_sign=solidworks_engineering");
-                        results.Add($"tensor_Ixy={-props[9]:G9}");
-                        results.Add($"tensor_Ixz={-props[10]:G9}");
-                        results.Add($"tensor_Iyz={-props[11]:G9}");
+                        results.Add($"mass_prop_accuracy_level={mpAccLevel}");
+                        results.Add(string.Format(System.Globalization.CultureInfo.InvariantCulture, "tensor_Ixy={0:R}", -props[9]));
+                        results.Add(string.Format(System.Globalization.CultureInfo.InvariantCulture, "tensor_Ixz={0:R}", -props[10]));
+                        results.Add(string.Format(System.Globalization.CultureInfo.InvariantCulture, "tensor_Iyz={0:R}", -props[11]));
                     }
                 }
                 else if (analysisType == "geometry")
@@ -285,6 +356,12 @@ namespace SolidworksExecution.Services
                                     bj["centroid"] = new JArray { Math.Round(mp[0], 9), Math.Round(mp[1], 9), Math.Round(mp[2], 9) };
                                     bj["volume"] = mp[3];
                                     bj["area"] = mp[4];
+                                }
+                                double hbv, hba;
+                                if (TryGetBodyMassPropsHigherAccuracy(modelDoc, body, out hbv, out hba))
+                                {
+                                    bj["volume"] = hbv;
+                                    bj["area"] = hba;
                                 }
                             }
                             catch { }
@@ -5535,7 +5612,7 @@ namespace SolidworksExecution.Services
             {
                 var s = new JObject();
                 int st = 0;
-                object raw = modelDoc.GetMassProperties2(ref st);
+                object raw = GetMassPropertiesHigherAccuracy(modelDoc, ref st);
                 double[] mp = raw as double[];
                 if (mp == null && raw is object[] oa) mp = Array.ConvertAll(oa, o => (double)o);
                 if (mp != null && mp.Length >= 4) s["volume"] = Math.Round(mp[3], 12);
@@ -6853,7 +6930,7 @@ namespace SolidworksExecution.Services
                         try
                         {
                             int mpSt = 0;
-                            object rawMp = modelDoc.GetMassProperties2(ref mpSt);
+                            object rawMp = GetMassPropertiesHigherAccuracy(modelDoc, ref mpSt);
                             var mpa = rawMp as double[];
                             if (mpa == null && rawMp is object[] mpo) mpa = Array.ConvertAll(mpo, o => Convert.ToDouble(o));
                             if (mpa != null && mpa.Length >= 5) return new[] { mpa[3], mpa[4] };

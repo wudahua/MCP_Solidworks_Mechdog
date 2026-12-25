@@ -922,6 +922,125 @@ namespace SolidworksExecution.Services
             }
         }
 
+        // v0.26.9: Safe-close guard — CloseDoc / CloseAllDocuments(true) can block synchronously on
+        // native 'Save changes to ...?' modal dialogs when docs were dirtied (e.g. SOLIDWORKS CAM add-in,
+        // prior rollback/rebuild). Runs on a background watchdog thread ONLY when save=false and only
+        // clicks 'No' (button ID 7 / caption No/否) on SLDWORKS-owned save prompts.
+        private static int CloseGuardInvoke(System.Action action)
+        {
+            lock (CloseGuardLogSync) { CloseGuardLastDismissedTexts.Clear(); }
+            using (var stopEvt = new System.Threading.ManualResetEventSlim(false))
+            {
+                int dismissedCount = 0;
+                var sync = new object();
+                var th = new System.Threading.Thread(() =>
+                {
+                    var sw = System.Diagnostics.Stopwatch.StartNew();
+                    while (!stopEvt.IsSet && sw.ElapsedMilliseconds < 120000)
+                    {
+                        try
+                        {
+                            int n = CloseGuardScanAndDismissOnce();
+                            if (n > 0) { lock (sync) { dismissedCount += n; } }
+                        }
+                        catch { }
+                        stopEvt.Wait(200);
+                    }
+                });
+                th.IsBackground = true;
+                th.Start();
+                try { action(); }
+                finally
+                {
+                    stopEvt.Set();
+                    try { th.Join(2000); } catch { }
+                }
+                lock (sync) { return dismissedCount; }
+            }
+        }
+
+        private static readonly object CloseGuardLogSync = new object();
+        private static readonly List<string> CloseGuardLastDismissedTexts = new List<string>();
+
+        private static int CloseGuardScanAndDismissOnce()
+        {
+            int clicked = 0;
+            try
+            {
+                var pids = new HashSet<int>(Process.GetProcessesByName("SLDWORKS").Select(p => p.Id));
+                if (pids.Count == 0) return 0;
+                var dlgHandles = new List<IntPtr>();
+                CloseGuardEnumProc topCb = (hWnd, lParam) =>
+                {
+                    try
+                    {
+                        if (!CloseGuardIsWindowVisible(hWnd)) return true;
+                        uint pid;
+                        CloseGuardGetWindowThreadProcessId(hWnd, out pid);
+                        if (!pids.Contains((int)pid)) return true;
+                        var cls = new System.Text.StringBuilder(64);
+                        CloseGuardGetClassName(hWnd, cls, cls.Capacity);
+                        if (cls.ToString() == "#32770") dlgHandles.Add(hWnd);
+                    }
+                    catch { }
+                    return true;
+                };
+                CloseGuardEnumWindows(topCb, IntPtr.Zero);
+                GC.KeepAlive(topCb);
+
+                foreach (var d in dlgHandles)
+                {
+                    var statics = new List<string>();
+                    var noBtns = new List<IntPtr>();
+                    CloseGuardEnumProc childCb = (ch, lParam) =>
+                    {
+                        try
+                        {
+                            var cls = new System.Text.StringBuilder(64);
+                            CloseGuardGetClassName(ch, cls, cls.Capacity);
+                            var txt = new System.Text.StringBuilder(512);
+                            CloseGuardGetWindowText(ch, txt, txt.Capacity);
+                            string s = txt.ToString();
+                            if (cls.ToString() == "Static") statics.Add(s);
+                            else if (cls.ToString() == "Button")
+                            {
+                                int id = CloseGuardGetDlgCtrlID(ch);
+                                if (id == 7 || s.StartsWith("否") || s.StartsWith("No", StringComparison.OrdinalIgnoreCase))
+                                    noBtns.Add(ch);
+                            }
+                        }
+                        catch { }
+                        return true;
+                    };
+                    CloseGuardEnumChildWindows(d, childCb, IntPtr.Zero);
+                    GC.KeepAlive(childCb);
+                    string joined = string.Join(" | ", statics);
+                    bool isSave = joined.Contains("保存改变") || joined.Contains("保存更改") || joined.Contains("Save changes");
+                    if (isSave && noBtns.Count > 0)
+                    {
+                        IntPtr outRes;
+                        if (CloseGuardSendMessageTimeout(noBtns[0], 0x00F5, IntPtr.Zero, IntPtr.Zero, 0x0002, 1500, out outRes))
+                        {
+                            clicked++;
+                            lock (CloseGuardLogSync) { CloseGuardLastDismissedTexts.Add(joined); }
+                        }
+                    }
+                }
+            }
+            catch { }
+            return clicked;
+        }
+
+        private delegate bool CloseGuardEnumProc(IntPtr hWnd, IntPtr lParam);
+        [DllImport("user32.dll", EntryPoint = "EnumWindows")] private static extern bool CloseGuardEnumWindows(CloseGuardEnumProc lpEnumFunc, IntPtr lParam);
+        [DllImport("user32.dll", EntryPoint = "EnumChildWindows")] private static extern bool CloseGuardEnumChildWindows(IntPtr hWndParent, CloseGuardEnumProc lpEnumFunc, IntPtr lParam);
+        [DllImport("user32.dll", EntryPoint = "IsWindowVisible")] private static extern bool CloseGuardIsWindowVisible(IntPtr hWnd);
+        [DllImport("user32.dll", EntryPoint = "GetWindowThreadProcessId")] private static extern uint CloseGuardGetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+        [DllImport("user32.dll", EntryPoint = "GetClassNameW", CharSet = CharSet.Unicode)] private static extern int CloseGuardGetClassName(IntPtr hWnd, System.Text.StringBuilder lpClassName, int nMaxCount);
+        [DllImport("user32.dll", EntryPoint = "GetWindowTextW", CharSet = CharSet.Unicode)] private static extern int CloseGuardGetWindowText(IntPtr hWnd, System.Text.StringBuilder lpString, int nMaxCount);
+        [DllImport("user32.dll", EntryPoint = "GetDlgCtrlID")] private static extern int CloseGuardGetDlgCtrlID(IntPtr hWnd);
+        [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW", CharSet = CharSet.Unicode)] private static extern bool CloseGuardSendMessageTimeout(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam, uint fuFlags, uint uTimeout, out IntPtr lpdwResult);
+
         public ExecutionResponse CloseDocument(ToolRequest request)
         {
             if (_guard.IsDuplicate(request.OperationId))
@@ -942,6 +1061,7 @@ namespace SolidworksExecution.Services
                 bool closeAll = p != null && (p.Value<bool?>("close_all") ?? false);
                 string docRef = p?.Value<string>("document");
                 string closedTitle = null;
+                int autoDismissedPrompts = 0;
 
                 if (closeAll)
                 {
@@ -950,7 +1070,8 @@ namespace SolidworksExecution.Services
                     // Live lesson: a lingering doc with the same TITLE blocks opening another
                     // folder's same-named part (swFileWithSameTitleAlreadyOpen = 65536) and
                     // keeps files locked on disk. Discards unsaved changes (true).
-                    _solidWorks.CloseAllDocuments(true);
+                    if (save) { _solidWorks.CloseAllDocuments(true); }
+                    else { autoDismissedPrompts = CloseGuardInvoke(() => _solidWorks.CloseAllDocuments(true)); }
                     ClearComponentEntityCache();
                 }
                 else
@@ -982,7 +1103,8 @@ namespace SolidworksExecution.Services
                         int saveErrors = 0, saveWarnings = 0;
                         modelDoc.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref saveErrors, ref saveWarnings);
                     }
-                    _solidWorks.CloseDoc(docTitle);
+                    if (save) { _solidWorks.CloseDoc(docTitle); }
+                    else { autoDismissedPrompts = CloseGuardInvoke(() => _solidWorks.CloseDoc(docTitle)); }
                     ClearComponentEntityCache();
                 }
 
@@ -990,6 +1112,16 @@ namespace SolidworksExecution.Services
                 var closedFeatures = new List<string>();
                 if (!string.IsNullOrEmpty(closedTitle))
                     closedFeatures.Add($"closed={closedTitle}");
+                if (autoDismissedPrompts > 0)
+                {
+                    closedFeatures.Add($"auto_dismissed_save_prompts={autoDismissedPrompts}");
+                    lock (CloseGuardLogSync)
+                    {
+                        foreach (var t in CloseGuardLastDismissedTexts.Take(autoDismissedPrompts).ToList())
+                            closedFeatures.Add("dismissed_prompt:" + t);
+                        CloseGuardLastDismissedTexts.Clear();
+                    }
+                }
 
                 var response = new ExecutionResponse
                 {
