@@ -1027,6 +1027,7 @@ namespace SolidworksExecution.Services
 
                 var featureMgr = modelDoc.FeatureManager;
                 IFeature feature;
+                int explicitSelectedRegions = -1;
 
                 if (featureType == "revolve")
                 {
@@ -1431,6 +1432,7 @@ namespace SolidworksExecution.Services
                         if (!SelectSketchRegions(modelDoc, activeProfileSketchName, regionSpec, out selRegs, out regErr))
                             return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                                 "REGION_SELECTION_FAILED", regErr);
+                        explicitSelectedRegions = selRegs;
                     }
                     else if (!string.IsNullOrEmpty(activeProfileSketchName))
                         modelDoc.Extension.SelectByID2(activeProfileSketchName, "SKETCH", 0, 0, 0, false, 0, null, 0);
@@ -1622,6 +1624,7 @@ namespace SolidworksExecution.Services
                         if (!SelectSketchRegions(modelDoc, activeProfileSketchName, regionSpecBoss, out selRegs, out regErr))
                             return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                                 "REGION_SELECTION_FAILED", regErr);
+                        explicitSelectedRegions = selRegs;
                     }
                     else if (!string.IsNullOrEmpty(activeProfileSketchName))
                         modelDoc.Extension.SelectByID2(activeProfileSketchName, "SKETCH", 0, 0, 0, false, 0, null, 0);
@@ -1852,6 +1855,22 @@ namespace SolidworksExecution.Services
                         "REBUILD_FAILED", $"Feature '{feature.Name}' was created, but the post-feature rebuild returned false; geometry may remain for inspection.",
                         stage: "rebuild_feature");
 
+                var resGeom = BuildBodySummary(modelDoc);
+                if (explicitSelectedRegions >= 0 && resGeom != null)
+                {
+                    resGeom["selected_region_count"] = explicitSelectedRegions;
+                    try
+                    {
+                        if (!string.IsNullOrEmpty(activeProfileSketchName))
+                        {
+                            var skFeat = FindFeatureByName(modelDoc, activeProfileSketchName, null);
+                            var skObj = skFeat?.GetSpecificFeature2() as ISketch;
+                            if (skObj != null)
+                                resGeom["total_sketch_regions"] = skObj.GetSketchRegionCount();
+                        }
+                    }
+                    catch { }
+                }
                 var response = new ExecutionResponse
                 {
                     OperationId = request.OperationId,
@@ -1868,7 +1887,7 @@ namespace SolidworksExecution.Services
                         Dimensions = new List<string>()
                     },
                     // In-band body summary so the caller can verify the step without a separate analyze.
-                    ResultGeometry = BuildBodySummary(modelDoc),
+                    ResultGeometry = resGeom,
                     Error = null
                 };
 
@@ -2461,6 +2480,25 @@ namespace SolidworksExecution.Services
                 }
                 catch { }
             }
+            return false;
+        }
+
+        private bool BordersPriorFilletFace(IEdge edge, List<PriorFilletFaceInfo> priorFaces)
+        {
+            if (edge == null || priorFaces == null || priorFaces.Count == 0) return false;
+            try
+            {
+                var adj = edge.GetTwoAdjacentFaces2() as object[];
+                if (adj == null) return false;
+                foreach (var ao in adj)
+                {
+                    var f = ao as IFace2;
+                    if (f == null) continue;
+                    PriorFilletFaceInfo hit;
+                    if (IsFaceInSet(f, priorFaces, out hit)) return true;
+                }
+            }
+            catch { }
             return false;
         }
 
@@ -4208,11 +4246,25 @@ namespace SolidworksExecution.Services
                     {
                         try
                         {
-                            var queueEdges = new Queue<IEdge>(chainEdges);
+                            var watchPts = new List<double[]>();
+                            if (watchTargets != null)
+                            {
+                                foreach (var wt in watchTargets)
+                                {
+                                    var na = wt?["near"] as JArray;
+                                    if (na != null && na.Count >= 3)
+                                        watchPts.Add(new[] { na[0].Value<double>(), na[1].Value<double>(), na[2].Value<double>() });
+                                }
+                            }
+                            var queueEdges = new Queue<Tuple<IEdge, bool>>();
+                            foreach (var se in chainEdges)
+                                queueEdges.Enqueue(Tuple.Create(se, false));
                             int bfsSteps = 0;
                             while (queueEdges.Count > 0 && bfsSteps++ < 32 && chainEdges.Count < 32)
                             {
-                                var curE = queueEdges.Dequeue();
+                                var curItem = queueEdges.Dequeue();
+                                var curE = curItem.Item1;
+                                bool curCrossed = curItem.Item2;
                                 foreach (var vObj in new object[] { curE.GetStartVertex(), curE.GetEndVertex() })
                                 {
                                     var v = vObj as IVertex;
@@ -4249,10 +4301,31 @@ namespace SolidworksExecution.Services
                                                 propagationClampedReason = "g1_chain_reaches_prior_fillet_rail";
                                                 break;
                                             }
+                                            bool neBordersPrior = (filletPolicy == "verified" && priorFilletFaces.Count > 0)
+                                                && BordersPriorFilletFace(ne, priorFilletFaces);
+                                            bool nextCrossed = curCrossed || neBordersPrior;
+                                            if (filletPolicy == "verified" && curCrossed && !neBordersPrior)
+                                            {
+                                                bool scheduled = false;
+                                                foreach (var wp in watchPts)
+                                                {
+                                                    if (DistancePointToEdge(ne, wp[0], wp[1], wp[2]) <= 1.5e-3)
+                                                    {
+                                                        scheduled = true;
+                                                        break;
+                                                    }
+                                                }
+                                                if (!scheduled)
+                                                {
+                                                    propagateTangent = false;
+                                                    propagationClampedReason = "g1_chain_crosses_prior_endcap_to_unscheduled_edge";
+                                                    break;
+                                                }
+                                            }
                                             if (chainEdges.Count < 32)
                                             {
                                                 chainEdges.Add(ne);
-                                                queueEdges.Enqueue(ne);
+                                                queueEdges.Enqueue(Tuple.Create(ne, nextCrossed));
                                             }
                                         }
                                     }
@@ -4355,6 +4428,21 @@ namespace SolidworksExecution.Services
                         {
                             propagateTangent = false;
                             filletExecutionMode = "FALLBACK_NO_PROPAGATE";
+                        }
+                    }
+                    else if (feature == null && !propagateTangent && propagationClampedReason != null && selectedEdgeIndices.Count > 0)
+                    {
+                        modelDoc.ClearSelection2(true);
+                        for (int ri = 0; ri < selectedEdgeIndices.Count; ri++)
+                        {
+                            string tmpReason;
+                            SelectEdgeWithMark(modelDoc, allEdges[selectedEdgeIndices[ri]], ri > 0, out tmpReason);
+                        }
+                        feature = tryCreateFillet(true);
+                        if (feature != null)
+                        {
+                            propagateTangent = true;
+                            filletExecutionMode = "FALLBACK_PROPAGATE_REQUIRED";
                         }
                     }
                 }

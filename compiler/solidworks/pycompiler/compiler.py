@@ -739,6 +739,98 @@ def _extract_unconfirmed_op_id(exc):
     return None
 
 
+def _detect_overlapping_sketch_contours(profile):
+    """Detect closed contours in a sketch profile whose 2D bounding boxes overlap.
+
+    Covers closed primitives (circle, rectangle, ellipse, slot, slot_arc) and connected
+    closed loops built from line / arc / arc_3point segments.
+    """
+    if not isinstance(profile, list) or not profile:
+        return []
+    boxes = []
+    segs = []
+    for prim in profile:
+        if not isinstance(prim, dict) or prim.get("construction") is True:
+            continue
+        kind = prim.get("kind")
+        if kind == "circle":
+            d = prim.get("diameter")
+            r = float(d) / 2.0 if isinstance(d, (int, float)) else float(prim.get("radius") or 0.0)
+            if r > 0.0:
+                cx = float(prim.get("cx") or 0.0)
+                cy = float(prim.get("cy") or 0.0)
+                boxes.append((cx - r, cy - r, cx + r, cy + r))
+        elif kind == "rectangle":
+            w = float(prim.get("width") or 0.0)
+            h = float(prim.get("height") or 0.0)
+            if w > 0.0 and h > 0.0:
+                cx = float(prim.get("cx") or 0.0)
+                cy = float(prim.get("cy") or 0.0)
+                boxes.append((cx - w / 2.0, cy - h / 2.0, cx + w / 2.0, cy + h / 2.0))
+        elif kind == "ellipse":
+            cx = float(prim.get("cx") or 0.0)
+            cy = float(prim.get("cy") or 0.0)
+            rx = abs(float(prim.get("x1") or cx) - cx)
+            ry = abs(float(prim.get("y2") or cy) - cy)
+            rad = max(rx, ry)
+            if rad > 0.0:
+                boxes.append((cx - rx if rx > 0 else cx - rad, cy - ry if ry > 0 else cy - rad,
+                              cx + rx if rx > 0 else cx + rad, cy + ry if ry > 0 else cy + rad))
+        elif kind in ("slot", "slot_arc"):
+            pts = []
+            for px, py in (("x1", "y1"), ("x2", "y2")):
+                if isinstance(prim.get(px), (int, float)) and isinstance(prim.get(py), (int, float)):
+                    pts.append((float(prim[px]), float(prim[py])))
+            w = float(prim.get("width") or 0.0) / 2.0
+            if pts:
+                xs = [p[0] for p in pts]
+                ys = [p[1] for p in pts]
+                boxes.append((min(xs) - w, min(ys) - w, max(xs) + w, max(ys) + w))
+        elif kind in ("line", "arc", "arc_3point"):
+            if all(isinstance(prim.get(k), (int, float)) for k in ("x1", "y1", "x2", "y2")):
+                pts = [(float(prim["x1"]), float(prim["y1"])), (float(prim["x2"]), float(prim["y2"]))]
+                if kind == "arc_3point" and isinstance(prim.get("xm"), (int, float)) and isinstance(prim.get("ym"), (int, float)):
+                    pts.append((float(prim["xm"]), float(prim["ym"])))
+                segs.append(pts)
+
+    # Group connected open segments into closed loops
+    def _near(a, b, tol=1e-5):
+        return (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 <= tol * tol
+
+    used = [False] * len(segs)
+    for i in range(len(segs)):
+        if used[i]:
+            continue
+        used[i] = True
+        comp_pts = list(segs[i])
+        stack = [segs[i][0], segs[i][1]]
+        changed = True
+        while changed:
+            changed = False
+            for j in range(len(segs)):
+                if used[j]:
+                    continue
+                if any(_near(segs[j][0], s) or _near(segs[j][1], s) for s in stack):
+                    used[j] = True
+                    comp_pts.extend(segs[j])
+                    stack.extend([segs[j][0], segs[j][1]])
+                    changed = True
+        if len(comp_pts) >= 4:
+            xs = [p[0] for p in comp_pts]
+            ys = [p[1] for p in comp_pts]
+            if max(xs) - min(xs) > 1e-6 and max(ys) - min(ys) > 1e-6:
+                boxes.append((min(xs), min(ys), max(xs), max(ys)))
+
+    overlaps = []
+    for i in range(len(boxes)):
+        ax0, ay0, ax1, ay1 = boxes[i]
+        for j in range(i + 1, len(boxes)):
+            bx0, by0, bx1, by1 = boxes[j]
+            if (min(ax1, bx1) - max(ax0, bx0) > 1e-6) and (min(ay1, by1) - max(ay0, by0) > 1e-6):
+                overlaps.append((i, j))
+    return overlaps
+
+
 def compile_and_run(port, graph, *, require_sketch_frame=False,
                     checkpoint_path=None, resume=False,
                     patch=None, prior_context=None,
@@ -828,6 +920,7 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
     node_defs = {}
     fillet_feature_to_node = {}
     prev_solid_volume = None
+    missing_dir_nodes = []
     use_ir_normal = graph.get("sketch_normal_reference") == "ir_frame"
     graph_fillet_policy = graph.get("fillet_policy") or "legacy"
     sketch_normal_flipped = {}
@@ -1388,9 +1481,9 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                                 "id": fn.get("id"),
                                 "near": [float(fe["near"][0]), float(fe["near"][1]), float(fe["near"][2])],
                             })
-                            if len(upcoming_fillet_targets) >= 80:
+                            if len(upcoming_fillet_targets) >= 250:
                                 break
-                    if len(upcoming_fillet_targets) >= 80:
+                    if len(upcoming_fillet_targets) >= 250:
                         break
             ops = _plan_node(port, node, sv, node_features, rec,
                              component_entity_cache=component_entity_cache,
@@ -1462,7 +1555,55 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                     params = dict(params)
                     params["axis_x1"], params["axis_y1"] = nx1, ny1
                     params["axis_x2"], params["axis_y2"] = nx2, ny2
-                # Task 03 diagnostic: single-sided through_all cut/boss on multi-contour sketch without explicit region or reversed.
+                # Task 03 diagnostics: direction conflict, overlapping contours, missing explicit reversed.
+                if ntype == "extrude" and op.tool == "extrude_feature":
+                    _sk_def = node_defs.get(node.get("sketch")) if isinstance(node_defs, dict) else None
+                    _prof = (_sk_def.get("profile") or []) if isinstance(_sk_def, dict) else []
+                    _end_k = node.get("end", "blind")
+                    if _end_k in ("mid_plane", "through_all_both") and node.get("reversed") is not None:
+                        _cw = (
+                            "DIRECTION_CONFLICT_IGNORED: node %s specifies reversed=%s with bidirectional "
+                            "end='%s'; 'reversed' is ignored." % (nid, node.get("reversed"), _end_k)
+                        )
+                        rec.setdefault("warnings", []).append(_cw)
+                        result.warnings.append(_cw)
+                    _wdir = node.get("world_direction")
+                    if isinstance(_wdir, list) and len(_wdir) == 3 and isinstance(_sk_def, dict):
+                        _sfr = _sk_def.get("frame") or ((_sk_def.get("ref") or {}).get("frame") if isinstance(_sk_def.get("ref"), dict) else None)
+                        if isinstance(_sfr, dict) and isinstance(_sfr.get("xdir"), list) and isinstance(_sfr.get("ydir"), list):
+                            _xd, _yd = _sfr["xdir"], _sfr["ydir"]
+                            _nir = [
+                                _xd[1] * _yd[2] - _xd[2] * _yd[1],
+                                _xd[2] * _yd[0] - _xd[0] * _yd[2],
+                                _xd[0] * _yd[1] - _xd[1] * _yd[0],
+                            ]
+                            if node.get("reversed") is True:
+                                _nir = [-_nir[0], -_nir[1], -_nir[2]]
+                            _nlen = math.sqrt(sum(c * c for c in _nir)) or 1.0
+                            _wlen = math.sqrt(sum(float(c) * float(c) for c in _wdir)) or 1.0
+                            _dot_w = sum((_nir[k] / _nlen) * (float(_wdir[k]) / _wlen) for k in range(3))
+                            if _dot_w < -0.5:
+                                raise FeatureError(
+                                    "extrude direction conflicts with declared world_direction (dot=%.3f)" % _dot_w,
+                                    code="EXTRUDE_DIRECTION_CONFLICT", node_id=nid, node_type=ntype, step="check_direction",
+                                )
+                    _overlaps = _detect_overlapping_sketch_contours(_prof)
+                    if _overlaps and not node.get("region_anchors") and not node.get("region_indices"):
+                        rec["overlapping_contours_detected"] = {"overlap_pairs": len(_overlaps)}
+                        _ow = (
+                            "OVERLAPPING_CONTOURS_EVEN_ODD_ADVISORY: node %s sketch '%s' has %d overlapping "
+                            "closed contour pair(s) without explicit region_anchors/region_indices (using default even-odd region)."
+                            % (nid, node.get("sketch"), len(_overlaps))
+                        )
+                        rec.setdefault("warnings", []).append(_ow)
+                        result.warnings.append(_ow)
+                    if (
+                        (graph.get("schema_version") == "crosscad-ir/1.0" or use_ir_normal)
+                        and _end_k in ("blind", "through_all", "up_to_next")
+                        and node.get("reversed") is None
+                    ):
+                        rec["direction_diagnostic"] = "MISSING_EXPLICIT_REVERSED_DEFAULTED_PLUS_NORMAL"
+                        missing_dir_nodes.append(str(nid))
                 if (
                     ntype == "extrude"
                     and op.tool == "extrude_feature"
@@ -1580,6 +1721,22 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                         rec.setdefault("warnings", []).append(_zw)
                         result.warnings.append(_zw)
                     prev_solid_volume = float(_cur_vol)
+                if (
+                    ntype == "extrude"
+                    and op.tool == "extrude_feature"
+                    and isinstance(resp, dict)
+                    and resp.get("status") == "COMPLETED"
+                    and (isinstance(node.get("region_anchors"), list) or isinstance(node.get("region_indices"), list))
+                ):
+                    _req_regs = node.get("region_anchors") if isinstance(node.get("region_anchors"), list) else node.get("region_indices")
+                    _expected_rc = len(_req_regs)
+                    _sel_rc = (resp.get("result_geometry") or {}).get("selected_region_count")
+                    rec["region_selection_verified"] = {"requested": _expected_rc, "selected": _sel_rc}
+                    if isinstance(_sel_rc, int) and _sel_rc != _expected_rc:
+                        raise FeatureError(
+                            "requested %d sketch region(s) but SolidWorks selected %d" % (_expected_rc, _sel_rc),
+                            code="REGION_SELECTION_MISMATCH", node_id=nid, node_type=ntype, step="extrude_feature",
+                        )
                 if nid and feats and feats[0] and op.tool not in ("add_sketch_entity", "add_sketch_entities", "add_3d_sketch_entity"):
                     node_features[nid] = feats[0]
                     if ntype == "fillet" and op.tool == "add_edge_feature":
@@ -1910,6 +2067,11 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
             result.final_state_version = sv
             return result
 
+    if missing_dir_nodes:
+        result.warnings.append(
+            "MISSING_EXTRUDE_DIRECTION_ADVISORY: %d single-sided extrude node(s) omitted explicit 'reversed' (%s); defaulted to +sketch_normal."
+            % (len(missing_dir_nodes), ",".join(missing_dir_nodes[:10]))
+        )
     result.final_state_version = sv
     result.elapsed_s = round(time.monotonic() - t_run_start, 3)
     return result

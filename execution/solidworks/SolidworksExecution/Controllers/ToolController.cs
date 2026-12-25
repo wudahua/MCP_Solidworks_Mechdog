@@ -165,13 +165,28 @@ namespace SolidworksExecution.Controllers
                     });
         }
 
+        private static bool IsRunningReceipt(object obj)
+        {
+            if (obj == null) return false;
+            if (obj is ExecutionResponse er)
+                return string.Equals(er.Status, "RUNNING", StringComparison.OrdinalIgnoreCase);
+            var prop = obj.GetType().GetProperty("status") ?? obj.GetType().GetProperty("Status");
+            var val = prop?.GetValue(obj) as string;
+            return string.Equals(val, "RUNNING", StringComparison.OrdinalIgnoreCase);
+        }
+
         private static void Finish(string id, object receipt)
         {
             lock (ReceiptLock)
             {
                 Receipts[id] = receipt;
                 Finished.Enqueue(id);
-                while (Finished.Count > 512) Receipts.Remove(Finished.Dequeue());
+                while (Finished.Count > 512)
+                {
+                    string evictId = Finished.Dequeue();
+                    if (!Receipts.TryGetValue(evictId, out var cur) || !IsRunningReceipt(cur))
+                        Receipts.Remove(evictId);
+                }
             }
         }
 

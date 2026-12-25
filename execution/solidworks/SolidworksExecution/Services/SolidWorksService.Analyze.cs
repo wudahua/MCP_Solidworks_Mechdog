@@ -6654,10 +6654,22 @@ namespace SolidworksExecution.Services
             root["edge_count"] = edgesArr.Count;
             if (paged)
             {
+                bool hasMore = (offset + edgesArr.Count) < totalCount;
                 root["total_edge_count"] = totalCount;
                 root["offset"] = offset;
                 if (limit > 0) root["limit"] = limit;
-                root["has_more"] = (offset + edgesArr.Count) < totalCount;
+                root["has_more"] = hasMore;
+                if (hasMore)
+                {
+                    int nextOff = offset + edgesArr.Count;
+                    int nextLim = limit > 0 ? limit : edgesArr.Count;
+                    root["next_offset"] = nextOff;
+                    root["pagination_hint"] = $"Pass offset={nextOff}, limit={nextLim} to fetch the next page.";
+                }
+            }
+            else if (totalCount > 500)
+            {
+                root["large_model_hint"] = $"Returned all {totalCount} items; pass near=[x,y,z] (with k) or offset/limit pagination on large models to reduce payload size.";
             }
             root["edges"] = edgesArr;
             return root;
@@ -6765,10 +6777,22 @@ namespace SolidworksExecution.Services
             root["face_count"] = facesArr.Count;
             if (paged)
             {
+                bool hasMore = (offset + facesArr.Count) < totalCount;
                 root["total_face_count"] = totalCount;
                 root["offset"] = offset;
                 if (limit > 0) root["limit"] = limit;
-                root["has_more"] = (offset + facesArr.Count) < totalCount;
+                root["has_more"] = hasMore;
+                if (hasMore)
+                {
+                    int nextOff = offset + facesArr.Count;
+                    int nextLim = limit > 0 ? limit : facesArr.Count;
+                    root["next_offset"] = nextOff;
+                    root["pagination_hint"] = $"Pass offset={nextOff}, limit={nextLim} to fetch the next page.";
+                }
+            }
+            else if (totalCount > 500)
+            {
+                root["large_model_hint"] = $"Returned all {totalCount} items; pass near=[x,y,z] (with k) or offset/limit pagination on large models to reduce payload size.";
             }
             root["faces"] = facesArr;
             return root;

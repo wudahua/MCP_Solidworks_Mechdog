@@ -63,6 +63,7 @@ FACE_SELECTORS = frozenset(("top",))          # v0.5: only 'top'
 POSITIONS = frozenset(("center",))            # v0.5: only 'center'
 THROUGH_DEPTHS = frozenset(("through_all", "through"))
 EXTRUDE_ENDS = frozenset(("blind", "through_all", "up_to_surface", "offset_from_surface", "up_to_body", "mid_plane", "up_to_next", "through_all_both"))
+EXTRUDE_ENDS_DIR2 = frozenset(("blind", "through_all", "up_to_next"))
 THIN_TYPES = frozenset(("one_direction", "opposite_direction", "mid_plane", "two_direction"))
 # Canonical model axes for linear_pattern's direction (the tool selects the default plane whose
 # normal is that axis; 'flip' patterns toward the negative axis).
@@ -561,11 +562,25 @@ def validate(graph, *, require_sketch_frame=False):
                 elif node.get("draft_outward") is True and not (_is_number(draft_angle) and draft_angle > 0.0):
                     errors.append("%s: 'draft_outward=true' requires 'draft_angle' > 0." % label)
             depth2 = node.get("depth2")
+            end2 = node.get("end2")
+            if end2 is not None:
+                if end2 not in EXTRUDE_ENDS_DIR2:
+                    errors.append("%s: 'end2' %r unsupported (only %s)." % (label, end2, sorted(EXTRUDE_ENDS_DIR2)))
+                elif node.get("end") in ("mid_plane", "through_all_both"):
+                    errors.append("%s: 'end2' conflicts with symmetric/bidirectional end='%s'." % (label, node.get("end")))
+                elif end2 == "blind" and depth2 is None:
+                    errors.append("%s: end2='blind' requires positive 'depth2' (meters)." % label)
+                elif depth2 is not None and end2 in ("through_all", "up_to_next"):
+                    errors.append("%s: 'depth2' conflicts with end2='%s'." % (label, end2))
             if depth2 is not None:
                 if not _is_pos_number(depth2):
                     errors.append("%s: 'depth2' must be a positive number (meters)." % label)
                 elif node.get("end") in ("mid_plane", "through_all_both"):
                     errors.append("%s: 'depth2' conflicts with end='%s'." % (label, node.get("end")))
+            wdir = node.get("world_direction")
+            if wdir is not None:
+                if not _is_point3(wdir) or (wdir[0] * wdir[0] + wdir[1] * wdir[1] + wdir[2] * wdir[2]) <= 1e-12:
+                    errors.append("%s: 'world_direction' must be a non-zero 3D vector [dx, dy, dz]." % label)
             _check_extrude_end(node, op, label, errors)
             _check_thin(node, label, errors)
 

@@ -353,7 +353,7 @@ def lower_extrude(node, up_to_face_index=None):
         params = {"feature_type": op, "up_to_next": True}
         params.update(extra)
         return [Op("extrude_feature", params, "extrude %s (up to next)" % op)]
-    if end == "through_all_both":
+    if end == "through_all_both" or ((end == "through_all" or node.get("through") is True) and node.get("end2") == "through_all"):
         params = {"feature_type": op, "through_all_both": True}
         params.update(extra)
         return [Op("extrude_feature", params, "extrude %s (through-all both)" % op)]
