@@ -286,6 +286,7 @@ def resolve_face_by_anchor(port, state_version, anchor, node_id=None):
         # v0.26.5: Fallback for non-planar freeform faces (bspline/cone/torus/sphere, e.g. split_line / delete_face)
         if want_kind not in ("plane", "cylinder"):
             np_hits = []
+            np_all = []
             for f in faces:
                 if f.get("planar"):
                     continue
@@ -293,8 +294,11 @@ def resolve_face_by_anchor(port, state_version, anchor, node_id=None):
                 if not (isinstance(p, list) and len(p) >= 3):
                     continue
                 d = _dist3(near, p)
+                fi = int(f.get("i", -1))
+                if fi >= 0:
+                    np_all.append((d, fi, f))
                 if d <= 0.005:
-                    np_hits.append((d, int(f.get("i", -1)), f))
+                    np_hits.append((d, fi, f))
             if np_hits:
                 np_hits.sort(key=lambda x: x[0])
                 best_np = np_hits[0]
@@ -302,6 +306,14 @@ def resolve_face_by_anchor(port, state_version, anchor, node_id=None):
                     return best_np[1], _face_resolution(
                         best_np[2], "near_non_planar", near=near, plane_distance=best_np[0],
                         coplanar_candidates=len(np_hits),
+                    )
+            if np_all:
+                np_all.sort(key=lambda x: x[0])
+                if np_all[0][0] <= 0.015 and (len(np_all) == 1 or (np_all[1][0] - np_all[0][0]) >= 0.003):
+                    best_np = np_all[0]
+                    return best_np[1], _face_resolution(
+                        best_np[2], "near_non_planar_wide", near=near, plane_distance=best_np[0],
+                        coplanar_candidates=1,
                     )
         raise FeatureError("no planar face's plane contains the anchor point %s — the up-to face "
                            "could not be resolved" % (list(near),),

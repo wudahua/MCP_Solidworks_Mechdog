@@ -1,3 +1,4 @@
 mcp>=2.0.0,<3        # official MCP Python SDK v2 (protocol 2026-07-28)
 httpx>=0.27.0
 python-dotenv>=1.0.0
+quiddity>=0.7.3,<0.8 # optional Rust STEP B-Rep prismatic/revolve recognizer (used by step_to_sldprt)

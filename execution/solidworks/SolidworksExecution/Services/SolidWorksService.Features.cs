@@ -772,6 +772,9 @@ namespace SolidworksExecution.Services
                 error = "region_indices resolved to an empty list.";
                 return false;
             }
+            // v0.26.8: Canonicalize region selection order to ascending index so region_anchors ordering
+            // ([0,2,1,3] vs [0,1,2,3]) never alters SolidWorks wire construction or residual Ixy.
+            wanted.Sort();
             modelDoc.ClearSelection2(true);
             var selMgr = modelDoc.SelectionManager as ISelectionMgr;
             var selData = selMgr?.CreateSelectData();

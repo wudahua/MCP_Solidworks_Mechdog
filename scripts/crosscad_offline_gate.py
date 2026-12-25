@@ -151,6 +151,10 @@ COMMANDS: list[tuple[str, list[str]]] = [
         "untrim_loft_split_and_d2_ordering_v0267",
         [str(ROOT / "adapters/claude/tests/test_v0267_untrim_loft_split_and_d2_ordering.py")],
     ),
+    (
+        "feedback_fixes_v0268",
+        [str(ROOT / "adapters/claude/tests/test_v0268_feedback_fixes.py")],
+    ),
 ]
 
 

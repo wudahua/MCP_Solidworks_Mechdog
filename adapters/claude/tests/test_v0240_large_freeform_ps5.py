@@ -65,7 +65,7 @@ class TestV0240LargeFreeformPS5(unittest.TestCase):
 
     def test_csharp_planar_untrim_draft_and_server_page_limit(self):
         an = (ROOT / "execution/solidworks/SolidworksExecution/Services/SolidWorksService.Analyze.cs").read_text(encoding="utf-8")
-        self.assertIn("TryReadPlanarUntrimDraft(feat, type, fj);", an)
+        self.assertIn("TryReadPlanarUntrimDraft(feat, ", an)
         self.assertIn('fj["planar_surface"]', an)
         self.assertIn('fj["untrim_surface"]', an)
         self.assertIn('fj["draft"]', an)

@@ -952,7 +952,7 @@ namespace SolidworksExecution.Services
             TryReadConvertToSheetMetal(feat, fj);
             TryReadSplitBody(feat, fj);
             TryReadStageS5Features(feat, type, modelDoc, fj);
-            TryReadPlanarUntrimDraft(feat, type, fj);
+            TryReadPlanarUntrimDraft(feat, modelDoc, type, fj);
 
             return fj;
         }
@@ -991,7 +991,7 @@ namespace SolidworksExecution.Services
             catch { }
         }
 
-        private static void TryReadPlanarUntrimDraft(IFeature feat, string type, JObject fj)
+        private void TryReadPlanarUntrimDraft(IFeature feat, IModelDoc2 modelDoc, string type, JObject fj)
         {
             // v0.24.0: Zero-AccessSelections readback for PlanarSurface, UnTrimRefSurf, and Draft
             // (discovered on 1,066-feature PlayStation 5 DualSense controller benchmark).
@@ -1035,6 +1035,82 @@ namespace SolidworksExecution.Services
                         try { dj["reverse"] = dd.ReverseDirection; } catch { }
                         try { dj["draft_type"] = dd.Type; } catch { }
                     }
+                    // v0.26.8: Populate parent_features + neutral plane from GetParents() (zero AccessSelections)
+                    // and drafted face anchors from feat.GetFaces() so thin_ir_mapper can auto-map Draft on SW2024/SW2026.
+                    var dParents = new JArray();
+                    string neutralPlane = null;
+                    try
+                    {
+                        var pArr = feat.GetParents() as object[];
+                        if (pArr != null)
+                        {
+                            foreach (var po in pArr)
+                            {
+                                var pf = po as IFeature;
+                                if (pf == null || string.IsNullOrEmpty(pf.Name)) continue;
+                                dParents.Add(pf.Name);
+                                if (neutralPlane == null && string.Equals(pf.GetTypeName2(), "RefPlane", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    var rp = pf.GetSpecificFeature2() as IRefPlane;
+                                    var td = rp?.Transform?.ArrayData as double[];
+                                    if (td != null && td.Length >= 12)
+                                    {
+                                        string ax = PrincipalAxis(td[6], td[7], td[8]);
+                                        string dp = DefaultPlaneForAxis(ax);
+                                        if (dp != null && Math.Abs(ax == "X" ? td[9] : ax == "Y" ? td[10] : td[11]) < 1e-6)
+                                            neutralPlane = dp;
+                                    }
+                                    if (neutralPlane == null) neutralPlane = pf.Name;
+                                }
+                            }
+                        }
+                    }
+                    catch { }
+                    if (dParents.Count > 0) dj["parent_features"] = dParents;
+                    if (!string.IsNullOrEmpty(neutralPlane)) dj["plane"] = neutralPlane;
+                    try
+                    {
+                        var fa = new JArray();
+                        var dFaces = feat.GetFaces() as object[];
+                        if (dFaces != null && dFaces.Length > 0)
+                        {
+                            foreach (var fo in dFaces)
+                            {
+                                if (fo is IFace2 f2)
+                                {
+                                    var fj2 = BuildFaceJson(f2, -1);
+                                    if (fj2["point"] != null) fa.Add(fj2);
+                                }
+                            }
+                        }
+                        if (fa.Count == 0 && dd != null && modelDoc != null && !_skipAccessSelections)
+                        {
+                            bool dacc = false;
+                            try
+                            {
+                                dacc = dd.AccessSelections(modelDoc as ModelDoc2, null);
+                                var ftd = dd.FacesToDraft as object[];
+                                if (ftd != null)
+                                {
+                                    foreach (var fo in ftd)
+                                    {
+                                        if (fo is IFace2 f2)
+                                        {
+                                            var fj2 = BuildFaceJson(f2, -1);
+                                            if (fj2["point"] != null) fa.Add(fj2);
+                                        }
+                                    }
+                                }
+                            }
+                            catch { }
+                            finally
+                            {
+                                if (dacc) { try { dd.ReleaseSelectionAccess(); } catch { } }
+                            }
+                        }
+                        if (fa.Count > 0) dj["face_anchors"] = fa;
+                    }
+                    catch { }
                     fj["draft"] = dj;
                 }
             }
@@ -1130,14 +1206,49 @@ namespace SolidworksExecution.Services
                         }
                     }
                     catch { }
-                    // v0.26.2 + v0.26.4: Detect explicit direction reference plane (required when extruding a 3D sketch).
-                    // Prefer geometric ruling-edge direction from feat.GetFaces() (length ~= depth) so we never pick
-                    // an unrelated RefPlane parent (e.g. Front Plane vs Top Plane on PS5 Surface-Extrude1).
+                    // v0.26.2 + v0.26.4 + v0.26.8: Detect extrusion direction reference plane.
+                    // For 2D ProfileFeature sketches with blind depth > 0, use the 2D sketch plane normal directly
+                    // (avoids misclassifying a spline chord edge as a ruling edge, e.g. Front -> Right on T19).
+                    // Only run geometric ruling-edge direction inference when the parent sketch is a 3DProfileFeature
+                    // (no single sketch plane normal) or when depth <= 0 (up_to_vertex/surface depth recovery).
                     try
                     {
-                        string geomDirPlane = null;
+                        bool is2DSketchExtrude = false;
+                        string sketch2DPlane = null;
+                        try
+                        {
+                            IFeature subCheck = feat.GetFirstSubFeature() as IFeature;
+                            while (subCheck != null)
+                            {
+                                string stn = subCheck.GetTypeName2() ?? "";
+                                if (string.Equals(stn, "ProfileFeature", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    var sk2 = subCheck.GetSpecificFeature2() as ISketch;
+                                    if (sk2 != null && !sk2.Is3D())
+                                    {
+                                        is2DSketchExtrude = true;
+                                        var mt2 = sk2.ModelToSketchTransform?.Inverse() as IMathTransform;
+                                        var ad2 = mt2?.ArrayData as double[];
+                                        if (ad2 != null && ad2.Length >= 12)
+                                        {
+                                            string ax2 = PrincipalAxis(ad2[6], ad2[7], ad2[8]);
+                                            sketch2DPlane = DefaultPlaneForAxis(ax2);
+                                        }
+                                    }
+                                    break;
+                                }
+                                else if (string.Equals(stn, "3DProfileFeature", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    break;
+                                }
+                                subCheck = subCheck.GetNextSubFeature() as IFeature;
+                            }
+                        }
+                        catch { }
+
+                        string geomDirPlane = (is2DSketchExtrude && depth > 1e-6) ? sketch2DPlane : null;
                         double geomRulingDepth = 0.0;
-                        var seFaces = feat.GetFaces() as object[];
+                        var seFaces = (!is2DSketchExtrude || depth <= 1e-6) ? (feat.GetFaces() as object[]) : null;
                         if (seFaces != null)
                         {
                             foreach (var fo in seFaces)
@@ -2405,7 +2516,10 @@ namespace SolidworksExecution.Services
                     default:
                         ctype = "add"; break;
                 }
-                fj["combine"] = new JObject { ["combine_type"] = ctype, ["raw_operation_type"] = rawOp };
+                var cj = new JObject { ["combine_type"] = ctype, ["raw_operation_type"] = rawOp };
+                var cpfs = ParentFeatureNames(feat, curvesOnly: false);
+                if (cpfs.Count > 0) cj["parent_features"] = cpfs;
+                fj["combine"] = cj;
             }
             catch { }
         }
@@ -3313,15 +3427,29 @@ namespace SolidworksExecution.Services
                             if (pbArr != null && pbArr.Length > 0)
                             {
                                 var bnames = new JArray();
+                                bool anySheet = false;
                                 foreach (var bo in pbArr)
                                 {
-                                    var bn = (bo as IBody2)?.Name;
+                                    var b2 = bo as IBody2;
+                                    var bn = b2?.Name;
                                     if (!string.IsNullOrEmpty(bn)) bnames.Add(bn);
+                                    try { if (b2 != null && b2.GetType() == (int)swBodyType_e.swSheetBody) anySheet = true; } catch { }
                                 }
                                 if (bnames.Count > 0) smj["body_names"] = bnames;
+                                if (anySheet) smj["is_surface_body"] = true;
                             }
                         }
                         catch { }
+                        if (smj["plane"] == null && smj["plane_ref"] == null && smj["plane_face"] == null)
+                        {
+                            smj["plane_access_error"] = new JObject
+                            {
+                                ["code"] = _skipAccessSelections ? "rollback_budget_skipped" : (!sacc ? "access_selections_failed" : "plane_null"),
+                                ["reason"] = _skipAccessSelections
+                                    ? "AccessSelections skipped by rollback-budget/lightweight guard; mirror plane unreadable."
+                                    : (!sacc ? "IMirrorSolidFeatureData.AccessSelections returned false." : "IMirrorSolidFeatureData.Face returned null.")
+                            };
+                        }
                     }
                     finally
                     {
@@ -3338,6 +3466,16 @@ namespace SolidworksExecution.Services
                     var planeObj = def.Plane;
                     string planeName = (planeObj as IFeature)?.Name;
                     if (planeName != null) mj["plane"] = planeName;
+                    else if (_skipAccessSelections || !acc)
+                    {
+                        mj["plane_access_error"] = new JObject
+                        {
+                            ["code"] = _skipAccessSelections ? "rollback_budget_skipped" : "access_selections_failed",
+                            ["reason"] = _skipAccessSelections
+                                ? "AccessSelections skipped by rollback-budget/lightweight guard; mirror plane unreadable."
+                                : "IMirrorPatternFeatureData.AccessSelections returned false."
+                        };
+                    }
                     // v0.9.5: Extract user-created RefPlane geometry (e.g. Excavator Mirror1 'Plane3')
                     // so auto-IR can emit {datum, offset} for axis-aligned user planes.
                     var rp = planeObj as IRefPlane ?? (planeObj as IFeature)?.GetSpecificFeature2() as IRefPlane;
@@ -3741,6 +3879,45 @@ namespace SolidworksExecution.Services
                 if (def == null) return;
                 var sj = new JObject();
                 try { sj["consume_cut_bodies"] = def.Consume; } catch { }
+                // v0.26.8: Populate parent_features & trimming tools from GetParents() (zero AccessSelections)
+                // so thin_ir_mapper._split_body_node can resolve tools on SW2024/SW2026.
+                try
+                {
+                    var pArr = feat.GetParents() as object[];
+                    if (pArr != null && pArr.Length > 0)
+                    {
+                        var pNames = new JArray();
+                        var toolNames = new JArray();
+                        foreach (var po in pArr)
+                        {
+                            var pf = po as IFeature;
+                            if (pf == null || string.IsNullOrEmpty(pf.Name)) continue;
+                            pNames.Add(pf.Name);
+                            string ptn = pf.GetTypeName2() ?? "";
+                            if (string.Equals(ptn, "RefPlane", StringComparison.OrdinalIgnoreCase))
+                            {
+                                string toolLabel = pf.Name;
+                                var rp = pf.GetSpecificFeature2() as IRefPlane;
+                                var td = rp?.Transform?.ArrayData as double[];
+                                if (td != null && td.Length >= 12)
+                                {
+                                    string ax = PrincipalAxis(td[6], td[7], td[8]);
+                                    string dp = DefaultPlaneForAxis(ax);
+                                    if (dp != null && Math.Abs(ax == "X" ? td[9] : ax == "Y" ? td[10] : td[11]) < 1e-6)
+                                        toolLabel = dp;
+                                }
+                                toolNames.Add(toolLabel);
+                            }
+                            else if (ptn == "ProfileFeature" || ptn == "3DProfileFeature" || ptn.Contains("RefSurface") || ptn == "NetBlend" || ptn == "SewRefSurface")
+                            {
+                                toolNames.Add(pf.Name);
+                            }
+                        }
+                        if (pNames.Count > 0) sj["parent_features"] = pNames;
+                        if (toolNames.Count > 0) sj["tools"] = toolNames;
+                    }
+                }
+                catch { }
                 fj["split_body"] = sj;
             }
             catch { }
@@ -4701,9 +4878,11 @@ namespace SolidworksExecution.Services
                                             double s0x = spPts[0].Value<double>(), s0y = spPts[1].Value<double>();
                                             double s1x = spPts[spPts.Count - spStride].Value<double>();
                                             double s1y = spPts[spPts.Count - spStride + 1].Value<double>();
-                                            double c0x = cpArr[0], c0y = cpArr[1];
+                                            double w0 = (cpDim == 4 && Math.Abs(cpArr[3]) > 1e-12) ? cpArr[3] : 1.0;
                                             int lastOff = (cpArr.Length / cpDim - 1) * cpDim;
-                                            double c1x = cpArr[lastOff], c1y = cpArr[lastOff + 1];
+                                            double w1 = (cpDim == 4 && Math.Abs(cpArr[lastOff + 3]) > 1e-12) ? cpArr[lastOff + 3] : 1.0;
+                                            double c0x = cpArr[0] / w0, c0y = cpArr[1] / w0;
+                                            double c1x = cpArr[lastOff] / w1, c1y = cpArr[lastOff + 1] / w1;
                                             double dS = Math.Sqrt((c0x - s0x) * (c0x - s0x) + (c0y - s0y) * (c0y - s0y));
                                             double dE = Math.Sqrt((c1x - s1x) * (c1x - s1x) + (c1y - s1y) * (c1y - s1y));
                                             double dSR = Math.Sqrt((c0x - s1x) * (c0x - s1x) + (c0y - s1y) * (c0y - s1y));
@@ -4722,14 +4901,18 @@ namespace SolidworksExecution.Services
                                         var cpj = new JArray();
                                         foreach (double v in cpArr) cpj.Add(R6(v));
                                         ej["control_points"] = cpj;
-                                        // Wave S5-C (v0.15.2): Also emit flat 2D [x1,y1,...] ready for IR spline.control_points.
+                                        // Wave S5-C + v0.26.8: Emit Euclidean 2D [x,y,...] AND explicit weights for rational NURBS (dim==4).
                                         var cp2d = new JArray();
+                                        var wArr = cpDim == 4 ? new JArray() : null;
                                         for (int ci = 0; ci + 1 < cpArr.Length; ci += cpDim)
                                         {
-                                            cp2d.Add(R6(cpArr[ci]));
-                                            cp2d.Add(R6(cpArr[ci + 1]));
+                                            double w = (cpDim == 4 && ci + 3 < cpArr.Length && Math.Abs(cpArr[ci + 3]) > 1e-12) ? cpArr[ci + 3] : 1.0;
+                                            cp2d.Add(R6(cpArr[ci] / w));
+                                            cp2d.Add(R6(cpArr[ci + 1] / w));
+                                            if (wArr != null) wArr.Add(R6(w));
                                         }
                                         ej["control_points_2d"] = cp2d;
+                                        if (wArr != null && wArr.Count > 0) ej["weights"] = wArr;
                                         object kpObj;
                                         if (spd.GetKnotPoints(out kpObj) && kpObj is double[] kpArr && kpArr.Length > 0)
                                         {
@@ -4829,9 +5012,11 @@ namespace SolidworksExecution.Services
                                                 double s0x = sampledPts[0].Value<double>(), s0y = sampledPts[1].Value<double>();
                                                 double s1x = sampledPts[sampledPts.Count - strideG].Value<double>();
                                                 double s1y = sampledPts[sampledPts.Count - strideG + 1].Value<double>();
-                                                double c0x = cpArr[0], c0y = cpArr[1];
+                                                double w0 = (cpDim == 4 && Math.Abs(cpArr[3]) > 1e-12) ? cpArr[3] : 1.0;
                                                 int lastOff = (cpArr.Length / cpDim - 1) * cpDim;
-                                                double c1x = cpArr[lastOff], c1y = cpArr[lastOff + 1];
+                                                double w1 = (cpDim == 4 && Math.Abs(cpArr[lastOff + 3]) > 1e-12) ? cpArr[lastOff + 3] : 1.0;
+                                                double c0x = cpArr[0] / w0, c0y = cpArr[1] / w0;
+                                                double c1x = cpArr[lastOff] / w1, c1y = cpArr[lastOff + 1] / w1;
                                                 double dStart = Math.Sqrt((c0x - s0x) * (c0x - s0x) + (c0y - s0y) * (c0y - s0y));
                                                 double dEnd = Math.Sqrt((c1x - s1x) * (c1x - s1x) + (c1y - s1y) * (c1y - s1y));
                                                 double dStartRev = Math.Sqrt((c0x - s1x) * (c0x - s1x) + (c0y - s1y) * (c0y - s1y));
@@ -4852,12 +5037,16 @@ namespace SolidworksExecution.Services
                                             foreach (double v in cpArr) cpj.Add(R6(v));
                                             ej["control_points"] = cpj;
                                             var cp2d = new JArray();
+                                            var wArr = cpDim == 4 ? new JArray() : null;
                                             for (int ci = 0; ci + 1 < cpArr.Length; ci += cpDim)
                                             {
-                                                cp2d.Add(R6(cpArr[ci]));
-                                                cp2d.Add(R6(cpArr[ci + 1]));
+                                                double w = (cpDim == 4 && ci + 3 < cpArr.Length && Math.Abs(cpArr[ci + 3]) > 1e-12) ? cpArr[ci + 3] : 1.0;
+                                                cp2d.Add(R6(cpArr[ci] / w));
+                                                cp2d.Add(R6(cpArr[ci + 1] / w));
+                                                if (wArr != null) wArr.Add(R6(w));
                                             }
                                             ej["control_points_2d"] = cp2d;
+                                            if (wArr != null && wArr.Count > 0) ej["weights"] = wArr;
                                             object kpObj;
                                             if (spd.GetKnotPoints(out kpObj) && kpObj is double[] kpArr && kpArr.Length > 0)
                                             {

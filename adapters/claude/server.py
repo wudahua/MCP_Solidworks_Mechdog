@@ -3768,6 +3768,11 @@ def attach_ir(artifact_path: str, graph: str = "", graph_file: str = "", base_di
     graph_obj, load_err = _load_graph_input(graph, graph_file, base_dir)
     if load_err:
         _fail(f"FAILED | {load_err}")
+    if isinstance(graph_obj, dict) and "nodes" not in graph_obj and isinstance(graph_obj.get("ir"), dict):
+        _fail(
+            "FAILED | VALIDATION_FAILED | received a top-level save_analysis artifact instead of a Feature Graph IR; "
+            "pass artifact['ir']['graph'] to submit_feature_graph or call rebuild_from_ir(artifact_path=...)."
+        )
     try:
         errors = _ir_validation_errors(graph_obj)
     except Exception as ex:
@@ -3993,6 +3998,7 @@ def save_analysis(file_path: str, auto_exit_sketch: bool = True, recursive: bool
         features_resp = None
         got_any_payload = False
         features_raw_fallback = None
+        any_rollback_skipped = False
         while True:
             stage = f"analyze_model(features, offset={page_offset}, limit={page_limit})"
             t_stage = time.monotonic()
@@ -4024,6 +4030,26 @@ def save_analysis(file_path: str, auto_exit_sketch: bool = True, recursive: bool
                 features_raw_fallback = page_items
                 break
             chunk = page_obj.get("features") or []
+            page_rb_skipped = bool(page_obj.get("rollback_skipped") or page_obj.get("budget_exceeded"))
+            if not page_rb_skipped:
+                for _cf in chunk:
+                    if not isinstance(_cf, dict):
+                        continue
+                    _m_err = (_cf.get("mirror") or {}).get("plane_access_error") if isinstance(_cf.get("mirror"), dict) else None
+                    if isinstance(_m_err, dict) and _m_err.get("code") == "rollback_budget_skipped":
+                        page_rb_skipped = True
+                        break
+                    _e_blk = _cf.get("extrude") if isinstance(_cf.get("extrude"), dict) else None
+                    _r_err = _e_blk.get("region_anchor_error") if _e_blk else None
+                    if isinstance(_r_err, dict) and "rollback-budget" in str(_r_err.get("reason") or ""):
+                        page_rb_skipped = True
+                        break
+            if page_rb_skipped:
+                if page_limit > 4:
+                    page_limit = max(4, page_limit // 2)
+                    notes.append(f"features_page_halved_for_rollback_skipped={page_limit}@offset={page_offset}")
+                    continue
+                any_rollback_skipped = True
             merged_features.extend(chunk)
             if page_offset == 0 and isinstance(page_obj.get("equations"), list):
                 merged_equations = page_obj.get("equations") or []
@@ -4043,6 +4069,9 @@ def save_analysis(file_path: str, auto_exit_sketch: bool = True, recursive: bool
                 "features": merged_features,
                 "equations": merged_equations,
             }
+            if any_rollback_skipped:
+                features["rollback_skipped"] = True
+                notes.append("features_rollback_skipped=true (some AccessSelections fields degraded at minimum page_limit=4)")
             if features_raw_fallback is not None:
                 features["partial"] = True
                 features["failed_offsets"] = [page_offset]
@@ -4517,13 +4546,26 @@ def _compare_reference(value: str, label: str) -> dict:
             "title_key": _compare_title_key(path)}
 
 
+def _canon_path(p: str) -> str:
+    """Normalize a filesystem path including Windows 8.3 short names (e.g. ADMINI~1 -> Administrator)."""
+    if not p:
+        return ""
+    try:
+        rp = os.path.realpath(p)
+    except Exception:
+        rp = os.path.abspath(p)
+    if rp.startswith("\\\\?\\"):
+        rp = rp[4:]
+    return os.path.normcase(os.path.normpath(rp))
+
+
 def _compare_references(doc_a: str, doc_b: str, *, allow_same_stem_paths: bool = False):
     a = _compare_reference(doc_a, "A")
     b = _compare_reference(doc_b, "B")
     same_stem_distinct_paths = False
     if a["kind"] == b["kind"] == "path":
-        pa = os.path.normcase(os.path.normpath(a["path"]))
-        pb = os.path.normcase(os.path.normpath(b["path"]))
+        pa = _canon_path(a["path"])
+        pb = _canon_path(b["path"])
         if pa == pb:
             raise RuntimeError(f"SAME_DOCUMENT | both inputs resolve to {pa}")
         if a["title_key"] == b["title_key"]:
@@ -4561,8 +4603,7 @@ def _read_compare_identity(ref: dict, label: str, *, skip_open_if_active: bool =
                 pre_path
                 and pre_title
                 and _compare_title_key(pre_title) == ref["title_key"]
-                and os.path.normcase(os.path.normpath(pre_path))
-                == os.path.normcase(os.path.normpath(ref["path"]))
+                and _canon_path(pre_path) == _canon_path(ref["path"])
             ):
                 already_active = True
                 state_response = pre_state
@@ -4594,8 +4635,8 @@ def _read_compare_identity(ref: dict, label: str, *, skip_open_if_active: bool =
         raise RuntimeError(
             f"DOC_{label}_IDENTITY_MISMATCH | requested={ref['input']} | active={title}")
     if ref["kind"] == "path" and actual_path:
-        expected = os.path.normcase(os.path.normpath(ref["path"]))
-        actual = os.path.normcase(os.path.normpath(actual_path))
+        expected = _canon_path(ref["path"])
+        actual = _canon_path(actual_path)
         if actual != expected:
             raise RuntimeError(
                 f"DOC_{label}_IDENTITY_MISMATCH | requested={expected} | active={actual}")
@@ -4614,8 +4655,7 @@ def _read_compare_identity(ref: dict, label: str, *, skip_open_if_active: bool =
 
 def _assert_distinct_compare_documents(a: dict, b: dict, *, allow_same_stem_paths: bool = False) -> None:
     same_path = (a["path"] != "UNSAVED" and b["path"] != "UNSAVED"
-                 and os.path.normcase(os.path.normpath(a["path"]))
-                 == os.path.normcase(os.path.normpath(b["path"])))
+                 and _canon_path(a["path"]) == _canon_path(b["path"]))
     if same_path:
         raise RuntimeError(
             f"SAME_DOCUMENT | A resolved to {a['title']} <{a['path']}>; "
@@ -4838,14 +4878,15 @@ def compare_parts(
                 ]
                 norm_max = max(norm_pcts) if norm_pcts else None
                 norm_str = f" norm_max_diag={fmt(norm_max, '.4f')}% (density_ratio={ratio:.4f})"
-        tag = "[gated]" if verification_policy == "strict_extended" else "[informational]"
+        tag = "[gated]" if verification_policy in ("strict_extended", "feature_level_strict") else "[informational]"
         line += (
             f"\ninertia: max_diag={fmt(max_diag, '.4f')}% "
             f"max_prod={fmt(max_prod, '.3e')} kg*m^2{prod_detail}{dens_str}{norm_str} {tag}"
         )
 
-    # v0.9.13: Six-criteria strict_extended gate (topology + dV + dA + Ixx/Iyy/Izz + Ixy/Ixz/Iyz + per-body volumes).
-    if verification_policy == "strict_extended":
+    # v0.9.13 + v0.26.8: Six-criteria gate applies to both strict_extended and feature_level_strict
+    # (so feature_level_strict never silently passes an inertia_prod=FAIL part as PASS).
+    if verification_policy in ("strict_extended", "feature_level_strict"):
         c_topo = topology_exact
         c_vol = dv is not None and abs(dv) <= 1.0
         c_area = da is not None and abs(da) <= 1.0
@@ -4869,11 +4910,13 @@ def compare_parts(
         else:
             c_bodies = False
         all_six = c_topo and c_vol and c_area and c_diag and c_prod and c_bodies
+        pass_label = "PASS_STRICT_EXTENDED" if verification_policy == "strict_extended" else "PASS"
         line = line.replace(
             f"verified_criteria={'PASS' if verified else 'FAIL'}",
-            f"verified_criteria={'PASS_STRICT_EXTENDED' if all_six else 'FAIL'}",
+            f"verified_criteria={pass_label if all_six else 'FAIL'}",
             1,
         )
+        verified = all_six
         line += (
             f"\nsix_criteria: topo={'PASS' if c_topo else 'FAIL'} "
             f"dV={'PASS' if c_vol else 'FAIL'} dA={'PASS' if c_area else 'FAIL'} "
@@ -5084,6 +5127,15 @@ def compare_parts(
                 tr_str = f"{float(max_tr):.6f}m" if isinstance(max_tr, (int, float)) else "?"
                 status_tok = "CONGRUENT" if is_cong else "NOT_CONGRUENT"
                 extra_tok = ""
+                inertia_ok_for_seam = (
+                    (max_diag is None or max_diag <= 1.0)
+                    and (max_prod is None or max_prod <= 1e-4)
+                )
+                if verification_policy in ("strict_extended", "feature_level_strict"):
+                    inertia_ok_for_seam = (
+                        max_diag is not None and max_diag <= 1.0
+                        and max_prod is not None and max_prod <= 1e-4
+                    )
                 seam_only = (
                     is_cong
                     and all_id
@@ -5092,11 +5144,13 @@ def compare_parts(
                     and None not in topo_a[:3]
                     and dv is not None and abs(dv) <= 1.0
                     and da is not None and abs(da) <= 1.0
+                    and inertia_ok_for_seam
                 )
                 if seam_only:
                     extra_tok = " seam_vertex_only_congruent=true"
                     if "verified_criteria=FAIL" in line:
                         line = line.replace("verified_criteria=FAIL", "verified_criteria=PASS_CONGRUENT", 1)
+                        verified = True
                 reason_tok = f" reason={cc_data['reason']}" if cc_data.get("reason") else ""
                 line += (
                     f"\ncongruence: coincidence_transform={status_tok}"
@@ -5119,9 +5173,15 @@ def compare_parts(
             "SelectionSetFolder", "DetailCabinet", "NotesAreaFtrFolder", "AmbientLight",
             "DirectionLight", "EqnFolder", "TableFolder", "DesignTableFolder",
             "RefAxis", "CoordSys", "RefPoint", "SurfaceFolder", "Sketch",
+            "FeatSurfaceBodyFolder", "FeatSolidBodyFolder", "RefAxisFtrFolder",
+            "RefPlaneFtrFolder", "FeatGraphicsBodyFolder", "ProfileFtrFolder", "CurveFtrFolder",
         })
-        _DUMB_TYPES = frozenset({"BaseBody", "Imported", "Stock", "StockSolid"})
-        feat_resp = _call_raw("analyze_model", {"analysis_type": "features", "name": ""})
+        _DUMB_TYPES = frozenset({"BaseBody", "Imported", "Stock", "StockSolid", "MBimport"})
+        feat_resp = _call_raw("analyze_model", {
+            "analysis_type": "features",
+            "name": "",
+            "document": identity_b.get("title") or "",
+        })
         feat_items = _analysis_items(feat_resp) if feat_resp.get("status") == "COMPLETED" else []
         feat_objs: list = []
         for item in feat_items:
@@ -5141,7 +5201,7 @@ def compare_parts(
             ft = str(fo.get("type") or "")
             if ft in _DUMB_TYPES:
                 has_base_body = True
-            elif ft and ft not in _SYSTEM_TYPES:
+            elif ft and ft not in _SYSTEM_TYPES and not ft.endswith("FtrFolder") and not ft.endswith("BodyFolder"):
                 parametric_count += 1
         base_body_only = has_base_body and parametric_count == 0
         line += (
@@ -5151,7 +5211,7 @@ def compare_parts(
         if base_body_only:
             for pass_tok in ("verified_criteria=PASS_STRICT_EXTENDED", "verified_criteria=PASS_GEOMETRY_EQUIVALENT",
                              "verified_criteria=PASS_CONGRUENT", "verified_criteria=PASS_SURFACE_ONLY",
-                             "verified_criteria=PASS"):
+                             "verified_criteria=PASS", "verified_criteria=FAIL"):
                 if pass_tok in line:
                     line = line.replace(pass_tok, "verified_criteria=COMPLIANCE_FAIL(base_body_only)", 1)
                     break
@@ -5355,6 +5415,9 @@ def compare_assemblies(
     name_map: dict = {}
     strip_prefix = ""
     strip_suffix = ""
+    strip_suffix_a = ""
+    strip_suffix_b = ""
+    apply_to = "b"
     if name_map_json and name_map_json.strip():
         try:
             raw_map = json.loads(name_map_json)
@@ -5362,10 +5425,13 @@ def compare_assemblies(
                 _fail("FAILED | INVALID_PARAMETER | name_map_json must be a JSON object")
             strip_prefix = str(raw_map.get("strip_prefix") or "")
             strip_suffix = str(raw_map.get("strip_suffix") or "")
+            strip_suffix_a = str(raw_map.get("strip_suffix_a") or "")
+            strip_suffix_b = str(raw_map.get("strip_suffix_b") or "")
+            apply_to = str(raw_map.get("apply_to") or "b").strip().lower()
             name_map = {
                 str(k).strip().lower(): str(v).strip().lower()
                 for k, v in raw_map.items()
-                if k not in ("strip_prefix", "strip_suffix") and isinstance(v, str)
+                if k not in ("strip_prefix", "strip_suffix", "strip_suffix_a", "strip_suffix_b", "apply_to") and isinstance(v, str)
             }
         except Exception as ex:
             _fail(f"FAILED | INVALID_PARAMETER | name_map_json is invalid JSON: {ex}")
@@ -5394,10 +5460,17 @@ def compare_assemblies(
             else:
                 if strip_prefix and base.startswith(strip_prefix.lower()):
                     base = base[len(strip_prefix):]
-                if strip_suffix:
+                sfx = strip_suffix_b or (strip_suffix if apply_to in ("b", "both") else "")
+                if sfx:
                     stem, ext = os.path.splitext(base)
-                    if stem.endswith(strip_suffix.lower()):
-                        base = stem[:-len(strip_suffix)] + ext
+                    if stem.endswith(sfx.lower()):
+                        base = stem[:-len(sfx)] + ext
+        else:
+            sfx_a = strip_suffix_a or (strip_suffix if apply_to in ("a", "both") else "")
+            if sfx_a:
+                stem, ext = os.path.splitext(base)
+                if stem.endswith(sfx_a.lower()):
+                    base = stem[:-len(sfx_a)] + ext
         return base
 
     def _group(comps, is_b: bool):
@@ -6769,6 +6842,11 @@ def submit_feature_graph(
     graph_obj, load_err = _load_graph_input(graph, graph_file, base_dir)
     if load_err:
         _fail(f"FAILED | {load_err}")
+    if isinstance(graph_obj, dict) and "nodes" not in graph_obj and isinstance(graph_obj.get("ir"), dict):
+        _fail(
+            "FAILED | VALIDATION_FAILED | received a top-level save_analysis artifact instead of a Feature Graph IR; "
+            "pass artifact['ir']['graph'] to submit_feature_graph or call rebuild_from_ir(artifact_path=...)."
+        )
     if defer_mate_rebuild and isinstance(graph_obj, dict) and not graph_obj.get("defer_mate_rebuild"):
         graph_obj = dict(graph_obj)
         graph_obj["defer_mate_rebuild"] = True
@@ -6884,6 +6962,13 @@ def step_to_sldprt(
     except Exception:
         pass
 
+    live_sw_version = "unknown"
+    try:
+        h_info = _client.health()
+        if isinstance(h_info, dict) and h_info.get("swVersion"):
+            live_sw_version = str(h_info["swVersion"])
+    except Exception:
+        pass
     report = _run_step_pipeline(
         sys.modules[__name__],
         step_path,
@@ -6891,6 +6976,7 @@ def step_to_sldprt(
         reference_sldprt=reference_sldprt or None,
         sketch_mode=sketch_mode,
         verify_gates=verify_gates,
+        sw_version=live_sw_version,
     )
     if not report.get("supported", True) and not report.get("ir_draft"):
         _fail("FAILED | STEP_UNSUPPORTED | " + json.dumps(report, ensure_ascii=False))

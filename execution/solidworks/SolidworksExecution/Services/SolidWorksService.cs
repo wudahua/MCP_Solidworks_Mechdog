@@ -1077,8 +1077,10 @@ namespace SolidworksExecution.Services
                     // SaveAs cannot replace a file owned by ANOTHER open SolidWorks document.
                     // Detect it before touching the target and name the owner instead of returning
                     // an opaque SAVE_FAILED. Saving the current document to its own path is allowed.
-                    string targetPath = System.IO.Path.GetFullPath(filePath);
+                    // v0.26.8: Normalize Windows 8.3 short paths (e.g. ADMINI~1 -> Administrator) via GetLongPathName.
+                    string targetPath = NormalizeLongPath(filePath);
                     string currentPath = modelDoc.GetPathName();
+                    string normCurrent = string.IsNullOrEmpty(currentPath) ? "" : NormalizeLongPath(currentPath);
                     var openDocuments = _solidWorks.GetDocuments() as Array;
                     if (openDocuments != null)
                         foreach (var value in openDocuments)
@@ -1086,10 +1088,11 @@ namespace SolidworksExecution.Services
                             var openDoc = value as IModelDoc2;
                             string openPath = openDoc?.GetPathName();
                             if (openDoc == null || string.IsNullOrEmpty(openPath)) continue;
-                            if (!string.IsNullOrEmpty(currentPath) &&
-                                string.Equals(System.IO.Path.GetFullPath(openPath), System.IO.Path.GetFullPath(currentPath), StringComparison.OrdinalIgnoreCase))
+                            string normOpen = NormalizeLongPath(openPath);
+                            if (!string.IsNullOrEmpty(normCurrent) &&
+                                string.Equals(normOpen, normCurrent, StringComparison.OrdinalIgnoreCase))
                                 continue;
-                            if (string.Equals(System.IO.Path.GetFullPath(openPath), targetPath, StringComparison.OrdinalIgnoreCase))
+                            if (string.Equals(normOpen, targetPath, StringComparison.OrdinalIgnoreCase))
                                 return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                                     "SAVE_TARGET_OPEN",
                                     $"SaveAs target is already open in SolidWorks as '{openDoc.GetTitle()}': {openPath}. Close that document or choose a different target path.",
@@ -1560,6 +1563,33 @@ namespace SolidworksExecution.Services
                 feat = feat.GetNextFeature() as IFeature;
             }
             return found;
+        }
+
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+        private static extern uint GetLongPathName(string lpszShortPath, System.Text.StringBuilder lpszLongPath, uint cchBuffer);
+
+        private static string NormalizeLongPath(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return "";
+            string full = System.IO.Path.GetFullPath(path);
+            try
+            {
+                var sb = new System.Text.StringBuilder(1024);
+                uint len = GetLongPathName(full, sb, (uint)sb.Capacity);
+                if (len > 0 && len < sb.Capacity) return sb.ToString();
+                // Target file may not exist yet (SaveAs to new path) — normalize longest existing ancestor dir
+                string dir = System.IO.Path.GetDirectoryName(full);
+                string file = System.IO.Path.GetFileName(full);
+                if (!string.IsNullOrEmpty(dir))
+                {
+                    sb.Clear();
+                    uint dlen = GetLongPathName(dir, sb, (uint)sb.Capacity);
+                    if (dlen > 0 && dlen < sb.Capacity)
+                        return System.IO.Path.Combine(sb.ToString(), file);
+                }
+            }
+            catch { }
+            return full;
         }
 
         private ExecutionResponse BuildFailed(string operationId, int stateVersion, string code, string message,
