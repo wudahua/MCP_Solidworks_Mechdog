@@ -2041,6 +2041,21 @@ def save_document(file_path: str = "", document: str = "") -> str:
 # Tool: analyze_model
 # ---------------------------------------------------------------------------
 @mcp.tool(structured_output=False)
+def get_operation_status(operation_id: str) -> str:
+    """Poll an interrupted write by UUID. RUNNING means wait. UNKNOWN never authorizes replay.
+    Receipts are local to the current executor and retained for the last 512 writes.
+    """
+    from execution_client import operation_status
+    try:
+        return json.dumps(operation_status(operation_id), ensure_ascii=False)
+    except ValueError as exc:
+        return json.dumps(
+            {"status": "INVALID_ID", "operationId": operation_id, "error": str(exc)},
+            ensure_ascii=False,
+        )
+
+
+@mcp.tool(structured_output=False)
 def analyze_model(
     analysis_type: Literal["mass_properties", "geometry", "bodies", "edges", "faces", "features", "sketch", "feature_map", "loops", "decompose_25d", "quiddity", "step_fuse"],
     name: str = "",
@@ -6719,8 +6734,13 @@ def _run_graph(graph_obj, fresh_document, *, close_previous: bool = False,
                 err = result.error or {}
                 err_code = str(err.get("code") or "")
                 err_msg = str(err.get("message") or "")
+                is_unconfirmed = (
+                    ("operation_id=" in err_msg)
+                    or (err_code in ("OPERATION_UNCONFIRMED", "OPERATION_STILL_RUNNING", "RESUME_UNSAFE"))
+                )
                 is_disconnect = (
-                    err_code in ("COM_ATTACH_FAILED", "NODE_UNEXPECTED")
+                    not is_unconfirmed
+                    and err_code in ("COM_ATTACH_FAILED", "NODE_UNEXPECTED")
                     and any(tok in err_msg for tok in (
                         "0x800706BE", "0x800706BA", "COM", "ConnectError", "ReadTimeout",
                         "RemoteProtocolError", "disconnect", "Connection",
@@ -6771,9 +6791,10 @@ def _run_graph(graph_obj, fresh_document, *, close_previous: bool = False,
         }
         if nf and len(nf) <= 40:
             summary += " | node_features=" + json.dumps(nf, ensure_ascii=False, separators=(",", ":"))
-    if discard_on_failure and fresh_document and opened_doc_title and result.status != "COMPLETED":
+    unconfirmed = "operation_id=" in str(result.error) or (result.error or {}).get("code") == "RESUME_UNSAFE"
+    if discard_on_failure and fresh_document and opened_doc_title and result.status != "COMPLETED" and not unconfirmed:
         try:
-            _call_raw("close_document", {"title": opened_doc_title})
+            _call_raw("close_document", {"document": opened_doc_title})
             summary += f" | discarded_failed_document={opened_doc_title}"
         except Exception:  # noqa: BLE001
             pass

@@ -143,6 +143,38 @@ namespace SolidworksExecution.Controllers
             return Request.CreateResponse(HttpStatusCode.OK, info);
         }
 
+        // Polling must never queue behind the STA. Keep only recent write receipts.
+        private static readonly object ReceiptLock = new object();
+        private static readonly Dictionary<string, object> Receipts =
+            new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+        private static readonly Queue<string> Finished = new Queue<string>();
+
+        [HttpGet]
+        [Route("operations/{id}")]
+        public HttpResponseMessage Operation(string id)
+        {
+            string key = (id ?? "").Trim();
+            lock (ReceiptLock)
+                return Receipts.TryGetValue(key, out var receipt)
+                    ? Request.CreateResponse(HttpStatusCode.OK, receipt)
+                    : Request.CreateResponse(HttpStatusCode.NotFound, new
+                    {
+                        status = "UNKNOWN",
+                        operationId = key,
+                        server_instance = ServerInstanceId,
+                    });
+        }
+
+        private static void Finish(string id, object receipt)
+        {
+            lock (ReceiptLock)
+            {
+                Receipts[id] = receipt;
+                Finished.Enqueue(id);
+                while (Finished.Count > 512) Receipts.Remove(Finished.Dequeue());
+            }
+        }
+
         [HttpPost]
         [Route("execute")]
         public HttpResponseMessage Execute([FromBody] ToolRequest request)
@@ -153,6 +185,23 @@ namespace SolidworksExecution.Controllers
 
             ExecLog.Write($"-> {request.Tool} op={request.OperationId} sv={request.StateVersion}");
 
+            bool track = !request.Tool.StartsWith("analyze_", StringComparison.Ordinal)
+                && !string.Equals(request.Tool, "list_documents", StringComparison.Ordinal);
+            if (track)
+            {
+                lock (ReceiptLock)
+                {
+                    if (Receipts.TryGetValue(request.OperationId, out var prior))
+                        return Request.CreateResponse(HttpStatusCode.Conflict, prior);
+                    Receipts[request.OperationId] = new
+                    {
+                        status = "RUNNING",
+                        operationId = request.OperationId,
+                        tool = request.Tool,
+                        server_instance = ServerInstanceId,
+                    };
+                }
+            }
             ExecutionResponse response;
 
             try
@@ -178,6 +227,13 @@ namespace SolidworksExecution.Controllers
             }
             catch (System.Exception ex)
             {
+                if (track) Finish(request.OperationId, new
+                {
+                    status = "UNKNOWN",
+                    operationId = request.OperationId,
+                    error = ex.Message,
+                    server_instance = ServerInstanceId,
+                });
                 ExecLog.Write($"<- {request.Tool} UNHANDLED {ex.GetType().Name}: {ex.Message}\n{ex.StackTrace}");
                 return Request.CreateResponse(HttpStatusCode.InternalServerError,
                     new { error = ex.Message });
@@ -185,6 +241,12 @@ namespace SolidworksExecution.Controllers
 
             if (response == null)
             {
+                if (track) Finish(request.OperationId, new
+                {
+                    status = "UNKNOWN",
+                    operationId = request.OperationId,
+                    server_instance = ServerInstanceId,
+                });
                 ExecLog.Write($"<- {request.Tool} UNKNOWN_TOOL");
                 return Request.CreateResponse(HttpStatusCode.BadRequest,
                     new { error = $"Unknown tool: {request.Tool}" });
@@ -206,6 +268,20 @@ namespace SolidworksExecution.Controllers
             else
                 ExecLog.Write($"<- {request.Tool} {response.Status} sv={response.StateVersion}");
 
+            if (track)
+            {
+                if (response.Status == "FAILED" && response.Error?.Code == "INVALID_STATE_VERSION")
+                {
+                    lock (ReceiptLock)
+                    {
+                        Receipts.Remove(request.OperationId);
+                    }
+                }
+                else
+                {
+                    Finish(request.OperationId, response);
+                }
+            }
             return Request.CreateResponse(HttpStatusCode.OK, response);
         }
 

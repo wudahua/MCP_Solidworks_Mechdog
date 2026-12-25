@@ -1449,5 +1449,16 @@
       }
     },
     "output": "COMPLETED | level=L5|L4|... | verdict=... | <JSON STEP reverse report or multi-part assembly_ir_skeleton>"
+  },
+  "get_operation_status": {
+    "description": "Poll an interrupted write operation receipt by UUID without queueing behind the SolidWorks STA thread.",
+    "input": {
+      "operation_id": "n/a — read-only HTTP GET /api/tool/operations/{id}",
+      "state_version": "n/a — does not touch state_version",
+      "params": {
+        "operation_id": "string (required — UUID of the write operation to inspect)"
+      }
+    },
+    "output": "JSON receipt: {status: RUNNING|COMPLETED|FAILED|DUPLICATE|UNKNOWN|INVALID_ID, ...}"
   }
 }
