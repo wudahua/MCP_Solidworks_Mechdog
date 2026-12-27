@@ -219,7 +219,7 @@ def call_tool(tool_name: str, operation_id: str, state_version: int, params: dic
 
     effective_timeout = (
         MATE_HTTP_TIMEOUT
-        if tool_name in ("add_mate", "add_mates", "insert_components", "rebuild_model")
+        if tool_name in ("add_mate", "add_mates", "insert_components", "rebuild_model", "surface_feature", "surface_finish_feature")
         else HTTP_TIMEOUT
     )
 

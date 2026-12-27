@@ -2972,12 +2972,15 @@ def set_body_appearance(
     emission: Annotated[float, Field(ge=0.0, le=1.0)] = 0.0,
     visible: Optional[bool] = None,
     hide_all_types: Optional[bool] = None,
+    hide_sketches_and_planes: Optional[bool] = None,
 ) -> str:
     """Set per-body visual appearance (RGB, optical properties, transparency), body visibility,
-    and/or hide all reference types (sketches/planes/axes/origins) in the active SolidWorks part (v0.18.1).
+    and/or hide all reference types (sketches/planes/axes/origins) in the active SolidWorks part (v0.18.1 + v0.27.0).
     Target a body by body_index (0-based solid+sheet index from analyze_model('bodies'), preferred since
     body names change with downstream features) or body_name. rgb_json accepts '[r, g, b]' in 0..1 or 0..255.
-    Pass hide_all_types=True to hide all sketches/planes/origins via swViewDisplayHideAllTypes.
+    Pass hide_all_types=True to hide all sketches/planes/origins via swViewDisplayHideAllTypes, or
+    hide_sketches_and_planes=True to permanently blank every visible 2D/3D sketch and reference plane/axis/origin
+    inside the document before saving (so it opens cleanly even with hide_all_types=False).
     Refreshes viewport via GraphicsRedraw2 and returns readback material_property_values."""
     params: dict = {
         "body_index": body_index,
@@ -2994,6 +2997,8 @@ def set_body_appearance(
         params["visible"] = visible
     if hide_all_types is not None:
         params["hide_all_types"] = hide_all_types
+    if hide_sketches_and_planes is not None:
+        params["hide_sketches_and_planes"] = hide_sketches_and_planes
     return _call("set_body_appearance", params)
 
 

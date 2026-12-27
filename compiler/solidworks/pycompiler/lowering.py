@@ -823,15 +823,22 @@ def lower_move_copy_body(node, body_names):
     """move_copy_body -> ONE surface_finish_feature(move_copy_body); IR rotate radians -> degrees."""
     t = node.get("translate") or [0.0, 0.0, 0.0]
     ro = node.get("rot_origin") or [0.0, 0.0, 0.0]
-    r = node.get("rotate") or [0.0, 0.0, 0.0]
+    r_deg = node.get("rot_deg")
+    if r_deg is not None and len(r_deg) >= 3:
+        rx_deg, ry_deg, rz_deg = float(r_deg[0]), float(r_deg[1]), float(r_deg[2])
+    else:
+        r = node.get("rotate") or [0.0, 0.0, 0.0]
+        rx_deg = round(math.degrees(float(r[0])), 6)
+        ry_deg = round(math.degrees(float(r[1])), 6)
+        rz_deg = round(math.degrees(float(r[2])), 6)
     params = {
         "operation": "move_copy_body",
         "bodies": json.dumps(body_names),
         "translate_x": float(t[0]), "translate_y": float(t[1]), "translate_z": float(t[2]),
         "rot_origin_x": float(ro[0]), "rot_origin_y": float(ro[1]), "rot_origin_z": float(ro[2]),
-        "rot_x_deg": round(math.degrees(float(r[0])), 6),
-        "rot_y_deg": round(math.degrees(float(r[1])), 6),
-        "rot_z_deg": round(math.degrees(float(r[2])), 6),
+        "rot_x_deg": rx_deg,
+        "rot_y_deg": ry_deg,
+        "rot_z_deg": rz_deg,
         "copy": node.get("copy") is True,
         "num_copies": int(node.get("num_copies") or 1),
     }
@@ -1223,6 +1230,8 @@ def lower_knit_surface(node, surface_body_names):
     }
     if node.get("knit_tolerance") is not None:
         params["knit_tolerance"] = float(node["knit_tolerance"])
+    if node.get("body_anchors"):
+        params["body_anchors"] = json.dumps(node["body_anchors"])
     return [Op("surface_finish_feature", params,
                "knit_surface %s solid=%s" % (list(surface_body_names), params["try_to_form_solid"]))]
 
@@ -1560,6 +1569,8 @@ def lower_delete_body(node, body_names):
         "bodies": json.dumps(list(body_names)),
         "keep_bodies": bool(node.get("keep_bodies", False)),
     }
+    if node.get("body_anchors"):
+        params["body_anchors"] = json.dumps(node["body_anchors"])
     return [Op("surface_finish_feature", params, "delete_body(%d)" % len(body_names))]
 
 

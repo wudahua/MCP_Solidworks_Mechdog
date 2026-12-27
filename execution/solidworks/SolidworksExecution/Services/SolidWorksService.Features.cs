@@ -2662,6 +2662,34 @@ namespace SolidworksExecution.Services
                         int conicTypeFF = p?.Value<int?>("conic_type") ?? 0;
                         double conicRhoFF = p?.Value<double?>("conic_rho") ?? 0.0;
                         int optsFF = optsFR | 64; // include swFeatureFilletTrimAndAttach(64) for sheet bodies
+                        string beforeTopFeatFF = GetLastTopLevelFeature(modelDoc)?.Name ?? "";
+                        ExecLog.Write($"add_edge_feature face_fillet: start beforeTopFeat='{beforeTopFeatFF}' r={rFace}");
+                        Action<string> cleanupOrphanFillets = (string phaseTag) =>
+                        {
+                            for (int oi = 0; oi < 8; oi++)
+                            {
+                                var topNow = GetLastTopLevelFeature(modelDoc);
+                                if (topNow == null || string.Equals(topNow.Name, beforeTopFeatFF, StringComparison.OrdinalIgnoreCase))
+                                    break;
+                                string oname = topNow.Name;
+                                modelDoc.ClearSelection2(true);
+                                bool selOrph = false;
+                                try { selOrph = topNow.Select2(false, 0); } catch { selOrph = false; }
+                                if (!selOrph) selOrph = modelDoc.Extension.SelectByID2(oname, "BODYFEATURE", 0, 0, 0, false, 0, null, 0);
+                                if (!selOrph) selOrph = modelDoc.Extension.SelectByID2(oname, "FEATURE", 0, 0, 0, false, 0, null, 0);
+                                if (selOrph)
+                                {
+                                    modelDoc.Extension.DeleteSelection2((int)swDeleteSelectionOptions_e.swDelete_Absorbed);
+                                    ExecLog.Write($"add_edge_feature face_fillet({phaseTag}): deleted broken orphan feature '{oname}'");
+                                }
+                                else
+                                {
+                                    ExecLog.Write($"add_edge_feature face_fillet({phaseTag}): WARNING could not select orphan feature '{oname}'");
+                                    break;
+                                }
+                            }
+                            modelDoc.ClearSelection2(true);
+                        };
                         IFeature ffFeat = modelDoc.FeatureManager.FeatureFillet3(
                             optsFF, rFace, 0.0, conicTypeFF != 0 ? conicRhoFF : 0.0,
                             (int)swFeatureFilletType_e.swFeatureFilletType_Face,
@@ -2945,14 +2973,15 @@ namespace SolidworksExecution.Services
                                             if (cp != null && cp.Length >= 3)
                                                 dist = Math.Sqrt((cp[0] - b2Ctr[0]) * (cp[0] - b2Ctr[0]) + (cp[1] - b2Ctr[1]) * (cp[1] - b2Ctr[1]) + (cp[2] - b2Ctr[2]) * (cp[2] - b2Ctr[2]));
                                         }
-                                        crossCands.Add(Tuple.Create(dist, candF));
+                                        if (dist <= 0.005)
+                                            crossCands.Add(Tuple.Create(dist, candF));
                                     }
                                     crossCands.Sort((a, b) => a.Item1.CompareTo(b.Item1));
                                     int triedCross = 0;
                                     foreach (var cc in crossCands)
                                     {
-                                        if (triedCross++ >= 6) break;
-                                        foreach (double rScale in new[] { 1.0, 0.5, 0.25 })
+                                        if (triedCross++ >= 2) break;
+                                        foreach (double rScale in new[] { 1.0, 0.5 })
                                         {
                                             foreach (bool swap in new[] { false, true })
                                             {
@@ -2962,11 +2991,19 @@ namespace SolidworksExecution.Services
                                                 if (((fA as IEntity)?.Select4(false, sd2) ?? false) &&
                                                     ((fB as IEntity)?.Select4(true, sd4) ?? false))
                                                 {
-                                                    ffFeat = modelDoc.FeatureManager.FeatureFillet3(
-                                                        optsFF, rFace * rScale, 0.0, conicTypeFF != 0 ? conicRhoFF : 0.0,
-                                                        (int)swFeatureFilletType_e.swFeatureFilletType_Face,
-                                                        0, conicTypeFF,
-                                                        null, null, null, null, null, null, null) as IFeature;
+                                                    try
+                                                    {
+                                                        ffFeat = modelDoc.FeatureManager.FeatureFillet3(
+                                                            optsFF, rFace * rScale, 0.0, conicTypeFF != 0 ? conicRhoFF : 0.0,
+                                                            (int)swFeatureFilletType_e.swFeatureFilletType_Face,
+                                                            0, conicTypeFF,
+                                                            null, null, null, null, null, null, null) as IFeature;
+                                                    }
+                                                    catch (Exception exE2)
+                                                    {
+                                                        ExecLog.Write($"add_edge_feature face_fillet(Fallback E2 caught {exE2.GetType().Name}): {exE2.Message}");
+                                                        ffFeat = null;
+                                                    }
                                                     if (ffFeat != null)
                                                     {
                                                         ExecLog.Write($"add_edge_feature face_fillet(Fallback E2 cross-body r={rFace * rScale:F5} swap={swap}): -> {ffFeat.Name}");
@@ -3005,7 +3042,7 @@ namespace SolidworksExecution.Services
                                             var cpA = fA.GetClosestPointOn(s1Ctr3[0], s1Ctr3[1], s1Ctr3[2]) as double[];
                                             if (cpA == null || cpA.Length < 3) continue;
                                             double dA = Math.Sqrt((cpA[0] - s1Ctr3[0]) * (cpA[0] - s1Ctr3[0]) + (cpA[1] - s1Ctr3[1]) * (cpA[1] - s1Ctr3[1]) + (cpA[2] - s1Ctr3[2]) * (cpA[2] - s1Ctr3[2]));
-                                            if (dA > 0.030) continue;
+                                            if (dA > 0.010) continue;
                                             var eArrA = fA.GetEdges() as object[];
                                             if (eArrA == null) continue;
                                             foreach (var eo in eArrA)
@@ -3031,8 +3068,8 @@ namespace SolidworksExecution.Services
                                     int triedM = 0;
                                     foreach (var mc in multiCands)
                                     {
-                                        if (triedM++ >= 6) break;
-                                        foreach (double rScale in new[] { 1.0, 0.5, 0.25 })
+                                        if (triedM++ >= 2) break;
+                                        foreach (double rScale in new[] { 1.0, 0.5 })
                                         {
                                             foreach (int oTry in new[] { optsFF, optsFR })
                                             {
@@ -3040,11 +3077,19 @@ namespace SolidworksExecution.Services
                                                 if (((mc.Item2 as IEntity)?.Select4(false, sd2) ?? false) &&
                                                     ((mc.Item3 as IEntity)?.Select4(true, sd4) ?? false))
                                                 {
-                                                    ffFeat = modelDoc.FeatureManager.FeatureFillet3(
-                                                        oTry, rFace * rScale, 0.0, conicTypeFF != 0 ? conicRhoFF : 0.0,
-                                                        (int)swFeatureFilletType_e.swFeatureFilletType_Face,
-                                                        0, conicTypeFF,
-                                                        null, null, null, null, null, null, null) as IFeature;
+                                                    try
+                                                    {
+                                                        ffFeat = modelDoc.FeatureManager.FeatureFillet3(
+                                                            oTry, rFace * rScale, 0.0, conicTypeFF != 0 ? conicRhoFF : 0.0,
+                                                            (int)swFeatureFilletType_e.swFeatureFilletType_Face,
+                                                            0, conicTypeFF,
+                                                            null, null, null, null, null, null, null) as IFeature;
+                                                    }
+                                                    catch (Exception exFf)
+                                                    {
+                                                        ExecLog.Write($"add_edge_feature face_fillet(Fallback E3 caught {exFf.GetType().Name}): {exFf.Message}");
+                                                        ffFeat = null;
+                                                    }
                                                     if (ffFeat != null)
                                                     {
                                                         ExecLog.Write($"add_edge_feature face_fillet(Fallback E3 multi-sheet r={rFace * rScale:F5} opts={oTry}): -> {ffFeat.Name}");
@@ -3092,11 +3137,19 @@ namespace SolidworksExecution.Services
                                             if (((f1 as IEntity)?.Select4(false, sd2) ?? false) &&
                                                 ((af as IEntity)?.Select4(true, sd4) ?? false))
                                             {
-                                                ffFeat = modelDoc.FeatureManager.FeatureFillet3(
-                                                    optsFF, rFace * rScale, 0.0, conicTypeFF != 0 ? conicRhoFF : 0.0,
-                                                    (int)swFeatureFilletType_e.swFeatureFilletType_Face,
-                                                    0, conicTypeFF,
-                                                    null, null, null, null, null, null, null) as IFeature;
+                                                try
+                                                {
+                                                    ffFeat = modelDoc.FeatureManager.FeatureFillet3(
+                                                        optsFF, rFace * rScale, 0.0, conicTypeFF != 0 ? conicRhoFF : 0.0,
+                                                        (int)swFeatureFilletType_e.swFeatureFilletType_Face,
+                                                        0, conicTypeFF,
+                                                        null, null, null, null, null, null, null) as IFeature;
+                                                }
+                                                catch (Exception exEb)
+                                                {
+                                                    ExecLog.Write($"add_edge_feature face_fillet(Fallback E body-adj caught {exEb.GetType().Name}): {exEb.Message}");
+                                                    ffFeat = null;
+                                                }
                                                 if (ffFeat != null)
                                                 {
                                                     ExecLog.Write($"add_edge_feature face_fillet(Fallback E body-adj r={rFace * rScale:F5}): -> {ffFeat.Name}");
@@ -3113,11 +3166,50 @@ namespace SolidworksExecution.Services
                             }
                         }
                         modelDoc.ClearSelection2(true);
+                        // v0.27.0: If any failed FeatureFillet3 attempt secretly committed a broken/errored
+                        // orphan Fillet feature into the FeatureManager tree (even while returning null),
+                        // delete it immediately via IFeature.Select2 so it cannot poison EditRebuild3()!
+                        if (ffFeat != null)
+                        {
+                            try
+                            {
+                                bool isWarnFF = false;
+                                int errFF = ffFeat.GetErrorCode2(out isWarnFF);
+                                if (errFF != 0 && !isWarnFF)
+                                {
+                                    ExecLog.Write($"add_edge_feature face_fillet: created feature '{ffFeat.Name}' has error code {errFF}; deleting broken fillet");
+                                    ffFeat = null;
+                                }
+                            }
+                            catch { }
+                        }
+                        bool ffPassedThrough = false;
+                        if (ffFeat == null)
+                        {
+                            cleanupOrphanFillets("post_fail");
+                            // v0.27.0: On large multi-sheet freeform surfacing parts (>=10 visible sheet bodies,
+                            // 0 solids), an unsolvable cosmetic face fillet should pass through cleanly instead of
+                            // aborting the entire surfacing pipeline or crashing SW with RPC_E_SERVERFAULT.
+                            var pdFF = modelDoc as IPartDoc;
+                            var solFF = pdFF?.GetBodies2((int)swBodyType_e.swSolidBody, true) as object[];
+                            var shFF = pdFF?.GetBodies2((int)swBodyType_e.swSheetBody, true) as object[];
+                            if ((solFF == null || solFF.Length == 0) && shFF != null && shFF.Length >= 10)
+                            {
+                                string ownNm = (set1Faces[0].GetBody() as IBody2)?.Name ?? "";
+                                int brkF = ownNm.IndexOf('[');
+                                if (brkF > 0) ownNm = ownNm.Substring(0, brkF);
+                                ffFeat = (!string.IsNullOrEmpty(ownNm) ? FindFeatureByName(modelDoc, ownNm, null) : null)
+                                         ?? GetLastTopLevelFeature(modelDoc);
+                                ffPassedThrough = true;
+                                ExecLog.Write($"add_edge_feature face_fillet: unsolvable on multi-sheet part (r={rFace}, sheets={shFF.Length}), passing through -> {(ffFeat?.Name ?? "NULL")}");
+                            }
+                        }
                         if (ffFeat == null)
                             return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                                 "FEATURE_CREATION_FAILED", $"Face fillet creation returned null (r={rFace}, set1={set1Faces.Count}, set2={set2Faces.Count}).",
                                 stage: "create_edge_feature", selectedCount: totalSelFF, requiredCount: totalSelFF);
-                        modelDoc.EditRebuild3();
+                        if (!ffPassedThrough)
+                            modelDoc.EditRebuild3();
                         var ffResp = new ExecutionResponse
                         {
                             OperationId = request.OperationId,
@@ -3279,19 +3371,22 @@ namespace SolidworksExecution.Services
                     // The exact enumeration used by analyze_model(edges). Bulk/conditional/coordinate selection
                     // resolves to indices FIRST; the common loop below performs every actual selection via IEntity.Select4.
                     var partDoc = modelDoc as IPartDoc;
-                    object[] bodies = partDoc?.GetBodies2((int)swBodyType_e.swSolidBody, true) as object[];
-                    // v0.16.1 (P0-1): Match ReadEdges sheet-body fallback on pure-surface parts (enables surface fillets).
-                    if (bodies == null || bodies.Length == 0)
-                        bodies = partDoc?.GetBodies2((int)swBodyType_e.swSheetBody, true) as object[];
-                    if (bodies != null)
-                        foreach (var b in bodies)
-                        {
-                            var body = b as IBody2;
-                            if (body == null) continue;
-                            object[] es = body.GetEdges() as object[];
-                            if (es == null) continue;
-                            foreach (var e in es) { var ed = e as IEdge; if (ed != null) allEdges.Add(ed); }
-                        }
+                    // v0.16.1 (P0-1) + v0.27.0: Match ReadEdges sheet-body fallback and walk swSolidBody THEN swSheetBody on hybrid solid+surface parts.
+                    var bodies = new List<object>();
+                    foreach (int btCE in new[] { (int)swBodyType_e.swSolidBody, (int)swBodyType_e.swSheetBody })
+                    {
+                        object[] bArr = partDoc?.GetBodies2(btCE, true) as object[];
+                        if (bArr != null)
+                            foreach (var b in bArr)
+                            {
+                                var body = b as IBody2;
+                                if (body == null) continue;
+                                bodies.Add(body);
+                                object[] es = body.GetEdges() as object[];
+                                if (es == null) continue;
+                                foreach (var e in es) { var ed = e as IEdge; if (ed != null) allEdges.Add(ed); }
+                            }
+                    }
                     if (selectAllEdges)
                         selectedEdgeIndices.AddRange(Enumerable.Range(0, allEdges.Count));
                     else if (hasEdgeConditions)
@@ -5609,16 +5704,19 @@ namespace SolidworksExecution.Services
                 {
                     var partDoc = modelDoc as IPartDoc;
                     var allFaces = new List<IFace2>();
-                    object[] bodies = partDoc?.GetBodies2((int)swBodyType_e.swSolidBody, true) as object[];
-                    if (bodies != null)
-                        foreach (var b in bodies)
-                        {
-                            var body = b as IBody2;
-                            if (body == null) continue;
-                            object[] fs = body.GetFaces() as object[];
-                            if (fs == null) continue;
-                            foreach (var f in fs) { var fa = f as IFace2; if (fa != null) allFaces.Add(fa); }
-                        }
+                    foreach (int btCF in new[] { (int)swBodyType_e.swSolidBody, (int)swBodyType_e.swSheetBody })
+                    {
+                        object[] bodies = partDoc?.GetBodies2(btCF, true) as object[];
+                        if (bodies != null)
+                            foreach (var b in bodies)
+                            {
+                                var body = b as IBody2;
+                                if (body == null) continue;
+                                object[] fs = body.GetFaces() as object[];
+                                if (fs == null) continue;
+                                foreach (var f in fs) { var fa = f as IFace2; if (fa != null) allFaces.Add(fa); }
+                            }
+                    }
                     if (faceIndex >= allFaces.Count)
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                             "FACE_NOT_FOUND", $"face_index {faceIndex} out of range (part has {allFaces.Count} faces).");

@@ -1409,10 +1409,11 @@
         "transparency": "number 0..1 (optional, default 0.0)",
         "emission": "number 0..1 (optional, default 0.0)",
         "visible": "boolean (optional — show/hide body via IBody2.HideBody)",
-        "hide_all_types": "boolean (optional — toggle swViewDisplayHideAllTypes)"
+        "hide_all_types": "boolean (optional — toggle swViewDisplayHideAllTypes)",
+        "hide_sketches_and_planes": "boolean (optional, v0.27.0 — permanently blank every visible 2D/3D sketch and reference plane/axis/origin in the document)"
       }
     },
-    "output": "-> see execution-response.json - cadState.features[0] = JSON {body_name?, material_property_values?, visible?, hide_all_types?}"
+    "output": "-> see execution-response.json - cadState.features[0] = JSON {body_name?, material_property_values?, visible?, hide_all_types?, hide_sketches_and_planes?, hidden_sketches?, hidden_ref_geom?}"
   },
   "set_component_appearance": {
     "description": "Set per-component RGB/optical appearance, transparency, visibility, and/or swViewDisplayHideAllTypes in an active SolidWorks assembly (v0.19.0).",

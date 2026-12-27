@@ -1907,8 +1907,29 @@ def _surface_fill_node(feature: dict, block: dict, ensure_curve_id) -> dict:
     return node
 
 
+def _compact_body_anchors(raw_anchors) -> list[dict]:
+    """v0.27.0: Normalize Analyze.cs body_anchors into compact portable geometric body anchors."""
+    out = []
+    for a in (raw_anchors or []):
+        if not isinstance(a, dict):
+            continue
+        cen = a.get("centroid")
+        if not _is_valid_3d_point(cen):
+            continue
+        anc: dict = {"centroid": [float(v) for v in cen[:3]]}
+        if isinstance(a.get("area"), (int, float)) and a["area"] >= 0:
+            anc["area"] = float(a["area"])
+        if isinstance(a.get("is_sheet"), bool):
+            anc["is_sheet"] = a["is_sheet"]
+        bx = a.get("box")
+        if isinstance(bx, list) and len(bx) == 6 and all(isinstance(v, (int, float)) for v in bx):
+            anc["box"] = [float(v) for v in bx]
+        out.append(anc)
+    return out
+
+
 def _knit_surface_node(feature: dict, block: dict, feature_name_to_id: dict[str, str]) -> dict:
-    """v0.16.0: Map ISurfaceKnitFeatureData -> IR knit_surface node."""
+    """v0.16.0 + v0.27.0: Map ISurfaceKnitFeatureData -> IR knit_surface node."""
     name = feature.get("name")
     pfs = [p for p in (block.get("parent_features") or []) if isinstance(p, str)]
     sids = []
@@ -1928,6 +1949,9 @@ def _knit_surface_node(feature: dict, block: dict, feature_name_to_id: dict[str,
     tol = block.get("knit_tolerance")
     if isinstance(tol, (int, float)) and tol > 0:
         node["knit_tolerance"] = float(tol)
+    b_anchors = _compact_body_anchors(block.get("body_anchors"))
+    if b_anchors:
+        node["body_anchors"] = b_anchors
     return node
 
 
@@ -2020,6 +2044,9 @@ def _trim_surface_node(
         raise ThinIrMappingError("RESOLVER_GAP", f"{name}: trim_surface lacks pick_points")
     tools_raw = [t for t in (block.get("trim_tools") or []) if isinstance(t, str) and t.strip()]
     is_mutual = str(block.get("trim_type") or "standard").lower() == "mutual"
+    kor = str(block.get("keep_or_remove") or "keep").strip().lower()
+    if kor not in ("keep", "remove"):
+        kor = "keep"
     if is_mutual:
         sbs = []
         mapped_raw = []
@@ -2041,7 +2068,7 @@ def _trim_surface_node(
             "type": "trim_surface",
             "mutual": True,
             "surface_bodies": sbs,
-            "keep_or_remove": "keep",
+            "keep_or_remove": kor,
             "pick_points": pick_pts,
         }
     # Standard trim: prefer datum plane, user-created RefPlane (trim_plane), or sketch among trim_tools
@@ -2073,7 +2100,7 @@ def _trim_surface_node(
                 "xdir": [float(v) for v in trim_plane["xdir"][:3]],
                 "ydir": [float(v) for v in trim_plane["ydir"][:3]],
             },
-            "keep_or_remove": "keep",
+            "keep_or_remove": kor,
             "pick_points": pick_pts,
         }
     if not tool_id:
@@ -2089,7 +2116,7 @@ def _trim_surface_node(
         "type": "trim_surface",
         "mutual": False,
         "trim_tool": tool_id,
-        "keep_or_remove": "keep",
+        "keep_or_remove": kor,
         "pick_points": pick_pts,
     }
 
@@ -2214,7 +2241,7 @@ def _surface_cut_node(feature: dict, block: dict, feature_name_to_id: dict[str, 
 
 
 def _delete_body_node(feature: dict, block: dict, feature_name_to_id: dict[str, str]) -> dict:
-    """v0.16.0: Map IDeleteBodyFeatureData -> IR delete_body node."""
+    """v0.16.0 + v0.27.0: Map IDeleteBodyFeatureData -> IR delete_body node."""
     name = feature.get("name")
     pfs = [p for p in (block.get("parent_features") or []) if isinstance(p, str)]
     bids = []
@@ -2227,6 +2254,9 @@ def _delete_body_node(feature: dict, block: dict, feature_name_to_id: dict[str, 
     node = {"type": "delete_body", "bodies": bids}
     if block.get("keep_bodies") is True:
         node["keep_bodies"] = True
+    b_anchors = _compact_body_anchors(block.get("body_anchors"))
+    if b_anchors:
+        node["body_anchors"] = b_anchors
     return node
 
 

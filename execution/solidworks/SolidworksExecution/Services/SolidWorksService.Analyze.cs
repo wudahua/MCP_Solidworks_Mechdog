@@ -451,7 +451,18 @@ namespace SolidworksExecution.Services
                     int offset = Math.Max(0, p?.Value<int?>("offset") ?? 0);
                     int limit = Math.Max(0, p?.Value<int?>("limit") ?? 0);
                     bool lightweight = p?.Value<bool?>("lightweight") ?? false;
-                    JObject analysis = BuildFeatureTreeAnalysis(modelDoc, offset, limit, lightweight);
+                    string typeFilterRaw = (p?.Value<string>("type_filter") ?? "").Trim();
+                    HashSet<string> typeFilter = null;
+                    if (!string.IsNullOrEmpty(typeFilterRaw))
+                    {
+                        typeFilter = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        foreach (var tok in typeFilterRaw.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries))
+                        {
+                            string t = tok.Trim();
+                            if (!string.IsNullOrEmpty(t)) typeFilter.Add(t);
+                        }
+                    }
+                    JObject analysis = BuildFeatureTreeAnalysis(modelDoc, offset, limit, lightweight, typeFilter);
                     results.Add(analysis.ToString(Newtonsoft.Json.Formatting.None));
                 }
                 else if (analysisType == "sketch")
@@ -788,14 +799,20 @@ namespace SolidworksExecution.Services
         // v0.15.4: Single-STA guard to skip expensive AccessSelections() feature-tree rollbacks
         // on large multi-body surfacing parts (prevents 120s timeouts and SW RPC_E_DISCONNECTED crashes).
         private bool _skipAccessSelections = false;
+        // v0.27.0: Incremental forward-rollback optimization during filtered batch feature extraction
+        // so consecutive TrimRefSurface/SewRefSurface/DeleteBody reads rebuild only the delta features
+        // instead of rolling forward to the end of a 1,000+ feature tree on every trim.
+        private bool _deferTrimRollbackRestore = false;
+        private bool _trimRollbackActive = false;
 
-        private JObject BuildFeatureTreeAnalysis(IModelDoc2 modelDoc, int offset = 0, int limit = 0, bool lightweight = false)
+        private JObject BuildFeatureTreeAnalysis(IModelDoc2 modelDoc, int offset = 0, int limit = 0, bool lightweight = false, HashSet<string> typeFilter = null)
         {
             var root = new JObject();
             var featArr = new JArray();
             int meaningful = 0;
             bool paged = offset > 0 || limit > 0;
             int endIdx = limit > 0 ? offset + limit : int.MaxValue;
+            bool hasFilter = typeFilter != null && typeFilter.Count > 0;
 
             // Count solid + sheet bodies cheaply (<5ms) to auto-engage rollback protection on large surfacing parts.
             int totalBodies = 0;
@@ -812,22 +829,89 @@ namespace SolidworksExecution.Services
             catch { }
 
             bool prevSkip = _skipAccessSelections;
+            bool prevDefer = _deferTrimRollbackRestore;
             bool rollbackSkipped = lightweight || totalBodies >= 25;
             _skipAccessSelections = rollbackSkipped;
+            _deferTrimRollbackRestore = hasFilter && !rollbackSkipped;
+            _trimRollbackActive = false;
             var sw = System.Diagnostics.Stopwatch.StartNew();
             const long SoftBudgetMs = 55000;
-            const long RollbackCutoffMs = 25000;
+            long softBudgetMs = hasFilter ? 85000 : SoftBudgetMs;
+            long rollbackCutoffMs = hasFilter ? 80000 : 25000;
             bool budgetExceeded = false;
 
             try
             {
                 var seen = new HashSet<string>();
                 var seenDims = new HashSet<string>();
+                if (hasFilter)
+                {
+                    // v0.27.0: For filtered reads (e.g. TrimRefSurface,SewRefSurface,DeleteBody), collect matched
+                    // features first (fast walk) and evaluate in REVERSE tree order (end -> start).
+                    // Moving the SolidWorks rollback bar strictly BACKWARD crosses feature folders cleanly
+                    // and avoids downstream B-Rep rebuilds (~10-50x faster than forward/ToEnd rollbacks).
+                    var matchedList = new List<Tuple<IFeature, int, string>>();
+                    var feat = modelDoc.FirstFeature() as IFeature;
+                    int guard = 0;
+                    while (feat != null && guard++ < 5000)
+                    {
+                        string type = feat.GetTypeName2() ?? "";
+                        if (!NoiseFeatureTypes.Contains(type) && seen.Add(feat.Name))
+                        {
+                            if (typeFilter.Contains(type) && (!paged || (meaningful >= offset && meaningful < endIdx)))
+                                matchedList.Add(Tuple.Create(feat, meaningful, (string)null));
+                            meaningful++;
+                        }
+                        var sub = feat.GetFirstSubFeature() as IFeature;
+                        int subGuard = 0;
+                        while (sub != null && subGuard++ < 2000)
+                        {
+                            string stype = sub.GetTypeName2() ?? "";
+                            if (!NoiseFeatureTypes.Contains(stype) && seen.Add(sub.Name))
+                            {
+                                if (typeFilter.Contains(stype) && (!paged || (meaningful >= offset && meaningful < endIdx)))
+                                    matchedList.Add(Tuple.Create(sub, meaningful, feat.Name));
+                                meaningful++;
+                            }
+                            sub = sub.GetNextSubFeature() as IFeature;
+                        }
+                        feat = feat.GetNextFeature() as IFeature;
+                    }
+
+                    var revOut = new List<JObject>();
+                    for (int mi = matchedList.Count - 1; mi >= 0; mi--)
+                    {
+                        if (revOut.Count > 0 && sw.ElapsedMilliseconds >= softBudgetMs)
+                        {
+                            budgetExceeded = true;
+                            break;
+                        }
+                        var item = matchedList[mi];
+                        var mf = item.Item1;
+                        if (_deferTrimRollbackRestore)
+                        {
+                            try
+                            {
+                                if (modelDoc.FeatureManager.EditRollback((int)swMoveRollbackBarTo_e.swMoveRollbackBarToAfterFeature, mf.Name))
+                                    _trimRollbackActive = true;
+                            }
+                            catch { }
+                        }
+                        var bj = BuildFeatureJson(mf, modelDoc, seenDims, false);
+                        if (!string.IsNullOrEmpty(item.Item3)) bj["in_folder"] = item.Item3;
+                        bj["tree_index"] = item.Item2;
+                        revOut.Add(bj);
+                    }
+                    revOut.Reverse();
+                    foreach (var obj in revOut) featArr.Add(obj);
+                }
+                else
+                {
                 var feat = modelDoc.FirstFeature() as IFeature;
                 int guard = 0;
                 while (feat != null && guard++ < 5000)
                 {
-                    if (!_skipAccessSelections && sw.ElapsedMilliseconds >= RollbackCutoffMs)
+                    if (!_skipAccessSelections && sw.ElapsedMilliseconds >= rollbackCutoffMs)
                     {
                         _skipAccessSelections = true;
                         rollbackSkipped = true;
@@ -837,7 +921,7 @@ namespace SolidworksExecution.Services
                     {
                         if (!budgetExceeded && (!paged || (meaningful >= offset && meaningful < endIdx)))
                         {
-                            if (featArr.Count > 0 && sw.ElapsedMilliseconds >= SoftBudgetMs)
+                            if (featArr.Count > 0 && sw.ElapsedMilliseconds >= softBudgetMs)
                             {
                                 budgetExceeded = true;
                             }
@@ -858,7 +942,7 @@ namespace SolidworksExecution.Services
                         {
                             if (!budgetExceeded && (!paged || (meaningful >= offset && meaningful < endIdx)))
                             {
-                                if (featArr.Count > 0 && sw.ElapsedMilliseconds >= SoftBudgetMs)
+                                if (featArr.Count > 0 && sw.ElapsedMilliseconds >= softBudgetMs)
                                 {
                                     budgetExceeded = true;
                                 }
@@ -876,9 +960,16 @@ namespace SolidworksExecution.Services
 
                     feat = feat.GetNextFeature() as IFeature;
                 }
+                }
             }
             finally
             {
+                if (_trimRollbackActive)
+                {
+                    try { modelDoc.FeatureManager.EditRollback((int)swMoveRollbackBarTo_e.swMoveRollbackBarToEnd, ""); } catch { }
+                    _trimRollbackActive = false;
+                }
+                _deferTrimRollbackRestore = prevDefer;
                 _skipAccessSelections = prevSkip;
             }
 
@@ -1785,6 +1876,37 @@ namespace SolidworksExecution.Services
                     };
                     var pfs = ParentFeatureNames(feat, curvesOnly: false);
                     if (pfs.Count > 0) dbj["parent_features"] = pfs;
+                    // v0.27.0: Read exact deleted/kept bodies & 3D geometric anchors via AccessSelections
+                    // so multi-body splits (e.g. Surface-Trim18[2]) and renamed helper sheets are deleted surgically.
+                    bool dbAcc = false;
+                    try { dbAcc = modelDoc != null && !_skipAccessSelections && dbDef.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
+                    try
+                    {
+                        var bodiesObj = dbDef.Bodies as object[];
+                        if (bodiesObj != null && bodiesObj.Length > 0)
+                        {
+                            var delNames = new JArray();
+                            var anchors = new JArray();
+                            var seenB = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                            foreach (var boRaw in bodiesObj)
+                            {
+                                object bo = boRaw is System.Runtime.InteropServices.DispatchWrapper dw ? dw.WrappedObject : boRaw;
+                                if (!(bo is IBody2 b2)) continue;
+                                string bn = b2.Name ?? "";
+                                if (!string.IsNullOrEmpty(bn) && !seenB.Add(bn)) continue;
+                                if (!string.IsNullOrEmpty(bn)) delNames.Add(bn);
+                                var anc = BuildBodyAnchorJson(b2);
+                                if (anc != null) anchors.Add(anc);
+                            }
+                            if (delNames.Count > 0) dbj["deleted_bodies"] = delNames;
+                            if (anchors.Count > 0) dbj["body_anchors"] = anchors;
+                        }
+                    }
+                    catch { }
+                    finally
+                    {
+                        if (dbAcc) { try { dbDef.ReleaseSelectionAccess(); } catch { } }
+                    }
                     fj["delete_body"] = dbj;
                     return;
                 }
@@ -2881,6 +3003,39 @@ namespace SolidworksExecution.Services
             catch { }
         }
 
+        private JObject BuildBodyAnchorJson(IBody2 b2)
+        {
+            if (b2 == null) return null;
+            try
+            {
+                var box = b2.GetBodyBox() as double[];
+                double area = 0.0;
+                var bFaces = b2.GetFaces() as object[];
+                if (bFaces != null)
+                {
+                    foreach (var fo in bFaces)
+                        if (fo is IFace2 ff) { try { area += ff.GetArea(); } catch { } }
+                }
+                var aj = new JObject
+                {
+                    ["name"] = b2.Name ?? "",
+                    ["is_sheet"] = b2.GetType() == (int)swBodyType_e.swSheetBody,
+                    ["area"] = R6(area),
+                };
+                if (box != null && box.Length >= 6)
+                {
+                    aj["box"] = new JArray { R6(box[0]), R6(box[1]), R6(box[2]), R6(box[3]), R6(box[4]), R6(box[5]) };
+                    aj["centroid"] = new JArray {
+                        R6(0.5 * (box[0] + box[3])),
+                        R6(0.5 * (box[1] + box[4])),
+                        R6(0.5 * (box[2] + box[5]))
+                    };
+                }
+                return aj;
+            }
+            catch { return null; }
+        }
+
         private void TryReadSurfaceKnit(IFeature feat, IModelDoc2 modelDoc, JObject fj)
         {
             try
@@ -2899,6 +3054,35 @@ namespace SolidworksExecution.Services
                         ["knit_tolerance"] = R6(def.KnitTolerance),
                     };
                     try { kj["entity_count"] = def.GetEntitiesCount(); } catch { }
+                    // v0.27.0: Extract exact pre-knit sheet body anchors via def.Entities under AccessSelections
+                    // so replay can geometrically match renamed/split sheet bodies instead of skipping them.
+                    try
+                    {
+                        var ents = def.Entities as object[];
+                        if (ents != null && ents.Length > 0)
+                        {
+                            var anchors = new JArray();
+                            var seenB = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                            foreach (var eoRaw in ents)
+                            {
+                                object eo = eoRaw is System.Runtime.InteropServices.DispatchWrapper dw ? dw.WrappedObject : eoRaw;
+                                IBody2 eb = eo as IBody2 ?? (eo as IFace2)?.GetBody() as IBody2;
+                                if (eb == null && eo is IFeature ef)
+                                {
+                                    var efa = ef.GetFaces() as object[];
+                                    if (efa != null && efa.Length > 0 && efa[0] is IFace2 ef0)
+                                        eb = ef0.GetBody() as IBody2;
+                                }
+                                if (eb == null) continue;
+                                string bn = eb.Name ?? "";
+                                if (!string.IsNullOrEmpty(bn) && !seenB.Add(bn)) continue;
+                                var anc = BuildBodyAnchorJson(eb);
+                                if (anc != null) anchors.Add(anc);
+                            }
+                            if (anchors.Count > 0) kj["body_anchors"] = anchors;
+                        }
+                    }
+                    catch { }
                     var kpfs = ParentFeatureNames(feat, curvesOnly: false);
                     if (kpfs.Count > 0) kj["parent_features"] = kpfs;
                     fj["knit_surface"] = kj;
@@ -3193,11 +3377,48 @@ namespace SolidworksExecution.Services
                         if (pfs.Count > 0) toolArr = pfs;
                     }
                     if (toolArr.Count > 0) tj["trim_tools"] = toolArr;
-                    // v0.18.0 + v0.18.2 + v0.26.4: Extract PiecesToKeep face/body UV-midpoints as pick_points,
-                    // supporting both planar ("point") and freeform B-spline ("near" / UV-Evaluate) faces.
+                    // v0.18.0 + v0.18.2 + v0.26.4 + v0.27.0: Guaranteed strictly-interior point on a trimmed face
+                    // using the largest tessellation triangle centroid projected via IFace2.GetClosestPointOn
+                    // (UV-midpoint can land in a cutout hole or on the removed side of a C/L-shaped trimmed face!).
                     Func<IFace2, JArray> facePickPt = (IFace2 f2) =>
                     {
                         if (f2 == null) return null;
+                        try
+                        {
+                            var tris = f2.GetTessTriangles(true) as float[];
+                            if (tris != null && tris.Length >= 9)
+                            {
+                                double bestA2 = -1.0;
+                                double bx = 0, by = 0, bz = 0;
+                                for (int ti = 0; ti + 8 < tris.Length; ti += 9)
+                                {
+                                    double x0 = tris[ti], y0 = tris[ti + 1], z0 = tris[ti + 2];
+                                    double x1 = tris[ti + 3], y1 = tris[ti + 4], z1 = tris[ti + 5];
+                                    double x2 = tris[ti + 6], y2 = tris[ti + 7], z2 = tris[ti + 8];
+                                    double ux = x1 - x0, uy = y1 - y0, uz = z1 - z0;
+                                    double vx = x2 - x0, vy = y2 - y0, vz = z2 - z0;
+                                    double cx = uy * vz - uz * vy;
+                                    double cy = uz * vx - ux * vz;
+                                    double cz = ux * vy - uy * vx;
+                                    double a2 = cx * cx + cy * cy + cz * cz;
+                                    if (a2 > bestA2)
+                                    {
+                                        bestA2 = a2;
+                                        bx = (x0 + x1 + x2) / 3.0;
+                                        by = (y0 + y1 + y2) / 3.0;
+                                        bz = (z0 + z1 + z2) / 3.0;
+                                    }
+                                }
+                                if (bestA2 > 1e-18)
+                                {
+                                    var cp = f2.GetClosestPointOn(bx, by, bz) as double[];
+                                    if (cp != null && cp.Length >= 3)
+                                        return new JArray { R6(cp[0]), R6(cp[1]), R6(cp[2]) };
+                                    return new JArray { R6(bx), R6(by), R6(bz) };
+                                }
+                            }
+                        }
+                        catch { }
                         var j = BuildFaceJson(f2, -1);
                         if (j["point"] is JArray pa && pa.Count >= 3) return (JArray)pa.DeepClone();
                         if (j["near"] is JArray na && na.Count >= 3) return (JArray)na.DeepClone();
@@ -3235,11 +3456,24 @@ namespace SolidworksExecution.Services
                                 else if (po is IBody2 pb)
                                 {
                                     var bFaces = pb.GetFaces() as object[];
-                                    if (bFaces != null && bFaces.Length > 0 && bFaces[0] is IFace2 bf)
+                                    if (bFaces != null && bFaces.Length > 0)
                                     {
-                                        pAnchors.Add(BuildFaceJson(bf, -1));
-                                        var fp = facePickPt(bf);
-                                        if (fp != null) pts.Add(fp);
+                                        IFace2 bestBf = null;
+                                        double bestBfArea = -1.0;
+                                        foreach (var bfo in bFaces)
+                                        {
+                                            if (bfo is IFace2 bf)
+                                            {
+                                                double ba = 0.0; try { ba = bf.GetArea(); } catch { }
+                                                if (ba > bestBfArea) { bestBfArea = ba; bestBf = bf; }
+                                            }
+                                        }
+                                        if (bestBf != null)
+                                        {
+                                            pAnchors.Add(BuildFaceJson(bestBf, -1));
+                                            var fp = facePickPt(bestBf);
+                                            if (fp != null) pts.Add(fp);
+                                        }
                                     }
                                 }
                             }
@@ -3261,64 +3495,11 @@ namespace SolidworksExecution.Services
                                     var pf = po as IFeature;
                                     if (pf == null || string.IsNullOrEmpty(pf.Name) || toolNames.Contains(pf.Name)) continue;
                                     parentNames.Add(pf.Name);
-                                    try
-                                    {
-                                        var pKids = pf.GetChildren() as object[];
-                                        if (pKids != null)
-                                        {
-                                            foreach (var ko in pKids)
-                                                if (ko is IFeature kf && !string.IsNullOrEmpty(kf.Name) && !toolNames.Contains(kf.Name) && kf.Name != feat.Name)
-                                                    parentNames.Add(kf.Name);
-                                        }
-                                    }
-                                    catch { }
                                     var pfaces = pf.GetFaces() as object[];
                                     if (pfaces != null && pfaces.Length > 0 && pfaces[0] is IFace2 pface)
                                     {
                                         var fp = facePickPt(pface);
                                         if (fp != null) { parentFallbackPts.Add(fp); break; }
-                                    }
-                                }
-                                if (parentFallbackPts.Count == 0 && parentNames.Count > 0 && modelDoc is IPartDoc pd)
-                                {
-                                    var sBodies = pd.GetBodies2((int)swBodyType_e.swSheetBody, false) as object[];
-                                    if (sBodies != null)
-                                    {
-                                        foreach (var bo in sBodies)
-                                        {
-                                            var sb = bo as IBody2;
-                                            if (sb == null) continue;
-                                            bool bodyNameHit = !string.IsNullOrEmpty(sb.Name) && parentNames.Contains(sb.Name);
-                                            var bFaces = sb.GetFaces() as object[];
-                                            if (bFaces == null) continue;
-                                            foreach (var fo in bFaces)
-                                            {
-                                                var bf2 = fo as IFace2;
-                                                if (bf2 == null) continue;
-                                                string fOwner = "";
-                                                try { fOwner = (bf2.GetFeature() as IFeature)?.Name ?? ""; } catch { }
-                                                if (!bodyNameHit && (string.IsNullOrEmpty(fOwner) || !parentNames.Contains(fOwner)))
-                                                    continue;
-                                                var fp = facePickPt(bf2);
-                                                if (fp != null) { parentFallbackPts.Add(fp); break; }
-                                            }
-                                            if (parentFallbackPts.Count > 0) break;
-                                        }
-                                        // Fallback 3: any non-trim-tool sheet body present right before this trim.
-                                        if (parentFallbackPts.Count == 0)
-                                        {
-                                            foreach (var bo in sBodies)
-                                            {
-                                                var sb = bo as IBody2;
-                                                if (sb == null || (!string.IsNullOrEmpty(sb.Name) && toolNames.Contains(sb.Name))) continue;
-                                                var bFaces = sb.GetFaces() as object[];
-                                                if (bFaces != null && bFaces.Length > 0 && bFaces[0] is IFace2 bf2)
-                                                {
-                                                    var fp = facePickPt(bf2);
-                                                    if (fp != null) { parentFallbackPts.Add(fp); break; }
-                                                }
-                                            }
-                                        }
                                     }
                                 }
                             }
@@ -3366,44 +3547,231 @@ namespace SolidworksExecution.Services
                 {
                     if (acc) { try { def.ReleaseSelectionAccess(); } catch { } }
                 }
-                if (tj["pick_points"] == null)
+                // v0.27.0: Roll back RIGHT AFTER this TrimRefSurface feature to read the TRUE post-trim
+                // surviving faces, detect whether SolidWorks PiecesToKeep was in "keep" vs "remove" mode,
+                // and emit strictly-interior surviving pick_points (eliminates inverted Remove-mode trims
+                // and bogus sBodies[0] fallback points!).
+                if (!_skipAccessSelections && modelDoc != null)
                 {
+                    bool rolledTrim = false;
                     try
                     {
-                        var postPts = new JArray();
-                        var postFaces = feat.GetFaces() as object[];
-                        if (postFaces != null)
+                        var fmTrim = modelDoc.FeatureManager;
+                        bool rbMoved = fmTrim != null && fmTrim.EditRollback((int)swMoveRollbackBarTo_e.swMoveRollbackBarToAfterFeature, feat.Name);
+                        if (rbMoved || _trimRollbackActive)
                         {
-                            foreach (var fo in postFaces)
+                            rolledTrim = rbMoved || _trimRollbackActive;
+                            var survivingFaces = new List<IFace2>();
+                            var survivingBodies = new List<IBody2>();
+                            var seenBodyNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                            var pfArr = feat.GetFaces() as object[];
+                            if (pfArr != null)
                             {
-                                if (fo is IFace2 sf)
+                                foreach (var fo in pfArr)
                                 {
-                                    var sfj = BuildFaceJson(sf, -1);
-                                    var sArr = (sfj["point"] as JArray) ?? (sfj["near"] as JArray);
-                                    if (sArr != null && sArr.Count >= 3)
+                                    if (fo is IFace2 sf)
                                     {
-                                        postPts.Add(sArr.DeepClone());
-                                        break;
+                                        survivingFaces.Add(sf);
+                                        var sb = sf.GetBody() as IBody2;
+                                        if (sb != null && seenBodyNames.Add(sb.Name ?? ""))
+                                            survivingBodies.Add(sb);
                                     }
-                                    var surf2 = sf.IGetSurface();
-                                    var uv2 = sf.GetUVBounds() as double[];
-                                    if (surf2 != null && uv2 != null && uv2.Length >= 4)
+                                }
+                            }
+                            if (survivingBodies.Count == 0 && modelDoc is IPartDoc pdPost)
+                            {
+                                var allSb = pdPost.GetBodies2((int)swBodyType_e.swSheetBody, false) as object[];
+                                if (allSb != null)
+                                {
+                                    foreach (var bo in allSb)
                                     {
-                                        var ev2 = surf2.Evaluate(0.5 * (uv2[0] + uv2[1]), 0.5 * (uv2[2] + uv2[3]), 0, 0) as double[];
-                                        if (ev2 != null && ev2.Length >= 3)
+                                        if (bo is IBody2 sb && !string.IsNullOrEmpty(sb.Name)
+                                            && (string.Equals(sb.Name, feat.Name, StringComparison.OrdinalIgnoreCase)
+                                                || sb.Name.StartsWith(feat.Name + "[", StringComparison.OrdinalIgnoreCase)))
                                         {
-                                            postPts.Add(new JArray { R6(ev2[0]), R6(ev2[1]), R6(ev2[2]) });
-                                            break;
+                                            survivingBodies.Add(sb);
+                                            var bfa = sb.GetFaces() as object[];
+                                            if (bfa != null)
+                                                foreach (var fo in bfa)
+                                                    if (fo is IFace2 sf) survivingFaces.Add(sf);
                                         }
                                     }
                                 }
                             }
+                            // Collect ALL faces on survivingBodies (for accurate Keep vs Remove containment test)
+                            var allSurvivingBodyFaces = new List<IFace2>();
+                            double postTotalArea = 0.0;
+                            foreach (var sb in survivingBodies)
+                            {
+                                var bfa = sb.GetFaces() as object[];
+                                if (bfa == null) continue;
+                                foreach (var fo in bfa)
+                                {
+                                    if (fo is IFace2 sf)
+                                    {
+                                        allSurvivingBodyFaces.Add(sf);
+                                        try { postTotalArea += sf.GetArea(); } catch { }
+                                    }
+                                }
+                            }
+                            if (allSurvivingBodyFaces.Count == 0)
+                                allSurvivingBodyFaces.AddRange(survivingFaces);
+
+                            // Compute 1 guaranteed interior point per surviving body (from its largest feat-owned face)
+                            var postKeepPts = new JArray();
+                            Func<IFace2, JArray> postInterior = (IFace2 f2) =>
+                            {
+                                try
+                                {
+                                    var tris = f2.GetTessTriangles(true) as float[];
+                                    if (tris != null && tris.Length >= 9)
+                                    {
+                                        double bestA2 = -1.0, bx = 0, by = 0, bz = 0;
+                                        for (int ti = 0; ti + 8 < tris.Length; ti += 9)
+                                        {
+                                            double x0 = tris[ti], y0 = tris[ti + 1], z0 = tris[ti + 2];
+                                            double x1 = tris[ti + 3], y1 = tris[ti + 4], z1 = tris[ti + 5];
+                                            double x2 = tris[ti + 6], y2 = tris[ti + 7], z2 = tris[ti + 8];
+                                            double ux = x1 - x0, uy = y1 - y0, uz = z1 - z0;
+                                            double vx = x2 - x0, vy = y2 - y0, vz = z2 - z0;
+                                            double cx = uy * vz - uz * vy, cy = uz * vx - ux * vz, cz = ux * vy - uy * vx;
+                                            double a2 = cx * cx + cy * cy + cz * cz;
+                                            if (a2 > bestA2)
+                                            {
+                                                bestA2 = a2;
+                                                bx = (x0 + x1 + x2) / 3.0; by = (y0 + y1 + y2) / 3.0; bz = (z0 + z1 + z2) / 3.0;
+                                            }
+                                        }
+                                        if (bestA2 > 1e-18)
+                                        {
+                                            var cp = f2.GetClosestPointOn(bx, by, bz) as double[];
+                                            if (cp != null && cp.Length >= 3)
+                                                return new JArray { R6(cp[0]), R6(cp[1]), R6(cp[2]) };
+                                            return new JArray { R6(bx), R6(by), R6(bz) };
+                                        }
+                                    }
+                                }
+                                catch { }
+                                var j2 = BuildFaceJson(f2, -1);
+                                if (j2["point"] is JArray pa && pa.Count >= 3) return (JArray)pa.DeepClone();
+                                if (j2["near"] is JArray na && na.Count >= 3) return (JArray)na.DeepClone();
+                                return null;
+                            };
+
+                            // Group survivingFaces by body; for mutual trim (multiple faces from different tools),
+                            // take interior point of each distinct surviving face up to 6 largest; for standard trim,
+                            // take the largest surviving face per surviving body (so multi-piece keep trims keep every piece!).
+                            bool isMutTrim = string.Equals(tj.Value<string>("trim_type"), "mutual", StringComparison.OrdinalIgnoreCase);
+                            if (isMutTrim)
+                            {
+                                var ranked = new List<Tuple<double, IFace2>>();
+                                foreach (var sf in survivingFaces)
+                                {
+                                    double fa = 0.0; try { fa = sf.GetArea(); } catch { }
+                                    ranked.Add(Tuple.Create(fa, sf));
+                                }
+                                ranked.Sort((a, b) => b.Item1.CompareTo(a.Item1));
+                                int takeN = Math.Min(ranked.Count, Math.Max(2, tj.Value<int?>("pieces_to_keep_count") ?? 2));
+                                for (int ri = 0; ri < takeN; ri++)
+                                {
+                                    var ip = postInterior(ranked[ri].Item2);
+                                    if (ip != null) postKeepPts.Add(ip);
+                                }
+                            }
+                            else if (survivingBodies.Count > 0)
+                            {
+                                foreach (var sb in survivingBodies)
+                                {
+                                    IFace2 bestF = null; double bestA = -1.0;
+                                    foreach (var sf in survivingFaces)
+                                    {
+                                        if (!object.ReferenceEquals(sf.GetBody(), sb)) continue;
+                                        double fa = 0.0; try { fa = sf.GetArea(); } catch { }
+                                        if (fa > bestA) { bestA = fa; bestF = sf; }
+                                    }
+                                    if (bestF != null)
+                                    {
+                                        var ip = postInterior(bestF);
+                                        if (ip != null) postKeepPts.Add(ip);
+                                    }
+                                }
+                            }
+                            else if (survivingFaces.Count > 0)
+                            {
+                                var ip = postInterior(survivingFaces[0]);
+                                if (ip != null) postKeepPts.Add(ip);
+                            }
+
+                            if (postTotalArea > 0) tj["post_trim_area"] = R6(postTotalArea);
+                            tj["post_body_count"] = survivingBodies.Count;
+
+                            // Test raw PiecesToKeep points against ALL faces of survivingBodies!
+                            // If ALL raw points vanished (distance > 0.5mm from surviving bodies), the author
+                            // used SolidWorks "Remove selections" mode!
+                            var rawPtsArr = tj["pick_points"] as JArray;
+                            if (allSurvivingBodyFaces.Count > 0 && rawPtsArr != null && rawPtsArr.Count > 0)
+                            {
+                                bool allVanished = true;
+                                double maxMinDist = 0.0;
+                                foreach (var rtok in rawPtsArr)
+                                {
+                                    var rpa = rtok as JArray;
+                                    if (rpa == null || rpa.Count < 3) continue;
+                                    double rx = rpa[0].Value<double>(), ry = rpa[1].Value<double>(), rz = rpa[2].Value<double>();
+                                    double minD = double.MaxValue;
+                                    foreach (var sf in allSurvivingBodyFaces)
+                                    {
+                                        try
+                                        {
+                                            var cp = sf.GetClosestPointOn(rx, ry, rz) as double[];
+                                            if (cp != null && cp.Length >= 3)
+                                            {
+                                                double d = Math.Sqrt((cp[0] - rx) * (cp[0] - rx) + (cp[1] - ry) * (cp[1] - ry) + (cp[2] - rz) * (cp[2] - rz));
+                                                if (d < minD) minD = d;
+                                            }
+                                        }
+                                        catch { }
+                                    }
+                                    if (minD > maxMinDist) maxMinDist = minD;
+                                    if (minD <= 0.0005) allVanished = false;
+                                }
+                                tj["raw_to_post_dist"] = R6(maxMinDist);
+                                if (allVanished)
+                                {
+                                    tj["keep_or_remove"] = "remove";
+                                    if (postKeepPts.Count > 0) tj["post_keep_points"] = postKeepPts;
+                                }
+                                else
+                                {
+                                    tj["keep_or_remove"] = "keep";
+                                    if (postKeepPts.Count > 0) tj["pick_points"] = postKeepPts;
+                                }
+                            }
+                            else if (postKeepPts.Count > 0)
+                            {
+                                tj["keep_or_remove"] = "keep";
+                                tj["pick_points"] = postKeepPts;
+                            }
                         }
-                        if (postPts.Count > 0) tj["pick_points"] = postPts;
-                        else if (tj["parent_fallback_pick_points"] != null) tj["pick_points"] = tj["parent_fallback_pick_points"];
                     }
                     catch { }
+                    finally
+                    {
+                        if (rolledTrim)
+                        {
+                            if (_deferTrimRollbackRestore)
+                            {
+                                _trimRollbackActive = true;
+                            }
+                            else
+                            {
+                                try { modelDoc.FeatureManager.EditRollback((int)swMoveRollbackBarTo_e.swMoveRollbackBarToEnd, ""); } catch { }
+                            }
+                        }
+                    }
                 }
+                if (tj["pick_points"] == null && tj["parent_fallback_pick_points"] != null)
+                    tj["pick_points"] = tj["parent_fallback_pick_points"];
                 tj.Remove("parent_fallback_pick_points");
                 fj["trim_surface"] = tj;
             }
@@ -6475,25 +6843,28 @@ namespace SolidworksExecution.Services
             else
             {
                 object[] bodies = partDoc.GetBodies2((int)swBodyType_e.swSolidBody, true) as object[];
-                // v0.16.1 (P0-1): Fall back to sheet bodies when solid body count is 0 so surface fillets & edge anchors work.
-                if (bodies == null || bodies.Length == 0)
-                    bodies = partDoc.GetBodies2((int)swBodyType_e.swSheetBody, true) as object[];
-                if (bodies != null)
+                // v0.16.1 + v0.27.0: Always enumerate swSolidBody THEN swSheetBody so hybrid solid+surface parts
+                // (e.g. parts with both solid bosses and surface shells) expose ALL sheet edges with index parity
+                // matching CollectPartEdges / surface_fill / surface_boundary / add_edge_feature.
+                var edgeBodiesList = new List<IBody2>();
+                foreach (int btE in new[] { (int)swBodyType_e.swSolidBody, (int)swBodyType_e.swSheetBody })
                 {
-                    foreach (var b in bodies)
+                    var bArrE = partDoc.GetBodies2(btE, true) as object[];
+                    if (bArrE == null) continue;
+                    foreach (var bo in bArrE)
+                        if (bo is IBody2 bb) edgeBodiesList.Add(bb);
+                }
+                foreach (var body in edgeBodiesList)
+                {
+                    object[] edges = body.GetEdges() as object[];
+                    if (edges == null) continue;
+                    foreach (var e in edges)
                     {
-                        var body = b as IBody2;
-                        if (body == null) continue;
-                        object[] edges = body.GetEdges() as object[];
-                        if (edges == null) continue;
-                        foreach (var e in edges)
-                        {
-                            var edge = e as IEdge;
-                            if (edge == null) continue;
-                            if (!paged || (idx >= offset && idx < endIdx))
-                                edgesArr.Add(BuildEdgeJson(edge, idx));
-                            idx++;
-                        }
+                        var edge = e as IEdge;
+                        if (edge == null) continue;
+                        if (!paged || (idx >= offset && idx < endIdx))
+                            edgesArr.Add(BuildEdgeJson(edge, idx));
+                        idx++;
                     }
                 }
                 if (!paged && cacheKey != null)
@@ -6573,26 +6944,28 @@ namespace SolidworksExecution.Services
             }
             else
             {
-                object[] bodies = partDoc.GetBodies2((int)swBodyType_e.swSolidBody, true) as object[];
-                // v0.16.1 (P0-1): Fall back to sheet bodies when solid body count is 0 so surface face queries work.
-                if (bodies == null || bodies.Length == 0)
-                    bodies = partDoc.GetBodies2((int)swBodyType_e.swSheetBody, true) as object[];
-                if (bodies != null)
+                // v0.16.1 + v0.27.0: Always enumerate swSolidBody THEN swSheetBody so hybrid solid+surface parts
+                // expose BOTH solid faces (0..Ns-1) and sheet faces (Ns..Ns+Nsh-1), matching surface_offset /
+                // move_face / delete_face / draft / face_fillet face_indices parity!
+                var faceBodiesList = new List<IBody2>();
+                foreach (int btF in new[] { (int)swBodyType_e.swSolidBody, (int)swBodyType_e.swSheetBody })
                 {
-                    foreach (var b in bodies)
+                    var bArrF = partDoc.GetBodies2(btF, true) as object[];
+                    if (bArrF == null) continue;
+                    foreach (var bo in bArrF)
+                        if (bo is IBody2 bb) faceBodiesList.Add(bb);
+                }
+                foreach (var body in faceBodiesList)
+                {
+                    object[] faces = body.GetFaces() as object[];
+                    if (faces == null) continue;
+                    foreach (var f in faces)
                     {
-                        var body = b as IBody2;
-                        if (body == null) continue;
-                        object[] faces = body.GetFaces() as object[];
-                        if (faces == null) continue;
-                        foreach (var f in faces)
-                        {
-                            var face = f as IFace2;
-                            if (face == null) continue;
-                            if (!paged || (idx >= offset && idx < endIdx))
-                                facesArr.Add(BuildFaceJson(face, idx));
-                            idx++;
-                        }
+                        var face = f as IFace2;
+                        if (face == null) continue;
+                        if (!paged || (idx >= offset && idx < endIdx))
+                            facesArr.Add(BuildFaceJson(face, idx));
+                        idx++;
                     }
                 }
                 if (!paged && cacheKey != null)

@@ -85,6 +85,7 @@ namespace SolidworksExecution.Services
 
                 try
                 {
+                    try { modelDoc.ClearSelection2(true); } catch { }
                     if (view != "current")
                     {
                         string vName = "*Isometric";
@@ -214,12 +215,89 @@ namespace SolidworksExecution.Services
                 string rgbJson = (p?.Value<string>("rgb_json") ?? "").Trim();
                 bool? visible = p?["visible"] != null && p["visible"].Type == JTokenType.Boolean ? (bool?)p["visible"].Value<bool>() : null;
                 bool? hideAllTypes = p?["hide_all_types"] != null && p["hide_all_types"].Type == JTokenType.Boolean ? (bool?)p["hide_all_types"].Value<bool>() : null;
+                bool? hideSketchesAndPlanes = p?["hide_sketches_and_planes"] != null && p["hide_sketches_and_planes"].Type == JTokenType.Boolean ? (bool?)p["hide_sketches_and_planes"].Value<bool>() : null;
 
                 var receipt = new JObject();
                 if (hideAllTypes.HasValue)
                 {
                     modelDoc.SetUserPreferenceToggle((int)swUserPreferenceToggle_e.swViewDisplayHideAllTypes, hideAllTypes.Value);
                     receipt["hide_all_types"] = hideAllTypes.Value;
+                }
+
+                if (hideSketchesAndPlanes == true)
+                {
+                    int hiddenSketches = 0;
+                    int hiddenRefGeom = 0;
+                    IModelView mv = null;
+                    bool prevGfx = true;
+                    bool prevTree = true;
+                    try { mv = modelDoc.IActiveView; if (mv != null) { prevGfx = mv.EnableGraphicsUpdate; mv.EnableGraphicsUpdate = false; } } catch { }
+                    try { prevTree = modelDoc.FeatureManager.EnableFeatureTree; modelDoc.FeatureManager.EnableFeatureTree = false; } catch { }
+                    try
+                    {
+                        Action<IFeature> hideOne = (IFeature f) =>
+                        {
+                            if (f == null) return;
+                            string t = f.GetTypeName2() ?? "";
+                            if (t == "ProfileFeature" || t == "3DProfileFeature")
+                            {
+                                try
+                                {
+                                    if (f.Visible == (int)swVisibilityState_e.swVisibilityStateShown)
+                                    {
+                                        modelDoc.ClearSelection2(true);
+                                        if (f.Select2(false, 0))
+                                        {
+                                            modelDoc.BlankSketch();
+                                            hiddenSketches++;
+                                        }
+                                    }
+                                }
+                                catch { }
+                            }
+                            else if (t == "RefPlane" || t == "RefAxis" || t == "RefPoint" || t == "OriginProfileFeature")
+                            {
+                                try
+                                {
+                                    if (f.Visible == (int)swVisibilityState_e.swVisibilityStateShown)
+                                    {
+                                        modelDoc.ClearSelection2(true);
+                                        if (f.Select2(false, 0))
+                                        {
+                                            modelDoc.BlankRefGeom();
+                                            hiddenRefGeom++;
+                                        }
+                                    }
+                                }
+                                catch { }
+                            }
+                        };
+                        var feat = modelDoc.FirstFeature() as IFeature;
+                        while (feat != null)
+                        {
+                            hideOne(feat);
+                            try
+                            {
+                                var sub = feat.GetFirstSubFeature() as IFeature;
+                                while (sub != null)
+                                {
+                                    hideOne(sub);
+                                    sub = sub.GetNextSubFeature() as IFeature;
+                                }
+                            }
+                            catch { }
+                            feat = feat.GetNextFeature() as IFeature;
+                        }
+                        try { modelDoc.ClearSelection2(true); } catch { }
+                    }
+                    finally
+                    {
+                        try { modelDoc.FeatureManager.EnableFeatureTree = prevTree; } catch { }
+                        try { if (mv != null) mv.EnableGraphicsUpdate = prevGfx; } catch { }
+                    }
+                    receipt["hide_sketches_and_planes"] = true;
+                    receipt["hidden_sketches"] = hiddenSketches;
+                    receipt["hidden_ref_geom"] = hiddenRefGeom;
                 }
 
                 if (bodyIndex >= 0 || !string.IsNullOrEmpty(bodyName))
@@ -364,12 +442,89 @@ namespace SolidworksExecution.Services
                 string rgbJson = (p?.Value<string>("rgb_json") ?? "").Trim();
                 bool? visible = p?["visible"] != null && p["visible"].Type == JTokenType.Boolean ? (bool?)p["visible"].Value<bool>() : null;
                 bool? hideAllTypes = p?["hide_all_types"] != null && p["hide_all_types"].Type == JTokenType.Boolean ? (bool?)p["hide_all_types"].Value<bool>() : null;
+                bool? hideSketchesAndPlanes = p?["hide_sketches_and_planes"] != null && p["hide_sketches_and_planes"].Type == JTokenType.Boolean ? (bool?)p["hide_sketches_and_planes"].Value<bool>() : null;
 
                 var receipt = new JObject();
                 if (hideAllTypes.HasValue)
                 {
                     modelDoc.SetUserPreferenceToggle((int)swUserPreferenceToggle_e.swViewDisplayHideAllTypes, hideAllTypes.Value);
                     receipt["hide_all_types"] = hideAllTypes.Value;
+                }
+
+                if (hideSketchesAndPlanes == true)
+                {
+                    int hiddenSketches = 0;
+                    int hiddenRefGeom = 0;
+                    IModelView mv = null;
+                    bool prevGfx = true;
+                    bool prevTree = true;
+                    try { mv = modelDoc.IActiveView; if (mv != null) { prevGfx = mv.EnableGraphicsUpdate; mv.EnableGraphicsUpdate = false; } } catch { }
+                    try { prevTree = modelDoc.FeatureManager.EnableFeatureTree; modelDoc.FeatureManager.EnableFeatureTree = false; } catch { }
+                    try
+                    {
+                        Action<IFeature> hideOne = (IFeature f) =>
+                        {
+                            if (f == null) return;
+                            string t = f.GetTypeName2() ?? "";
+                            if (t == "ProfileFeature" || t == "3DProfileFeature")
+                            {
+                                try
+                                {
+                                    if (f.Visible == (int)swVisibilityState_e.swVisibilityStateShown)
+                                    {
+                                        modelDoc.ClearSelection2(true);
+                                        if (f.Select2(false, 0))
+                                        {
+                                            modelDoc.BlankSketch();
+                                            hiddenSketches++;
+                                        }
+                                    }
+                                }
+                                catch { }
+                            }
+                            else if (t == "RefPlane" || t == "RefAxis" || t == "RefPoint" || t == "OriginProfileFeature")
+                            {
+                                try
+                                {
+                                    if (f.Visible == (int)swVisibilityState_e.swVisibilityStateShown)
+                                    {
+                                        modelDoc.ClearSelection2(true);
+                                        if (f.Select2(false, 0))
+                                        {
+                                            modelDoc.BlankRefGeom();
+                                            hiddenRefGeom++;
+                                        }
+                                    }
+                                }
+                                catch { }
+                            }
+                        };
+                        var feat = modelDoc.FirstFeature() as IFeature;
+                        while (feat != null)
+                        {
+                            hideOne(feat);
+                            try
+                            {
+                                var sub = feat.GetFirstSubFeature() as IFeature;
+                                while (sub != null)
+                                {
+                                    hideOne(sub);
+                                    sub = sub.GetNextSubFeature() as IFeature;
+                                }
+                            }
+                            catch { }
+                            feat = feat.GetNextFeature() as IFeature;
+                        }
+                        try { modelDoc.ClearSelection2(true); } catch { }
+                    }
+                    finally
+                    {
+                        try { modelDoc.FeatureManager.EnableFeatureTree = prevTree; } catch { }
+                        try { if (mv != null) mv.EnableGraphicsUpdate = prevGfx; } catch { }
+                    }
+                    receipt["hide_sketches_and_planes"] = true;
+                    receipt["hidden_sketches"] = hiddenSketches;
+                    receipt["hidden_ref_geom"] = hiddenRefGeom;
                 }
 
                 if (!string.IsNullOrEmpty(compName))

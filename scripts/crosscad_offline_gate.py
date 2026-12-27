@@ -175,6 +175,10 @@ COMMANDS: list[tuple[str, list[str]]] = [
         "ps5_full_controller_v02613",
         [str(ROOT / "adapters/claude/tests/test_v02613_ps5_full_controller.py")],
     ),
+    (
+        "trim_fidelity_and_ps5_rework_v0270",
+        [str(ROOT / "adapters/claude/tests/test_v0270_trim_fidelity_and_ps5_rework.py")],
+    ),
 ]
 
 
