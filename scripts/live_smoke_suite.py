@@ -784,6 +784,218 @@ def t19_intersection_split_delete_face_and_chained_knit() -> dict:
                 pass
 
 
+def t20_native_trim_surface_polarity_keep_and_remove() -> dict:
+    """v0.27.0: Native PostTrimSurface (IBody2.Select2 Mark=2) for both keep and remove polarity."""
+    results = {}
+    for mode, expected_area in (("keep", 0.0030), ("remove", 0.0070)):
+        g = {
+            "ir_version": "0.1", "units": "meters", "kind": "part",
+            "nodes": [
+                {
+                    "id": "n1", "type": "sketch", "ref": {"datum": "front"},
+                    "frame": {"origin": [0.0, 0.0, 0.0], "xdir": [1.0, 0.0, 0.0], "ydir": [0.0, 1.0, 0.0]},
+                    "profile": [{"kind": "line", "x1": 0.0, "y1": 0.0, "x2": 0.10, "y2": 0.0}],
+                },
+                {"id": "n2", "type": "surface_extrude", "sketch": "n1", "depth": 0.10},
+                {
+                    "id": "n3", "type": "sketch", "ref": {"datum": "front"},
+                    "frame": {"origin": [0.0, 0.0, 0.0], "xdir": [1.0, 0.0, 0.0], "ydir": [0.0, 1.0, 0.0]},
+                    "profile": [{"kind": "line", "x1": 0.03, "y1": -0.02, "x2": 0.03, "y2": 0.02}],
+                },
+                {"id": "n4", "type": "surface_extrude", "sketch": "n3", "depth": 0.10},
+                {
+                    "id": "n5", "type": "trim_surface", "mutual": False,
+                    "trim_tool": "n4", "keep_or_remove": mode,
+                    "pick_points": [[0.015, 0.0, 0.05]],
+                },
+                {"id": "n6", "type": "delete_body", "bodies": ["n4"]},
+            ],
+        }
+        doc_title = ""
+        try:
+            out = server.submit_feature_graph(json.dumps(g), fresh_document=True, close_previous=True, discard_on_failure=True)
+            assert "COMPLETED | IR built 6/6" in out, out
+            doc_title = server._call_raw("list_documents", {})["cadState"]["activeDocument"]
+            nf_m = re.search(r"node_features=(\{[^\n|]+\})", out)
+            assert nf_m, out
+            nf = json.loads(nf_m.group(1))
+            trim_feat = nf.get("n5", "")
+            assert ("剪裁" in trim_feat or "Trim" in trim_feat) and ("删除面" not in trim_feat and "DeleteFace" not in trim_feat), (
+                f"Expected native trim feature for mode={mode}, got {trim_feat!r}"
+            )
+            bodies_raw = server.analyze_model("bodies")
+            bodies = json.JSONDecoder().raw_decode(bodies_raw, bodies_raw.index("{"))[0]
+            sheet_bodies = bodies.get("surface_bodies") or []
+            assert len(sheet_bodies) == 1, bodies
+            area = float(sheet_bodies[0]["area"])
+            assert abs(area - expected_area) < 1e-4, f"mode={mode}: expected area={expected_area}, got {area}"
+            results[mode] = {"feature": trim_feat, "area_cm2": round(area * 1e4, 2)}
+        finally:
+            if doc_title:
+                try:
+                    server._call_raw("close_document", {"document": doc_title, "save": False})
+                except Exception:
+                    pass
+    return results
+
+
+def t21_hybrid_solid_sheet_index_parity_and_offset() -> dict:
+    """v0.27.0: Hybrid solid+sheet ReadFaces/ReadEdges index parity and sheet-body surface_offset."""
+    g = {
+        "ir_version": "0.1", "units": "meters", "kind": "part",
+        "nodes": [
+            {
+                "id": "n1", "type": "sketch", "ref": {"datum": "front"},
+                "frame": {"origin": [0.0, 0.0, 0.0], "xdir": [1.0, 0.0, 0.0], "ydir": [0.0, 1.0, 0.0]},
+                "profile": [{"kind": "rectangle", "cx": 0.01, "cy": 0.01, "width": 0.02, "height": 0.02}],
+            },
+            {"id": "n2", "type": "extrude", "sketch": "n1", "operation": "boss", "end": "blind", "depth": 0.02},
+            {
+                "id": "n3", "type": "sketch", "ref": {"datum": "front"},
+                "frame": {"origin": [0.0, 0.0, 0.0], "xdir": [1.0, 0.0, 0.0], "ydir": [0.0, 1.0, 0.0]},
+                "profile": [{"kind": "line", "x1": 0.05, "y1": 0.0, "x2": 0.10, "y2": 0.0}],
+            },
+            {"id": "n4", "type": "surface_extrude", "sketch": "n3", "depth": 0.05},
+            {
+                "id": "n5", "type": "surface_offset", "distance": 0.005,
+                "face_anchors": [{"near": [0.075, 0.0, 0.025]}],
+            },
+        ],
+    }
+    doc_title = ""
+    try:
+        out = server.submit_feature_graph(json.dumps(g), fresh_document=True, close_previous=True, discard_on_failure=True)
+        assert "COMPLETED | IR built 5/5" in out, out
+        doc_title = server._call_raw("list_documents", {})["cadState"]["activeDocument"]
+        faces_raw = server.analyze_model("faces")
+        faces = json.JSONDecoder().raw_decode(faces_raw, faces_raw.index("{"))[0].get("faces") or []
+        edges_raw = server.analyze_model("edges")
+        edges = json.JSONDecoder().raw_decode(edges_raw, edges_raw.index("{"))[0].get("edges") or []
+        bodies_raw = server.analyze_model("bodies")
+        bodies = json.JSONDecoder().raw_decode(bodies_raw, bodies_raw.index("{"))[0]
+        solids = bodies.get("bodies") or []
+        sheets = bodies.get("surface_bodies") or []
+        assert len(faces) == 8, f"Expected 8 faces (6 solid + 2 sheet), got {len(faces)}"
+        assert len(edges) >= 20, f"Expected >=20 edges (12 solid + 8 sheet), got {len(edges)}"
+        assert len(solids) == 1 and len(sheets) == 2, bodies
+        for sb in sheets:
+            assert abs(float(sb["area"]) - 0.0025) < 1e-4, sb
+        return {"faces": len(faces), "edges": len(edges), "solids": len(solids), "sheets": len(sheets)}
+    finally:
+        if doc_title:
+            try:
+                server._call_raw("close_document", {"document": doc_title, "save": False})
+            except Exception:
+                pass
+
+
+def t22_move_copy_rot_deg_and_mirror_sheet_body() -> dict:
+    """v0.27.0: move_copy_body rot_deg rotational copies (4 quadrants) and sheet mirror_body."""
+    g = {
+        "ir_version": "0.1", "units": "meters", "kind": "part",
+        "nodes": [
+            {
+                "id": "n1", "type": "sketch", "ref": {"datum": "top"},
+                "frame": {"origin": [0.0, 0.0, 0.0], "xdir": [1.0, 0.0, 0.0], "ydir": [0.0, 0.0, -1.0]},
+                "profile": [{"kind": "rectangle", "cx": 0.019, "cy": 0.0, "width": 0.008, "height": 0.008}],
+            },
+            {
+                "id": "n2", "type": "extrude", "sketch": "n1",
+                "operation": "boss", "end": "blind", "depth": 0.006, "merge_result": False,
+            },
+            {
+                "id": "n3", "type": "move_copy_body", "bodies": ["n2"],
+                "copy": True, "num_copies": 3,
+                "rot_origin": [0.0, 0.0, 0.0], "rot_deg": [0.0, 90.0, 0.0],
+            },
+            {
+                "id": "n4", "type": "sketch", "ref": {"datum": "front"},
+                "frame": {"origin": [0.0, 0.0, 0.0], "xdir": [1.0, 0.0, 0.0], "ydir": [0.0, 1.0, 0.0]},
+                "profile": [{"kind": "line", "x1": 0.03, "y1": 0.01, "x2": 0.05, "y2": 0.02}],
+            },
+            {"id": "n5", "type": "surface_extrude", "sketch": "n4", "depth": 0.02},
+            {
+                "id": "n6", "type": "mirror_body", "bodies": ["n5"],
+                "plane": {"datum": "right"}, "knit_surfaces": False,
+            },
+        ],
+    }
+    doc_title = ""
+    try:
+        out = server.submit_feature_graph(json.dumps(g), fresh_document=True, close_previous=True, discard_on_failure=True)
+        assert "COMPLETED | IR built 6/6" in out, out
+        doc_title = server._call_raw("list_documents", {})["cadState"]["activeDocument"]
+        bodies_raw = server.analyze_model("bodies")
+        bodies = json.JSONDecoder().raw_decode(bodies_raw, bodies_raw.index("{"))[0]
+        solids = bodies.get("bodies") or []
+        sheets = bodies.get("surface_bodies") or []
+        assert len(solids) == 4, f"Expected 4 solid bodies, got {len(solids)}: {solids}"
+        xs = [float(b["centroid"][0]) for b in solids]
+        zs = [float(b["centroid"][2]) for b in solids]
+        assert max(xs) > 0.01 and min(xs) < -0.01 and max(zs) > 0.01 and min(zs) < -0.01, (
+            f"Copies did not distribute across X/Z quadrants: xs={xs}, zs={zs}"
+        )
+        assert len(sheets) == 2, f"Expected 2 sheet bodies, got {len(sheets)}: {sheets}"
+        assert abs(float(sheets[0]["area"]) - float(sheets[1]["area"])) < 1e-5, sheets
+        return {"solids": len(solids), "x_range_mm": [round(min(xs) * 1000, 1), round(max(xs) * 1000, 1)], "sheets": len(sheets)}
+    finally:
+        if doc_title:
+            try:
+                server._call_raw("close_document", {"document": doc_title, "save": False})
+            except Exception:
+                pass
+
+
+def t23_hide_sketches_and_planes_and_clean_capture() -> dict:
+    """v0.27.0: set_body_appearance(hide_sketches_and_planes=True) idempotency + clean capture_view."""
+    g = {
+        "ir_version": "0.1", "units": "meters", "kind": "part",
+        "nodes": [
+            {
+                "id": "n1", "type": "sketch", "ref": {"datum": "front"},
+                "frame": {"origin": [0.0, 0.0, 0.0], "xdir": [1.0, 0.0, 0.0], "ydir": [0.0, 1.0, 0.0]},
+                "profile": [{"kind": "rectangle", "cx": 0.02, "cy": 0.02, "width": 0.04, "height": 0.04}],
+            },
+            {"id": "n2", "type": "extrude", "sketch": "n1", "operation": "boss", "end": "blind", "depth": 0.02},
+            {
+                "id": "n3", "type": "sketch", "ref": {"datum": "top"},
+                "frame": {"origin": [0.0, 0.0, 0.0], "xdir": [1.0, 0.0, 0.0], "ydir": [0.0, 0.0, -1.0]},
+                "profile": [{"kind": "circle", "cx": 0.02, "cy": 0.02, "diameter": 0.016}],
+            },
+            {
+                "id": "n4", "type": "sketch_3d",
+                "profile": [{"kind": "line", "x1": 0.0, "y1": 0.0, "z1": 0.0, "x2": 0.04, "y2": 0.04, "z2": 0.04}],
+            },
+        ],
+    }
+    doc_title = ""
+    tmp_png = Path(tempfile.gettempdir()) / "_smoke_t23_clean.png"
+    try:
+        out = server.submit_feature_graph(json.dumps(g), fresh_document=True, close_previous=True, discard_on_failure=True)
+        assert "COMPLETED | IR built 4/4" in out, out
+        doc_title = server._call_raw("list_documents", {})["cadState"]["activeDocument"]
+        r1 = _parse_json_feature(server.set_body_appearance(hide_all_types=True, hide_sketches_and_planes=True))
+        assert r1.get("hide_sketches_and_planes") is True, r1
+        assert int(r1.get("hidden_sketches", 0)) >= 2, r1
+        r2 = _parse_json_feature(server.set_body_appearance(hide_sketches_and_planes=True))
+        assert int(r2.get("hidden_sketches", -1)) == 0, r2
+        cap = server.capture_view(str(tmp_png), view="isometric", width=640, height=400, hide_all_types=False)
+        assert "COMPLETED" in cap, cap
+        assert tmp_png.is_file() and tmp_png.stat().st_size > 1000, f"Missing or tiny PNG: {tmp_png}"
+        return {"first_hidden_sketches": r1.get("hidden_sketches"), "second_hidden_sketches": r2.get("hidden_sketches"), "png_bytes": tmp_png.stat().st_size}
+    finally:
+        if tmp_png.exists():
+            try:
+                tmp_png.unlink()
+            except Exception:
+                pass
+        if doc_title:
+            try:
+                server._call_raw("close_document", {"document": doc_title, "save": False})
+            except Exception:
+                pass
+
+
 TESTS = [
     ("T1", "split_body", t1_split_body),
     ("T2", "convert_to_sheet_metal", t2_convert_to_sheet_metal),
@@ -804,6 +1016,10 @@ TESTS = [
     ("T17", "tilted_plane_conic_boundary_surface", t17_tilted_plane_conic_boundary_surface),
     ("T18", "circular_surface_sweep_and_extend_edge_anchor", t18_circular_surface_sweep_and_extend_edge_anchor),
     ("T19", "intersection_split_delete_face_and_chained_knit", t19_intersection_split_delete_face_and_chained_knit),
+    ("T20", "native_trim_surface_polarity_keep_and_remove", t20_native_trim_surface_polarity_keep_and_remove),
+    ("T21", "hybrid_solid_sheet_index_parity_and_offset", t21_hybrid_solid_sheet_index_parity_and_offset),
+    ("T22", "move_copy_rot_deg_and_mirror_sheet_body", t22_move_copy_rot_deg_and_mirror_sheet_body),
+    ("T23", "hide_sketches_and_planes_and_clean_capture", t23_hide_sketches_and_planes_and_clean_capture),
 ]
 
 
