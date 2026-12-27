@@ -290,6 +290,43 @@ def _thin_params(node):
     return params
 
 
+def _normalize_region_anchors(reg_anchors):
+    """Return a non-mutating normalized copy of extrude region_anchors.
+
+    Maps CrossCAD-IR / Creo field aliases into SW execution canonical form:
+    - point_2d -> interior_point (when interior_point is absent)
+    - excluded_regions[*].point_2d / interior_point (or [u, v]) merged into exclude_points
+    """
+    out = []
+    for raw in reg_anchors:
+        if not isinstance(raw, dict):
+            out.append(raw)
+            continue
+        aobj = dict(raw)
+        if aobj.get("interior_point") is None and isinstance(aobj.get("point_2d"), list) and len(aobj["point_2d"]) == 2:
+            aobj["interior_point"] = [float(aobj["point_2d"][0]), float(aobj["point_2d"][1])]
+        ex_out = []
+        seen_ex = set()
+        for src_list in (aobj.get("exclude_points"), aobj.get("excluded_regions")):
+            if not isinstance(src_list, list):
+                continue
+            for item in src_list:
+                pt = None
+                if isinstance(item, dict):
+                    cand = item.get("point_2d") if item.get("point_2d") is not None else item.get("interior_point")
+                    if isinstance(cand, list) and len(cand) == 2:
+                        pt = (float(cand[0]), float(cand[1]))
+                elif isinstance(item, list) and len(item) == 2:
+                    pt = (float(item[0]), float(item[1]))
+                if pt is not None and pt not in seen_ex:
+                    seen_ex.add(pt)
+                    ex_out.append([pt[0], pt[1]])
+        if ex_out:
+            aobj["exclude_points"] = ex_out
+        out.append(aobj)
+    return out
+
+
 def lower_extrude(node, up_to_face_index=None):
     """extrude -> extrude_feature on the active sketch.
     End condition: explicit 'end' field first (blind | through_all | up_to_surface — the latter
@@ -323,7 +360,7 @@ def lower_extrude(node, up_to_face_index=None):
     reg_anchors = node.get("region_anchors")
     reg_idx = node.get("region_indices")
     if isinstance(reg_anchors, list) and len(reg_anchors) > 0:
-        extra["region_indices"] = json.dumps(reg_anchors)
+        extra["region_indices"] = json.dumps(_normalize_region_anchors(reg_anchors))
     elif reg_idx is not None:
         if isinstance(reg_idx, list):
             extra["region_indices"] = json.dumps([int(i) for i in reg_idx])
@@ -1459,12 +1496,24 @@ def lower_delete_face(node):
     return [Op("surface_finish_feature", params, "delete_face(%s)" % params["option"])]
 
 
-def lower_surface_cut(node, surface_body_name):
-    """surface_cut -> surface_finish_feature(operation='surface_cut')."""
+def lower_surface_cut(node, surface_body_name, flip_override=None):
+    """surface_cut -> surface_finish_feature(operation='surface_cut').
+
+    For CrossCAD-IR v1.2 `side`: SW 2026 calibration shows InsertCutSurface(flip=True)
+    removes +normal side (retains -normal, i.e. side='positive'), while flip=False removes
+    -normal side (retains +normal, i.e. side='negative'). `flip_override` allows the
+    compiler to invert when the cutting sketch's native frame normal is reversed.
+    """
+    if flip_override is not None:
+        flip = bool(flip_override)
+    elif "side" in node and node.get("side") is not None:
+        flip = str(node["side"]).strip().lower() == "positive"
+    else:
+        flip = bool(node.get("flip", False))
     params = {
         "operation": "surface_cut",
         "surface_body": surface_body_name,
-        "flip": bool(node.get("flip", False)),
+        "flip": flip,
         "keep_piece_index": int(node.get("keep_piece_index", 0)),
     }
     return [Op("surface_finish_feature", params, "surface_cut %s flip=%s" % (surface_body_name, params["flip"]))]
@@ -1521,14 +1570,49 @@ def lower_move_face(node):
 
 
 def lower_var_fillet(node):
-    """var_fillet -> surface_finish_feature(operation='var_fillet')."""
+    """var_fillet -> surface_finish_feature(operation='var_fillet').
+
+    Supports CrossCAD-IR v1.2 `control_points` ([{radius, ratio|point}]) and
+    `start_radius`+`end_radius` (setting `canonical_endpoint_order=True` so the executor
+    orders ratio=0 -> ratio=1 by lexicographic (x, y, z) endpoint coordinates), plus
+    legacy Layer 0 `radii`.
+    """
     params = {
         "operation": "var_fillet",
         "edge_indices": json.dumps([int(i) for i in node["edge_indices"]]),
-        "radii": json.dumps([float(r) for r in node["radii"]]),
         "propagate_tangent": bool(node.get("propagate_tangent", True)),
     }
-    return [Op("surface_finish_feature", params, "var_fillet radii=%s" % node["radii"])]
+    if isinstance(node.get("control_points"), list) and len(node["control_points"]) >= 2:
+        cp_list = []
+        for cp in node["control_points"]:
+            item = {"radius": float(cp["radius"])}
+            if cp.get("ratio") is not None:
+                item["ratio"] = float(cp["ratio"])
+            if cp.get("point") is not None:
+                item["point"] = [float(c) for c in cp["point"]]
+            cp_list.append(item)
+        if all("ratio" in c for c in cp_list):
+            ordered = sorted(cp_list, key=lambda c: c["ratio"])
+        else:
+            ordered = cp_list
+        radii = [float(c["radius"]) for c in ordered]
+        params["control_points"] = json.dumps(cp_list)
+        params["radii"] = json.dumps(radii)
+        params["canonical_endpoint_order"] = True
+        desc = "control_points=%s" % cp_list
+    elif node.get("start_radius") is not None and node.get("end_radius") is not None:
+        sr = float(node["start_radius"])
+        er = float(node["end_radius"])
+        cp_list = [{"ratio": 0.0, "radius": sr}, {"ratio": 1.0, "radius": er}]
+        params["control_points"] = json.dumps(cp_list)
+        params["radii"] = json.dumps([sr, er])
+        params["canonical_endpoint_order"] = True
+        desc = "start_radius=%g end_radius=%g" % (sr, er)
+    else:
+        radii = [float(r) for r in node["radii"]]
+        params["radii"] = json.dumps(radii)
+        desc = "radii=%s" % radii
+    return [Op("surface_finish_feature", params, "var_fillet %s" % desc)]
 
 
 def lower_ruled_surface(node, surface_body_name=None):

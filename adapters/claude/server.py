@@ -3622,7 +3622,7 @@ def _analysis_artifact_schema() -> str:
 # ---------------------------------------------------------------------------
 # Tools: validate_ir / attach_ir — adapter-only, deterministic, no SolidWorks writes
 # ---------------------------------------------------------------------------
-def _ir_validation_errors(graph_obj) -> list:
+def _ir_validation_errors(graph_obj, doc_registry=None) -> list:
     try:
         from pycompiler.ir_schema import validate as validate_graph
     except ImportError:
@@ -3631,7 +3631,223 @@ def _ir_validation_errors(graph_obj) -> list:
         if compiler_root not in sys.path:
             sys.path.insert(0, compiler_root)
         from pycompiler.ir_schema import validate as validate_graph
-    return validate_graph(graph_obj)
+    return validate_graph(graph_obj, doc_registry=doc_registry)
+
+
+def _sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _verify_file_sha256_compat(fpath: str, expected: str) -> bool:
+    """Verify SHA-256 against raw bytes or LF-normalized bytes (matches CrossCAD-IR evidence on CRLF)."""
+    exp = str(expected or "").strip()
+    if exp.lower().startswith("sha256:"):
+        exp = exp.split(":", 1)[1]
+    if not exp:
+        return True
+    with open(fpath, "rb") as fh:
+        raw = fh.read()
+    raw_hex = _sha256_bytes(raw)
+    if raw_hex.lower() == exp.lower():
+        return True
+    if fpath.lower().endswith((".json", ".md", ".txt", ".yml", ".yaml", ".toml")):
+        lf_hex = _sha256_bytes(raw.replace(b"\r\n", b"\n"))
+        if lf_hex.lower() == exp.lower():
+            return True
+    return False
+
+
+def _collect_doc_key_closure(root_key: str, doc_registry: dict) -> tuple[list[str], str]:
+    """DFS topological closure and cycle check over component.source.doc_key references."""
+    visited: set[str] = set()
+    visiting: set[str] = set()
+    order: list[str] = []
+
+    def _visit(key: str) -> str:
+        if key in visiting:
+            return f"DOC_KEY_CYCLE | cyclic dependency detected at doc_key '{key}'"
+        if key in visited:
+            return ""
+        if key not in doc_registry:
+            return f"DOC_KEY_UNRESOLVED | referenced doc_key '{key}' is missing from document registry"
+        visiting.add(key)
+        g = doc_registry[key]
+        for node in (g.get("nodes") or []):
+            if isinstance(node, dict) and node.get("type") == "component":
+                src = node.get("source")
+                if isinstance(src, dict) and isinstance(src.get("doc_key"), str) and src["doc_key"].strip():
+                    err = _visit(src["doc_key"].strip())
+                    if err:
+                        return err
+        visiting.remove(key)
+        visited.add(key)
+        order.append(key)
+        return ""
+
+    err = _visit(root_key)
+    return order, err
+
+
+def _unpack_creo_analysis_envelope(artifact: dict, source_path: str = "") -> tuple[dict, dict, dict, str]:
+    """Read-only unpacker for single-file `creo-analysis/1` envelopes.
+
+    Validates payload integrity SHA-256 (when present), extracts all `documents[key].ir.graph`
+    entries into an independent read-only `doc_registry`, and verifies the `source.doc_key`
+    topological closure from `payload.root` without ever modifying the source file.
+    Returns (root_graph, doc_registry, meta, error_message_or_empty).
+    """
+    payload = artifact.get("payload")
+    if not isinstance(payload, dict):
+        return {}, {}, {}, "NO_IR_GRAPH | creo-analysis/1 envelope is missing 'payload' object"
+    integrity = artifact.get("integrity")
+    if isinstance(integrity, dict) and integrity.get("payload_sha256"):
+        expected = str(integrity["payload_sha256"]).strip()
+        canon_bytes = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        actual = _sha256_bytes(canon_bytes)
+        if actual.lower() != expected.lower():
+            return {}, {}, {}, (
+                f"ENVELOPE_INTEGRITY_FAILED | payload_sha256 mismatch "
+                f"(expected={expected}, actual={actual})"
+            )
+    root_key = payload.get("root")
+    documents = payload.get("documents")
+    if not isinstance(root_key, str) or not root_key.strip() or not isinstance(documents, dict) or not documents:
+        return {}, {}, {}, "NO_IR_GRAPH | creo-analysis/1 payload missing 'root' or non-empty 'documents'"
+    root_key = root_key.strip()
+    doc_registry: dict[str, dict] = {}
+    for dk, doc in documents.items():
+        if not isinstance(doc, dict):
+            continue
+        ir_block = doc.get("ir")
+        g = ir_block.get("graph") if isinstance(ir_block, dict) else None
+        if isinstance(g, dict) and isinstance(g.get("nodes"), list):
+            doc_registry[str(dk)] = g
+    if root_key not in doc_registry:
+        return {}, {}, {}, f"NO_IR_GRAPH | creo-analysis/1 root document '{root_key}' carries no executable ir.graph"
+    closure, closure_err = _collect_doc_key_closure(root_key, doc_registry)
+    if closure_err:
+        return {}, {}, {}, closure_err
+    meta = {
+        "envelope": "creo-analysis/1",
+        "root": root_key,
+        "docs": len(doc_registry),
+        "closure": closure,
+        "source_path": source_path,
+    }
+    return doc_registry[root_key], doc_registry, meta, ""
+
+
+def _unpack_crosscad_package_manifest(manifest: dict, manifest_path: str) -> tuple[dict, dict, dict, str]:
+    """Read-only unpacker for `crosscad-package/1` `manifest.json` files.
+
+    Verifies relative path containment (no traversal), checks declared SHA-256 digests
+    (raw or LF-normalized), loads referenced part/assembly IR graphs into `doc_registry`,
+    and returns (root_graph, doc_registry, meta, error_message_or_empty).
+    """
+    pkg_root = os.path.abspath(os.path.dirname(os.path.abspath(manifest_path)))
+
+    def _safe_join(rel_path: str) -> tuple[str, str]:
+        if not isinstance(rel_path, str) or not rel_path.strip():
+            return "", "PACKAGE_INVALID | empty relative path in manifest.json"
+        if os.path.isabs(rel_path):
+            return "", f"PACKAGE_INVALID | absolute path not allowed in manifest.json: {rel_path}"
+        full = os.path.abspath(os.path.normpath(os.path.join(pkg_root, rel_path)))
+        try:
+            common = os.path.commonpath([pkg_root, full])
+        except ValueError:
+            return "", f"PACKAGE_INVALID | path escapes package root: {rel_path}"
+        if os.path.normcase(common) != os.path.normcase(pkg_root):
+            return "", f"PACKAGE_INVALID | path traversal rejected: {rel_path}"
+        return full, ""
+
+    doc_registry: dict[str, dict] = {}
+    for section in ("parts", "assemblies"):
+        entries = manifest.get(section)
+        if not isinstance(entries, list):
+            continue
+        for rec in entries:
+            if not isinstance(rec, dict):
+                continue
+            rel = rec.get("path") or rec.get("ir_path")
+            if not rel:
+                continue
+            full, path_err = _safe_join(str(rel))
+            if path_err:
+                return {}, {}, {}, path_err
+            if not os.path.isfile(full):
+                return {}, {}, {}, f"PACKAGE_FILE_NOT_FOUND | manifest entry missing: {full}"
+            exp_sha = rec.get("sha256") or rec.get("ir_sha256")
+            if exp_sha and not _verify_file_sha256_compat(full, str(exp_sha)):
+                return {}, {}, {}, f"PACKAGE_INTEGRITY_FAILED | sha256 mismatch for '{rel}'"
+            if full.lower().endswith(".json"):
+                try:
+                    with open(full, "r", encoding="utf-8-sig") as fh:
+                        obj = json.load(fh)
+                except Exception as ex:
+                    return {}, {}, {}, f"PACKAGE_INVALID_JSON | failed to read '{rel}': {ex}"
+                if isinstance(obj, dict) and isinstance(obj.get("nodes"), list):
+                    resolved_obj = _resolve_relative_component_paths(obj, pkg_root)
+                    key = rec.get("id") or rec.get("part_key") or rec.get("asm_key")
+                    if key:
+                        doc_registry[str(key)] = resolved_obj
+
+    root_rel = manifest.get("root") or manifest.get("ir_file")
+    if not root_rel:
+        asms = manifest.get("assemblies") if isinstance(manifest.get("assemblies"), list) else []
+        parts = manifest.get("parts") if isinstance(manifest.get("parts"), list) else []
+        if len(asms) == 1 and isinstance(asms[0], dict):
+            root_rel = asms[0].get("path") or asms[0].get("ir_path")
+        elif len(parts) == 1 and isinstance(parts[0], dict):
+            root_rel = parts[0].get("path") or parts[0].get("ir_path")
+    if not root_rel:
+        return {}, {}, {}, "NO_IR_GRAPH | crosscad-package/1 manifest.json specifies no root/ir_file"
+
+    root_full, root_err = _safe_join(str(root_rel))
+    if root_err:
+        return {}, {}, {}, root_err
+    if not os.path.isfile(root_full):
+        return {}, {}, {}, f"PACKAGE_FILE_NOT_FOUND | root IR file not found: {root_full}"
+    try:
+        with open(root_full, "r", encoding="utf-8-sig") as fh:
+            root_graph = json.load(fh)
+    except Exception as ex:
+        return {}, {}, {}, f"PACKAGE_INVALID_JSON | failed to read root IR '{root_rel}': {ex}"
+    if not isinstance(root_graph, dict) or not isinstance(root_graph.get("nodes"), list):
+        return {}, {}, {}, f"NO_IR_GRAPH | crosscad-package/1 root '{root_rel}' is not a valid Feature Graph"
+    root_graph = _resolve_relative_component_paths(root_graph, pkg_root)
+
+    meta = {
+        "package": "crosscad-package/1",
+        "root": str(root_rel),
+        "docs": len(doc_registry),
+        "manifest_path": manifest_path,
+    }
+    return root_graph, doc_registry, meta, ""
+
+
+def _validate_doc_closure(root_graph: dict, doc_registry: dict | None, meta: dict | None = None) -> list[str]:
+    """Validate root graph and (for envelopes/packages) every document in closure."""
+    errors: list[str] = []
+    if isinstance(doc_registry, dict) and doc_registry:
+        root_key = (meta or {}).get("root")
+        closure = (meta or {}).get("closure")
+        if isinstance(closure, list) and closure:
+            for dk in closure:
+                sub_g = doc_registry.get(dk)
+                if sub_g is None:
+                    continue
+                prefix = "" if dk == root_key else f"[doc:{dk}] "
+                for e in _ir_validation_errors(sub_g, doc_registry=doc_registry):
+                    errors.append(prefix + e)
+            return errors
+        errors.extend(_ir_validation_errors(root_graph, doc_registry=doc_registry))
+        for dk, sub_g in doc_registry.items():
+            if sub_g is root_graph:
+                continue
+            for e in _ir_validation_errors(sub_g, doc_registry=doc_registry):
+                errors.append(f"[doc:{dk}] {e}")
+        return errors
+    return _ir_validation_errors(root_graph, doc_registry=doc_registry)
 
 
 def _resolve_relative_component_paths(graph_obj: dict, base_dir: str) -> dict:
@@ -3741,17 +3957,34 @@ def _load_graph_input(graph: str = "", graph_file: str = "", base_dir: str = "")
 
 @mcp.tool(structured_output=False)
 def validate_ir(graph: str = "", graph_file: str = "", base_dir: str = "") -> str:
-    """Validate a Feature Graph IR without opening SolidWorks or changing any CAD/file state.
+    """Validate a Feature Graph IR (or `creo-analysis/1` envelope / `crosscad-package/1` manifest.json)
+    without opening SolidWorks or changing any CAD/file state.
     graph: complete graph as a JSON STRING (mutually exclusive with graph_file).
-    graph_file (optional, v0.12.2): path to a UTF-8 JSON file containing the graph (recommended for 20+ node graphs).
+    graph_file (optional, v0.12.2): path to a UTF-8 JSON file containing the graph, creo-analysis/1 envelope, or crosscad-package/1 manifest.json.
     base_dir (optional, v0.12.2): base directory for resolving relative component source.path entries (defaults to graph_file directory).
     Uses the same pycompiler validator as submit_feature_graph/rebuild_from_ir. Returns VALID with node count
     and part/assembly kind, or INVALID with every structural/grammar error. It does NOT prove geometric feasibility."""
     graph_obj, load_err = _load_graph_input(graph, graph_file, base_dir)
     if load_err:
         return f"INVALID | {load_err}"
+    doc_registry = None
+    meta = None
+    if isinstance(graph_obj, dict) and graph_obj.get("schema_version") == "creo-analysis/1":
+        graph_obj, doc_registry, meta, env_err = _unpack_creo_analysis_envelope(
+            graph_obj, source_path=os.path.abspath(graph_file.strip()) if graph_file and graph_file.strip() else ""
+        )
+        if env_err:
+            return f"INVALID | {env_err}"
+    elif isinstance(graph_obj, dict) and graph_obj.get("package_schema") == "crosscad-package/1":
+        if not (graph_file and graph_file.strip()):
+            return "INVALID | PACKAGE_REQUIRES_FILE | pass crosscad-package/1 manifest.json via graph_file"
+        graph_obj, doc_registry, meta, pkg_err = _unpack_crosscad_package_manifest(
+            graph_obj, os.path.abspath(graph_file.strip())
+        )
+        if pkg_err:
+            return f"INVALID | {pkg_err}"
     try:
-        errors = _ir_validation_errors(graph_obj)
+        errors = _validate_doc_closure(graph_obj, doc_registry, meta)
     except Exception as ex:
         _fail(f"FAILED | COMPILER_UNAVAILABLE | {type(ex).__name__}: {ex}")
     if errors:
@@ -3759,8 +3992,14 @@ def validate_ir(graph: str = "", graph_file: str = "", base_dir: str = "") -> st
             len(errors), "\n".join("- " + e for e in errors))
     nodes = graph_obj.get("nodes") or []
     is_assembly = any(isinstance(n, dict) and n.get("type") in ("component", "mate") for n in nodes)
+    extra = ""
+    if meta:
+        if "envelope" in meta:
+            extra = f" | envelope={meta['envelope']} | root={meta['root']} | docs={meta['docs']}"
+        elif "package" in meta:
+            extra = f" | package={meta['package']} | root={meta['root']} | docs={meta['docs']}"
     return (f"VALID | schema_version={graph_obj.get('schema_version')} | nodes={len(nodes)} | "
-            f"kind={'assembly' if is_assembly else 'part'} | structural_only=true")
+            f"kind={'assembly' if is_assembly else 'part'} | structural_only=true{extra}")
 
 
 @mcp.tool(structured_output=False)
@@ -4496,6 +4735,50 @@ def rebuild_from_ir(
             artifact = json.load(fh)
     except (ValueError, OSError) as ex:
         _fail(f"FAILED | ARTIFACT_UNREADABLE | {ex}")
+
+    if isinstance(artifact, dict) and artifact.get("schema_version") == "creo-analysis/1":
+        graph, doc_registry, meta, env_err = _unpack_creo_analysis_envelope(artifact, source_path=path)
+        if env_err:
+            _fail(f"FAILED | {env_err}")
+        val_errs = _validate_doc_closure(graph, doc_registry, meta)
+        if val_errs:
+            _fail("FAILED | VALIDATION_FAILED | " + "; ".join(val_errs) + " | no execution performed")
+        text, ok, _sv = _run_graph(
+            graph, fresh_document,
+            close_previous=close_previous,
+            checkpoint_path=checkpoint_path,
+            resume=resume,
+            discard_on_failure=discard_on_failure,
+            doc_registry=doc_registry,
+        )
+        if not ok or text.startswith("FAILED"):
+            _fail(text)
+        return (
+            text + f" | artifact={os.path.basename(path)} | envelope=creo-analysis/1"
+            f" | root={meta['root']} | docs={meta['docs']}"
+        )
+
+    if isinstance(artifact, dict) and artifact.get("package_schema") == "crosscad-package/1":
+        graph, doc_registry, meta, pkg_err = _unpack_crosscad_package_manifest(artifact, path)
+        if pkg_err:
+            _fail(f"FAILED | {pkg_err}")
+        val_errs = _validate_doc_closure(graph, doc_registry, meta)
+        if val_errs:
+            _fail("FAILED | VALIDATION_FAILED | " + "; ".join(val_errs) + " | no execution performed")
+        text, ok, _sv = _run_graph(
+            graph, fresh_document,
+            close_previous=close_previous,
+            checkpoint_path=checkpoint_path,
+            resume=resume,
+            discard_on_failure=discard_on_failure,
+            doc_registry=doc_registry,
+        )
+        if not ok or text.startswith("FAILED"):
+            _fail(text)
+        return (
+            text + f" | artifact={os.path.basename(path)} | package=crosscad-package/1"
+            f" | root={meta['root']} | docs={meta['docs']}"
+        )
 
     ir = artifact.get("ir") or {}
     graph = ir.get("graph")
@@ -6651,7 +6934,7 @@ def _resync_state_version() -> int:
 
 def _run_graph(graph_obj, fresh_document, *, close_previous: bool = False,
                checkpoint_path: str = "", resume: bool = False,
-               discard_on_failure: bool = False):
+               discard_on_failure: bool = False, doc_registry: dict | None = None):
     """The ONE path from a Feature Graph to live geometry — shared by every IR door.
 
     IR-ADR-005 forbids FORKING the compiler, not having several doors into it. There are three
@@ -6660,6 +6943,28 @@ def _run_graph(graph_obj, fresh_document, *, close_previous: bool = False,
     choice, the compiler entry point and the post-run resync cannot diverge between them.
 
     Returns (text, ok, state_version). On failure `text` is already a complete FAILED line."""
+    # Fail-closed offline validation BEFORE opening any SolidWorks document (zero CAD calls on error)
+    # for Layer 1 CrossCAD-IR graphs and envelope/package closures.
+    _is_l1_or_env = (
+        doc_registry is not None
+        or (
+            isinstance(graph_obj, dict)
+            and isinstance(graph_obj.get("schema_version"), str)
+            and graph_obj["schema_version"].startswith("crosscad-ir/")
+        )
+    )
+    if _is_l1_or_env:
+        try:
+            pre_errors = _validate_doc_closure(graph_obj, doc_registry)
+        except Exception as ex:  # noqa: BLE001
+            return f"FAILED | COMPILER_UNAVAILABLE | {type(ex).__name__}: {ex}", False, _state_version
+        if pre_errors:
+            return (
+                "FAILED | VALIDATION_FAILED | " + "; ".join(pre_errors) + " | no execution performed",
+                False,
+                _state_version,
+            )
+
     opened_doc_title = None
     if resume:
         fresh_document = False
@@ -6698,11 +7003,10 @@ def _run_graph(graph_obj, fresh_document, *, close_previous: bool = False,
             auto_ckpt_path = os.path.join(tempfile.gettempdir(), f"mcp_ir_ckpt_{uuid.uuid4().hex[:10]}.json")
             ckpt_clean = auto_ckpt_path
         if ckpt_clean or resume:
-            result = run_feature_graph(
-                graph_obj,
-                checkpoint_path=ckpt_clean or None,
-                resume=resume,
-            )
+            _rfg_kwargs = {"checkpoint_path": ckpt_clean or None, "resume": resume}
+            if doc_registry is not None:
+                _rfg_kwargs["doc_registry"] = doc_registry
+            result = run_feature_graph(graph_obj, **_rfg_kwargs)
             # v0.5.3: Automatic one-shot reconnect + checkpoint resume on COM/transport disconnect.
             if result.status == "FAILED" and ckpt_clean and os.path.isfile(ckpt_clean):
                 err = result.error or {}
@@ -6719,17 +7023,19 @@ def _run_graph(graph_obj, fresh_document, *, close_previous: bool = False,
                 if is_disconnect:
                     try:
                         _ensure_ready()
-                        retry_res = run_feature_graph(
-                            graph_obj,
-                            checkpoint_path=ckpt_clean,
-                            resume=True,
-                        )
+                        _retry_kwargs = {"checkpoint_path": ckpt_clean, "resume": True}
+                        if doc_registry is not None:
+                            _retry_kwargs["doc_registry"] = doc_registry
+                        retry_res = run_feature_graph(graph_obj, **_retry_kwargs)
                         retry_res.warnings.append("auto_reconnected_and_resumed_from_checkpoint")
                         result = retry_res
                     except Exception:  # noqa: BLE001
                         pass
         else:
-            result = run_feature_graph(graph_obj)
+            if doc_registry is not None:
+                result = run_feature_graph(graph_obj, doc_registry=doc_registry)
+            else:
+                result = run_feature_graph(graph_obj)
     except Exception as ex:  # noqa: BLE001
         sv = _resync_state_version()
         return (f"FAILED | UNEXPECTED | {type(ex).__name__}: {ex} | state_version resynced to {sv}",

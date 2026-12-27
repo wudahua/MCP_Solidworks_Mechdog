@@ -201,30 +201,90 @@ SUPPORTED_EXTERNAL_SCHEMAS = frozenset((
     "0.8.0-mechdog-draft",
     "1.0.0",
     "crosscad-ir/1.0",
+    "crosscad-ir/1.1",
+    "crosscad-ir/1.2",
 ))
+
+SW_SUPPORTED_EXTENSIONS = frozenset(("solidworks",))
+
+
+def is_crosscad_ir_schema(sv):
+    return isinstance(sv, str) and sv.startswith("crosscad-ir/")
+
+
+def _is_point2(v):
+    return isinstance(v, list) and len(v) == 2 and all(_is_number(c) and math.isfinite(float(c)) for c in v)
+
+
+def _crosscad_profile_errors(graph):
+    """Run offline CrossCAD-IR Profile validation and consumer extension negotiation.
+
+    Returns a list of error strings ([] == passed). Zero CAD calls.
+    """
+    errors = []
+    try:
+        import crosscad_ir
+    except ImportError:
+        return [
+            "CROSSCAD_VALIDATOR_UNAVAILABLE: crosscad-ir package is required for crosscad-ir/* validation."
+        ]
+
+    report = crosscad_ir.validate(graph)
+    for item in (report.errors or []):
+        errors.append("%s (%s): %s" % (item.get("code", "CROSSCAD_PROFILE_INVALID"), item.get("path", "$"), item.get("message", "")))
+    for item in (report.gaps or []):
+        errors.append("%s (%s): %s" % (item.get("code", "CROSSCAD_GAP"), item.get("path", "$"), item.get("message", "")))
+
+    req_raw = graph.get("extensions_required")
+    if isinstance(req_raw, list):
+        for ns in req_raw:
+            if isinstance(ns, str) and ns not in SW_SUPPORTED_EXTENSIONS:
+                errors.append(
+                    "EXTENSION_REQUIRED_UNSUPPORTED ($.extensions_required): SolidWorks consumer does not "
+                    "support required extension '%s' (supported: %s)."
+                    % (ns, sorted(SW_SUPPORTED_EXTENSIONS))
+                )
+    return errors
 
 
 def normalize_crosscad_ir(graph):
-    """S4 (v0.17.0): Lightweight adapter accepting crosscad-ir/1.0 (or native SW IR)
+    """Lightweight adapter accepting crosscad-ir/1.0|1.1|1.2 (or native SW IR)
     and normalizing cross-CAD conventions into SW pycompiler's canonical dict without
     requiring any .analysis.json metadata.
 
     Normalizations performed (pure, non-destructive copy):
-    - Accepts schema_version in ('crosscad-ir/1.0', '0.8.0-mechdog-draft', '1.0.0')
-    - Defaults units='meters' and document_type='part' for crosscad-ir/1.0
+    - Accepts schema_version in ('crosscad-ir/1.0', 'crosscad-ir/1.1', 'crosscad-ir/1.2', '0.8.0-mechdog-draft', '1.0.0')
+    - Defaults units='meters' and (for non-assembly graphs) document_type='part' for crosscad-ir/*
+    - For Layer 1 crosscad-ir/* graphs, defaults omitted box ref/ref.datum to 'front' (+Z extrusion)
+      per CrossCAD-IR spec/UNITS_AND_FRAMES.md §2.1 without altering explicit 'top' or Layer 0 graphs
     - Converts sketch circle `radius` -> `diameter = 2 * radius` when `diameter` is absent
-    - Preserves optional `extensions` metadata cleanly
+    - Preserves `extrude_direction_basis` and optional `extensions` metadata verbatim
     """
     if not isinstance(graph, dict):
         return graph
     import copy
     out = copy.deepcopy(graph)
-    if out.get("schema_version") == "crosscad-ir/1.0":
+    is_layer1 = is_crosscad_ir_schema(out.get("schema_version"))
+    if is_layer1:
         out.setdefault("units", "meters")
-        out.setdefault("document_type", "part")
+        nodes_raw = out.get("nodes") or []
+        is_asm = any(isinstance(n, dict) and n.get("type") in ASSEMBLY_NODE_TYPES for n in nodes_raw)
+        if not is_asm:
+            out.setdefault("document_type", "part")
     for node in out.get("nodes") or []:
         if not isinstance(node, dict):
             continue
+        if is_layer1 and node.get("type") == "box":
+            ref = node.get("ref")
+            if ref is None:
+                node["ref"] = {"datum": "front"}
+            elif (
+                isinstance(ref, dict)
+                and ref.get("datum") is None
+                and ref.get("face") is None
+                and ref.get("plane") is None
+            ):
+                ref["datum"] = "front"
         if node.get("type") == "sketch" and isinstance(node.get("profile"), list):
             for prim in node["profile"]:
                 if isinstance(prim, dict) and prim.get("kind") == "circle":
@@ -233,12 +293,19 @@ def normalize_crosscad_ir(graph):
     return out
 
 
-def validate(graph, *, require_sketch_frame=False):
+def validate(graph, *, require_sketch_frame=False, doc_registry=None):
     """Return a list of human-readable error strings ([] == structurally valid)."""
-    graph = normalize_crosscad_ir(graph)
-    errors = []
     if not isinstance(graph, dict):
         return ["graph must be a JSON object."]
+
+    errors = []
+    if is_crosscad_ir_schema(graph.get("schema_version")):
+        profile_errors = _crosscad_profile_errors(graph)
+        errors.extend(profile_errors)
+        if any(e.startswith("CROSSCAD_VALIDATOR_UNAVAILABLE") for e in profile_errors):
+            return errors
+
+    graph = normalize_crosscad_ir(graph)
 
     if graph.get("units") != "meters":
         errors.append("units must be 'meters' (got %r)." % graph.get("units"))
@@ -367,12 +434,32 @@ def validate(graph, *, require_sketch_frame=False):
                             continue
                         ctr = aobj.get("center") or aobj.get("near")
                         ip = aobj.get("interior_point")
+                        p2d = aobj.get("point_2d")
                         ctr_ok = isinstance(ctr, list) and len(ctr) == 3 and all(_is_number(x) for x in ctr)
-                        ip_ok = isinstance(ip, list) and len(ip) == 2 and all(_is_number(x) for x in ip)
-                        if not (ctr_ok or ip_ok):
-                            errors.append("%s.region_anchors[%d]: requires legacy 3D 'center' [x,y,z] (m, model space) or 'interior_point' [u,v] (m, sketch_local space)." % (label, ai))
+                        ip_ok = _is_point2(ip)
+                        p2d_ok = _is_point2(p2d)
+                        if not (ctr_ok or ip_ok or p2d_ok):
+                            errors.append("%s.region_anchors[%d]: requires legacy 3D 'center' [x,y,z] (m, model space) or 'interior_point'/'point_2d' [u,v] (m, sketch_local space)." % (label, ai))
                         if ip is not None and not ip_ok:
                             errors.append("%s.region_anchors[%d]: 'interior_point' must be [u, v] finite numbers in meters (sketch_local)." % (label, ai))
+                        if p2d is not None and not p2d_ok:
+                            errors.append("%s.region_anchors[%d]: 'point_2d' must be [u, v] finite numbers in meters (sketch_local)." % (label, ai))
+                        ex_pts = aobj.get("exclude_points")
+                        if ex_pts is not None:
+                            if not isinstance(ex_pts, list) or not all(_is_point2(pt) for pt in ex_pts):
+                                errors.append("%s.region_anchors[%d]: 'exclude_points' must be an array of [u, v] finite 2D points (meters)." % (label, ai))
+                        ex_regs = aobj.get("excluded_regions")
+                        if ex_regs is not None:
+                            if not isinstance(ex_regs, list):
+                                errors.append("%s.region_anchors[%d]: 'excluded_regions' must be an array." % (label, ai))
+                            else:
+                                for ei, er in enumerate(ex_regs):
+                                    if isinstance(er, dict):
+                                        er_pt = er.get("point_2d") if er.get("point_2d") is not None else er.get("interior_point")
+                                        if not _is_point2(er_pt):
+                                            errors.append("%s.region_anchors[%d].excluded_regions[%d]: requires 'point_2d' or 'interior_point' [u, v] (meters)." % (label, ai, ei))
+                                    elif not _is_point2(er):
+                                        errors.append("%s.region_anchors[%d].excluded_regions[%d]: must be [u, v] or object with 'point_2d'/'interior_point'." % (label, ai, ei))
                         if "min_clearance" in aobj and not _is_pos_number(aobj.get("min_clearance")):
                             errors.append("%s.region_anchors[%d]: 'min_clearance' must be > 0 (meters)." % (label, ai))
                         if "loops" in aobj and (not isinstance(aobj["loops"], list) or not aobj["loops"]):
@@ -1062,10 +1149,20 @@ def validate(graph, *, require_sketch_frame=False):
             elif src_modes > 1:
                 errors.append("%s: 'source', 'subassembly_graph', and 'subassembly_artifact' are mutually exclusive." % label)
             elif src is not None:
-                if not isinstance(src, dict) or not isinstance(src.get("path"), str) or not src.get("path"):
-                    errors.append("%s: 'source' must be {path: '<part or subassembly file>', hash?: 'sha256:...'}." % label)
-                elif src.get("hash") is not None and not isinstance(src.get("hash"), str):
-                    errors.append("%s: source.hash must be a string when present." % label)
+                if not isinstance(src, dict):
+                    errors.append("%s: 'source' must be {path: '<part or subassembly file>' | doc_key: '<document key>', hash?: 'sha256:...'}." % label)
+                else:
+                    has_path = isinstance(src.get("path"), str) and bool(src.get("path").strip())
+                    has_doc_key = isinstance(src.get("doc_key"), str) and bool(src.get("doc_key").strip())
+                    if not (has_path or has_doc_key):
+                        errors.append("%s: 'source' must be {path: '<part or subassembly file>', hash?: 'sha256:...'} or {doc_key: '<envelope document key>'}." % label)
+                    elif src.get("hash") is not None and not isinstance(src.get("hash"), str):
+                        errors.append("%s: source.hash must be a string when present." % label)
+                    if has_doc_key and doc_registry is not None and src.get("doc_key").strip() not in doc_registry:
+                        errors.append(
+                            "%s: DOC_KEY_UNRESOLVED — component source.doc_key '%s' not found in envelope document registry."
+                            % (label, src.get("doc_key").strip())
+                        )
             elif sub_graph is not None:
                 if not isinstance(sub_graph, dict):
                     errors.append("%s: 'subassembly_graph' must be a Feature Graph IR object." % label)
@@ -1523,12 +1620,18 @@ def validate(graph, *, require_sketch_frame=False):
                 errors.append("%s: 'option' must be 'delete', 'delete_and_patch', or 'delete_and_fill' (got %r)." % (label, opt))
 
         elif ntype == "surface_cut":
-            # Wave S5-B (v0.15.1): Cut With Surface (InsertCutSurface)
+            # Wave S5-B (v0.15.1) + CrossCAD-IR v1.2.0: Cut With Surface (InsertCutSurface)
             surf = node.get("surface")
             if not isinstance(surf, str) or seen.get(surf) not in SURFACE_PRODUCERS:
                 errors.append("%s: 'surface' (%r) must reference an earlier surface-producing node." % (label, surf))
-            if node.get("flip") is not None and not isinstance(node.get("flip"), bool):
+            has_flip = node.get("flip") is not None
+            has_side = node.get("side") is not None
+            if has_flip and not isinstance(node.get("flip"), bool):
                 errors.append("%s: 'flip' must be a boolean." % label)
+            if has_side and node.get("side") not in ("positive", "negative"):
+                errors.append("%s: INVALID_ENUM — 'side' must be 'positive' or 'negative' (got %r)." % (label, node.get("side")))
+            if has_flip and has_side:
+                errors.append("%s: MUTUALLY_EXCLUSIVE_FIELDS — 'side' and 'flip' cannot both be set." % label)
 
         elif ntype == "split_line":
             # Wave S5-B (v0.15.1) + v0.16.1 (P1-5) + v0.20.0 (face anchors): Projection OR Silhouette Split Line
@@ -1578,16 +1681,47 @@ def validate(graph, *, require_sketch_frame=False):
                 errors.append("%s: 'reversed' must be a boolean." % label)
 
         elif ntype == "var_fillet":
-            # Wave S5-B (v0.15.1) + v0.20.0 (edge anchors): Variable Radius Fillet (FeatureFillet3 Ftyp=1)
+            # Wave S5-B (v0.15.1) + v0.20.0 (edge anchors) + CrossCAD-IR v1.2.0 (control_points / start_radius+end_radius)
             eidx = node.get("edge_indices")
             eanc = node.get("edges")
             has_eidx = isinstance(eidx, list) and len(eidx) > 0 and all(isinstance(i, int) and not isinstance(i, bool) and i >= 0 for i in eidx)
             has_eanc = isinstance(eanc, list) and len(eanc) > 0 and all(isinstance(a, dict) and _is_point3(a.get("near")) for a in eanc)
             if not (has_eidx or has_eanc):
                 errors.append("%s: requires non-empty 'edge_indices' (int[]) or 'edges' ([{near:[x,y,z]}])." % label)
-            radii = node.get("radii")
-            if not isinstance(radii, list) or len(radii) < 2 or not all(_is_pos_number(r) for r in radii):
-                errors.append("%s: 'radii' must be an array of >= 2 positive numbers (meters)." % label)
+            has_cp = "control_points" in node and node.get("control_points") is not None
+            has_ends = ("start_radius" in node and node.get("start_radius") is not None) or ("end_radius" in node and node.get("end_radius") is not None)
+            has_radii = "radii" in node and node.get("radii") is not None
+            rad_modes = sum(1 for x in (has_cp, has_ends, has_radii) if x)
+            if rad_modes == 0:
+                errors.append("%s: requires exactly one of 'control_points', 'start_radius'+'end_radius', or (Layer 0) 'radii'." % label)
+            elif rad_modes > 1:
+                errors.append("%s: MUTUALLY_EXCLUSIVE_FIELDS — 'control_points', 'start_radius'/'end_radius', and 'radii' are mutually exclusive." % label)
+            elif has_cp:
+                cps = node.get("control_points")
+                if not isinstance(cps, list) or len(cps) < 2:
+                    errors.append("%s: 'control_points' must be an array of >= 2 control point objects." % label)
+                else:
+                    for cpi, cp in enumerate(cps):
+                        if not isinstance(cp, dict):
+                            errors.append("%s.control_points[%d]: must be an object." % (label, cpi))
+                            continue
+                        if not _is_pos_number(cp.get("radius")):
+                            errors.append("%s.control_points[%d]: 'radius' must be a positive number (meters)." % (label, cpi))
+                        has_ratio = "ratio" in cp and cp.get("ratio") is not None
+                        has_point = "point" in cp and cp.get("point") is not None
+                        if has_ratio == has_point:
+                            errors.append("%s.control_points[%d]: specify strictly one of 'ratio' ([0,1]) or 'point' ([x,y,z])." % (label, cpi))
+                        elif has_ratio and (not _is_number(cp.get("ratio")) or not (0.0 <= float(cp["ratio"]) <= 1.0)):
+                            errors.append("%s.control_points[%d]: 'ratio' must be a finite number in [0, 1]." % (label, cpi))
+                        elif has_point and not _is_point3(cp.get("point")):
+                            errors.append("%s.control_points[%d]: 'point' must be a 3D point [x, y, z] in meters." % (label, cpi))
+            elif has_ends:
+                if not (_is_pos_number(node.get("start_radius")) and _is_pos_number(node.get("end_radius"))):
+                    errors.append("%s: both 'start_radius' and 'end_radius' must be positive numbers (meters)." % label)
+            else:
+                radii = node.get("radii")
+                if not isinstance(radii, list) or len(radii) < 2 or not all(_is_pos_number(r) for r in radii):
+                    errors.append("%s: 'radii' must be an array of >= 2 positive numbers (meters)." % label)
             if node.get("propagate_tangent") is not None and not isinstance(node.get("propagate_tangent"), bool):
                 errors.append("%s: 'propagate_tangent' must be a boolean." % label)
 

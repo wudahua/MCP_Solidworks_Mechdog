@@ -56,7 +56,7 @@ class AdapterExecutionPort(ExecutionPort):
         return get_state()
 
 
-def run_feature_graph(graph, *, checkpoint_path=None, resume=False):
+def run_feature_graph(graph, *, checkpoint_path=None, resume=False, doc_registry=None):
     """Compile + run a Feature Graph IR (dict) against the live execution layer.
 
     Returns a pycompiler CompileResult. Does NOT touch the adapter's state_version global — the
@@ -65,4 +65,5 @@ def run_feature_graph(graph, *, checkpoint_path=None, resume=False):
         AdapterExecutionPort(), graph,
         checkpoint_path=checkpoint_path,
         resume=resume,
+        doc_registry=doc_registry,
     )

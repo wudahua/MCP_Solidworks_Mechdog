@@ -13,6 +13,7 @@ version = "0.6.0"
 description = "SolidPilot: deterministic Feature Graph IR -> SolidWorks tool-call compiler (no LLM below MCP)"
 requires-python = ">=3.9"
 license = { text = "AGPL-3.0-only" }
+dependencies = ["crosscad-ir>=1.2.0,<2"]
 
 [tool.setuptools]
 packages = ["pycompiler", "pycompiler.tests"]

@@ -753,21 +753,90 @@ def resolve_edges_by_anchor(port, state_version, anchors, node_id=None, allow_co
     step = "resolve_edges_by_anchor"
     data = _analyze_payload(port, state_version, "edges", node_id, step)
 
-    mids = []  # (edge_index, mid, chord_len, arc_len, kind, center, radius, axis)
+    mids = []  # (edge_index, mid, chord_len, arc_len, kind, center, radius, axis, start, end)
     for e in data.get("edges") or []:
         m = e.get("mid")
         if isinstance(m, list) and len(m) >= 3:
-            s = e.get("start")
-            en = e.get("end")
-            clen = _dist3(s, en) if (isinstance(s, list) and len(s) >= 3 and isinstance(en, list) and len(en) >= 3) else None
+            s = e.get("start") if (isinstance(e.get("start"), list) and len(e.get("start")) >= 3) else None
+            en = e.get("end") if (isinstance(e.get("end"), list) and len(e.get("end")) >= 3) else None
+            clen = _dist3(s, en) if (s is not None and en is not None) else None
             alen = float(e["length"]) if isinstance(e.get("length"), (int, float)) else None
             center = e.get("center") if (isinstance(e.get("center"), list) and len(e.get("center")) >= 3) else None
             radius = float(e["radius"]) if isinstance(e.get("radius"), (int, float)) else None
             axis = e.get("axis") if (isinstance(e.get("axis"), list) and len(e.get("axis")) >= 3) else None
-            mids.append((int(e.get("i", -1)), m, clen, alen, e.get("kind"), center, radius, axis))
+            mids.append((int(e.get("i", -1)), m, clen, alen, e.get("kind"), center, radius, axis, s, en))
     if not mids:
         raise FeatureError("analyze_model(edges) reported no edge midpoints",
                            code="REFERENCE_UNRESOLVED", node_id=node_id, step=step)
+
+    def _point_to_segment_dist3(pt, a, b):
+        vx, vy, vz = b[0] - a[0], b[1] - a[1], b[2] - a[2]
+        len2 = vx * vx + vy * vy + vz * vz
+        if len2 <= 1e-24:
+            return _dist3(pt, a), 0.0
+        t = ((pt[0] - a[0]) * vx + (pt[1] - a[1]) * vy + (pt[2] - a[2]) * vz) / len2
+        if t < 0.0:
+            t = 0.0
+        elif t > 1.0:
+            t = 1.0
+        proj = (a[0] + t * vx, a[1] + t * vy, a[2] + t * vz)
+        return _dist3(pt, proj), t
+
+    def _point_on_open_arc(pt, start, end, mid, center, radius, axis):
+        # Verify pt lies on the same side of chord/plane span as mid (reject opposite missing rim).
+        if start is None or end is None or mid is None or center is None or radius is None:
+            return False
+        ux, uy, uz = start[0] - center[0], start[1] - center[1], start[2] - center[2]
+        wx, wy, wz = end[0] - center[0], end[1] - center[1], end[2] - center[2]
+        mx, my, mz = mid[0] - center[0], mid[1] - center[1], mid[2] - center[2]
+        px, py, pz = pt[0] - center[0], pt[1] - center[1], pt[2] - center[2]
+        # Compute plane normal from u x w (or axis if supplied)
+        if axis is not None:
+            nx, ny, nz = float(axis[0]), float(axis[1]), float(axis[2])
+        else:
+            nx = uy * wz - uz * wy
+            ny = uz * wx - ux * wz
+            nz = ux * wy - uy * wx
+        nlen = (nx * nx + ny * ny + nz * nz) ** 0.5
+        if nlen <= 1e-12:
+            return False
+        nx, ny, nz = nx / nlen, ny / nlen, nz / nlen
+        # Project vectors onto plane spanned by e1 = unit(u), e2 = n x e1
+        ulen = (ux * ux + uy * uy + uz * uz) ** 0.5
+        if ulen <= 1e-12:
+            return False
+        e1x, e1y, e1z = ux / ulen, uy / ulen, uz / ulen
+        e2x = ny * e1z - nz * e1y
+        e2y = nz * e1x - nx * e1z
+        e2z = nx * e1y - ny * e1x
+        import math as _math
+
+        def _ang(vx, vy, vz):
+            a = _math.atan2(vx * e2x + vy * e2y + vz * e2z, vx * e1x + vy * e1y + vz * e1z)
+            return a if a >= 0.0 else a + 2.0 * _math.pi
+
+        a_end = _ang(wx, wy, wz)
+        a_mid = _ang(mx, my, mz)
+        a_pt = _ang(px, py, pz)
+        eps_ang = 1e-4
+        if a_mid <= a_end:
+            return -eps_ang <= a_pt <= a_end + eps_ang
+        return a_pt >= a_end - eps_ang or a_pt <= eps_ang
+
+    def _point_to_edge_dist3(pt, start, end, mid, ekind, center, radius, axis):
+        if ekind == "line" and start is not None and end is not None:
+            return _point_to_segment_dist3(pt, start, end)[0]
+        if ekind == "circle" and center is not None and radius is not None:
+            return _circle_rim_dist(pt, center, radius, axis)
+        if ekind == "arc" and center is not None and radius is not None:
+            rd = _circle_rim_dist(pt, center, radius, axis)
+            if rd is not None and _point_on_open_arc(pt, start, end, mid, center, radius, axis):
+                return rd
+            return None
+        cands = [_dist3(pt, mid)]
+        if start is not None and end is not None:
+            cands.append(_point_to_segment_dist3(pt, start, end)[0])
+        return min(cands)
 
     def _circle_rim_dist(pt, center, radius, axis):
         if center is None or radius is None:
@@ -790,13 +859,13 @@ def resolve_edges_by_anchor(port, state_version, anchors, node_id=None, allow_co
     for k, anchor in enumerate(anchors):
         near = anchor["near"]
         in_ball = [(d, i, clen, alen, ekind)
-                   for (i, m, clen, alen, ekind, _c, _r, _ax) in mids
+                   for (i, m, clen, alen, ekind, _c, _r, _ax, _s, _en) in mids
                    for d in (_dist3(near, m),) if d <= _EDGE_TOL]
         # v0.3.7: full-circle antipodal / on-rim fallback — if midpoint didn't hit because SW parameterized
         # the closed circle opposite the anchor, match a circle whose rim passes through `near` within tol.
         if not in_ball:
             rim_hits = []
-            for (i, _m, clen, alen, ekind, center, radius, axis) in mids:
+            for (i, _m, clen, alen, ekind, center, radius, axis, _s, _en) in mids:
                 if ekind != "circle" or center is None or radius is None:
                     continue
                 rd = _circle_rim_dist(near, center, radius, axis)
@@ -804,6 +873,64 @@ def resolve_edges_by_anchor(port, state_version, anchors, node_id=None, allow_co
                     rim_hits.append((rd, i, clen, alen, ekind))
             if rim_hits:
                 in_ball = rim_hits
+        # CrossCAD-IR v1.2.0: Point-to-edge-curve/segment shortest distance fallback when exact
+        # midpoint misses (e.g. off-midpoint anchors along an edge like [0.04, 0.03, 0.007] on
+        # a vertical edge spanning z in [0, 0.015]). Enforces uniqueness to avoid corner mis-picks.
+        # Skip when caller passed bare snap_tol without discriminators so snap_tol warnings remain intact.
+        _bare_snap_tol = (
+            _is_num(anchor.get("snap_tol"))
+            and float(anchor["snap_tol"]) > _EDGE_TOL
+            and not (anchor.get("kind") or anchor.get("length") is not None or anchor.get("radius") is not None)
+        )
+        if not in_ball and not _bare_snap_tol:
+            edge_hits = []
+            ak_f = str(anchor["kind"]).lower() if anchor.get("kind") else None
+            want_len_f = float(anchor["length"]) if anchor.get("length") is not None else None
+            for (i, m, clen, alen, ekind, center, radius, axis, s, en) in mids:
+                if ak_f and (not ekind or str(ekind).lower() != ak_f):
+                    continue
+                if want_len_f is not None:
+                    ltol = max(_EDGE_TOL * 2.0, 0.02 * want_len_f)
+                    ok_l = (clen is not None and abs(clen - want_len_f) <= ltol) or (
+                        alen is not None and abs(alen - want_len_f) <= ltol
+                    )
+                    if not ok_l:
+                        continue
+                ed = _point_to_edge_dist3(near, s, en, m, ekind, center, radius, axis)
+                if ed is not None and ed <= _EDGE_TOL:
+                    edge_hits.append((ed, i, clen, alen, ekind))
+            edge_hits.sort(key=lambda x: x[0])
+            if len(edge_hits) == 1:
+                in_ball = edge_hits
+                snaps.append({
+                    "anchor": k,
+                    "edge_index": edge_hits[0][1],
+                    "dist": round(edge_hits[0][0], 6),
+                    "disambiguated_by": "point_to_edge_distance",
+                })
+            elif len(edge_hits) > 1:
+                if edge_hits[0][0] <= 1e-5 and edge_hits[1][0] > 5e-5:
+                    in_ball = [edge_hits[0]]
+                    snaps.append({
+                        "anchor": k,
+                        "edge_index": edge_hits[0][1],
+                        "dist": round(edge_hits[0][0], 6),
+                        "disambiguated_by": "point_to_edge_distance_unique",
+                    })
+                elif allow_coincident:
+                    in_ball = [edge_hits[0]]
+                    snaps.append({
+                        "anchor": k,
+                        "edge_index": edge_hits[0][1],
+                        "dist": round(edge_hits[0][0], 6),
+                        "disambiguated_by": "point_to_edge_distance_coincident",
+                    })
+                else:
+                    raise FeatureError(
+                        "edge anchor %d %s matched %d edges by point-to-edge distance within %g m — ambiguous"
+                        % (k, list(near), len(edge_hits), _EDGE_TOL),
+                        code="REFERENCE_AMBIGUOUS", node_id=node_id, step=step,
+                    )
         # v0.6.0: Controlled geometric snap for post-pattern/re-segmented edges.
         # Opt-in ONLY when anchor provides explicit snap_tol > 0 AND at least one geometric discriminator
         # (kind, length, or radius). Never snaps blindly without discriminators.
@@ -816,7 +943,7 @@ def resolve_edges_by_anchor(port, state_version, anchors, node_id=None, allow_co
             want_len = float(anchor["length"]) if anchor.get("length") is not None else None
             want_rad = float(anchor["radius"]) if anchor.get("radius") is not None else None
             snap_cands = []
-            for (i, m, clen, alen, ekind, _c, rad, _ax) in mids:
+            for (i, m, clen, alen, ekind, _c, rad, _ax, _s, _en) in mids:
                 d = _dist3(near, m)
                 if d > st:
                     continue
@@ -854,7 +981,7 @@ def resolve_edges_by_anchor(port, state_version, anchors, node_id=None, allow_co
             _ff_kinds = {"spline", "other", "bspline", "spcurve"}
             ff_cands = [
                 (d, i, clen, alen, ekind)
-                for (i, m, clen, alen, ekind, _c, _r, _ax) in mids
+                for (i, m, clen, alen, ekind, _c, _r, _ax, _s, _en) in mids
                 if str(ekind or "").lower() in _ff_kinds
                 for d in (_dist3(near, m),) if d <= 2.0e-3
             ]
@@ -871,7 +998,7 @@ def resolve_edges_by_anchor(port, state_version, anchors, node_id=None, allow_co
                 })
         if not in_ball:
             ranked = sorted(((_dist3(near, m), i, ekind, m, alen if alen is not None else clen)
-                             for (i, m, clen, alen, ekind, _c, _r, _ax) in mids),
+                             for (i, m, clen, alen, ekind, _c, _r, _ax, _s, _en) in mids),
                             key=lambda x: x[0])
             nearest = ranked[0][0]
             top3 = "; ".join(

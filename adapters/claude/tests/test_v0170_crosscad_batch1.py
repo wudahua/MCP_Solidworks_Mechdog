@@ -79,6 +79,7 @@ class TestV0170CrossCadBatch1(unittest.TestCase):
             "nodes": [
                 {
                     "id": "sk1", "type": "sketch", "ref": {"datum": "front"},
+                    "frame": {"origin": [0.0, 0.0, 0.0], "xdir": [1.0, 0.0, 0.0], "ydir": [0.0, 1.0, 0.0]},
                     "profile": [{"kind": "circle", "cx": 0.0, "cy": 0.0, "radius": 0.02}],
                 },
                 {"id": "e1", "type": "extrude", "operation": "boss", "sketch": "sk1", "depth": 0.05},
@@ -87,7 +88,8 @@ class TestV0170CrossCadBatch1(unittest.TestCase):
         norm = ir_schema.normalize_crosscad_ir(ext_graph)
         self.assertEqual(norm["units"], "meters")
         self.assertAlmostEqual(norm["nodes"][0]["profile"][0]["diameter"], 0.04)
-        self.assertEqual(ir_schema.validate(ext_graph), [])
+        valid_graph = dict(ext_graph, units="meters")
+        self.assertEqual(ir_schema.validate(valid_graph), [])
 
         with open(os.path.join(REPO, "cad-planner", "contracts", "feature-graph.schema.json"), encoding="utf-8") as f:
             schema = json.load(f)

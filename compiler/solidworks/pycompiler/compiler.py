@@ -18,7 +18,7 @@ import time
 
 from . import lowering
 from .errors import FeatureError
-from .ir_schema import normalize_crosscad_ir, validate
+from .ir_schema import is_crosscad_ir_schema, normalize_crosscad_ir, validate
 from .resolver import (resolve_center_on_face, resolve_component_entity_by_anchor,
                        resolve_edges_by_anchor, resolve_face_by_anchor, resolve_face_on_plane,
                        resolve_top_face)
@@ -314,12 +314,143 @@ def _save_checkpoint(ckpt_path, payload):
     os.replace(tmp, full)
 
 
+def _build_doc_key_component(port, node, doc_key, doc_registry, sv, subassembly_cache, doc_key_map, visiting_doc_keys, depth, require_sketch_frame, rec):
+    """Resolve and build a component referencing `source.doc_key` from an envelope document registry.
+
+    Validates topology (no cycles, max depth) and optional source.hash, caches built .SLDPRT/.SLDASM
+    in a temp directory, and binds `doc_key -> native_path` in the independent `doc_key_map` without
+    ever mutating or writing back to source files.
+    """
+    nid = node.get("id") or "comp_dockey"
+    if depth >= _MAX_SUBASSEMBLY_DEPTH:
+        raise FeatureError(
+            "nested doc_key component exceeded max recursion depth (%d)" % _MAX_SUBASSEMBLY_DEPTH,
+            code="SUBASSEMBLY_MAX_DEPTH", node_id=nid, step="build_doc_key_component",
+        )
+    if doc_key in visiting_doc_keys:
+        raise FeatureError(
+            "cyclic doc_key reference detected for '%s'" % doc_key,
+            code="DOC_KEY_CYCLE", node_id=nid, step="build_doc_key_component",
+        )
+    if not isinstance(doc_registry, dict) or doc_key not in doc_registry:
+        raise FeatureError(
+            "component source.doc_key '%s' not found in document registry" % doc_key,
+            code="DOC_KEY_UNRESOLVED", node_id=nid, step="build_doc_key_component",
+        )
+    comp_graph = doc_registry[doc_key]
+    if not isinstance(comp_graph, dict) or not isinstance(comp_graph.get("nodes"), list):
+        raise FeatureError(
+            "document registry entry for doc_key '%s' is not a valid Feature Graph" % doc_key,
+            code="COMPONENT_IR_INVALID", node_id=nid, step="build_doc_key_component",
+        )
+    canonical = json.dumps(comp_graph, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    expected_hash = (node.get("source") or {}).get("hash")
+    if isinstance(expected_hash, str) and expected_hash.strip():
+        exp_clean = expected_hash.strip()
+        if exp_clean.lower().startswith("sha256:"):
+            exp_clean = exp_clean.split(":", 1)[1]
+        if exp_clean.lower() != digest.lower():
+            raise FeatureError(
+                "doc_key '%s' hash mismatch (expected %s, got %s)" % (doc_key, exp_clean, digest),
+                code="DOC_KEY_HASH_MISMATCH", node_id=nid, step="build_doc_key_component",
+            )
+
+    if doc_key in doc_key_map:
+        cached_path = doc_key_map[doc_key]
+        if rec is not None:
+            rec["doc_key_reused"] = cached_path
+        return cached_path, sv, 0
+
+    is_asm = (
+        comp_graph.get("kind") == "assembly"
+        or comp_graph.get("document_type") == "assembly"
+        or any(isinstance(n, dict) and n.get("type") in ("component", "mate", "belt_chain") for n in comp_graph["nodes"])
+    )
+    cache_key = ("dockey_asm:" if is_asm else "dockey_part:") + digest
+    if cache_key in subassembly_cache:
+        cached_path = subassembly_cache[cache_key]
+        doc_key_map[doc_key] = cached_path
+        if rec is not None:
+            rec["doc_key_reused"] = cached_path
+        return cached_path, sv, 0
+
+    exec_calls = 0
+    vs = port.execute("verify_state", {}, sv)
+    exec_calls += 1
+    parent_doc = (vs.get("cadState") or {}).get("activeDocument")
+
+    open_tool = "open_new_assembly" if is_asm else "open_new_part"
+    opened = port.execute(open_tool, {"close_previous": False}, sv)
+    exec_calls += 1
+    sv = _advance(opened, sv, nid, "component", lowering.Op(open_tool, {}, "open doc_key child document"))
+    child_doc = (opened.get("cadState") or {}).get("activeDocument")
+
+    child_res = compile_and_run(
+        port, comp_graph,
+        require_sketch_frame=require_sketch_frame,
+        doc_registry=doc_registry,
+        _subassembly_cache=subassembly_cache,
+        _doc_key_map=doc_key_map,
+        _visiting_doc_keys=visiting_doc_keys | {doc_key},
+        _depth=depth + 1,
+    )
+    exec_calls += child_res.exec_calls
+    if child_res.status != "COMPLETED":
+        err = child_res.error or {}
+        raise FeatureError(
+            "doc_key component '%s' build failed: %s: %s" % (doc_key, err.get("code"), err.get("message")),
+            code="COMPONENT_IR_BUILD_FAILED", node_id=nid, step="build_doc_key_component",
+        )
+    sv = port.get_state()
+
+    cache_dir = os.path.join(tempfile.gettempdir(), "mechdog_doc_key_cache")
+    os.makedirs(cache_dir, exist_ok=True)
+    safe_key = re.sub(r"[^A-Za-z0-9._-]+", "_", str(doc_key))[:40] or "doc"
+    ext = ".SLDASM" if is_asm else ".SLDPRT"
+    save_path = os.path.join(cache_dir, "%s_%s%s" % (safe_key, digest[:10], ext))
+
+    saved = port.execute("save_document", {"file_path": save_path}, sv)
+    exec_calls += 1
+    sv = _advance(saved, sv, nid, "component", lowering.Op("save_document", {"file_path": save_path}, "save built doc_key document"))
+    saved_doc = (saved.get("cadState") or {}).get("activeDocument") or child_doc
+
+    if saved_doc and saved_doc != parent_doc:
+        closed = port.execute("close_document", {"title": saved_doc}, sv)
+        exec_calls += 1
+        if closed.get("status") == "COMPLETED":
+            sv = _advance(closed, sv, nid, "component", lowering.Op("close_document", {"title": saved_doc}, "close built doc_key document"))
+    if parent_doc:
+        act = port.execute("activate_document", {"title": parent_doc}, sv)
+        exec_calls += 1
+        sv = _advance(act, sv, nid, "component", lowering.Op("activate_document", {"title": parent_doc}, "reactivate parent assembly"))
+    sv = port.get_state()
+
+    subassembly_cache[cache_key] = save_path
+    doc_key_map[doc_key] = save_path
+    if rec is not None:
+        rec["doc_key_built"] = save_path
+    return save_path, sv, exec_calls
+
+
 def compile_and_run(port, graph, *, require_sketch_frame=False,
-                    checkpoint_path=None, resume=False,
-                    _subassembly_cache=None, _depth=0):
+                    checkpoint_path=None, resume=False, doc_registry=None,
+                    _subassembly_cache=None, _doc_key_map=None,
+                    _visiting_doc_keys=None, _depth=0):
     t_run_start = time.monotonic()
     result = CompileResult()
-    graph = normalize_crosscad_ir(graph)
+    raw_graph = graph
+
+    # 1) Structural validation (runs CrossCAD-IR Profile 1.2 + doc_key registry checks BEFORE normalize).
+    # If it fails, NO execution call is made.
+    errors = validate(raw_graph, require_sketch_frame=require_sketch_frame, doc_registry=doc_registry)
+    if errors:
+        result.status = "FAILED"
+        result.error = {"code": "VALIDATION_FAILED", "message": "; ".join(errors)}
+        result.elapsed_s = round(time.monotonic() - t_run_start, 3)
+        return result
+
+    graph = normalize_crosscad_ir(raw_graph)
 
     # S7 (v0.17.0): Large-assembly preflight advisory (>=50 components or >=100 mates).
     comp_cnt = sum(1 for n in graph.get("nodes", []) if n.get("type") == "component")
@@ -331,14 +462,6 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                 "LARGE_ASSEMBLY_ADVISORY: %d components / %d mates — recommend defer_mate_rebuild=True, checkpoint_path, and HTTP_TIMEOUT>=1800."
                 % (comp_cnt, mate_cnt)
             )
-
-    # 1) Structural validation. If it fails, NO execution call is made.
-    errors = validate(graph, require_sketch_frame=require_sketch_frame)
-    if errors:
-        result.status = "FAILED"
-        result.error = {"code": "VALIDATION_FAILED", "message": "; ".join(errors)}
-        result.elapsed_s = round(time.monotonic() - t_run_start, 3)
-        return result
 
     nodes = graph["nodes"]
     result.nodes_total = len(nodes)
@@ -357,9 +480,13 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
     node_features = {}
     node_defs = {}
     sketch_normal_flipped = {}  # sketch node id -> True when measured_frame normal is anti-parallel to canonical datum normal
-    sketch_frame_fns = {}       # v0.9.16: sketch node id -> 2D frame transform fn (so revolve.axis transforms identically)
+    sketch_frame_fns = {}       # v0.9.16: sketch node id -> 2D frame transform fn (revolve.axis & extrude.region_anchors)
+    sketch_declared_frames = {} # sketch node id -> declared IR frame dict
+    sketch_measured_frames = {} # sketch node id -> measured native SW frame dict
     component_entity_cache = {}
     subassembly_cache = {} if _subassembly_cache is None else _subassembly_cache
+    doc_key_map = {} if _doc_key_map is None else _doc_key_map
+    visiting_doc_keys = set() if _visiting_doc_keys is None else set(_visiting_doc_keys)
     ckpt_file = os.path.abspath(checkpoint_path) if checkpoint_path else None
     graph_sha = hashlib.sha256(
         json.dumps(graph, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -625,6 +752,17 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
             elif (
                 ntype == "component"
                 and isinstance(node.get("source"), dict)
+                and isinstance(node["source"].get("doc_key"), str)
+                and node["source"]["doc_key"].strip()
+            ):
+                resolved_subasm_path, sv, dk_calls = _build_doc_key_component(
+                    port, node, node["source"]["doc_key"].strip(), doc_registry, sv,
+                    subassembly_cache, doc_key_map, visiting_doc_keys, _depth, require_sketch_frame, rec
+                )
+                result.exec_calls += dk_calls
+            elif (
+                ntype == "component"
+                and isinstance(node.get("source"), dict)
                 and isinstance(node["source"].get("path"), str)
                 and node["source"]["path"].strip().lower().endswith(".json")
             ):
@@ -640,7 +778,10 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                              direct_edge_coords=bool(graph.get("direct_edge_coords")),
                              auto_dimension_sketches=bool(graph.get("auto_dimension_sketches")),
                              fully_define_sketches=bool(graph.get("fully_define_sketches")),
-                             disable_sketch_batch=(nid in curve_path_sketches))  # may do a live (read-only) resolve
+                             disable_sketch_batch=(nid in curve_path_sketches),
+                             sketch_declared_frames=sketch_declared_frames,
+                             sketch_measured_frames=sketch_measured_frames,
+                             graph_schema_version=graph.get("schema_version"))  # may do a live (read-only) resolve
             if defer_mate_rebuild and ntype == "mate" and idx_node != last_mate_idx and "rebuild" not in node:
                 for _op in ops:
                     if _op.tool == "add_mate":
@@ -681,28 +822,92 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                     params = dict(params)
                     params["axis_x1"], params["axis_y1"] = nx1, ny1
                     params["axis_x2"], params["axis_y2"] = nx2, ny2
-                # v0.8.3 / v0.8.5 (P0-1): ReadExtrude normalizes `reversed` to the canonical +datum normal
-                # (Front=+Z, Top=+Y, Right=+X). Only apply automatic FLIPPED_FACE_NORMAL compensation when
-                # the graph explicitly declares `auto_generated: true` (emitted by thin_ir_mapper) or
-                # `compensate_flipped_face_normal: true`. Legacy/hand-authored IRs already encode verified
-                # `reversed` values verbatim and must NEVER be silently inverted (fixes v0.8.4 Wheel n8/n10 regression).
+                # Transform extrude region_anchors (interior_point/point_2d & exclude_points/excluded_regions)
+                # through the sketch's frame transform so rotated/translated/flipped frames match SW local coords.
+                if (
+                    ntype == "extrude"
+                    and op.tool == "extrude_feature"
+                    and isinstance(params.get("region_indices"), str)
+                    and params["region_indices"].lstrip().startswith("[")
+                ):
+                    try:
+                        _parsed_ra = json.loads(params["region_indices"])
+                    except Exception:
+                        _parsed_ra = None
+                    if isinstance(_parsed_ra, list) and _parsed_ra and all(isinstance(a, dict) for a in _parsed_ra):
+                        _sk_id = node.get("sketch")
+                        _default_fn = sketch_frame_fns.get(_sk_id)
+                        _meas_frame = sketch_measured_frames.get(_sk_id)
+                        _new_ra = []
+                        for _a in _parsed_ra:
+                            _a2 = dict(_a)
+                            _tf_fn = _default_fn
+                            if isinstance(_a2.get("sketch_frame"), dict) and isinstance(_meas_frame, dict):
+                                _tf_fn, _ = _sketch_frame_transform(_a2["sketch_frame"], _meas_frame)
+                            _ip_raw = _a2.get("interior_point") if _a2.get("interior_point") is not None else _a2.get("point_2d")
+                            if isinstance(_ip_raw, list) and len(_ip_raw) == 2:
+                                _src_ip = [float(_ip_raw[0]), float(_ip_raw[1])]
+                                _a2["source_interior_point"] = _src_ip
+                                if _tf_fn is not None:
+                                    _nu, _nv = _tf_fn(_src_ip[0], _src_ip[1])
+                                    _a2["interior_point"] = [_nu, _nv]
+                                else:
+                                    _a2["interior_point"] = _src_ip
+                            _ex_src = []
+                            if isinstance(_a2.get("exclude_points"), list):
+                                for _ep in _a2["exclude_points"]:
+                                    if isinstance(_ep, list) and len(_ep) == 2:
+                                        _ex_src.append([float(_ep[0]), float(_ep[1])])
+                            if not _ex_src and isinstance(_a2.get("excluded_regions"), list):
+                                for _er in _a2["excluded_regions"]:
+                                    if isinstance(_er, dict):
+                                        _ep = _er.get("point_2d") if _er.get("point_2d") is not None else _er.get("interior_point")
+                                        if isinstance(_ep, list) and len(_ep) == 2:
+                                            _ex_src.append([float(_ep[0]), float(_ep[1])])
+                                    elif isinstance(_er, list) and len(_er) == 2:
+                                        _ex_src.append([float(_er[0]), float(_er[1])])
+                            if _ex_src:
+                                _a2["source_exclude_points"] = _ex_src
+                                if _tf_fn is not None:
+                                    _a2["exclude_points"] = [list(_tf_fn(_p[0], _p[1])) for _p in _ex_src]
+                                else:
+                                    _a2["exclude_points"] = _ex_src
+                            _new_ra.append(_a2)
+                        params = dict(params)
+                        params["region_indices"] = json.dumps(_new_ra)
+                # CrossCAD-IR v1.2: Strictly execute `extrude_direction_basis`.
+                # - "sketch_frame": d = -n_f if reversed else +n_f (n_f = xdir x ydir); compare dot(d, n_native).
+                # - "canonical_datum" (or omitted): retain historical SW canonical behavior.
                 if (
                     ntype == "extrude"
                     and op.tool == "extrude_feature"
                     and node.get("end", "blind") not in ("mid_plane", "through_all_both")
-                    and sketch_normal_flipped.get(node.get("sketch")) is True
                 ):
-                    if bool(graph.get("auto_generated")) or bool(graph.get("compensate_flipped_face_normal")):
+                    _dir_basis = graph.get("extrude_direction_basis")
+                    _sk_id = node.get("sketch")
+                    _decl_f = sketch_declared_frames.get(_sk_id)
+                    _meas_f = sketch_measured_frames.get(_sk_id)
+                    if _dir_basis == "sketch_frame" and isinstance(_decl_f, dict) and isinstance(_meas_f, dict):
+                        _n_f = _cross3(_decl_f["xdir"], _decl_f["ydir"])
+                        _d_vec = [-_n_f[0], -_n_f[1], -_n_f[2]] if bool(node.get("reversed")) else list(_n_f)
+                        _n_native = _cross3(_meas_f["xdir"], _meas_f["ydir"])
+                        _need_rev = (_dot3(_d_vec, _n_native) < 0.0)
                         params = dict(params)
-                        params["reverse"] = not bool(params.get("reverse"))
-                        rec["extrude_direction_compensated"] = "FLIPPED_FACE_NORMAL"
-                    else:
-                        warn = (
-                            f"node {nid}: sketch '{node.get('sketch')}' landed on a face whose normal is "
-                            "anti-parallel to the canonical datum normal; keeping explicit `reversed` verbatim "
-                            "(set graph.auto_generated=true or compensate_flipped_face_normal=true to auto-flip)."
-                        )
-                        rec.setdefault("warnings", []).append(warn)
+                        params["reverse"] = _need_rev
+                        rec["extrude_direction_basis"] = "sketch_frame"
+                        rec["extrude_reverse_resolved"] = _need_rev
+                    elif sketch_normal_flipped.get(_sk_id) is True:
+                        if bool(graph.get("auto_generated")) or bool(graph.get("compensate_flipped_face_normal")):
+                            params = dict(params)
+                            params["reverse"] = not bool(params.get("reverse"))
+                            rec["extrude_direction_compensated"] = "FLIPPED_FACE_NORMAL"
+                        else:
+                            warn = (
+                                f"node {nid}: sketch '{_sk_id}' landed on a face whose normal is "
+                                "anti-parallel to the canonical datum normal; keeping explicit `reversed` verbatim "
+                                "(set graph.auto_generated=true or compensate_flipped_face_normal=true to auto-flip)."
+                            )
+                            rec.setdefault("warnings", []).append(warn)
                 if op.tool == "add_sketch_entities" and isinstance(params.get("segments"), list):
                     resp = port.execute(op.tool, params, sv)
                     result.exec_calls += 1
@@ -765,6 +970,12 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                 src_frame = node.get("frame") or (
                     node["ref"].get("frame") if isinstance(node.get("ref"), dict) else None
                 )
+                if _echoes_frame(op) and ntype == "sketch":
+                    _meas_rec = ((resp.get("result_geometry") or {}).get("frame"))
+                    if nid and isinstance(_meas_rec, dict) and all(isinstance(_meas_rec.get(k), list) and len(_meas_rec[k]) >= 3 for k in ("xdir", "ydir")):
+                        sketch_measured_frames[nid] = _meas_rec
+                    if nid and isinstance(src_frame, dict) and all(isinstance(src_frame.get(k), list) and len(src_frame[k]) >= 3 for k in ("xdir", "ydir")):
+                        sketch_declared_frames[nid] = src_frame
                 if _echoes_frame(op) and src_frame:
                     # The node records the ORIGINAL sketch's frame; the response carries the
                     # frame the op just MEASURED (create_sketch — or edge_flange_sketch, whose
@@ -946,11 +1157,33 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
     return result
 
 
-def _plan_node(port, node, state_version, node_features, rec=None, component_entity_cache=None, node_defs=None, resolved_subasm_path=None, prefer_plane=False, direct_edge_coords=False, auto_dimension_sketches=False, fully_define_sketches=False, disable_sketch_batch=False):
+def _plan_node(port, node, state_version, node_features, rec=None, component_entity_cache=None, node_defs=None, resolved_subasm_path=None, prefer_plane=False, direct_edge_coords=False, auto_dimension_sketches=False, fully_define_sketches=False, disable_sketch_batch=False, sketch_declared_frames=None, sketch_measured_frames=None, graph_schema_version=None):
     ntype = node["type"]
     if ntype == "box":
         return lowering.lower_box(node)
     if ntype == "sketch":
+        def _filter_layer1_frozen_sketch_ops(ops_list):
+            # CrossCAD-IR Exchange Profile §8: explicit `profile` coordinates are authoritative in Layer 1.
+            # In frozen replay mode, skip source constraints/dimensions (e.g. horizontal/vertical in a rotated
+            # frame or radius dimensions misread as diameter by SW) so they cannot distort solved geometry.
+            if (
+                is_crosscad_ir_schema(graph_schema_version)
+                and not auto_dimension_sketches
+                and not fully_define_sketches
+                and node.get("fully_define") is not True
+                and node.get("auto_dimension") is not True
+            ):
+                filtered = [o for o in ops_list if o.tool not in ("add_sketch_constraint", "add_dimension")]
+                skipped_cnt = len(ops_list) - len(filtered)
+                if skipped_cnt > 0:
+                    if rec is not None:
+                        rec["bypassed_sketch_constraints"] = skipped_cnt
+                        rec.setdefault("warnings", []).append(
+                            f"node {node.get('id')}: FROZEN_SKETCH_CONSTRAINTS_BYPASSED ({skipped_cnt} Layer 1 constraint/dimension ops skipped; explicit profile coords authoritative)"
+                        )
+                    return filtered
+            return ops_list
+
         ref = node.get("ref") or {}
         face_ref = ref.get("face")
         if face_ref is not None:
@@ -961,12 +1194,12 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
                                                        node_id=node.get("id"))
             if rec is not None:
                 rec["resolution"] = info
-            return lowering.lower_sketch(
+            return _filter_layer1_frozen_sketch_ops(lowering.lower_sketch(
                 node, face_index=face_index,
                 auto_dimension_default=auto_dimension_sketches,
                 fully_define_default=fully_define_sketches,
                 disable_batch=disable_sketch_batch,
-            )
+            ))
         offset = float(ref.get("offset") or 0.0)
         face_index = None
         skip_face_pref = bool(prefer_plane or ref.get("prefer_plane") is True or ref.get("use_face") is False)
@@ -978,12 +1211,12 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
             face_index = resolve_face_on_plane(port, state_version,
                                                ref.get("datum", "top"), offset,
                                                node_id=node.get("id"))
-        return lowering.lower_sketch(
+        return _filter_layer1_frozen_sketch_ops(lowering.lower_sketch(
             node, face_index=face_index,
             auto_dimension_default=auto_dimension_sketches,
             fully_define_default=fully_define_sketches,
             disable_batch=disable_sketch_batch,
-        )
+        ))
     if ntype == "sketch_3d":
         return lowering.lower_sketch_3d(node)
     if ntype == "helix":
@@ -2061,6 +2294,20 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
         if not s_nm:
             raise FeatureError("surface_cut target '%s' has no recorded runtime surface name" % sid,
                                code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
+        if "side" in node or (is_crosscad_ir_schema(graph_schema_version) and "flip" not in node):
+            eff_side = str(node.get("side") or "positive").strip().lower()
+            snode = (node_defs or {}).get(sid)
+            normal_reversed = False
+            if isinstance(snode, dict) and snode.get("sketch"):
+                sk_id = snode["sketch"]
+                decl = (sketch_declared_frames or {}).get(sk_id)
+                meas = (sketch_measured_frames or {}).get(sk_id)
+                if isinstance(decl, dict) and isinstance(meas, dict):
+                    n_decl = _cross3(decl["xdir"], decl["ydir"])
+                    n_meas = _cross3(meas["xdir"], meas["ydir"])
+                    normal_reversed = (_dot3(n_decl, n_meas) < 0.0)
+            flip_val = (eff_side == "positive") ^ normal_reversed
+            return lowering.lower_surface_cut(node, s_nm, flip_override=flip_val)
         return lowering.lower_surface_cut(node, s_nm)
     if ntype == "split_line":
         if not node.get("face_indices") and node.get("faces"):
@@ -2335,6 +2582,14 @@ def _fill_placeholders(op, last_resp, node_features, nid, ntype, last_created_sk
 
 def _dot3(a, b):
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+def _cross3(a, b):
+    return [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
 
 
 def _echoes_frame(op):

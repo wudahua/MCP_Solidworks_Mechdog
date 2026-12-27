@@ -263,36 +263,111 @@ namespace SolidworksExecution.Services
                             }
                         }
                         if (segIdx < 0 || bestR <= 0)
-                        { error = "arc/circle source sketch segment could not be identified"; return false; }
-
-                        double centerStartAngle = Math.Atan2(a[1] - bestCy, a[0] - bestCx);
-                        double dirSign;
-                        if (fullCircle)
-                            dirSign = sense ? 1.0 : -1.0;
+                        {
+                            // Face-boundary circular coedges (e.g. sketch created on an existing solid face)
+                            // do not appear in ISketch.GetSketchSegments(). Fall back to direct ICurve evaluation
+                            // mapped through ModelToSketchTransform so region containment math still gets exact loops.
+                            bool sampledFromCurve = false;
+                            double[] cpar = null;
+                            try { cpar = cv?.CircleParams as double[]; } catch { }
+                            double[] cLocal = null;
+                            if (cpar != null && cpar.Length >= 7 && cpar[6] > 0.0
+                                && ToLocal2(mu, m2s, new[] { cpar[0], cpar[1], cpar[2] }, out cLocal))
+                            {
+                                bestCx = cLocal[0];
+                                bestCy = cLocal[1];
+                                bestR = cpar[6];
+                            }
+                            int nSegFallback = Math.Max(16, Math.Min(720, (int)Math.Ceiling(Math.Abs(span) * 180.0 / Math.PI)));
+                            var evalPts = new List<double[]>();
+                            bool evalOk = true;
+                            for (int k = 0; k <= nSegFallback; k++)
+                            {
+                                double t = uStart + (uEnd - uStart) * k / nSegFallback;
+                                double[] pt3 = null;
+                                try { pt3 = ed.Evaluate2(t, 0) as double[]; } catch { }
+                                if (pt3 == null || pt3.Length < 3)
+                                    try { pt3 = cv?.Evaluate2(t, 0) as double[]; } catch { }
+                                double[] pt2;
+                                if (pt3 == null || pt3.Length < 3 || !ToLocal2(mu, m2s, pt3, out pt2))
+                                {
+                                    evalOk = false;
+                                    break;
+                                }
+                                evalPts.Add(pt2);
+                            }
+                            if (evalOk && evalPts.Count >= 2)
+                            {
+                                evalPts[0] = a;
+                                evalPts[evalPts.Count - 1] = b;
+                                samples.AddRange(evalPts);
+                                ej["kind"] = fullCircle ? "circle" : "arc";
+                                if (bestR > 0.0)
+                                {
+                                    ej["center_uv"] = new JArray { bestCx, bestCy };
+                                    ej["radius"] = bestR;
+                                }
+                                sampledFromCurve = true;
+                            }
+                            if (!sampledFromCurve)
+                            { error = "arc/circle source sketch segment could not be identified"; return false; }
+                        }
                         else
                         {
-                            double thB = Math.Atan2(b[1] - bestCy, b[0] - bestCx);
-                            double ePos = Math.Abs(Math.Atan2(Math.Sin(thB - (centerStartAngle + span)), Math.Cos(thB - (centerStartAngle + span))));
-                            double eNeg = Math.Abs(Math.Atan2(Math.Sin(thB - (centerStartAngle - span)), Math.Cos(thB - (centerStartAngle - span))));
-                            dirSign = ePos <= eNeg ? 1.0 : -1.0;
+                            double centerStartAngle = Math.Atan2(a[1] - bestCy, a[0] - bestCx);
+                            double dirSign;
+                            if (fullCircle)
+                                dirSign = sense ? 1.0 : -1.0;
+                            else
+                            {
+                                double thB = Math.Atan2(b[1] - bestCy, b[0] - bestCx);
+                                double ePos = Math.Abs(Math.Atan2(Math.Sin(thB - (centerStartAngle + span)), Math.Cos(thB - (centerStartAngle + span))));
+                                double eNeg = Math.Abs(Math.Atan2(Math.Sin(thB - (centerStartAngle - span)), Math.Cos(thB - (centerStartAngle - span))));
+                                dirSign = ePos <= eNeg ? 1.0 : -1.0;
+                            }
+                            int nSeg = Math.Max(4, Math.Min(720, (int)Math.Ceiling(Math.Abs(span) * 180.0 / Math.PI)));
+                            for (int k = 0; k <= nSeg; k++)
+                            {
+                                double t = centerStartAngle + dirSign * span * k / nSeg;
+                                samples.Add(new[] { bestCx + bestR * Math.Cos(t), bestCy + bestR * Math.Sin(t) });
+                            }
+                            samples[0] = a;
+                            samples[samples.Count - 1] = b;
+                            ej["kind"] = fullCircle ? "circle" : "arc";
+                            ej["center_uv"] = new JArray { bestCx, bestCy };
+                            ej["radius"] = bestR;
                         }
-                        int nSeg = Math.Max(4, Math.Min(720, (int)Math.Ceiling(Math.Abs(span) * 180.0 / Math.PI)));
-                        for (int k = 0; k <= nSeg; k++)
-                        {
-                            double t = centerStartAngle + dirSign * span * k / nSeg;
-                            samples.Add(new[] { bestCx + bestR * Math.Cos(t), bestCy + bestR * Math.Sin(t) });
-                        }
-                        samples[0] = a;
-                        samples[samples.Count - 1] = b;
-                        ej["kind"] = fullCircle ? "circle" : "arc";
-                        ej["center_uv"] = new JArray { bestCx, bestCy };
-                        ej["radius"] = bestR;
                     }
                     else
                     {
-                        // Never silently approximate an unknown curve as a chord.
-                        error = "unsupported_curve_type in sketch loop (curve_type=" + curveCode + ")";
-                        return false;
+                        // Sample generic curves (e.g. ellipses/splines on face boundaries) directly in sketch-local coords.
+                        const int nGenSeg = 64;
+                        var evalPts = new List<double[]>();
+                        bool evalOk = true;
+                        for (int k = 0; k <= nGenSeg; k++)
+                        {
+                            double t = uStart + (uEnd - uStart) * k / nGenSeg;
+                            double[] pt3 = null;
+                            try { pt3 = ed.Evaluate2(t, 0) as double[]; } catch { }
+                            if (pt3 == null || pt3.Length < 3)
+                                try { pt3 = cv?.Evaluate2(t, 0) as double[]; } catch { }
+                            double[] pt2;
+                            if (pt3 == null || pt3.Length < 3 || !ToLocal2(mu, m2s, pt3, out pt2))
+                            {
+                                evalOk = false;
+                                break;
+                            }
+                            evalPts.Add(pt2);
+                        }
+                        if (!evalOk || evalPts.Count < 2)
+                        {
+                            error = "unsupported_curve_type in sketch loop (curve_type=" + curveCode + ")";
+                            return false;
+                        }
+                        evalPts[0] = a;
+                        evalPts[evalPts.Count - 1] = b;
+                        samples.AddRange(evalPts);
+                        ej["kind"] = "curve";
                     }
 
                     if (segIdx >= 0)
@@ -678,14 +753,15 @@ namespace SolidworksExecution.Services
                         if (tok.Type == JTokenType.Object)
                         {
                             var obj = (JObject)tok;
-                            var ipArr = obj["interior_point"] as JArray;
+                            var ipArr = obj["interior_point"] as JArray ?? obj["point_2d"] as JArray;
                             if (ipArr != null)
                             {
-                                // New cross-kernel anchor: strict interior point in sketch-local [u, v]
-                                // meters. Never fuzzy-match or fall back to whole-sketch selection.
+                                // Cross-kernel anchor: strict interior point in sketch-local [u, v]
+                                // meters (transformed by compiler when sketch frame differs from SW native).
+                                // Never fuzzy-match or fall back to whole-sketch selection.
                                 if (ipArr.Count != 2)
                                 {
-                                    error = "anchor_unresolved: region_anchors interior_point must be [u,v] (meters, sketch_local).";
+                                    error = "anchor_unresolved: region_anchors interior_point/point_2d must be [u,v] (meters, sketch_local).";
                                     return false;
                                 }
                                 if (!ensureLocalPolys())
@@ -694,13 +770,80 @@ namespace SolidworksExecution.Services
                                     return false;
                                 }
                                 double[] ip = { (double)ipArr[0], (double)ipArr[1] };
+                                var srcIpArr = obj["source_interior_point"] as JArray;
+                                string srcNote = (srcIpArr != null && srcIpArr.Count == 2)
+                                    ? $", source_interior_point=[{(double)srcIpArr[0]:G10},{(double)srcIpArr[1]:G10}]"
+                                    : "";
+                                Func<string> describeCandidates = () =>
+                                {
+                                    var parts = new List<string>();
+                                    for (int cri = 0; cri < regionOuters.Count; cri++)
+                                    {
+                                        var outer = regionOuters[cri];
+                                        double minU = double.MaxValue, minV = double.MaxValue;
+                                        double maxU = double.MinValue, maxV = double.MinValue;
+                                        if (outer != null)
+                                        {
+                                            foreach (var pt in outer)
+                                            {
+                                                if (pt[0] < minU) minU = pt[0];
+                                                if (pt[0] > maxU) maxU = pt[0];
+                                                if (pt[1] < minV) minV = pt[1];
+                                                if (pt[1] > maxV) maxV = pt[1];
+                                            }
+                                        }
+                                        double netArea = Math.Abs(RegionAnchorMath.SignedArea(outer));
+                                        var holes = regionHoles[cri];
+                                        if (holes != null)
+                                            foreach (var h in holes)
+                                                netArea -= Math.Abs(RegionAnchorMath.SignedArea(h));
+                                        if (netArea < 0) netArea = 0;
+                                        parts.Add($"r{cri}(bbox=[{minU:G6},{minV:G6}]..[{maxU:G6},{maxV:G6}], area={netArea:G6}m2/{netArea * 1e6:G6}mm2)");
+                                    }
+                                    return string.Join("; ", parts);
+                                };
                                 string matchReason;
                                 int matchedRi = RegionAnchorMath.FindRegionContainingPoint(
                                     regionOuters, regionHoles, ip, out matchReason);
                                 if (matchedRi < 0)
                                 {
-                                    error = $"anchor_unresolved in sketch '{sketchName}': {matchReason} for interior_point=[{ip[0]:G17},{ip[1]:G17}].";
+                                    error = $"anchor_unresolved in sketch '{sketchName}': {matchReason} for interior_point=[{ip[0]:G17},{ip[1]:G17}]{srcNote}; candidates=[{describeCandidates()}].";
                                     return false;
+                                }
+                                // Validate that no exclude point / excluded region point falls inside matched region.
+                                var exPoints = new List<double[]>();
+                                var exArr = obj["exclude_points"] as JArray;
+                                if (exArr != null)
+                                {
+                                    foreach (var etok in exArr)
+                                    {
+                                        if (etok is JArray ea && ea.Count == 2)
+                                            exPoints.Add(new[] { (double)ea[0], (double)ea[1] });
+                                    }
+                                }
+                                if (exPoints.Count == 0 && obj["excluded_regions"] is JArray erArr)
+                                {
+                                    foreach (var ertok in erArr)
+                                    {
+                                        if (ertok is JObject erObj)
+                                        {
+                                            var ept = erObj["point_2d"] as JArray ?? erObj["interior_point"] as JArray;
+                                            if (ept != null && ept.Count == 2)
+                                                exPoints.Add(new[] { (double)ept[0], (double)ept[1] });
+                                        }
+                                        else if (ertok is JArray ea && ea.Count == 2)
+                                        {
+                                            exPoints.Add(new[] { (double)ea[0], (double)ea[1] });
+                                        }
+                                    }
+                                }
+                                foreach (var ep in exPoints)
+                                {
+                                    if (RegionAnchorMath.IsStrictInterior(ep[0], ep[1], regionOuters[matchedRi], regionHoles[matchedRi], 5e-8))
+                                    {
+                                        error = $"anchor_unresolved in sketch '{sketchName}': exclude_point=[{ep[0]:G10},{ep[1]:G10}] falls inside matched region r{matchedRi} for interior_point=[{ip[0]:G10},{ip[1]:G10}]{srcNote}; candidates=[{describeCandidates()}].";
+                                        return false;
+                                    }
                                 }
                                 if (wanted.Contains(matchedRi))
                                 {
