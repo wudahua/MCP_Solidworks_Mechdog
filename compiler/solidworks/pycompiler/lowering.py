@@ -1339,6 +1339,9 @@ def lower_surface_offset(node, surface_body_name=None):
         params["surface_body"] = surface_body_name
     if node.get("face_indices") is not None:
         params["face_indices"] = json.dumps([int(i) for i in node["face_indices"]])
+    odir = node.get("offset_direction")
+    if isinstance(odir, (list, tuple)) and len(odir) >= 3:
+        params["offset_direction"] = json.dumps([float(v) for v in odir[:3]])
     return [Op("surface_feature", params, "surface_offset d=%g" % params["distance"])]
 
 

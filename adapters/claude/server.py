@@ -1232,6 +1232,7 @@ def surface_feature(
     sketches: str = "",
     planes: str = "",
     face_indices: str = "",
+    offset_direction: str = "",
     edge_indices: str = "",
     extend_linear: bool = False,
     boundaries: str = "",
@@ -1307,6 +1308,8 @@ def surface_feature(
             params["surface_body"] = surface_body.strip()
         if face_indices and face_indices.strip():
             params["face_indices"] = face_indices.strip()
+        if offset_direction and offset_direction.strip():
+            params["offset_direction"] = offset_direction.strip()
     elif feature_type == "extend":
         params["distance"] = distance
         params["extend_linear"] = extend_linear

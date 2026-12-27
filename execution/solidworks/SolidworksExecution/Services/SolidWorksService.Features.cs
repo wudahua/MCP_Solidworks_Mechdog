@@ -2441,6 +2441,7 @@ namespace SolidworksExecution.Services
                 // Ensure we are NOT in sketch mode (edge features work on solid body)
                 if (modelDoc.SketchManager.ActiveSketch != null)
                     modelDoc.SketchManager.InsertSketch(true);
+                var beforeEdgeSheets = GetBodyNames(modelDoc as IPartDoc, (int)swBodyType_e.swSheetBody);
 
                 modelDoc.ClearSelection2(true);
 
@@ -3966,6 +3967,7 @@ namespace SolidworksExecution.Services
 
                 long totalEdgeMs = swEdgeTotal.ElapsedMilliseconds;
                 long createEdgeMs = Math.Max(0, totalEdgeMs - resolveMs);
+                RecordSheetLineage(modelDoc as IPartDoc, beforeEdgeSheets);
                 ExecLog.Write($"add_edge_feature timing: type={featureType} mode={selectionMode} selected={selectionSetCount} resolve_ms={resolveMs} create_ms={createEdgeMs} total_ms={totalEdgeMs}");
                 var resultGeometry = BuildBodySummary(modelDoc);
                 resultGeometry["selection_mode"] = selectionMode;

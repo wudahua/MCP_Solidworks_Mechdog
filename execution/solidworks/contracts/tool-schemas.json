@@ -1268,6 +1268,7 @@
         "sketches": "string (optional JSON array of 2 sketch names; projected_curve)",
         "planes": "string (optional JSON array of plane names; intersection_curve)",
         "face_indices": "string (optional JSON array of face indices; offset/projected_curve/intersection_curve)",
+        "offset_direction": "string (optional JSON array [x, y, z] unit/direction vector; offset — splits selected faces by outward normal sense and records sibling groups for downstream trim/delete)",
         "edge_indices": "string (optional JSON array of edge indices; extend/fill)",
         "extend_linear": "boolean (optional, default false = SameSurface, true = Linear; extend)",
         "boundaries": "string (optional JSON array of sketch/3D sketch names; fill)",

@@ -179,6 +179,10 @@ COMMANDS: list[tuple[str, list[str]]] = [
         "trim_fidelity_and_ps5_rework_v0270",
         [str(ROOT / "adapters/claude/tests/test_v0270_trim_fidelity_and_ps5_rework.py")],
     ),
+    (
+        "surface_convergence_and_offset_direction_v0271",
+        [str(ROOT / "adapters/claude/tests/test_v0271_surface_convergence.py")],
+    ),
 ]
 
 

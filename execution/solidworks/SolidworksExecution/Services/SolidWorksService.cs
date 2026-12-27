@@ -361,6 +361,7 @@ namespace SolidworksExecution.Services
                 var p = request.Params as JObject;
                 string templatePath = p != null ? p.Value<string>("template_path") : null;
                 ClosePreviousUnsavedDocumentIfRequested(p);
+                ClearBodyLineage();
 
                 if (string.IsNullOrEmpty(templatePath))
                 {
@@ -455,6 +456,7 @@ namespace SolidworksExecution.Services
                 if (!System.IO.File.Exists(filePath))
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "FILE_NOT_FOUND", $"No file at '{filePath}'.");
+                ClearBodyLineage();
 
                 // Document type from the extension. swconst values inlined as constants (ADR-018).
                 string ext = System.IO.Path.GetExtension(filePath).ToLowerInvariant();
@@ -1062,6 +1064,7 @@ namespace SolidworksExecution.Services
                 string docRef = p?.Value<string>("document");
                 string closedTitle = null;
                 int autoDismissedPrompts = 0;
+                ClearBodyLineage();
 
                 if (closeAll)
                 {

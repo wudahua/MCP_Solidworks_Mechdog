@@ -1320,6 +1320,9 @@ def validate(graph, *, require_sketch_frame=False):
                     errors.append("%s: 'face_anchors' must be a non-empty array of face anchors with near=[x,y,z]." % label)
             if node.get("reversed") is not None and not isinstance(node.get("reversed"), bool):
                 errors.append("%s: 'reversed' must be a boolean." % label)
+            odir = node.get("offset_direction")
+            if odir is not None and not _is_point3(odir):
+                errors.append("%s: 'offset_direction' must be a [x, y, z] direction vector." % label)
 
         elif ntype == "surface_extend":
             # Stage S5 (v0.15.0): Extend Surface (InsertExtendSurface)

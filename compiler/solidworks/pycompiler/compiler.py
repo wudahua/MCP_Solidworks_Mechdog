@@ -1421,9 +1421,42 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
         resolved_fidx = None
         if isinstance(node.get("face_anchors"), list) and node["face_anchors"]:
             fidx_list = []
+            _fdata_cache = None
             for anc in node["face_anchors"]:
                 try:
                     fi, _info = resolve_face_by_anchor(port, state_version, anc, node_id=node.get("id"), allow_nearest_non_planar=True)
+                    cur_area = (_info.get("area") if isinstance(_info, dict) else None)
+                    near = anc.get("near") if isinstance(anc, dict) else None
+                    if cur_area is not None and cur_area < 1.5e-5 and isinstance(near, list) and len(near) >= 3:
+                        try:
+                            if _fdata_cache is None:
+                                from .resolver import _analyze_payload
+                                _fdata_cache = _analyze_payload(port, state_version, "faces", node.get("id"), "surface_offset_sliver_upgrade")
+                            flist = _fdata_cache.get("faces") or []
+                            best_up_d, best_up_i, best_up_a = 0.006, None, 0.0
+                            for f in flist:
+                                fa = f.get("area") or 0.0
+                                if fa < 5.0 * cur_area or fa < 1.5e-4:
+                                    continue
+                                bb = f.get("bbox")
+                                if isinstance(bb, list) and len(bb) >= 6:
+                                    cx = max(bb[0], min(near[0], bb[3]))
+                                    cy = max(bb[1], min(near[1], bb[4]))
+                                    cz = max(bb[2], min(near[2], bb[5]))
+                                    d = ((cx - near[0]) ** 2 + (cy - near[1]) ** 2 + (cz - near[2]) ** 2) ** 0.5
+                                else:
+                                    pt = f.get("point") or f.get("centroid")
+                                    if not (isinstance(pt, list) and len(pt) >= 3):
+                                        continue
+                                    if abs(pt[1] - near[1]) > 0.002:
+                                        continue
+                                    d = ((pt[0] - near[0]) ** 2 + (pt[1] - near[1]) ** 2 + (pt[2] - near[2]) ** 2) ** 0.5
+                                if d < best_up_d or (abs(d - best_up_d) < 1e-4 and fa > best_up_a):
+                                    best_up_d, best_up_i, best_up_a = d, int(f.get("i", -1)), fa
+                            if best_up_i is not None and best_up_i >= 0:
+                                fi = best_up_i
+                        except Exception:
+                            pass
                     if fi not in fidx_list:
                         fidx_list.append(fi)
                 except FeatureError:

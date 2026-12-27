@@ -122,7 +122,7 @@ class TestV0220QuiddityPhase4(unittest.TestCase):
         with tempfile.NamedTemporaryFile(suffix=".step", delete=False) as tf:
             tmp_step = tf.name
         try:
-            with mock.patch.object(quiddity_adapter._quiddity, "parts", return_value=fake_parts_resp):
+            with mock.patch.object(quiddity_adapter, "_quiddity", mock.MagicMock(parts=mock.MagicMock(return_value=fake_parts_resp))):
                 skel = quiddity_adapter.extract_step_assembly_skeleton(tmp_step)
             self.assertTrue(skel["available"])
             self.assertTrue(skel["is_multi_part"])
