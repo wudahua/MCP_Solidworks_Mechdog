@@ -112,7 +112,7 @@ class TestP01ExtrudePrecision(unittest.TestCase):
             with patch.object(server, "_call_raw", side_effect=fake_call_raw):
                 summary = server.save_analysis(src)
             self.assertIn("ir=unverified", summary)
-            art_path = os.path.join(tmp, ".solidpilot", "prec_part.SLDPRT.analysis.json")
+            art_path = os.path.join(tmp, ".mechdog", "prec_part.SLDPRT.analysis.json")
             with open(art_path, encoding="utf-8") as fh:
                 artifact = json.load(fh)
 

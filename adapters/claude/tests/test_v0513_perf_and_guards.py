@@ -70,7 +70,7 @@ class TestV0513PerfAndGuards(unittest.TestCase):
 
             self.assertIn("PARTIAL_FEATURES=true", out)
             self.assertEqual(seen_limits[0], (0, 128))
-            art_path = os.path.join(td, ".solidpilot", "BigPart.SLDPRT.analysis.json")
+            art_path = os.path.join(td, ".mechdog", "BigPart.SLDPRT.analysis.json")
             with open(art_path, "r", encoding="utf-8") as fh:
                 art = json.load(fh)
             feats = art["recipe"]["features"]
@@ -129,7 +129,7 @@ class TestV0513PerfAndGuards(unittest.TestCase):
 
             self.assertIn("COMPLETED", out)
             self.assertEqual(mate_calls, [(0, 25), (2, 25)])
-            art_path = os.path.join(td, ".solidpilot", "BigAsm.SLDASM.analysis.json")
+            art_path = os.path.join(td, ".mechdog", "BigAsm.SLDASM.analysis.json")
             with open(art_path, "r", encoding="utf-8") as fh:
                 art = json.load(fh)
             self.assertEqual(art["recipe"]["mates"]["mate_count"], 3)

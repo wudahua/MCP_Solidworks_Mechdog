@@ -179,7 +179,7 @@ class TestV060Wave2(unittest.TestCase):
             with patch.object(server, "_call_raw", side_effect=fake_call_raw):
                 out = server.save_analysis(src)
             self.assertIn("COMPLETED", out)
-            art_path = os.path.join(td, ".solidpilot", "LargePart.SLDPRT.analysis.json")
+            art_path = os.path.join(td, ".mechdog", "LargePart.SLDPRT.analysis.json")
             with open(art_path, "r", encoding="utf-8") as fh:
                 art = json.load(fh)
             self.assertTrue(art["recipe"]["geometry"]["face_type_census_pending"])

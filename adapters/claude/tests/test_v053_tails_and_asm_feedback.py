@@ -67,8 +67,8 @@ class TestV053TailsAndAsmFeedback(unittest.TestCase):
                 out = server.save_analysis(root_asm, recursive=True)
             self.assertIn("COMPLETED", out)
 
-            root_art = os.path.join(td, ".solidpilot", "root.SLDASM.analysis.json")
-            sub_art = os.path.join(td, ".solidpilot", "sub.SLDASM.analysis.json")
+            root_art = os.path.join(td, ".mechdog", "root.SLDASM.analysis.json")
+            sub_art = os.path.join(td, ".mechdog", "sub.SLDASM.analysis.json")
             self.assertTrue(os.path.isfile(root_art))
             self.assertTrue(os.path.isfile(sub_art))
             with open(root_art, "r", encoding="utf-8") as fh:

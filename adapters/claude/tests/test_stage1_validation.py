@@ -272,7 +272,7 @@ class Stage1ValidationTests(unittest.TestCase):
             with mock.patch.object(server, "_call_raw", side_effect=tracking_call):
                 save_res = server.save_analysis(str(src))
                 self.assertIn("COMPLETED", save_res)
-                art_path = Path(tmp) / ".solidpilot" / "block.SLDPRT.analysis.json"
+                art_path = Path(tmp) / ".mechdog" / "block.SLDPRT.analysis.json"
                 art = json.loads(art_path.read_text(encoding="utf-8"))
                 self.assertEqual(art["evidence"]["field_status"]["bounding_box"], "EXTRACTED")
                 self.assertEqual(art["recipe"]["bbox"]["dx"], 0.04)

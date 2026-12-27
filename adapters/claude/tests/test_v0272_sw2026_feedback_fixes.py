@@ -341,7 +341,7 @@ class TestV0272SW2026FeedbackFixes(unittest.TestCase):
             with mock.patch.object(server, "_call_raw", side_effect=fake_raw):
                 server._save_assembly_analysis(asm_path, "abc123", recursive=False)
 
-            art_path = os.path.join(td, ".solidpilot", "test.SLDASM.analysis.json")
+            art_path = os.path.join(td, ".mechdog", "test.SLDASM.analysis.json")
             art = json.loads(pathlib.Path(art_path).read_text(encoding="utf-8"))
             self.assertEqual(art["recipe"]["components"]["transform_rotation_order"], "row_major")
             self.assertEqual(art["recipe"]["components"]["components"][0]["rotation_order"], "row_major")

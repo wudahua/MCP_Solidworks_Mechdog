@@ -132,7 +132,7 @@ class V059PagingCylinderMirrorTest(unittest.TestCase):
                 out = server.save_analysis(str(part))
             self.assertIn("COMPLETED", out)
             self.assertEqual(pages_seen, [0, 25])
-            art_path = Path(tmp) / ".solidpilot" / "big_part.SLDPRT.analysis.json"
+            art_path = Path(tmp) / ".mechdog" / "big_part.SLDPRT.analysis.json"
             art = json.loads(art_path.read_text(encoding="utf-8"))
             self.assertEqual(len(art["recipe"]["features"]["features"]), 30)
             self.assertEqual(art["recipe"]["features"]["equations"], ["D1=10"])

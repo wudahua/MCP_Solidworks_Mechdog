@@ -95,7 +95,7 @@ def _run_save_analysis(features, details):
 
         with mock.patch.object(server, "_call_raw", side_effect=fake_call):
             result = server.save_analysis(str(source))
-        artifact = Path(tmp) / ".solidpilot" / "part.SLDPRT.analysis.json"
+        artifact = Path(tmp) / ".mechdog" / "part.SLDPRT.analysis.json"
         return result, json.loads(artifact.read_text(encoding="utf-8")), calls
 
 

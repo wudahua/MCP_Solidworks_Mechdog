@@ -1,8 +1,8 @@
-# MCP_Solidworks_Mechdog 0.31.0
+# MCP_Solidworks_Mechdog 0.31.1
 
-![version](https://img.shields.io/badge/version-0.31.0-blue) ![license](https://img.shields.io/badge/license-AGPL--3.0-green) ![platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey) ![python](https://img.shields.io/badge/python-3.9%2B-blue) ![SolidWorks](https://img.shields.io/badge/SolidWorks-2024%20%2F%202025%20%2F%202026-orange) ![MCP](https://img.shields.io/badge/MCP-stdio-purple)
+![version](https://img.shields.io/badge/version-0.31.1-blue) ![license](https://img.shields.io/badge/license-AGPL--3.0-green) ![platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey) ![python](https://img.shields.io/badge/python-3.9%2B-blue) ![SolidWorks](https://img.shields.io/badge/SolidWorks-2024%20%2F%202025%20%2F%202026-orange) ![MCP](https://img.shields.io/badge/MCP-stdio-purple)
 
-当前正式版 **`v0.31.0`**（2026-12-28，公开工具 **84** / `search` 发现模式置顶 **5** 工具，14 个资源 + 2 个模板，离线门禁 **46/46 PASS**，实机冒烟 **23/23 PASS**，预编译执行层严格 10 文件白名单）。本版完成 **CrossCAD-IR SW 侧最后 3 项收口任务（SW-06 / SW-07 / SW-10，达成 10/10 满分收官）与代码健壮性加固**：**① SW-06 GitHub Actions CI**（新增 `.github/workflows/ci.yml`，在 `windows-latest` 上自动执行 46/46 离线门禁与官方 CrossCAD-IR L1 38/38 合规验证）；**② SW-07 许可与来源治理**（更新 `CLA.md` 对齐机械狗社区 AGPL-3.0 与 MIT Clean-Room 例外声明，新增 `PROVENANCE.md` 固化文件作者清单）；**③ SW-10 文档与配方升级**（扩充本页 CrossCAD 互通规范说明，升级 `cad-planner/recipe-usage.md` 至 `0.31.0-mechdog` 并对齐非邻接 `sweep` 与导出前自检清单）；**④ 静态防呆与证据扩面**（补齐 `server.py` `typing.Any` 导入、新增全量 AST 未定义全局名静态门禁，并在 `scripts/crosscad_evidence.py` 新增 `sweep_non_adjacent_sketch` 解析基准）。[实机冒烟基线](docs/LIVE_SMOKE_BASELINE.md) · [GitHub Release](https://github.com/wudahua/MCP_Solidworks_Mechdog/releases/tag/v0.31.0)
+当前正式版 **`v0.31.1`**（2026-12-28，公开工具 **84** / `search` 发现模式置顶 **5** 工具，14 个资源 + 2 个模板，离线门禁 **47/47 PASS**，实机冒烟 **23/23 PASS**，预编译执行层严格 10 文件白名单）。本版汇聚 **PR #4 的 4 项跨 CAD 消费端增量能力** 与 **`.mechdog` 缓存目录统一**：**① `creo-analysis/1` 单文件信封与 `crosscad-package/1` manifest 只读解包及 `source.doc_key` 闭包**（含 `payload_sha256`、CRLF 兼容哈希、路径穿越防护与 DFS 环检测）；**② Layer 1 冻结草图约束与尺寸旁路**（`FROZEN_SKETCH_CONSTRAINTS_BYPASSED` 告警，避免旋转草图架被误求解）；**③ `region_anchors` 旋转帧变换 + `point_2d` / `excluded_regions` + C# 面边界 `ICurve.CircleParams` / `Evaluate2` 采样兜底**；**④ C# `var_fillet` 多中间控制点（`IVariableFilletFeatureData2`）与曲边 `ICurve.GetClosestPointOn` 投影（单边字典序规范化，零双重翻转）**；**⑤ 统一分析工件默认目录为 `.mechdog/`**（去除上游 `.solidpilot/` 残余命名，同时保留对历史 `.solidpilot/` 的只读回退兼容）。[实机冒烟基线](docs/LIVE_SMOKE_BASELINE.md) · [GitHub Release](https://github.com/wudahua/MCP_Solidworks_Mechdog/releases/tag/v0.31.1)
 
 > 让 AI 客户端通过 MCP，直接在 SolidWorks 里创建与逆向重建**原生可编辑的参数化特征树**——不是死网格，也不是脚本录屏模拟。
 
@@ -190,7 +190,7 @@ WorkBuddy / Claude / Cursor / Codex (MCP stdio)
 只有 C# 执行层接触 SolidWorks COM；离线回归命令（已接入 `.github/workflows/ci.yml` 自动运行）：
 
 ```powershell
-# 一键全量离线门禁（46/46 PASS，含 AST 未定义全局名扫描与工作树零污染校验）
+# 一键全量离线门禁（47/47 PASS，含 AST 未定义全局名扫描与工作树零污染校验）
 & .\.venv\Scripts\python.exe .\scripts\crosscad_offline_gate.py
 
 # 全部适配器单元与契约测试（567+ 项）

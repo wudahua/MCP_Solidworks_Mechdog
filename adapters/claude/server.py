@@ -3674,10 +3674,34 @@ def _feature_graph_schema() -> str:
     return _feature_graph_schema_text("all")
 
 
+_ARTIFACT_DIR_NAME = ".mechdog"
+_LEGACY_ARTIFACT_DIR_NAME = ".solidpilot"
+
+
+def _artifact_dir_for(folder: str) -> str:
+    """Return the canonical `.mechdog` analysis artifact directory inside `folder`."""
+    return os.path.join(folder, _ARTIFACT_DIR_NAME)
+
+
+def _find_existing_artifact(cad_path: str) -> str:
+    """Return `<dir>/.mechdog/<file>.analysis.json` when present, falling back to legacy
+    `<dir>/.solidpilot/<file>.analysis.json` for read compatibility, else the `.mechdog` path."""
+    abs_path = os.path.abspath(cad_path)
+    folder = os.path.dirname(abs_path)
+    fname = os.path.basename(abs_path) + ".analysis.json"
+    primary = os.path.join(folder, _ARTIFACT_DIR_NAME, fname)
+    if os.path.isfile(primary):
+        return primary
+    legacy = os.path.join(folder, _LEGACY_ARTIFACT_DIR_NAME, fname)
+    if os.path.isfile(legacy):
+        return legacy
+    return primary
+
+
 @mcp.resource("schema://analysis-artifact", name="analysis_artifact_schema",
               mime_type="application/json",
               description="The persistent per-file analysis-artifact contract "
-                          "(.solidpilot/*.analysis.json): identity/hash, recipe, lifted parameter "
+                          "(.mechdog/*.analysis.json; legacy .solidpilot/ read fallback): identity/hash, recipe, lifted parameter "
                           "table, ir block + the formal 'verified' definition.")
 def _analysis_artifact_schema() -> str:
     return _contract_json("analysis-artifact.schema.json")
@@ -4260,7 +4284,7 @@ def save_analysis(file_path: str, auto_exit_sketch: bool = True, recursive: bool
     """Analyze a part FILE and persist its analysis ARTIFACT — the entry tool of the analysis
     pipeline. Opens the part (activates it if already open), runs the standard reads (features
     recipe + mass_properties + geometry), computes the file's sha256, and writes
-    `<folder>/.solidpilot/<filename>.analysis.json` per
+    `<folder>/.mechdog/<filename>.analysis.json` (with read-only fallback to legacy `.solidpilot/`) per
     cad-planner/contracts/analysis-artifact.schema.json.
 
     The artifact is a CACHE of the file's state at analysis time: consumers must compare
@@ -4579,7 +4603,7 @@ def save_analysis(file_path: str, auto_exit_sketch: bool = True, recursive: bool
         "notes": notes + (["material/equations extraction pending refinement"] if bbox_dict is not None else ["bbox/material/equations extraction pending refinement (A2 live pass)"]),
     }
 
-    out_dir = os.path.join(folder, ".solidpilot")
+    out_dir = _artifact_dir_for(folder)
     os.makedirs(out_dir, exist_ok=True)
     out_path = os.path.join(out_dir, os.path.basename(src) + ".analysis.json")
     try:
@@ -4704,7 +4728,7 @@ def _save_assembly_analysis(src: str, sha: str, *, recursive: bool = False, _vis
                     with open(p, "rb") as fh:
                         sub_sha = hashlib.sha256(fh.read()).hexdigest()
                     sub_summary = _save_assembly_analysis(p, sub_sha, recursive=True, _visited=visited)
-                    sub_art_path = os.path.join(os.path.dirname(os.path.abspath(p)), ".solidpilot", os.path.basename(p) + ".analysis.json")
+                    sub_art_path = _find_existing_artifact(p)
                     subassembly_artifacts.append({"source_path": p, "artifact_path": sub_art_path, "summary": sub_summary})
                 except Exception as sub_ex:  # noqa: BLE001
                     notes.append(f"subassembly save_analysis failed for '{p}': {sub_ex}")
@@ -4767,7 +4791,7 @@ def _save_assembly_analysis(src: str, sha: str, *, recursive: bool = False, _vis
         "notes": notes,
     }
 
-    out_dir = os.path.join(os.path.dirname(src), ".solidpilot")
+    out_dir = _artifact_dir_for(os.path.dirname(src))
     os.makedirs(out_dir, exist_ok=True)
     out_path = os.path.join(out_dir, os.path.basename(src) + ".analysis.json")
     try:

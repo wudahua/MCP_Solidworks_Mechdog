@@ -157,7 +157,7 @@ class V0512PythonFixesTest(unittest.TestCase):
             with mock.patch.object(server, "_call_raw", side_effect=fake_call_raw):
                 out = server.save_analysis(str(part))
             self.assertIn("COMPLETED", out)
-            art = json.loads((Path(tmp) / ".solidpilot" / "partial_part.SLDPRT.analysis.json").read_text(encoding="utf-8"))
+            art = json.loads((Path(tmp) / ".mechdog" / "partial_part.SLDPRT.analysis.json").read_text(encoding="utf-8"))
             self.assertEqual(len(art["recipe"]["features"]["features"]), 2)
             self.assertEqual(art["recipe"]["features"]["raw_failed_page"], ["TRUNCATED_NON_JSON"])
 

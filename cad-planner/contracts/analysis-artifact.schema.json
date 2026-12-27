@@ -4,7 +4,7 @@
     "version": "0.1.0-draft",
     "status": "DRAFT — Phase A / A1 (logs.md ADR-040). Field set to be validated on the drawing-samples parts during the A2 vertical slice; do not freeze before then.",
     "role": "The persistent per-file analysis artifact: what `save_analysis` writes and what the AI reads INSTEAD of re-analyzing a part. Written by the analysis pipeline (deterministic pass, optionally enriched by an AI pass per cad-planner/recipe.md); consumed by any MCP client, by rebuild_from_ir, and by the pattern matcher (A5).",
-    "location": "DECIDED (user, 2026-07-03 — A1 sign-off): one artifact per source file at `<folder>/.solidpilot/<source_filename>.analysis.json`, plus a folder-level `<folder>/.solidpilot/manifest.json` (A3).",
+    "location": "DECIDED (unified in v0.31.1): one artifact per source file at `<folder>/.mechdog/<source_filename>.analysis.json`, plus a folder-level `<folder>/.mechdog/manifest.json` (read-only backward fallback checks legacy `.solidpilot/` when `.mechdog/` is absent).",
     "discipline": "ARTIFACTS ARE A CACHE, NEVER TRUTH (source of truth = the CAD file). `identity.source_hash` + `identity.schema_version` are REQUIRED; a consumer MUST treat a hash mismatch as STALE and re-analyze. Schema evolution = REGENERATE the artifact, never migrate it (ADR-040). The `ir` block describes the part AS-ANALYZED — after any manual edit the hash changes and the whole artifact (incl. the IR) is stale."
   },
 

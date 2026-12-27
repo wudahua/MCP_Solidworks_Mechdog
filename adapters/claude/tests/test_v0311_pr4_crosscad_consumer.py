@@ -238,6 +238,27 @@ class TestPR4CrossCadConsumer(unittest.TestCase):
         self.assertIn("canonical_endpoint_order", surf_cs)
         self.assertIn("SetControlPointRadiusAtIndex", surf_cs)
 
+    def test_mechdog_artifact_dir_and_legacy_solidpilot_fallback(self):
+        with tempfile.TemporaryDirectory() as td:
+            cad_file = os.path.join(td, "sample.SLDPRT")
+            legacy_dir = os.path.join(td, ".solidpilot")
+            primary_dir = os.path.join(td, ".mechdog")
+            os.makedirs(legacy_dir, exist_ok=True)
+            legacy_art = os.path.join(legacy_dir, "sample.SLDPRT.analysis.json")
+            with open(legacy_art, "w", encoding="utf-8") as fh:
+                fh.write("{}")
+
+            # Only legacy exists -> read fallback returns legacy path
+            self.assertEqual(server._find_existing_artifact(cad_file), legacy_art)
+
+            # Once .mechdog exists -> primary .mechdog path wins
+            os.makedirs(primary_dir, exist_ok=True)
+            primary_art = os.path.join(primary_dir, "sample.SLDPRT.analysis.json")
+            with open(primary_art, "w", encoding="utf-8") as fh:
+                fh.write("{}")
+            self.assertEqual(server._find_existing_artifact(cad_file), primary_art)
+            self.assertEqual(server._artifact_dir_for(td), primary_dir)
+
 
 if __name__ == "__main__":
     unittest.main()
