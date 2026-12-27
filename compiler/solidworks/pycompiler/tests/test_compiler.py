@@ -1906,6 +1906,99 @@ def test_v027_sweep_cut_slot_closed_spline_and_gear_mate():
     assert compile_and_run(FakePort(), bad_sw).error["code"] == "VALIDATION_FAILED"
 
 
+def test_sw03_extrude_direction_basis_and_warning_bubbling():
+    """SW-03: extrude_direction_basis ('sketch_frame' vs 'canonical_datum'), inference,
+    invalid enum rejection, and node warning bubbling into result.warnings / summary()."""
+    flipped_frame = {"origin": [0.0, 0.0, 0.0], "xdir": [1.0, 0.0, 0.0], "ydir": [0.0, -1.0, 0.0]}
+    aligned_frame = {"origin": [0.0, 0.0, 0.0], "xdir": [1.0, 0.0, 0.0], "ydir": [0.0, 1.0, 0.0]}
+
+    def _make_graph(frame, *, reversed_flag, basis=None, source_cad=None, schema_version="crosscad-ir/1.0", offset=None):
+        ref = {"datum": "front"}
+        if offset is not None:
+            ref["offset"] = offset
+        g = {
+            "units": "meters",
+            "nodes": [
+                {"id": "sk1", "type": "sketch", "ref": ref, "frame": frame,
+                 "profile": [{"kind": "rectangle", "cx": 0.0, "cy": 0.0, "width": 0.06, "height": 0.04}]},
+                {"id": "pad1", "type": "extrude", "sketch": "sk1", "operation": "boss",
+                 "end": "blind", "depth": 0.02, "reversed": reversed_flag},
+            ],
+        }
+        if schema_version is not None:
+            g["schema_version"] = schema_version
+        if basis is not None:
+            g["extrude_direction_basis"] = basis
+        if source_cad is not None:
+            g["source_cad"] = source_cad
+        return g
+
+    def _extrude_reverse(port):
+        ex = next(c for c in port.calls if c[0] == "extrude_feature")
+        return bool(ex[1].get("reverse", False))
+
+    # 1) F1/F2: zero-offset flipped frame (-Z) vs measured (+Z) under sketch_frame
+    p_f1 = FakePort(sketch_frame=aligned_frame)
+    r_f1 = compile_and_run(p_f1, _make_graph(flipped_frame, reversed_flag=False, basis="sketch_frame", source_cad="creo"))
+    assert r_f1.status == "COMPLETED" and _extrude_reverse(p_f1) is True
+    assert r_f1.node_log[1]["extrude_direction_compensated"] == "SKETCH_FRAME_BASIS_ALIGNED"
+
+    p_f2 = FakePort(sketch_frame=aligned_frame)
+    r_f2 = compile_and_run(p_f2, _make_graph(flipped_frame, reversed_flag=True, basis="sketch_frame", source_cad="creo"))
+    assert r_f2.status == "COMPLETED" and _extrude_reverse(p_f2) is False
+
+    # 2) F4/N1: aligned frame (+Z) vs measured (+Z) under sketch_frame
+    p_f4 = FakePort(sketch_frame=aligned_frame)
+    assert compile_and_run(p_f4, _make_graph(aligned_frame, reversed_flag=False, basis="sketch_frame")).status == "COMPLETED"
+    assert _extrude_reverse(p_f4) is False
+
+    p_n1 = FakePort(sketch_frame=aligned_frame)
+    assert compile_and_run(p_n1, _make_graph(aligned_frame, reversed_flag=True, basis="sketch_frame")).status == "COMPLETED"
+    assert _extrude_reverse(p_n1) is True
+
+    # 3) F5: backface flipped frame (-Z) vs measured (-Z) under sketch_frame
+    no_faces = json.dumps({"face_count": 0, "faces": []})
+    bf_frame = {"origin": [0.0, 0.0, -0.01], "xdir": [1.0, 0.0, 0.0], "ydir": [0.0, -1.0, 0.0]}
+    p_f5a = FakePort(faces=no_faces, sketch_frame=bf_frame)
+    assert compile_and_run(p_f5a, _make_graph(bf_frame, reversed_flag=False, basis="sketch_frame", offset=-0.01)).status == "COMPLETED"
+    assert _extrude_reverse(p_f5a) is False
+
+    p_f5b = FakePort(faces=no_faces, sketch_frame=bf_frame)
+    assert compile_and_run(p_f5b, _make_graph(bf_frame, reversed_flag=True, basis="sketch_frame", offset=-0.01)).status == "COMPLETED"
+    assert _extrude_reverse(p_f5b) is True
+
+    # 4) F3 canonical_datum compat: flipped (-Z) vs measured (+Z) keeps reversed=False verbatim
+    p_f3 = FakePort(sketch_frame=aligned_frame)
+    r_f3 = compile_and_run(p_f3, _make_graph(flipped_frame, reversed_flag=False, basis="canonical_datum", source_cad="solidworks"))
+    assert r_f3.status == "COMPLETED" and _extrude_reverse(p_f3) is False
+
+    # 5) Auto-infer sketch_frame for crosscad-ir/* from creo/catia with warning
+    p_inf = FakePort(sketch_frame=aligned_frame)
+    r_inf = compile_and_run(p_inf, _make_graph(flipped_frame, reversed_flag=False, basis=None, source_cad="creo"))
+    assert r_inf.status == "COMPLETED" and _extrude_reverse(p_inf) is True
+    assert any("EXTRUDE_DIRECTION_BASIS_INFERRED" in w for w in r_inf.warnings)
+
+    # 6) Native SW graph (no basis, no source_cad) keeps canonical_datum verbatim
+    p_nat = FakePort(sketch_frame=aligned_frame)
+    r_nat = compile_and_run(p_nat, _make_graph(flipped_frame, reversed_flag=False, basis=None, source_cad=None, schema_version="0.8.0-mechdog-draft"))
+    assert r_nat.status == "COMPLETED" and _extrude_reverse(p_nat) is False
+    assert not any("EXTRUDE_DIRECTION_BASIS_INFERRED" in w for w in r_nat.warnings)
+
+    # 7) Invalid extrude_direction_basis fails closed with exec_calls == 0
+    p_bad = FakePort(sketch_frame=aligned_frame)
+    r_bad = compile_and_run(p_bad, _make_graph(flipped_frame, reversed_flag=False, basis="datum_normal"))
+    assert r_bad.status == "FAILED" and r_bad.error["code"] == "VALIDATION_FAILED"
+    assert r_bad.exec_calls == 0
+
+    # 8) Warning bubbling (F6 canonical_datum backface): rec["warnings"] -> result.warnings & summary()
+    p_f6 = FakePort(faces=no_faces, sketch_frame=bf_frame)
+    r_f6 = compile_and_run(p_f6, _make_graph(bf_frame, reversed_flag=True, basis="canonical_datum", source_cad="solidworks", offset=-0.01))
+    assert r_f6.status == "COMPLETED"
+    assert _extrude_reverse(p_f6) is True
+    assert r_f6.warnings and "warnings=" in r_f6.summary()
+    assert any("anti-parallel" in w for w in r_f6.warnings)
+
+
 _TESTS = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
 
 

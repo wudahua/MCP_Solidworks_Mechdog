@@ -201,31 +201,87 @@ SUPPORTED_EXTERNAL_SCHEMAS = frozenset((
     "0.8.0-mechdog-draft",
     "1.0.0",
     "crosscad-ir/1.0",
+    "crosscad-ir/1.1",
+    "crosscad-ir/1.2",
 ))
+
+REMOVED_EXTERNAL_SCHEMAS = frozenset((
+    "creo-ir/1.0",
+))
+
+# Historical internal Layer-0 draft schema strings retained for backward compatibility with
+# older SW tests and saved .analysis.json / .ir.json artifacts (never exported as Layer 1).
+_LEGACY_NATIVE_SCHEMAS = frozenset((
+    "0.0.1-draft-ir-exp",
+    "0.1",
+    "0.17.2",
+    "0.5.0-draft",
+    "0.5.1-draft",
+    "0.5.2-draft",
+    "0.5.3-draft",
+    "0.5.4-draft",
+    "0.5.5-draft",
+    "0.5.6-draft",
+    "0.6.0-draft",
+    "0.7.0-draft",
+    "0.7.1-draft",
+    "0.8.0",
+    "0.9.0-mechdog-draft",
+    "1.0",
+    "1.0.0-mechdog",
+))
+
+EXTRUDE_DIRECTION_BASES = frozenset(("canonical_datum", "sketch_frame"))
+_CROSSCAD_V11_ONLY_NODES = frozenset(("surface_revolve", "surface_sweep", "surface_offset", "surface_fill"))
+_CROSSCAD_V12_ONLY_NODES = frozenset(("surface_cut", "var_fillet"))
 
 
 def normalize_crosscad_ir(graph):
-    """S4 (v0.17.0): Lightweight adapter accepting crosscad-ir/1.0 (or native SW IR)
-    and normalizing cross-CAD conventions into SW pycompiler's canonical dict without
-    requiring any .analysis.json metadata.
+    """S4 (v0.17.0) + SW-02 (v0.29.0): Lightweight adapter accepting crosscad-ir/1.0, 1.1, 1.2
+    (or native SW IR) and normalizing cross-CAD conventions into SW pycompiler's canonical dict
+    without requiring any .analysis.json metadata.
 
     Normalizations performed (pure, non-destructive copy):
-    - Accepts schema_version in ('crosscad-ir/1.0', '0.8.0-mechdog-draft', '1.0.0')
-    - Defaults units='meters' and document_type='part' for crosscad-ir/1.0
+    - Accepts crosscad-ir/1.0, 1.1, 1.2 and native SW schemas
+    - Defaults units='meters' and document_type='part' for crosscad-ir/*
+    - Layer 1 box omitting ref/ref.datum defaults to 'front' (+Z); native SW keeps 'top' (+Y)
+    - Layer 1 sketch omitting ref but supplying frame promotes ref.plane = frame
+    - Layer 1 component placement='fixed'|'float' maps to boolean fixed when absent
     - Converts sketch circle `radius` -> `diameter = 2 * radius` when `diameter` is absent
-    - Preserves optional `extensions` metadata cleanly
+    - Preserves `extrude_direction_basis`, `source_cad`, `extensions`, `extensions_used`,
+      `extensions_required` and does NOT strip forbidden v1.2 fields before validate()
     """
     if not isinstance(graph, dict):
         return graph
     import copy
     out = copy.deepcopy(graph)
-    if out.get("schema_version") == "crosscad-ir/1.0":
+    raw_sv = out.get("schema_version")
+    is_crosscad = isinstance(raw_sv, str) and raw_sv.startswith("crosscad-ir/")
+    if is_crosscad:
         out.setdefault("units", "meters")
         out.setdefault("document_type", "part")
     for node in out.get("nodes") or []:
         if not isinstance(node, dict):
             continue
-        if node.get("type") == "sketch" and isinstance(node.get("profile"), list):
+        ntype = node.get("type")
+        if is_crosscad and ntype == "box":
+            ref = node.get("ref")
+            if ref is None:
+                node["ref"] = {"datum": "front"}
+            elif (isinstance(ref, dict) and ref.get("datum") is None
+                  and ref.get("face") is None and ref.get("plane") is None):
+                new_ref = dict(ref)
+                new_ref["datum"] = "front"
+                node["ref"] = new_ref
+        if is_crosscad and ntype == "sketch" and node.get("ref") is None:
+            fr = node.get("frame")
+            if isinstance(fr, dict) and all(k in fr for k in ("origin", "xdir", "ydir")):
+                node["ref"] = {"plane": copy.deepcopy(fr)}
+        if is_crosscad and ntype == "component" and "fixed" not in node:
+            pl = node.get("placement")
+            if pl in ("fixed", "float"):
+                node["fixed"] = (pl == "fixed")
+        if ntype == "sketch" and isinstance(node.get("profile"), list):
             for prim in node["profile"]:
                 if isinstance(prim, dict) and prim.get("kind") == "circle":
                     if prim.get("diameter") is None and isinstance(prim.get("radius"), (int, float)):
@@ -235,15 +291,77 @@ def normalize_crosscad_ir(graph):
 
 def validate(graph, *, require_sketch_frame=False):
     """Return a list of human-readable error strings ([] == structurally valid)."""
-    graph = normalize_crosscad_ir(graph)
-    errors = []
     if not isinstance(graph, dict):
         return ["graph must be a JSON object."]
+    raw_sv = graph.get("schema_version")
+    errors = []
+
+    # SW-01: Enforce schema_version whitelist (fail-closed for unknown/removed external schemas).
+    if raw_sv is not None:
+        if not isinstance(raw_sv, str) or not raw_sv.strip():
+            errors.append(
+                "UNSUPPORTED_SCHEMA_VERSION: %r (supported: %s)."
+                % (raw_sv, sorted(SUPPORTED_EXTERNAL_SCHEMAS))
+            )
+        elif raw_sv in REMOVED_EXTERNAL_SCHEMAS:
+            errors.append(
+                "IR_SCHEMA_VERSION_REMOVED: schema_version %r has been removed (supported: %s)."
+                % (raw_sv, sorted(SUPPORTED_EXTERNAL_SCHEMAS))
+            )
+        elif raw_sv not in (SUPPORTED_EXTERNAL_SCHEMAS | _LEGACY_NATIVE_SCHEMAS):
+            errors.append(
+                "UNSUPPORTED_SCHEMA_VERSION: %r (supported: %s)."
+                % (raw_sv, sorted(SUPPORTED_EXTERNAL_SCHEMAS))
+            )
+
+    graph = normalize_crosscad_ir(graph)
+    is_crosscad = isinstance(raw_sv, str) and raw_sv.startswith("crosscad-ir/")
+    is_crosscad_v12 = (raw_sv == "crosscad-ir/1.2")
 
     if graph.get("units") != "meters":
         errors.append("units must be 'meters' (got %r)." % graph.get("units"))
     if graph.get("prefer_plane") is not None and not isinstance(graph.get("prefer_plane"), bool):
         errors.append("graph.prefer_plane must be a boolean when present.")
+
+    # SW-03: Validate extrude_direction_basis enum (required in crosscad-ir/1.2).
+    edb = graph.get("extrude_direction_basis")
+    if edb is not None and edb not in EXTRUDE_DIRECTION_BASES:
+        errors.append(
+            "graph.extrude_direction_basis must be one of %s (got %r)."
+            % (sorted(EXTRUDE_DIRECTION_BASES), edb)
+        )
+    if is_crosscad_v12 and edb is None:
+        errors.append(
+            "MISSING_EXTRUDE_DIRECTION_BASIS: crosscad-ir/1.2 requires explicit "
+            "extrude_direction_basis ('canonical_datum' or 'sketch_frame')."
+        )
+
+    # SW-02: Validate extensions_used / extensions_required declarations.
+    ext_used = graph.get("extensions_used")
+    ext_req = graph.get("extensions_required")
+    if ext_used is not None:
+        if not isinstance(ext_used, list) or not all(isinstance(x, str) and x.strip() for x in ext_used):
+            errors.append("graph.extensions_used must be an array of non-empty namespace strings.")
+            ext_used = None
+    if ext_req is not None:
+        if not isinstance(ext_req, list) or not all(isinstance(x, str) and x.strip() for x in ext_req):
+            errors.append("graph.extensions_required must be an array of non-empty namespace strings.")
+            ext_req = None
+        else:
+            for ns in ext_req:
+                if ns != "solidworks":
+                    errors.append(
+                        "EXTENSION_REQUIRED_UNSUPPORTED: extension namespace %r is required "
+                        "but unsupported by SolidWorks." % ns
+                    )
+    declared_ext_ns = set(ext_used or []) | set(ext_req or [])
+    if is_crosscad_v12 and isinstance(graph.get("extensions"), dict):
+        for ns in graph["extensions"]:
+            if ns not in declared_ext_ns:
+                errors.append(
+                    "UNDECLARED_EXTENSION: extension namespace %r used without listing in "
+                    "extensions_used/extensions_required." % ns
+                )
 
     strict_frame = bool(
         require_sketch_frame
@@ -302,6 +420,25 @@ def validate(graph, *, require_sketch_frame=False):
             continue
 
         label = "%s (%s '%s')" % (where, ntype, nid)
+
+        # SW-02: Profile version node gating & node-level undeclared extension check.
+        if raw_sv == "crosscad-ir/1.0" and ntype in (_CROSSCAD_V11_ONLY_NODES | _CROSSCAD_V12_ONLY_NODES):
+            errors.append(
+                "%s: UNSUPPORTED_NODE_IN_PROFILE — '%s' requires crosscad-ir/1.1+ (got %s)."
+                % (label, ntype, raw_sv)
+            )
+        elif raw_sv == "crosscad-ir/1.1" and ntype in _CROSSCAD_V12_ONLY_NODES:
+            errors.append(
+                "%s: UNSUPPORTED_NODE_IN_PROFILE — '%s' requires crosscad-ir/1.2 (got %s)."
+                % (label, ntype, raw_sv)
+            )
+        if is_crosscad_v12 and isinstance(node.get("extensions"), dict):
+            for ns in node["extensions"]:
+                if ns not in declared_ext_ns:
+                    errors.append(
+                        "%s: UNDECLARED_EXTENSION: extension namespace %r used without listing in "
+                        "extensions_used/extensions_required." % (label, ns)
+                    )
 
         if ntype == "box":
             _check_datum(node, label, errors)
@@ -1124,6 +1261,8 @@ def validate(graph, *, require_sketch_frame=False):
                               "3 translation (meters) + scale) — the reader's exact layout." % label)
             if node.get("fixed") is not None and not isinstance(node.get("fixed"), bool):
                 errors.append("%s: 'fixed' must be a boolean." % label)
+            if node.get("placement") is not None and node.get("placement") not in ("fixed", "float"):
+                errors.append("%s: 'placement' must be 'fixed' or 'float' (got %r)." % (label, node.get("placement")))
             if node.get("config") is not None and not isinstance(node.get("config"), str):
                 errors.append("%s: 'config' must be a string (referenced configuration name)." % label)
             inst_name = node.get("instance_name")
@@ -1618,12 +1757,24 @@ def validate(graph, *, require_sketch_frame=False):
                 errors.append("%s: 'option' must be 'delete', 'delete_and_patch', or 'delete_and_fill' (got %r)." % (label, opt))
 
         elif ntype == "surface_cut":
-            # Wave S5-B (v0.15.1): Cut With Surface (InsertCutSurface)
+            # Wave S5-B (v0.15.1) + SW-02 (v0.29.0 CrossCAD-IR v1.2 side enum): Cut With Surface (InsertCutSurface)
             surf = node.get("surface")
             if not isinstance(surf, str) or seen.get(surf) not in SURFACE_PRODUCERS:
                 errors.append("%s: 'surface' (%r) must reference an earlier surface-producing node." % (label, surf))
-            if node.get("flip") is not None and not isinstance(node.get("flip"), bool):
-                errors.append("%s: 'flip' must be a boolean." % label)
+            side = node.get("side")
+            if side is not None and side not in ("positive", "negative"):
+                errors.append("%s: INVALID_ENUM — 'side' must be 'positive' or 'negative' (got %r)." % (label, side))
+            if is_crosscad_v12:
+                if "flip" in node or "flip_side" in node:
+                    errors.append(
+                        "%s: CROSSCAD_PROFILE_INVALID — Layer 1 surface_cut forbids 'flip'/'flip_side'; "
+                        "use side='positive'|'negative'." % label
+                    )
+            else:
+                if "flip_side" in node:
+                    errors.append("%s: 'flip_side' is not supported; use 'flip' (Layer 0) or 'side' (Layer 1)." % label)
+                if node.get("flip") is not None and not isinstance(node.get("flip"), bool):
+                    errors.append("%s: 'flip' must be a boolean." % label)
 
         elif ntype == "split_line":
             # Wave S5-B (v0.15.1) + v0.16.1 (P1-5) + v0.20.0 (face anchors): Projection OR Silhouette Split Line
@@ -1673,16 +1824,77 @@ def validate(graph, *, require_sketch_frame=False):
                 errors.append("%s: 'reversed' must be a boolean." % label)
 
         elif ntype == "var_fillet":
-            # Wave S5-B (v0.15.1) + v0.20.0 (edge anchors): Variable Radius Fillet (FeatureFillet3 Ftyp=1)
+            # Wave S5-B (v0.15.1) + v0.20.0 (edge anchors) + SW-02 (v0.29.0 CrossCAD-IR v1.2 Option A)
             eidx = node.get("edge_indices")
             eanc = node.get("edges")
-            has_eidx = isinstance(eidx, list) and len(eidx) > 0 and all(isinstance(i, int) and not isinstance(i, bool) and i >= 0 for i in eidx)
-            has_eanc = isinstance(eanc, list) and len(eanc) > 0 and all(isinstance(a, dict) and _is_point3(a.get("near")) for a in eanc)
-            if not (has_eidx or has_eanc):
-                errors.append("%s: requires non-empty 'edge_indices' (int[]) or 'edges' ([{near:[x,y,z]}])." % label)
-            radii = node.get("radii")
-            if not isinstance(radii, list) or len(radii) < 2 or not all(_is_pos_number(r) for r in radii):
-                errors.append("%s: 'radii' must be an array of >= 2 positive numbers (meters)." % label)
+
+            def _validate_vf_control_points(cps):
+                if not isinstance(cps, list) or len(cps) < 2:
+                    errors.append("%s: 'control_points' must be an array of >= 2 control point objects." % label)
+                    return
+                for ci, cp in enumerate(cps):
+                    if not isinstance(cp, dict):
+                        errors.append("%s.control_points[%d]: must be an object." % (label, ci))
+                        continue
+                    if not _is_pos_number(cp.get("radius")):
+                        errors.append("%s.control_points[%d]: 'radius' must be a positive number (meters)." % (label, ci))
+                    has_ratio = cp.get("ratio") is not None
+                    has_pt = cp.get("point") is not None
+                    if has_ratio == has_pt:
+                        errors.append("%s.control_points[%d]: specify strictly ONE of 'ratio' ([0,1]) or 'point' ([x,y,z])." % (label, ci))
+                    elif has_ratio and (not _is_number(cp.get("ratio")) or not (0.0 <= float(cp["ratio"]) <= 1.0)):
+                        errors.append("%s.control_points[%d]: 'ratio' must be a number in [0, 1]." % (label, ci))
+                    elif has_pt and not _is_point3(cp.get("point")):
+                        errors.append("%s.control_points[%d]: 'point' must be a 3D point [x, y, z] in meters." % (label, ci))
+
+            has_cps = node.get("control_points") is not None
+            has_se = (node.get("start_radius") is not None) or (node.get("end_radius") is not None)
+            has_radii = node.get("radii") is not None
+            if is_crosscad_v12:
+                if eidx is not None:
+                    errors.append("%s: TOPOLOGY_INDEX_IN_EXCHANGE — Layer 1 var_fillet forbids 'edge_indices'; use 'edges' geometric anchors." % label)
+                if not isinstance(eanc, list) or len(eanc) == 0:
+                    errors.append("%s: Layer 1 var_fillet requires non-empty 'edges' ([{near:[x,y,z]}])." % label)
+                else:
+                    for ei, a in enumerate(eanc):
+                        if not isinstance(a, dict):
+                            errors.append("%s.edges[%d]: must be an object." % (label, ei))
+                            continue
+                        if "edge_index" in a:
+                            errors.append("%s.edges[%d]: TOPOLOGY_INDEX_IN_EXCHANGE — 'edge_index' is forbidden in Layer 1." % (label, ei))
+                        elif not _is_point3(a.get("near")):
+                            errors.append("%s.edges[%d]: 'near' must be a 3D point [x, y, z] in meters." % (label, ei))
+                if has_radii:
+                    errors.append(
+                        "%s: CROSSCAD_PROFILE_INVALID — Layer 1 var_fillet forbids 'radii'; "
+                        "use 'control_points' or 'start_radius'+'end_radius'." % label
+                    )
+                if has_cps and has_se:
+                    errors.append("%s: MIXED_RADIUS_FORMS — 'control_points' and 'start_radius'/'end_radius' are mutually exclusive." % label)
+                elif has_cps:
+                    _validate_vf_control_points(node.get("control_points"))
+                elif has_se:
+                    if not _is_pos_number(node.get("start_radius")) or not _is_pos_number(node.get("end_radius")):
+                        errors.append("%s: both 'start_radius' and 'end_radius' must be positive numbers (meters)." % label)
+                else:
+                    errors.append("%s: Layer 1 var_fillet requires either 'control_points' or 'start_radius'+'end_radius'." % label)
+            else:
+                has_eidx = isinstance(eidx, list) and len(eidx) > 0 and all(isinstance(i, int) and not isinstance(i, bool) and i >= 0 for i in eidx)
+                has_eanc = isinstance(eanc, list) and len(eanc) > 0 and all(isinstance(a, dict) and _is_point3(a.get("near")) for a in eanc)
+                if not (has_eidx or has_eanc):
+                    errors.append("%s: requires non-empty 'edge_indices' (int[]) or 'edges' ([{near:[x,y,z]}])." % label)
+                forms = sum(1 for x in (has_radii, has_cps, has_se) if x)
+                if forms > 1:
+                    errors.append("%s: MIXED_RADIUS_FORMS — 'radii', 'control_points', and 'start_radius'/'end_radius' are mutually exclusive." % label)
+                elif has_cps:
+                    _validate_vf_control_points(node.get("control_points"))
+                elif has_se:
+                    if not _is_pos_number(node.get("start_radius")) or not _is_pos_number(node.get("end_radius")):
+                        errors.append("%s: both 'start_radius' and 'end_radius' must be positive numbers (meters)." % label)
+                else:
+                    radii = node.get("radii")
+                    if not isinstance(radii, list) or len(radii) < 2 or not all(_is_pos_number(r) for r in radii):
+                        errors.append("%s: 'radii' must be an array of >= 2 positive numbers (meters)." % label)
             if node.get("propagate_tangent") is not None and not isinstance(node.get("propagate_tangent"), bool):
                 errors.append("%s: 'propagate_tangent' must be a boolean." % label)
 

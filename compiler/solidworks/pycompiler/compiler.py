@@ -51,6 +51,8 @@ class CompileResult(object):
             "active_document": self.active_document,
             "elapsed_s": self.elapsed_s,
             "warnings": self.warnings,
+            "warning_count": len(self.warnings),
+            "warnings_truncated": False,
             "error": self.error,
             "node_log": self.node_log,
         }
@@ -58,7 +60,13 @@ class CompileResult(object):
     def summary(self):
         """One-line human-readable summary for the MCP result string."""
         doc_part = (" | document=%s" % self.active_document) if self.active_document else ""
-        warn_part = (" | warnings=%d (%s)" % (len(self.warnings), "; ".join(self.warnings[:3]))) if self.warnings else ""
+        if self.warnings:
+            shown = "; ".join(self.warnings[:3])
+            if len(self.warnings) > 3:
+                shown += "; +%d more" % (len(self.warnings) - 3)
+            warn_part = " | warnings=%d (%s)" % (len(self.warnings), shown)
+        else:
+            warn_part = ""
         if self.status == "COMPLETED":
             return ("COMPLETED | IR built %d/%d nodes | exec_calls=%d%s | elapsed=%.2fs%s"
                     % (self.nodes_completed, self.nodes_total, self.exec_calls, doc_part, self.elapsed_s, warn_part))
@@ -315,6 +323,49 @@ def _save_checkpoint(ckpt_path, payload):
     os.replace(tmp, full)
 
 
+def _unit_normal_from_frame(frame):
+    """Return unit normal [nx, ny, nz] = normalize(xdir x ydir) from a sketch frame dict, or None."""
+    if not isinstance(frame, dict):
+        return None
+    xd = frame.get("xdir")
+    yd = frame.get("ydir")
+    if not (isinstance(xd, list) and len(xd) >= 3 and isinstance(yd, list) and len(yd) >= 3):
+        return None
+    nx = float(xd[1]) * float(yd[2]) - float(xd[2]) * float(yd[1])
+    ny = float(xd[2]) * float(yd[0]) - float(xd[0]) * float(yd[2])
+    nz = float(xd[0]) * float(yd[1]) - float(xd[1]) * float(yd[0])
+    mag = math.sqrt(nx * nx + ny * ny + nz * nz)
+    if mag < 1e-12:
+        return None
+    return [nx / mag, ny / mag, nz / mag]
+
+
+def _resolve_extrude_direction_basis(graph):
+    """SW-03: Determine effective extrude_direction_basis and optional advisory warning."""
+    edb = graph.get("extrude_direction_basis")
+    if edb in ("sketch_frame", "canonical_datum"):
+        return edb, None
+    sv = str(graph.get("schema_version") or "")
+    src = str(graph.get("source_cad") or "").strip().lower()
+    if sv.startswith("crosscad-ir/") and src in ("creo", "catia"):
+        return "sketch_frame", "graph: EXTRUDE_DIRECTION_BASIS_INFERRED: sketch_frame"
+    return "canonical_datum", None
+
+
+def _bubble_node_warnings(result, nid, rec):
+    """SW-03: Bubble per-node rec['warnings'] up to result.warnings (deduplicated)."""
+    for w in rec.get("warnings") or []:
+        w_str = str(w)
+        if nid and not (
+            w_str.startswith(f"node {nid}:")
+            or w_str.startswith(f"{nid}:")
+            or w_str.startswith("graph:")
+        ):
+            w_str = f"{nid}: {w_str}"
+        if w_str not in result.warnings:
+            result.warnings.append(w_str)
+
+
 def compile_and_run(port, graph, *, require_sketch_frame=False,
                     checkpoint_path=None, resume=False,
                     _subassembly_cache=None, _depth=0):
@@ -358,6 +409,16 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                 result.elapsed_s = round(time.monotonic() - t_run_start, 3)
                 return result
 
+    # SW-03: Resolve extrude_direction_basis & SW-02: warn on ignored non-SW extensions_used.
+    extrude_basis, basis_warn = _resolve_extrude_direction_basis(graph)
+    if basis_warn and basis_warn not in result.warnings:
+        result.warnings.append(basis_warn)
+    for ns in graph.get("extensions_used") or []:
+        if isinstance(ns, str) and ns != "solidworks":
+            ew = f"graph: EXTENSION_IGNORED:{ns}"
+            if ew not in result.warnings:
+                result.warnings.append(ew)
+
     nodes = graph["nodes"]
     result.nodes_total = len(nodes)
 
@@ -374,8 +435,10 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
     # (lowering.node_feature — e.g. a circular_pattern's seed), localization-proof.
     node_features = {}
     node_defs = {}
-    sketch_normal_flipped = {}  # sketch node id -> True when measured_frame normal is anti-parallel to canonical datum normal
-    sketch_frame_fns = {}       # v0.9.16: sketch node id -> 2D frame transform fn (so revolve.axis transforms identically)
+    sketch_normal_flipped = {}    # sketch node id -> True when measured_frame normal is anti-parallel to canonical datum normal
+    sketch_declared_normals = {}  # SW-03: sketch node id -> unit normal from declared sketch.frame
+    sketch_measured_normals = {}  # SW-03: sketch node id -> unit normal from create_sketch measured_frame
+    sketch_frame_fns = {}         # v0.9.16: sketch node id -> 2D frame transform fn (so revolve.axis transforms identically)
     component_entity_cache = {}
     subassembly_cache = {} if _subassembly_cache is None else _subassembly_cache
     ckpt_file = os.path.abspath(checkpoint_path) if checkpoint_path else None
@@ -732,28 +795,65 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                     params = dict(params)
                     params["axis_x1"], params["axis_y1"] = nx1, ny1
                     params["axis_x2"], params["axis_y2"] = nx2, ny2
-                # v0.8.3 / v0.8.5 (P0-1): ReadExtrude normalizes `reversed` to the canonical +datum normal
-                # (Front=+Z, Top=+Y, Right=+X). Only apply automatic FLIPPED_FACE_NORMAL compensation when
-                # the graph explicitly declares `auto_generated: true` (emitted by thin_ir_mapper) or
-                # `compensate_flipped_face_normal: true`. Legacy/hand-authored IRs already encode verified
-                # `reversed` values verbatim and must NEVER be silently inverted (fixes v0.8.4 Wheel n8/n10 regression).
+                # SW-03: Resolve extrude direction via extrude_direction_basis ('sketch_frame' vs 'canonical_datum').
+                # - 'sketch_frame': align desired world direction (+/- n_declared) against create_sketch's measured
+                #   normal n_measured so zero-offset flipped frames (e.g. Creo F1/F2) extrude in the declared direction.
+                # - 'canonical_datum': preserve historical v0.8.3/v0.8.5 behavior verbatim (Wheel n8/n10 zero regression).
                 if (
                     ntype == "extrude"
                     and op.tool == "extrude_feature"
                     and node.get("end", "blind") not in ("mid_plane", "through_all_both")
-                    and sketch_normal_flipped.get(node.get("sketch")) is True
                 ):
-                    if bool(graph.get("auto_generated")) or bool(graph.get("compensate_flipped_face_normal")):
-                        params = dict(params)
-                        params["reverse"] = not bool(params.get("reverse"))
-                        rec["extrude_direction_compensated"] = "FLIPPED_FACE_NORMAL"
-                    else:
-                        warn = (
-                            f"node {nid}: sketch '{node.get('sketch')}' landed on a face whose normal is "
-                            "anti-parallel to the canonical datum normal; keeping explicit `reversed` verbatim "
-                            "(set graph.auto_generated=true or compensate_flipped_face_normal=true to auto-flip)."
-                        )
-                        rec.setdefault("warnings", []).append(warn)
+                    if extrude_basis == "sketch_frame":
+                        if bool(graph.get("auto_generated")) or bool(graph.get("compensate_flipped_face_normal")):
+                            rec.setdefault("warnings", []).append(
+                                "extrude_direction_basis='sketch_frame' takes precedence over "
+                                "auto_generated/compensate_flipped_face_normal"
+                            )
+                        sk_id = node.get("sketch")
+                        n_decl = sketch_declared_normals.get(sk_id)
+                        n_meas = sketch_measured_normals.get(sk_id)
+                        if n_decl is not None and n_meas is not None:
+                            reversed_flag = bool(node.get("reversed", False))
+                            desired_dir = [-c for c in n_decl] if reversed_flag else list(n_decl)
+                            dot_dn = (
+                                desired_dir[0] * n_meas[0]
+                                + desired_dir[1] * n_meas[1]
+                                + desired_dir[2] * n_meas[2]
+                            )
+                            if abs(dot_dn) < 0.9:
+                                rec.setdefault("warnings", []).append(
+                                    "SKETCH_FRAME_NORMAL_NON_COLLINEAR: dot=%.6f between declared "
+                                    "and measured sketch normals" % dot_dn
+                                )
+                            effective_reverse = (dot_dn < 0.0)
+                            params = dict(params)
+                            params["reverse"] = effective_reverse
+                            rec["extrude_direction_resolution"] = {
+                                "basis": "sketch_frame",
+                                "input_reversed": reversed_flag,
+                                "effective_reverse": effective_reverse,
+                                "dot": round(dot_dn, 6),
+                            }
+                            if effective_reverse != reversed_flag:
+                                rec["extrude_direction_compensated"] = "SKETCH_FRAME_BASIS_ALIGNED"
+                        else:
+                            rec.setdefault("warnings", []).append(
+                                "SKETCH_FRAME_BASIS_UNAVAILABLE: missing declared or measured sketch "
+                                "normal for '%s'" % sk_id
+                            )
+                    elif sketch_normal_flipped.get(node.get("sketch")) is True:
+                        if bool(graph.get("auto_generated")) or bool(graph.get("compensate_flipped_face_normal")):
+                            params = dict(params)
+                            params["reverse"] = not bool(params.get("reverse"))
+                            rec["extrude_direction_compensated"] = "FLIPPED_FACE_NORMAL"
+                        else:
+                            warn = (
+                                f"node {nid}: sketch '{node.get('sketch')}' landed on a face whose normal is "
+                                "anti-parallel to the canonical datum normal; keeping explicit `reversed` verbatim "
+                                "(set graph.auto_generated=true or compensate_flipped_face_normal=true to auto-flip)."
+                            )
+                            rec.setdefault("warnings", []).append(warn)
                 if op.tool == "add_sketch_entities" and isinstance(params.get("segments"), list):
                     resp = port.execute(op.tool, params, sv)
                     result.exec_calls += 1
@@ -791,21 +891,20 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                     _ref_obj = node.get("ref") if isinstance(node.get("ref"), dict) else {}
                     _dk = _ref_obj.get("datum")
                     _meas = ((resp.get("result_geometry") or {}).get("frame"))
+                    _src_fr = node.get("frame") or _ref_obj.get("frame")
+                    _n_decl = _unit_normal_from_frame(_src_fr)
+                    if nid and _n_decl is not None:
+                        sketch_declared_normals[nid] = _n_decl
+                    _n_meas = _unit_normal_from_frame(_meas)
+                    if nid and _n_meas is not None:
+                        sketch_measured_normals[nid] = _n_meas
                     if (
                         nid
                         and _dk in _CANONICAL_DATUM_BASIS
-                        and isinstance(_meas, dict)
-                        and isinstance(_meas.get("xdir"), list) and len(_meas["xdir"]) >= 3
-                        and isinstance(_meas.get("ydir"), list) and len(_meas["ydir"]) >= 3
+                        and _n_meas is not None
                     ):
-                        _xd, _yd = _meas["xdir"], _meas["ydir"]
-                        _mn = [
-                            _xd[1] * _yd[2] - _xd[2] * _yd[1],
-                            _xd[2] * _yd[0] - _xd[0] * _yd[2],
-                            _xd[0] * _yd[1] - _xd[1] * _yd[0],
-                        ]
                         _cn = _CANONICAL_DATUM_BASIS[_dk][2]
-                        if (_mn[0] * _cn[0] + _mn[1] * _cn[1] + _mn[2] * _cn[2]) < -0.9:
+                        if (_n_meas[0] * _cn[0] + _n_meas[1] * _cn[1] + _n_meas[2] * _cn[2]) < -0.9:
                             sketch_normal_flipped[nid] = True
                             rec["sketch_normal_flipped"] = True
                 if op.tool in ("create_sketch", "create_3d_sketch"):
@@ -929,6 +1028,7 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                 rec["feature_name"] = node_features[nid]
             rec["elapsed_s"] = round(time.monotonic() - t_node_start, 3)
             rec["status"] = "COMPLETED"
+            _bubble_node_warnings(result, nid, rec)
             result.node_log.append(rec)
             result.nodes_completed += 1
             if ckpt_file:
@@ -945,6 +1045,7 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                 except OSError as ck_ex:
                     result.warnings.append("checkpoint write warning: %s" % ck_ex)
         except FeatureError as fe:
+            _bubble_node_warnings(result, nid, rec)
             rec["elapsed_s"] = round(time.monotonic() - t_node_start, 3)
             rec["status"] = "FAILED"
             result.node_log.append(rec)
@@ -958,6 +1059,7 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
             result.elapsed_s = round(time.monotonic() - t_run_start, 3)
             return result
         except Exception as ex:  # never let a bug crash the host; report it as a clean failure
+            _bubble_node_warnings(result, nid, rec)
             rec["elapsed_s"] = round(time.monotonic() - t_node_start, 3)
             rec["status"] = "FAILED"
             result.node_log.append(rec)

@@ -1605,11 +1605,18 @@ def lower_delete_face(node):
 
 
 def lower_surface_cut(node, surface_body_name):
-    """surface_cut -> surface_finish_feature(operation='surface_cut')."""
+    """surface_cut -> surface_finish_feature(operation='surface_cut').
+    SW-02 (CrossCAD-IR v1.2, live-calibrated on SW2024 SP4): InsertCutSurface(flip=False) cuts the
+    -normal side, so canonical `side` ('positive'|'negative') maps to flip = (side == 'positive')
+    (default 'positive' -> flip=True). Preserves Layer 0 boolean `flip` when `side` is absent."""
+    if node.get("side") is not None:
+        flip = (str(node["side"]).strip().lower() == "positive")
+    else:
+        flip = bool(node.get("flip", False))
     params = {
         "operation": "surface_cut",
         "surface_body": surface_body_name,
-        "flip": bool(node.get("flip", False)),
+        "flip": flip,
         "keep_piece_index": int(node.get("keep_piece_index", 0)),
     }
     return [Op("surface_finish_feature", params, "surface_cut %s flip=%s" % (surface_body_name, params["flip"]))]
@@ -1666,14 +1673,27 @@ def lower_move_face(node):
 
 
 def lower_var_fillet(node):
-    """var_fillet -> surface_finish_feature(operation='var_fillet')."""
+    """var_fillet -> surface_finish_feature(operation='var_fillet').
+    SW-02 (CrossCAD-IR v1.2 Option A): accepts Layer 0 `radii` or Layer 1 `control_points` /
+    `start_radius`+`end_radius`."""
+    if isinstance(node.get("radii"), list):
+        radii_vals = [float(r) for r in node["radii"]]
+    elif node.get("start_radius") is not None and node.get("end_radius") is not None:
+        radii_vals = [float(node["start_radius"]), float(node["end_radius"])]
+    elif isinstance(node.get("control_points"), list):
+        cps = list(node["control_points"])
+        if all(isinstance(cp, dict) and cp.get("ratio") is not None for cp in cps):
+            cps.sort(key=lambda cp: float(cp["ratio"]))
+        radii_vals = [float(cp["radius"]) for cp in cps]
+    else:
+        radii_vals = []
     params = {
         "operation": "var_fillet",
         "edge_indices": json.dumps([int(i) for i in node["edge_indices"]]),
-        "radii": json.dumps([float(r) for r in node["radii"]]),
+        "radii": json.dumps(radii_vals),
         "propagate_tangent": bool(node.get("propagate_tangent", True)),
     }
-    return [Op("surface_finish_feature", params, "var_fillet radii=%s" % node["radii"])]
+    return [Op("surface_finish_feature", params, "var_fillet radii=%s" % radii_vals)]
 
 
 def lower_ruled_surface(node, surface_body_name=None):
