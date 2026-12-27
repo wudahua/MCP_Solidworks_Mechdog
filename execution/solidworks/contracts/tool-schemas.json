@@ -515,6 +515,7 @@
       "params": {
         "save": "boolean (true to save before closing, false to discard changes)",
         "close_all": "boolean (optional, default false - close ALL open documents incl. invisibly-loaded component docs via CloseAllDocuments(true); a per-active-doc close loop can never reach those, and a lingering same-TITLE doc blocks opening another folder's part (error 65536) and locks files",
+        "close_all_unsaved": "boolean (optional, default false - close ONLY unsaved temporary documents with empty disk path, never touching saved files)",
         "document": "string (optional — title or full path of a specific open document to close without closing others)"
       }
     },

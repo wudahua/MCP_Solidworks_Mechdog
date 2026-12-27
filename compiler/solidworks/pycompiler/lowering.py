@@ -95,14 +95,47 @@ def lower_sketch(node, face_index=None, auto_dimension_default=False, fully_defi
     offset = _offset(node)
     ops = []
     if isinstance(fixed_plane, dict):
-        ops.append(Op("add_reference_geometry", {
-            "type": "plane",
-            "origin_json": json.dumps([float(v) for v in fixed_plane["origin"]]),
-            "xdir_json": json.dumps([float(v) for v in fixed_plane["xdir"]]),
-            "ydir_json": json.dumps([float(v) for v in fixed_plane["ydir"]]),
-        }, "sketch: fixed arbitrary plane via CreatePlaneFixed2"))
-        ops.append(Op("create_sketch", {"plane": FROM_PREV_FEATURE, "on_face": False},
-                      "sketch on the created fixed plane"))
+        # v0.27.2 (N18): Route axis-aligned fixed planes through standard datum offset planes
+        # (CreatePlaneFixed2 can mirror/flip YZ negative offsets in SW2026); keep CreatePlaneFixed2
+        # for truly tilted non-axis-aligned planes.
+        _fo = [float(v) for v in fixed_plane["origin"][:3]]
+        _fx = [float(v) for v in fixed_plane["xdir"][:3]]
+        _fy = [float(v) for v in fixed_plane["ydir"][:3]]
+        _fn = [
+            _fx[1] * _fy[2] - _fx[2] * _fy[1],
+            _fx[2] * _fy[0] - _fx[0] * _fy[2],
+            _fx[0] * _fy[1] - _fx[1] * _fy[0],
+        ]
+        _fn_len = (_fn[0] ** 2 + _fn[1] ** 2 + _fn[2] ** 2) ** 0.5
+        _aligned_datum = None
+        _aligned_off = 0.0
+        if _fn_len > 1e-9:
+            _nu = [c / _fn_len for c in _fn]
+            if abs(abs(_nu[0]) - 1.0) < 1e-7 and abs(_nu[1]) < 1e-7 and abs(_nu[2]) < 1e-7:
+                _aligned_datum, _aligned_off = "Right Plane", _fo[0]
+            elif abs(abs(_nu[1]) - 1.0) < 1e-7 and abs(_nu[0]) < 1e-7 and abs(_nu[2]) < 1e-7:
+                _aligned_datum, _aligned_off = "Top Plane", _fo[1]
+            elif abs(abs(_nu[2]) - 1.0) < 1e-7 and abs(_nu[0]) < 1e-7 and abs(_nu[1]) < 1e-7:
+                _aligned_datum, _aligned_off = "Front Plane", _fo[2]
+        if _aligned_datum is not None:
+            if abs(_aligned_off) < 1e-9:
+                ops.append(Op("create_sketch", {"plane": _aligned_datum, "on_face": False},
+                              "sketch on axis-aligned datum " + _aligned_datum))
+            else:
+                ops.append(Op("add_reference_geometry",
+                              {"type": "plane", "ref_plane_name": _aligned_datum, "offset": _aligned_off},
+                              "sketch: axis-aligned offset plane %s %+g m" % (_aligned_datum, _aligned_off)))
+                ops.append(Op("create_sketch", {"plane": FROM_PREV_FEATURE, "on_face": False},
+                              "sketch on the created offset plane"))
+        else:
+            ops.append(Op("add_reference_geometry", {
+                "type": "plane",
+                "origin_json": json.dumps(_fo),
+                "xdir_json": json.dumps(_fx),
+                "ydir_json": json.dumps(_fy),
+            }, "sketch: fixed arbitrary plane via CreatePlaneFixed2"))
+            ops.append(Op("create_sketch", {"plane": FROM_PREV_FEATURE, "on_face": False},
+                          "sketch on the created fixed plane"))
     elif face_index is not None:
         ops.append(Op("create_sketch", {"on_face": True, "face_index": int(face_index)},
                       "sketch on the existing face #%d at %s %+g m"

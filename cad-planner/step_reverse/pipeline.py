@@ -18,6 +18,30 @@ from .report import build_step_reverse_report
 from .verifier import audit_native_tree, verify_gate_e_editability, verify_gate_f_reload
 
 
+def _norm_long_path(path: str) -> str:
+    """Resolve Windows 8.3 short paths (e.g. ADMINI~1 -> Administrator) including non-existent leaf names."""
+    if not path:
+        return ""
+    p = os.path.abspath(str(path))
+    try:
+        rp = os.path.realpath(p)
+        if os.path.exists(p):
+            return rp
+        cur = p
+        tail: list[str] = []
+        while True:
+            parent = os.path.dirname(cur)
+            if not parent or parent == cur:
+                break
+            tail.append(os.path.basename(cur))
+            cur = parent
+            if os.path.exists(cur):
+                return os.path.join(os.path.realpath(cur), *reversed(tail))
+        return rp
+    except OSError:
+        return p
+
+
 def _repo_version() -> str:
     try:
         vpath = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "VERSION"))
@@ -55,6 +79,11 @@ def run_step_to_sldprt(
     for L5 native parametric editability) and audits Gates D/E/F.
     """
     t0 = time.monotonic()
+    step_path = _norm_long_path(step_path)
+    if out_sldprt:
+        out_sldprt = _norm_long_path(out_sldprt)
+    if reference_sldprt:
+        reference_sldprt = _norm_long_path(reference_sldprt)
     eff_mcp_ver = mcp_version or _repo_version()
     src_sha = sha256_file(step_path) if os.path.isfile(step_path) else ""
     q_res = analyze_step_with_quiddity(step_path)
@@ -136,6 +165,12 @@ def run_step_to_sldprt(
         "unexplained_faces": [],
     }
 
+    geom_verdict = str(geometry.get("verdict") or "")
+    geom_failed = geom_verdict.startswith("FAIL")
+    if geom_failed:
+        fa["geometry_verified"] = False
+        fa["note"] = "draft_primitive_assignment_only"
+
     report = build_step_reverse_report(
         source_step=step_path,
         source_sha256=src_sha,
@@ -155,14 +190,18 @@ def run_step_to_sldprt(
     report["node_count"] = fused.get("node_count", 0)
     report["sketch_mode"] = sketch_mode
     gates_ok = (
-        tree.get("native_feature_count", 0) > 0
+        not geom_failed
+        and tree.get("native_feature_count", 0) > 0
         and tree.get("imported_body_count", 0) == 0
         and gate_e.get("status") == "PASS"
         and (gate_f.get("status") == "PASS" or not out_sldprt)
     )
-    report["achieved_level"] = (
-        "L5" if (gates_ok and sketch_mode == "fully_defined")
-        else ("L4" if gates_ok else "L3_OR_PARTIAL")
-    )
+    if geom_failed:
+        report["achieved_level"] = "FAIL_GEOMETRY"
+    else:
+        report["achieved_level"] = (
+            "L5" if (gates_ok and sketch_mode == "fully_defined")
+            else ("L4" if gates_ok else "L3_OR_PARTIAL")
+        )
     report["ir_draft"] = ir_draft
     return report

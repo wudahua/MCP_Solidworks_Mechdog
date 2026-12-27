@@ -2,6 +2,7 @@ import base64
 import hashlib
 import inspect
 import json
+import logging
 import math
 import os
 import sys
@@ -14,9 +15,14 @@ from mcp.server import MCPServer
 from mcp.server.caching import CacheHint
 from mcp.server.mcpserver.exceptions import ResourceError, ToolError
 from atomic_io import atomic_write_text
-from execution_client import call_tool, get_state, ensure_ready as _ensure_ready, ExecutionLayerError
+from execution_client import call_tool, get_state, get_health, ensure_ready as _ensure_ready, ExecutionLayerError
 from response_mapper import map_response
 import thin_ir_mapper
+
+# v0.27.2: Prevent httpx/httpcore INFO logs from filling the 4KB Windows stderr pipe buffer
+# when an MCP stdio client does not continuously drain stderr.
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
 # NOTE: pycompiler is reached via `from ir_execution_port import run_feature_graph` imported
 # LAZILY inside rebuild_from_ir and submit_feature_graph — a missing compiler tree degrades to a
 # clean tool error instead of killing the whole MCP server at startup.
@@ -177,17 +183,18 @@ def server_info() -> str:
         "active_document": None,
     }
     try:
-        import httpx
-        from config import HEALTH_ENDPOINT
-        resp = httpx.get(HEALTH_ENDPOINT, timeout=3.0)
-        if resp.status_code == 200:
-            hb = resp.json()
+        hb = get_health()
+        if isinstance(hb, dict) and hb.get("status") == "UP":
             info["execution_server_up"] = True
             info["com_attached"] = bool(hb.get("comAttached", False))
             info["state_version"] = hb.get("stateVersion", _state_version)
             info["active_document"] = hb.get("activeDocument")
             info["server_instance"] = hb.get("server_instance")
             info["sw_version"] = hb.get("swVersion") or hb.get("solidworks_version")
+            if hb.get("mcp_version"):
+                info["execution_mcp_version"] = hb.get("mcp_version")
+            if hb.get("exe_sha256"):
+                info["execution_exe_sha256"] = hb.get("exe_sha256")
     except Exception:
         pass
     return json.dumps(info, ensure_ascii=False)
@@ -233,7 +240,7 @@ def open_document(file_path: str, as_assembly: bool = False) -> str:
       - as_assembly=True (foreign files only): the file is an ASSEMBLY STEP — the classic import
         would flatten it to a MULTIBODY PART; this asks for a real assembly import instead.
     Makes the opened document active and bumps state_version."""
-    params = {"file_path": file_path}
+    params = {"file_path": _norm_long_path(file_path)}
     if as_assembly:
         params["as_assembly"] = True
     return _call("open_document", params)
@@ -631,7 +638,18 @@ def recognize_features(
         params["options_mask"] = options_mask
     if document:
         params["document"] = document
-    return _call("recognize_features", params)
+    resp = _call_raw("recognize_features", params)
+    out = map_response(resp)
+    if out.startswith("COMPLETED | "):
+        items = _analysis_items(resp)
+        if items:
+            try:
+                fw_obj = json.loads(items[0])
+                if isinstance(fw_obj, dict) and fw_obj.get("status_hint") == "NO_FEATURES_CREATED":
+                    out = "NO_FEATURES_CREATED | " + out[len("COMPLETED | "):]
+            except Exception:  # noqa: BLE001
+                pass
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -2006,16 +2024,20 @@ def verify_state(allow_empty: bool = False) -> str:
 # Tool: close_document
 # ---------------------------------------------------------------------------
 @mcp.tool(structured_output=False)
-def close_document(save: bool = False, close_all: bool = False, document: str = "") -> str:
+def close_document(save: bool = False, close_all: bool = False, close_all_unsaved: bool = False, document: str = "") -> str:
     """Close a SolidWorks document. Set save=True to save before closing.
     document: optional title or full path of a specific open document to close without closing
     other open documents (ignored when close_all=True). Defaults to the active document.
     close_all=True closes ALL open documents (incl. invisibly-loaded component docs that a
     per-document close loop can never reach), DISCARDING unsaved changes — use to fully reset
-    the document space between assembly jobs."""
+    the document space between assembly jobs.
+    close_all_unsaved=True closes ONLY unsaved temporary documents (empty disk path), never
+    touching saved disk files."""
     params = {"save": save}
     if close_all:
         params["close_all"] = True
+    if close_all_unsaved:
+        params["close_all_unsaved"] = True
     if document:
         params["document"] = document
     return _call("close_document", params)
@@ -2034,7 +2056,7 @@ def save_document(file_path: str = "", document: str = "") -> str:
     multi-document sessions to guarantee the intended document is saved even if the foreground
     window changed). Fails closed with DOCUMENT_NOT_FOUND if that document is not open.
     A part must be saved to disk before it can be referenced by a drawing view."""
-    params = {"file_path": file_path}
+    params = {"file_path": _norm_long_path(file_path) if file_path else ""}
     if document:
         params["document"] = document
     return _call("save_document", params)
@@ -2215,6 +2237,18 @@ def analyze_model(
         params["limit"] = limit
     if lightweight:
         params["lightweight"] = True
+    if analysis_type == "feature_map":
+        fm_resp = _call_raw("analyze_model", params)
+        fm_out = map_response(fm_resp)
+        items = _analysis_items(fm_resp)
+        if items:
+            try:
+                fm_obj = json.loads(items[0])
+                if isinstance(fm_obj, dict) and fm_obj.get("budget_exceeded"):
+                    fm_out += f" | partial=true (budget_exceeded, next_offset={fm_obj.get('next_offset')})"
+            except Exception:  # noqa: BLE001
+                pass
+        return fm_out
     return _call("analyze_model", params)
 
 
@@ -4134,6 +4168,8 @@ def save_analysis(file_path: str, auto_exit_sketch: bool = True, recursive: bool
         mass["mass_kg"] = mass_kv.get("mass")
     if mass_kv.get("density") is not None:
         mass["density_kg_m3"] = mass_kv.get("density")
+    if mass_kv.get("mass_prop_accuracy_level") is not None:
+        mass["mass_prop_accuracy_level"] = int(mass_kv["mass_prop_accuracy_level"])
     if all(mass_kv.get(k) is not None for k in ("Ixx", "Iyy", "Izz")):
         mass["inertia_com_kg_m2"] = {
             k: mass_kv.get(k) for k in ("Ixx", "Iyy", "Izz", "Ixy", "Ixz", "Iyz")
@@ -4337,11 +4373,17 @@ def _save_assembly_analysis(src: str, sha: str, *, recursive: bool = False, _vis
                 break
             mate_offset += len(chunk)
         mates = dict(mates_obj)
+        total_mc = max(int(mates_obj.get("total_mate_count") or 0), len(merged_mates))
         mates["mate_count"] = len(merged_mates)
+        mates["total_mate_count"] = total_mc
+        mates["returned_count"] = len(merged_mates)
         mates["mates"] = merged_mates
         mates.pop("has_more", None)
         mates.pop("offset", None)
         mates.pop("limit", None)
+        if len(merged_mates) < total_mc:
+            mates["truncated"] = True
+            notes.append(f"WARNING=MATE_LIST_TRUNCATED ({len(merged_mates)}/{total_mc})")
         if mate_offset > 0:
             notes.append(f"mates_paged=true(total={len(merged_mates)}, page_limit={mate_limit})")
     except ToolError:
@@ -4405,6 +4447,8 @@ def _save_assembly_analysis(src: str, sha: str, *, recursive: bool = False, _vis
             mass_obj["mass_kg"] = mass_kv.get("mass")
         if mass_kv.get("density") is not None:
             mass_obj["density_kg_m3"] = mass_kv.get("density")
+        if mass_kv.get("mass_prop_accuracy_level") is not None:
+            mass_obj["mass_prop_accuracy_level"] = int(mass_kv["mass_prop_accuracy_level"])
         if all(mass_kv.get(k) is not None for k in ("Ixx", "Iyy", "Izz")):
             mass_obj["inertia_com_kg_m2"] = {
                 k: mass_kv.get(k) for k in ("Ixx", "Iyy", "Izz", "Ixy", "Ixz", "Iyz")
@@ -4415,13 +4459,13 @@ def _save_assembly_analysis(src: str, sha: str, *, recursive: bool = False, _vis
     if subassembly_artifacts:
         relationships["subassembly_artifacts"] = subassembly_artifacts
 
-    # v0.12.1 (P0-5): Explicitly tag assembly component transforms with rotation_order="column_major"
-    # so downstream insert_components / IR callers never silently misinterpret column-major as row-major.
+    # v0.12.1 / v0.27.2: Assembly.cs emits row-major 3x3 R + t + scale; tag consistently as row_major
+    # so downstream insert_components / IR callers never transpose valid rotations into inverses.
     if isinstance(components, dict):
-        components.setdefault("transform_rotation_order", "column_major")
+        components["transform_rotation_order"] = "row_major"
         for _comp in components.get("components") or []:
             if isinstance(_comp, dict) and "transform" in _comp:
-                _comp.setdefault("rotation_order", "column_major")
+                _comp["rotation_order"] = "row_major"
 
     artifact = {
         "identity": {
@@ -4534,7 +4578,10 @@ def rebuild_from_ir(
     if not ok or text.startswith("FAILED"):
         _fail(text)
     unver_warn = " | WARNING=UNVERIFIED_IR" if ir_ver_status != "verified" else ""
-    return text + f" | artifact={os.path.basename(path)} | ir_verification_status={ir_ver_status}{unver_warn}{source_stale}"
+    partial_warn = ""
+    if ir_ver_status == "partial" or ((ir.get("verification") or {}).get("detail") or {}).get("partial_nodes"):
+        partial_warn = " | WARNING=PARTIAL_GRAPH_EXECUTED"
+    return text + f" | artifact={os.path.basename(path)} | ir_verification_status={ir_ver_status}{unver_warn}{partial_warn}{source_stale}"
 
 
 # ---------------------------------------------------------------------------
@@ -4542,6 +4589,34 @@ def rebuild_from_ir(
 # ---------------------------------------------------------------------------
 def _compare_title_key(value: str) -> str:
     return os.path.splitext(os.path.basename(value.strip()))[0].casefold()
+
+
+def _norm_long_path(p: str) -> str:
+    """Resolve Windows 8.3 short paths (e.g. ADMINI~1 -> Administrator), including non-existent leaf names."""
+    if not p:
+        return ""
+    raw = os.path.abspath(str(p))
+    try:
+        if os.path.exists(raw):
+            rp = os.path.realpath(raw)
+        else:
+            cur = raw
+            tail: list[str] = []
+            rp = raw
+            while True:
+                parent = os.path.dirname(cur)
+                if not parent or parent == cur:
+                    break
+                tail.append(os.path.basename(cur))
+                cur = parent
+                if os.path.exists(cur):
+                    rp = os.path.join(os.path.realpath(cur), *reversed(tail))
+                    break
+    except Exception:  # noqa: BLE001
+        rp = raw
+    if rp.startswith("\\\\?\\"):
+        rp = rp[4:]
+    return rp
 
 
 def _compare_reference(value: str, label: str) -> dict:
@@ -4552,7 +4627,7 @@ def _compare_reference(value: str, label: str) -> dict:
     if not is_path:
         return {"kind": "title", "input": raw, "title": raw,
                 "title_key": _compare_title_key(raw)}
-    path = os.path.abspath(raw)
+    path = _norm_long_path(raw)
     if not os.path.isfile(path):
         # Never reinterpret a missing path as a title: that is how a compare lands on the
         # currently-active source document and manufactures a perfect but false PASS.
@@ -4603,7 +4678,7 @@ def _compare_references(doc_a: str, doc_b: str, *, allow_same_stem_paths: bool =
     return a, b
 
 
-def _read_compare_identity(ref: dict, label: str, *, skip_open_if_active: bool = False) -> dict:
+def _read_compare_identity(ref: dict, label: str, *, skip_open_if_active: bool = True) -> dict:
     # v0.18.3 (P1-1): Skip redundant open_document when the exact path is already the active document
     # (prevents SW2024/2026 modal/COM stall when compare_assemblies is called right after save_document).
     already_active = False
@@ -4625,7 +4700,7 @@ def _read_compare_identity(ref: dict, label: str, *, skip_open_if_active: bool =
 
     if not already_active:
         if ref["kind"] == "path":
-            response = _call_raw("open_document", {"file_path": ref["path"]})
+            response = _call_raw("open_document", {"file_path": _norm_long_path(ref["path"])})
         else:
             response = _call_raw("activate_document", {"title": ref["title"]})
         if response.get("status") != "COMPLETED":
@@ -4899,45 +4974,50 @@ def compare_parts(
             f"max_prod={fmt(max_prod, '.3e')} kg*m^2{prod_detail}{dens_str}{norm_str} {tag}"
         )
 
-    # v0.9.13 + v0.26.8: Six-criteria gate applies to both strict_extended and feature_level_strict
-    # (so feature_level_strict never silently passes an inertia_prod=FAIL part as PASS).
+    # v0.9.13 + v0.26.8 + v0.27.2: Six-criteria gate applies to solid parts under strict_extended
+    # and feature_level_strict; pure surface-only parts keep PASS_SURFACE_ONLY cleanly.
     if verification_policy in ("strict_extended", "feature_level_strict"):
-        c_topo = topology_exact
-        c_vol = dv is not None and abs(dv) <= 1.0
-        c_area = da is not None and abs(da) <= 1.0
-        c_diag = max_diag is not None and max_diag <= 1.0
-        c_prod = max_prod is not None and max_prod <= 1e-4
-        max_body_dv = None
-        n_bodies_a = int(geo_a["bodies"]) if isinstance(geo_a.get("bodies"), (int, float)) else None
-        n_bodies_b = int(geo_b["bodies"]) if isinstance(geo_b.get("bodies"), (int, float)) else None
-        if n_bodies_a == 1 and n_bodies_b == 1:
-            c_bodies = c_vol
-            max_body_dv = abs(dv) if dv is not None else None
-        elif isinstance(bodies_a, list) and isinstance(bodies_b, list) and len(bodies_a) == len(bodies_b) and len(bodies_a) > 0:
-            vols_a = sorted(float(b.get("volume") or 0.0) for b in bodies_a)
-            vols_b = sorted(float(b.get("volume") or 0.0) for b in bodies_b)
-            bdvs = [abs(_delta_pct(va, vb)) for va, vb in zip(vols_a, vols_b) if _delta_pct(va, vb) is not None]
-            if len(bdvs) == len(vols_a):
-                max_body_dv = max(bdvs)
-                c_bodies = max_body_dv <= 1.0
+        if surface_only:
+            line += "\nsix_criteria: NOT_APPLICABLE(surface_only)"
+        else:
+            c_topo = topology_exact
+            c_vol = dv is not None and abs(dv) <= 1.0
+            c_area = da is not None and abs(da) <= 1.0
+            c_diag = max_diag is not None and max_diag <= 1.0
+            c_prod = max_prod is not None and max_prod <= 1e-4
+            max_body_dv = None
+            n_bodies_a = int(geo_a["bodies"]) if isinstance(geo_a.get("bodies"), (int, float)) else None
+            n_bodies_b = int(geo_b["bodies"]) if isinstance(geo_b.get("bodies"), (int, float)) else None
+            if n_bodies_a == 1 and n_bodies_b == 1:
+                c_bodies = c_vol
+                max_body_dv = abs(dv) if dv is not None else None
+            elif isinstance(bodies_a, list) and isinstance(bodies_b, list) and len(bodies_a) == len(bodies_b) and len(bodies_a) > 0:
+                vols_a = sorted(float(b.get("volume") or 0.0) for b in bodies_a)
+                vols_b = sorted(float(b.get("volume") or 0.0) for b in bodies_b)
+                bdvs = [abs(_delta_pct(va, vb)) for va, vb in zip(vols_a, vols_b) if _delta_pct(va, vb) is not None]
+                if len(bdvs) == len(vols_a):
+                    max_body_dv = max(bdvs)
+                    c_bodies = max_body_dv <= 1.0
+                else:
+                    c_bodies = False
             else:
                 c_bodies = False
-        else:
-            c_bodies = False
-        all_six = c_topo and c_vol and c_area and c_diag and c_prod and c_bodies
-        pass_label = "PASS_STRICT_EXTENDED" if verification_policy == "strict_extended" else "PASS"
-        line = line.replace(
-            f"verified_criteria={'PASS' if verified else 'FAIL'}",
-            f"verified_criteria={pass_label if all_six else 'FAIL'}",
-            1,
-        )
-        verified = all_six
-        line += (
-            f"\nsix_criteria: topo={'PASS' if c_topo else 'FAIL'} "
-            f"dV={'PASS' if c_vol else 'FAIL'} dA={'PASS' if c_area else 'FAIL'} "
-            f"inertia_diag={'PASS' if c_diag else 'FAIL'} inertia_prod={'PASS' if c_prod else 'FAIL'} "
-            f"body_volumes={'PASS' if c_bodies else 'FAIL'}(max_dV={fmt(max_body_dv, '.4f')}%)"
-        )
+            all_six = c_topo and c_vol and c_area and c_diag and c_prod and c_bodies
+            pass_label = "PASS_STRICT_EXTENDED" if verification_policy == "strict_extended" else "PASS_FEATURE_LEVEL_STRICT"
+            new_label = pass_label if all_six else "FAIL"
+            line = line.replace(
+                f"verified_criteria={verdict_label}",
+                f"verified_criteria={new_label}",
+                1,
+            )
+            verdict_label = new_label
+            verified = all_six
+            line += (
+                f"\nsix_criteria: topo={'PASS' if c_topo else 'FAIL'} "
+                f"dV={'PASS' if c_vol else 'FAIL'} dA={'PASS' if c_area else 'FAIL'} "
+                f"inertia_diag={'PASS' if c_diag else 'FAIL'} inertia_prod={'PASS' if c_prod else 'FAIL'} "
+                f"body_volumes={'PASS' if c_bodies else 'FAIL'}(max_dV={fmt(max_body_dv, '.4f')}%)"
+            )
 
     if want_faces:
         missing, extra = _diff_faces(faces_a, faces_b)
@@ -5190,6 +5270,9 @@ def compare_parts(
             "RefAxis", "CoordSys", "RefPoint", "SurfaceFolder", "Sketch",
             "FeatSurfaceBodyFolder", "FeatSolidBodyFolder", "RefAxisFtrFolder",
             "RefPlaneFtrFolder", "FeatGraphicsBodyFolder", "ProfileFtrFolder", "CurveFtrFolder",
+            "AnnotationViewFeat", "NativeConfigurationTableFeature",
+            "ConfigCommentsFolder", "ConfigTableFolder", "DesignTableFeature",
+            "SketchBitmap", "SketchBlockDef", "SheetMetal", "FlatPattern",
         })
         _DUMB_TYPES = frozenset({"BaseBody", "Imported", "Stock", "StockSolid", "MBimport"})
         feat_resp = _call_raw("analyze_model", {
@@ -5213,20 +5296,27 @@ def compare_parts(
         for fo in feat_objs:
             if not isinstance(fo, dict):
                 continue
+            if fo.get("suppressed") is True:
+                continue
             ft = str(fo.get("type") or "")
             if ft in _DUMB_TYPES:
                 has_base_body = True
             elif ft and ft not in _SYSTEM_TYPES and not ft.endswith("FtrFolder") and not ft.endswith("BodyFolder"):
                 parametric_count += 1
         base_body_only = has_base_body and parametric_count == 0
+        comp_warn = " compliance_warning=contains_base_body" if has_base_body else ""
         line += (
             f"\nfeature_tree_summary: total={len(feat_objs)} parametric={parametric_count} "
-            f"has_base_body={str(has_base_body).lower()} base_body_only={str(base_body_only).lower()}"
+            f"has_base_body={str(has_base_body).lower()} base_body_only={str(base_body_only).lower()}{comp_warn}"
         )
         if base_body_only:
-            for pass_tok in ("verified_criteria=PASS_STRICT_EXTENDED", "verified_criteria=PASS_GEOMETRY_EQUIVALENT",
-                             "verified_criteria=PASS_CONGRUENT", "verified_criteria=PASS_SURFACE_ONLY",
-                             "verified_criteria=PASS", "verified_criteria=FAIL"):
+            for pass_tok in ("verified_criteria=PASS_FEATURE_LEVEL_STRICT",
+                             "verified_criteria=PASS_STRICT_EXTENDED",
+                             "verified_criteria=PASS_GEOMETRY_EQUIVALENT",
+                             "verified_criteria=PASS_CONGRUENT",
+                             "verified_criteria=PASS_SURFACE_ONLY",
+                             "verified_criteria=PASS",
+                             "verified_criteria=FAIL"):
                 if pass_tok in line:
                     line = line.replace(pass_tok, "verified_criteria=COMPLIANCE_FAIL(base_body_only)", 1)
                     break
@@ -6951,6 +7041,11 @@ def step_to_sldprt(
     inspect_assembly (default False): force multi-part assembly skeleton inspection without building."""
     if not step_path or not os.path.isfile(step_path):
         _fail(f"FAILED | FILE_NOT_FOUND | STEP file not found: {step_path}")
+    step_path = _norm_long_path(step_path)
+    if out_sldprt:
+        out_sldprt = _norm_long_path(out_sldprt)
+    if reference_sldprt:
+        reference_sldprt = _norm_long_path(reference_sldprt)
 
     cad_planner_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "cad-planner"))
     if cad_planner_dir not in sys.path:
@@ -6979,10 +7074,10 @@ def step_to_sldprt(
 
     live_sw_version = "unknown"
     try:
-        h_info = _client.health()
+        h_info = get_health()
         if isinstance(h_info, dict) and h_info.get("swVersion"):
             live_sw_version = str(h_info["swVersion"])
-    except Exception:
+    except (ExecutionLayerError, OSError, ValueError):
         pass
     report = _run_step_pipeline(
         sys.modules[__name__],

@@ -7544,6 +7544,9 @@ namespace SolidworksExecution.Services
         private JObject BuildFeatureMap(IModelDoc2 modelDoc, IPartDoc partDoc, string fromFeature, string toFeature,
             out string errCode, out string errMsg, int offset = 0, int limit = 0)
         {
+            // v0.27.2 (P1-B): Start total stopwatch at entry so FirstFeature() walk & rollback prep
+            // are accounted for inside the soft time budget.
+            var swTotal = System.Diagnostics.Stopwatch.StartNew();
             errCode = null; errMsg = null;
 
             // Cache the walk UP FRONT, at the fully-rolled-forward state: features BEHIND a rolled-back
@@ -7631,7 +7634,6 @@ namespace SolidworksExecution.Services
 
             var mapArr = new JArray();
             bool rolled = false;
-            var swTotal = System.Diagnostics.Stopwatch.StartNew();
             // v0.8.9: 90s soft time budget (well below the 120s MCP client HTTP timeout) so large
             // multi-hundred-face parts (e.g. Excavator offset=25, wheel03 1901 edges) return partial
             // results cleanly with next_offset instead of timing out and blocking the STA queue.
@@ -7686,7 +7688,18 @@ namespace SolidworksExecution.Services
                         errMsg = $"Could not move the rollback bar before '{names[firstStop]}' (is a sketch being edited? Try passing from_feature explicitly).";
                         return null;
                     }
-                    startIdx = baselineIdx;
+                    // v0.27.2 (P1-C): Do NOT overwrite startIdx = baselineIdx — preserve page-head
+                    // sketches/planes/non-solid items in [startIdx..baselineIdx - 1] so pagination
+                    // never silently drops leading features.
+                    for (int hi = startIdx; hi < baselineIdx; hi++)
+                    {
+                        var hEntry = new JObject { ["feature"] = names[hi], ["type"] = types[hi] };
+                        if (supp[hi]) hEntry["suppressed"] = true;
+                        else if (!NonSolidFeatureTypes.Contains(types[hi]) && !types[hi].EndsWith("Folder", System.StringComparison.OrdinalIgnoreCase))
+                            hEntry["error"] = "ROLLBACK_FAILED";
+                        mapArr.Add(hEntry);
+                        lastProcessedIdx = hi;
+                    }
                     // Helper: check if the next unsuppressed solid feature in [from..endIdx] consumes edges.
                     bool NextIsEdgeConsumer(int fromIdx)
                     {
@@ -7697,7 +7710,7 @@ namespace SolidworksExecution.Services
                         }
                         return false;
                     }
-                    bool prevHasEdges = NextIsEdgeConsumer(startIdx);
+                    bool prevHasEdges = NextIsEdgeConsumer(baselineIdx);
                     bool baseOk = SnapshotTopology(partDoc, prevEdges, prevFaces, prevCounts, includeEdges: prevHasEdges, includeFaces: false, swBudget: swTotal, budgetMs: budgetMs);
                     // v0.17.4 (M4): Track solid volume & surface area across rollback stops for delta_volume / delta_area audit.
                     Func<double[]> readVolArea = () =>
@@ -7717,12 +7730,12 @@ namespace SolidworksExecution.Services
                     if (!baseOk)
                     {
                         budgetExceeded = true;
-                        stoppedAtFeature = names[startIdx];
+                        stoppedAtFeature = names[baselineIdx];
                     }
 
-                for (int i = startIdx; i <= endIdx && !budgetExceeded; i++)
+                for (int i = baselineIdx; i <= endIdx && !budgetExceeded; i++)
                 {
-                    if (i > startIdx && swTotal.ElapsedMilliseconds >= budgetMs)
+                    if (i > baselineIdx && swTotal.ElapsedMilliseconds >= budgetMs)
                     {
                         budgetExceeded = true;
                         stoppedAtFeature = names[i];
@@ -7741,6 +7754,7 @@ namespace SolidworksExecution.Services
                         // Bar did not move — this feature's changes FOLD INTO the next stop's delta.
                         entry["error"] = "ROLLBACK_FAILED (delta folds into the next feature)";
                         mapArr.Add(entry);
+                        lastProcessedIdx = i;
                         continue;
                     }
                     rollbackStops++;
@@ -7887,7 +7901,9 @@ namespace SolidworksExecution.Services
                 root["total_features"] = totalInRange;
                 root["offset"] = offset;
                 if (limit > 0) root["limit"] = limit;
-                root["has_more"] = endIdx < origEndIdx;
+                bool hasMore = endIdx < origEndIdx;
+                root["has_more"] = hasMore;
+                if (hasMore) root["next_offset"] = (endIdx + 1) - origStartIdx;
             }
             root["map"] = mapArr;
             return root;

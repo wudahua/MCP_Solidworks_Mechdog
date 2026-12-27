@@ -18,6 +18,45 @@ namespace SolidworksExecution.Services
         // reuse the live RCW (especially direct RCWs from cold EnsureReady launch) instead of re-attaching
         // via ROT on every single HTTP request. All COM access is serialized on StaExecutor's single STA thread.
         private static ISldWorks _solidWorks;
+        private static string _cachedMcpVersion;
+        private static string _cachedExeSha256;
+        private static string _cachedExeBuildTimeUtc;
+
+        private static void EnsureExeIdentityCached()
+        {
+            if (_cachedExeSha256 != null) return;
+            try
+            {
+                string loc = System.Reflection.Assembly.GetExecutingAssembly().Location;
+                if (!string.IsNullOrEmpty(loc) && System.IO.File.Exists(loc))
+                {
+                    using (var sha = System.Security.Cryptography.SHA256.Create())
+                    using (var fs = System.IO.File.OpenRead(loc))
+                    {
+                        var hash = sha.ComputeHash(fs);
+                        _cachedExeSha256 = BitConverter.ToString(hash).Replace("-", "").ToLowerInvariant();
+                    }
+                    _cachedExeBuildTimeUtc = System.IO.File.GetLastWriteTimeUtc(loc).ToString("O");
+                    // Walk up up to 6 parent dirs looking for VERSION file.
+                    string dir = System.IO.Path.GetDirectoryName(loc);
+                    for (int i = 0; i < 6 && !string.IsNullOrEmpty(dir); i++)
+                    {
+                        string vp = System.IO.Path.Combine(dir, "VERSION");
+                        if (System.IO.File.Exists(vp))
+                        {
+                            string v = System.IO.File.ReadAllText(vp).Trim();
+                            if (!string.IsNullOrEmpty(v)) { _cachedMcpVersion = v; break; }
+                        }
+                        dir = System.IO.Path.GetDirectoryName(dir);
+                    }
+                }
+            }
+            catch { }
+            if (_cachedExeSha256 == null) _cachedExeSha256 = "";
+            if (_cachedExeBuildTimeUtc == null) _cachedExeBuildTimeUtc = "";
+            if (_cachedMcpVersion == null)
+                _cachedMcpVersion = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version?.ToString() ?? "0.27.2";
+        }
 
         public bool IsConnected { get; private set; }
 
@@ -162,7 +201,13 @@ namespace SolidworksExecution.Services
         // Returns a dictionary so no new compiled type is needed (old-style csproj).
         public Dictionary<string, object> GetHealthInfo()
         {
+            EnsureExeIdentityCached();
             var result = new Dictionary<string, object>();
+            result["mcp_version"] = _cachedMcpVersion;
+            if (!string.IsNullOrEmpty(_cachedExeSha256))
+                result["exe_sha256"] = _cachedExeSha256;
+            if (!string.IsNullOrEmpty(_cachedExeBuildTimeUtc))
+                result["exe_build_time_utc"] = _cachedExeBuildTimeUtc;
             bool attached = Connect();
             result["comAttached"] = attached;
             if (attached)
@@ -450,9 +495,9 @@ namespace SolidworksExecution.Services
                 if (string.IsNullOrEmpty(filePath))
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "MISSING_PARAMETER", "file_path is required.");
-                // v0.12.2: Normalize forward slashes to Windows backslashes before OpenDoc6/LoadFile4.
-                // SW2026 LoadFile4 fails with errors=2097152 on forward-slash STEP paths ('F:/a.step').
-                filePath = System.IO.Path.GetFullPath(filePath.Replace('/', '\\'));
+                // v0.12.2 / v0.27.2: Normalize forward slashes AND Windows 8.3 short paths (e.g.
+                // ADMINI~1 -> Administrator) before OpenDoc6/LoadFile4.
+                filePath = NormalizeLongPath(filePath.Replace('/', '\\'));
                 if (!System.IO.File.Exists(filePath))
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "FILE_NOT_FOUND", $"No file at '{filePath}'.");
@@ -1061,8 +1106,10 @@ namespace SolidworksExecution.Services
                 var p = request.Params as JObject;
                 bool save = p != null && (p.Value<bool?>("save") ?? false);
                 bool closeAll = p != null && (p.Value<bool?>("close_all") ?? false);
+                bool closeAllUnsaved = p != null && (p.Value<bool?>("close_all_unsaved") ?? false);
                 string docRef = p?.Value<string>("document");
                 string closedTitle = null;
+                var extraClosedFeatures = new List<string>();
                 int autoDismissedPrompts = 0;
                 ClearBodyLineage();
 
@@ -1073,8 +1120,72 @@ namespace SolidworksExecution.Services
                     // Live lesson: a lingering doc with the same TITLE blocks opening another
                     // folder's same-named part (swFileWithSameTitleAlreadyOpen = 65536) and
                     // keeps files locked on disk. Discards unsaved changes (true).
+                    var preTitles = new List<string>();
+                    try
+                    {
+                        var openDocsPre = _solidWorks.GetDocuments() as Array;
+                        if (openDocsPre != null)
+                        {
+                            foreach (var val in openDocsPre)
+                            {
+                                var od = val as IModelDoc2;
+                                if (od == null) continue;
+                                try { var t = od.GetTitle(); if (!string.IsNullOrEmpty(t)) preTitles.Add(t); } catch { }
+                            }
+                        }
+                    }
+                    catch { }
                     if (save) { _solidWorks.CloseAllDocuments(true); }
                     else { autoDismissedPrompts = CloseGuardInvoke(() => _solidWorks.CloseAllDocuments(true)); }
+                    extraClosedFeatures.Add($"closed_all_count={preTitles.Count}");
+                    if (preTitles.Count > 0)
+                        extraClosedFeatures.Add("closed_titles=" + string.Join(",", preTitles.Take(10)));
+                    ClearComponentEntityCache();
+                }
+                else if (closeAllUnsaved)
+                {
+                    // v0.27.2 (P09): Close ONLY unsaved temporary documents (empty GetPathName()),
+                    // never touching saved disk files or user-opened parts.
+                    var unsavedTitles = new List<string>();
+                    try
+                    {
+                        var openDocs = _solidWorks.GetDocuments() as Array;
+                        if (openDocs != null)
+                        {
+                            foreach (var val in openDocs)
+                            {
+                                var od = val as IModelDoc2;
+                                if (od == null) continue;
+                                string opath = "";
+                                try { opath = od.GetPathName() ?? ""; } catch { }
+                                if (string.IsNullOrEmpty(opath))
+                                {
+                                    try
+                                    {
+                                        string t = od.GetTitle();
+                                        if (!string.IsNullOrEmpty(t)) unsavedTitles.Add(t);
+                                    }
+                                    catch { }
+                                }
+                            }
+                        }
+                    }
+                    catch { }
+                    int closedUnsaved = 0;
+                    var closedNames = new List<string>();
+                    foreach (var ut in unsavedTitles)
+                    {
+                        try
+                        {
+                            autoDismissedPrompts += CloseGuardInvoke(() => _solidWorks.CloseDoc(ut));
+                            closedUnsaved++;
+                            closedNames.Add(ut);
+                        }
+                        catch { }
+                    }
+                    extraClosedFeatures.Add($"closed_unsaved_count={closedUnsaved}");
+                    if (closedNames.Count > 0)
+                        extraClosedFeatures.Add("closed_titles=" + string.Join(",", closedNames.Take(10)));
                     ClearComponentEntityCache();
                 }
                 else
@@ -1097,8 +1208,9 @@ namespace SolidworksExecution.Services
                     }
 
                     // IModelDoc2.Close() is not implemented in the interop (throws NotImplementedException);
-                    // close via ISldWorks.CloseDoc(title). CloseDoc discards unsaved changes silently, so
-                    // when save=true we must persist first. GetTitle() works for unsaved docs too (e.g. "Part2").
+                    // close via ISldWorks.CloseDoc(title). Persist first when save=true; when save=false,
+                    // CloseGuardInvoke handles any native modal save prompts safely.
+                    // GetTitle() works for unsaved docs too (e.g. "Part2").
                     string docTitle = modelDoc.GetTitle();
                     closedTitle = docTitle;
                     if (save)
@@ -1115,6 +1227,8 @@ namespace SolidworksExecution.Services
                 var closedFeatures = new List<string>();
                 if (!string.IsNullOrEmpty(closedTitle))
                     closedFeatures.Add($"closed={closedTitle}");
+                if (extraClosedFeatures.Count > 0)
+                    closedFeatures.AddRange(extraClosedFeatures);
                 if (autoDismissedPrompts > 0)
                 {
                     closedFeatures.Add($"auto_dismissed_save_prompts={autoDismissedPrompts}");
@@ -1234,12 +1348,12 @@ namespace SolidworksExecution.Services
                                     stage: "validate_save_target");
                         }
 
-                    // SaveAs to an explicit path. Ensure output directory exists.
-                    string dir = System.IO.Path.GetDirectoryName(filePath);
+                    // SaveAs to an explicit normalized long path. Ensure output directory exists.
+                    string dir = System.IO.Path.GetDirectoryName(targetPath);
                     if (!string.IsNullOrEmpty(dir) && !System.IO.Directory.Exists(dir))
                         System.IO.Directory.CreateDirectory(dir);
 
-                    success = modelDoc.Extension.SaveAs3(filePath,
+                    success = modelDoc.Extension.SaveAs3(targetPath,
                         (int)swSaveAsVersion_e.swSaveAsCurrentVersion,
                         (int)swSaveAsOptions_e.swSaveAsOptions_Silent,
                         null, null,

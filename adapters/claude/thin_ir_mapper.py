@@ -53,6 +53,8 @@ _IGNORED_TYPES = frozenset({
     "CoordSys",
     "OriginProfileFeature",
     "ConfigTableFolder",
+    "ConfigCommentsFolder",
+    "DesignTableFeature",
     "NativeConfigurationTableFeature",
     "SheetMetal",
     "FlatPattern",

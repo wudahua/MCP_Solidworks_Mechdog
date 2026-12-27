@@ -127,9 +127,14 @@ class TestV0120StepReverseAndPockets(unittest.TestCase):
         self.assertGreaterEqual(len(BENCHMARK_PARTS), 4)
 
     def test_recognize_features_server_forwarding(self):
-        with patch.object(server, "_call", return_value="COMPLETED") as mock_call:
+        fake_resp = {
+            "status": "COMPLETED",
+            "stateVersion": 2,
+            "cadState": {"activeDocument": "Part1", "features": ['{"status_hint":"COMPLETE"}']},
+        }
+        with patch.object(server, "_call_raw", return_value=fake_resp) as mock_call:
             out = server.recognize_features(feature_families="extrude,hole", add_constraints=True, allow_fail_creation=False)
-        self.assertEqual(out, "COMPLETED")
+        self.assertTrue(out.startswith("COMPLETED | "))
         mock_call.assert_called_once_with(
             "recognize_features",
             {

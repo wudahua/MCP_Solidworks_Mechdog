@@ -291,6 +291,20 @@ namespace SolidworksExecution.Services
             return last;
         }
 
+        // v0.27.2 (N15): In sheet-metal parts, FlatPattern is ALWAYS the last top-level feature in
+        // tree order, so new split lines inserted BEFORE FlatPattern are invisible to
+        // GetLastTopLevelFeature. Prefer Extension.GetLastFeatureAdded() for creation checks.
+        private static IFeature GetLastAddedFeature(IModelDoc2 modelDoc)
+        {
+            try
+            {
+                var added = modelDoc?.Extension?.GetLastFeatureAdded() as IFeature;
+                if (added != null) return added;
+            }
+            catch { }
+            return GetLastTopLevelFeature(modelDoc);
+        }
+
         // -------------------------------------------------------------------
         // Stage S1: 3D Sketch (Insert3DSketch)
         // -------------------------------------------------------------------
@@ -8618,7 +8632,7 @@ namespace SolidworksExecution.Services
                         }
                     }
 
-                    string prevFeatName = GetLastTopLevelFeature(modelDoc)?.Name ?? "";
+                    string prevFeatName = GetLastAddedFeature(modelDoc)?.Name ?? "";
                     modelDoc.ClearSelection2(true);
                     var selMgr = modelDoc.SelectionManager as ISelectionMgr;
                     if (splitType == "silhouette")
@@ -8720,7 +8734,7 @@ namespace SolidworksExecution.Services
                                     if (((IEntity)tf).Select4(sc > 0, sdT)) sc++;
                             }
                             featureMgr.InsertSplitLineIntersect(completeOpt);
-                            string afterTry = GetLastTopLevelFeature(modelDoc)?.Name ?? "";
+                            string afterTry = GetLastAddedFeature(modelDoc)?.Name ?? "";
                             return !string.Equals(afterTry, prevFeatName, StringComparison.Ordinal);
                         };
 
@@ -8746,14 +8760,14 @@ namespace SolidworksExecution.Services
                             foreach (var ff in targetFaces)
                             {
                                 modelDoc.ClearSelection2(true);
-                                string p0 = GetLastTopLevelFeature(modelDoc)?.Name ?? "";
+                                string p0 = GetLastAddedFeature(modelDoc)?.Name ?? "";
                                 int sc = ((IEntity)ff).Select4(false, sd32) ? 1 : 0;
                                 foreach (var tb in toolBodies)
                                     if (modelDoc.Extension.SelectByID2(tb.Name, "SURFACEBODY", 0, 0, 0, sc > 0, 16, null, 0)) sc++;
                                 if (sc >= 2)
                                 {
                                     featureMgr.InsertSplitLineIntersect(1);
-                                    if (!string.Equals(GetLastTopLevelFeature(modelDoc)?.Name ?? "", p0, StringComparison.Ordinal))
+                                    if (!string.Equals(GetLastAddedFeature(modelDoc)?.Name ?? "", p0, StringComparison.Ordinal))
                                         splitOk = true;
                                 }
                             }
@@ -8814,14 +8828,14 @@ namespace SolidworksExecution.Services
                             {
                                 if (hits >= Math.Max(1, targetFaces.Count)) break;
                                 modelDoc.ClearSelection2(true);
-                                string p0 = GetLastTopLevelFeature(modelDoc)?.Name ?? "";
+                                string p0 = GetLastAddedFeature(modelDoc)?.Name ?? "";
                                 int sc = ((IEntity)cf.Item2).Select4(false, sd32) ? 1 : 0;
                                 foreach (var tb in toolBodies)
                                     if (modelDoc.Extension.SelectByID2(tb.Name, "SURFACEBODY", 0, 0, 0, sc > 0, 16, null, 0)) sc++;
                                 if (sc >= 2)
                                 {
                                     featureMgr.InsertSplitLineIntersect(1);
-                                    if (!string.Equals(GetLastTopLevelFeature(modelDoc)?.Name ?? "", p0, StringComparison.Ordinal))
+                                    if (!string.Equals(GetLastAddedFeature(modelDoc)?.Name ?? "", p0, StringComparison.Ordinal))
                                     { splitOk = true; hits++; }
                                 }
                             }
@@ -8832,7 +8846,7 @@ namespace SolidworksExecution.Services
                             if (solidChkI == null || solidChkI.Length == 0)
                             {
                                 ExecLog.Write($"split_line(intersection): grazing/non-intersecting on 0-solid sheet part, passing through.");
-                                createdFeat = GetLastTopLevelFeature(modelDoc);
+                                createdFeat = GetLastAddedFeature(modelDoc);
                             }
                         }
                         _ = splitOk;
@@ -8868,13 +8882,13 @@ namespace SolidworksExecution.Services
                             modelDoc.ClearSelection2(true);
                             if (!SelectFeatureOrSketchByName(modelDoc, skName, false, 0))
                                 return;
-                            string prevBeforeEx = GetLastTopLevelFeature(modelDoc)?.Name ?? "";
+                            string prevBeforeEx = GetLastAddedFeature(modelDoc)?.Name ?? "";
                             featureMgr.FeatureExtruRefSurface2(
                                 false, false, false,
                                 (int)swEndConditions_e.swEndCondMidPlane, 0,
                                 0.5, 0.0, false, false, false, false, 0.0, 0.0,
                                 false, false, false, false, false, false, false, false);
-                            var tmpEx = GetLastTopLevelFeature(modelDoc);
+                            var tmpEx = GetLastAddedFeature(modelDoc);
                             if (tmpEx == null || string.Equals(tmpEx.Name, prevBeforeEx, StringComparison.Ordinal))
                                 return;
                             var tmpB = FindBodyByName(partDoc, tmpEx.Name, (int)swBodyType_e.swSheetBody);
@@ -8898,9 +8912,9 @@ namespace SolidworksExecution.Services
                                 }
                                 if (eCnt > 0)
                                 {
-                                    string prevExt = GetLastTopLevelFeature(modelDoc)?.Name ?? "";
+                                    string prevExt = GetLastAddedFeature(modelDoc)?.Name ?? "";
                                     modelDoc.InsertExtendSurface(false, 0, 0.02);
-                                    var afterExt = GetLastTopLevelFeature(modelDoc);
+                                    var afterExt = GetLastAddedFeature(modelDoc);
                                     if (afterExt != null && !string.Equals(afterExt.Name, prevExt, StringComparison.Ordinal))
                                         tmpEx = afterExt;
                                 }
@@ -8914,10 +8928,10 @@ namespace SolidworksExecution.Services
                                 if (((IEntity)tf).Select4(sc32 > 0, sd32))
                                     sc32++;
                             }
-                            string preIntFeat = GetLastTopLevelFeature(modelDoc)?.Name ?? "";
+                            string preIntFeat = GetLastAddedFeature(modelDoc)?.Name ?? "";
                             if (sc32 > 0 && modelDoc.Extension.SelectByID2(tmpEx.Name, "SURFACEBODY", 0, 0, 0, true, 16, null, 0))
                                 featureMgr.InsertSplitLineIntersect(1);
-                            string postIntFeat = GetLastTopLevelFeature(modelDoc)?.Name ?? "";
+                            string postIntFeat = GetLastAddedFeature(modelDoc)?.Name ?? "";
                             bool intCreated = !string.Equals(postIntFeat, preIntFeat, StringComparison.Ordinal);
                             if (!intCreated && targetFaces.Count > 1)
                             {
@@ -8925,12 +8939,12 @@ namespace SolidworksExecution.Services
                                 foreach (var tf in targetFaces)
                                 {
                                     modelDoc.ClearSelection2(true);
-                                    string p0 = GetLastTopLevelFeature(modelDoc)?.Name ?? "";
+                                    string p0 = GetLastAddedFeature(modelDoc)?.Name ?? "";
                                     if (((IEntity)tf).Select4(false, sd32) &&
                                         modelDoc.Extension.SelectByID2(tmpEx.Name, "SURFACEBODY", 0, 0, 0, true, 16, null, 0))
                                     {
                                         featureMgr.InsertSplitLineIntersect(1);
-                                        if (!string.Equals(GetLastTopLevelFeature(modelDoc)?.Name ?? "", p0, StringComparison.Ordinal))
+                                        if (!string.Equals(GetLastAddedFeature(modelDoc)?.Name ?? "", p0, StringComparison.Ordinal))
                                             intCreated = true;
                                     }
                                 }
@@ -8989,12 +9003,12 @@ namespace SolidworksExecution.Services
                                 {
                                     if (splitHits >= maxHits) break;
                                     modelDoc.ClearSelection2(true);
-                                    string p0 = GetLastTopLevelFeature(modelDoc)?.Name ?? "";
+                                    string p0 = GetLastAddedFeature(modelDoc)?.Name ?? "";
                                     if (((IEntity)cf.Item2).Select4(false, sd32) &&
                                         modelDoc.Extension.SelectByID2(tmpEx.Name, "SURFACEBODY", 0, 0, 0, true, 16, null, 0))
                                     {
                                         featureMgr.InsertSplitLineIntersect(1);
-                                        if (!string.Equals(GetLastTopLevelFeature(modelDoc)?.Name ?? "", p0, StringComparison.Ordinal))
+                                        if (!string.Equals(GetLastAddedFeature(modelDoc)?.Name ?? "", p0, StringComparison.Ordinal))
                                         {
                                             intCreated = true;
                                             splitHits++;
@@ -9021,7 +9035,7 @@ namespace SolidworksExecution.Services
                                 return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                                     "SELECTION_FAILED", $"split_line selected 0 faces from face_indices={fIdxRaw} (total={allFaces.Count}).");
                             modelDoc.InsertSplitLineProject(singleDir, flipDir);
-                            var afterProj = GetLastTopLevelFeature(modelDoc);
+                            var afterProj = GetLastAddedFeature(modelDoc);
                             if (afterProj == null || string.Equals(afterProj.Name, prevFeatName, StringComparison.Ordinal))
                                 runOpenSketchFallbackForFaces(validTargetFaces);
                         }
@@ -9036,7 +9050,7 @@ namespace SolidworksExecution.Services
                             {
                                 var groupFaces = bodyGroups[bodyNm];
                                 var beforeGrp = GetBodyNames(partDoc, (int)swBodyType_e.swSheetBody);
-                                string prevGrpFeat = GetLastTopLevelFeature(modelDoc)?.Name ?? "";
+                                string prevGrpFeat = GetLastAddedFeature(modelDoc)?.Name ?? "";
                                 modelDoc.ClearSelection2(true);
                                 if (!SelectFeatureOrSketchByName(modelDoc, skName, false, 4))
                                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
@@ -9046,10 +9060,10 @@ namespace SolidworksExecution.Services
                                     if (((IEntity)ff).Select4(true, sd1)) selGrp++;
                                 if (selGrp == 0) continue;
                                 modelDoc.InsertSplitLineProject(singleDir, flipDir);
-                                var afterGrp = GetLastTopLevelFeature(modelDoc);
+                                var afterGrp = GetLastAddedFeature(modelDoc);
                                 if (afterGrp == null || string.Equals(afterGrp.Name, prevGrpFeat, StringComparison.Ordinal))
                                     runOpenSketchFallbackForFaces(groupFaces);
-                                var finalGrp = GetLastTopLevelFeature(modelDoc);
+                                var finalGrp = GetLastAddedFeature(modelDoc);
                                 if (finalGrp != null && !string.Equals(finalGrp.Name, prevGrpFeat, StringComparison.Ordinal))
                                 {
                                     grpSplits++;
@@ -9063,7 +9077,7 @@ namespace SolidworksExecution.Services
                     modelDoc.ClearSelection2(true);
                     if (createdFeat == null)
                     {
-                        var afterFeat = GetLastTopLevelFeature(modelDoc);
+                        var afterFeat = GetLastAddedFeature(modelDoc);
                         if (afterFeat == null || string.Equals(afterFeat.Name, prevFeatName, StringComparison.Ordinal))
                             return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                                 "SPLIT_LINE_FAILED", $"split_line({splitType}) did not create a split line feature.");

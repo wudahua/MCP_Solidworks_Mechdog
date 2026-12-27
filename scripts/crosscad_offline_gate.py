@@ -183,6 +183,10 @@ COMMANDS: list[tuple[str, list[str]]] = [
         "surface_convergence_and_offset_direction_v0271",
         [str(ROOT / "adapters/claude/tests/test_v0271_surface_convergence.py")],
     ),
+    (
+        "sw2026_feedback_fixes_v0272",
+        [str(ROOT / "adapters/claude/tests/test_v0272_sw2026_feedback_fixes.py")],
+    ),
 ]
 
 

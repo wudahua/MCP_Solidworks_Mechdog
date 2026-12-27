@@ -78,7 +78,8 @@ class CompileResult(object):
         if self.checkpoint_path:
             ckpt_part = " | checkpoint=%s" % self.checkpoint_path
             if self.resume_from_node:
-                ckpt_part += " | resume_from_node=%s" % self.resume_from_node
+                ckpt_part += " | resume_from_node=%s (re-run with resume=True and checkpoint_path=%s)" % (
+                    self.resume_from_node, self.checkpoint_path)
         return ("FAILED | %s | node %s (%s)%s: %s | completed %d/%d nodes before failure%s%s "
                 "(partial geometry may remain — CAD ops are not transactional)"
                 % (err.get("code"), node, err.get("node_type"),
@@ -2370,6 +2371,14 @@ def _dot3(a, b):
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 
 
+def _cross3(a, b):
+    return [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+
+
 def _echoes_frame(op):
     """Ops that create/activate a sketch and echo its MEASURED frame in result_geometry:
     create_sketch, and sheet_metal_feature(edge_flange_sketch) (the generated edge-flange
@@ -2405,6 +2414,16 @@ def _sketch_frame_transform(declared, measured):
     od, xd, yd = declared["origin"], declared["xdir"], declared["ydir"]
     om, xm, ym = measured["origin"], measured["xdir"], measured["ydir"]
     d_o = [od[i] - om[i] for i in range(3)]
+    nm = _cross3(xm, ym)
+    nm_len = (nm[0] ** 2 + nm[1] ** 2 + nm[2] ** 2) ** 0.5
+    if nm_len > 1e-9:
+        tn = _dot3(d_o, nm) / nm_len
+        if abs(tn) > 1e-5:
+            raise FeatureError(
+                "Measured sketch plane is offset out-of-plane from declared frame "
+                "(normal_offset=%.6fm, declared_origin=%s, measured_origin=%s)" % (tn, od, om),
+                code="FRAME_PLANE_MISMATCH",
+            )
     tu, tv = _dot3(d_o, xm), _dot3(d_o, ym)
     a, b = _dot3(xd, xm), _dot3(yd, xm)
     c, d = _dot3(xd, ym), _dot3(yd, ym)

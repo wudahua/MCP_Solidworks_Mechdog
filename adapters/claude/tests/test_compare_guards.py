@@ -145,8 +145,10 @@ class CompareGuardTests(unittest.TestCase):
             finally:
                 server._call_raw = original
             self.assertIn("DOC_A_UNAVAILABLE", str(ctx.exception))
-            self.assertEqual(call.call_count, 1)
-            self.assertEqual(call.call_args.args[0], "open_document")
+            tools_called = [c.args[0] for c in call.call_args_list]
+            self.assertIn("open_document", tools_called)
+            self.assertNotIn("activate_document", tools_called)
+            self.assertEqual(tools_called.count("open_document"), 1)
 
     def test_aliases_resolving_to_one_document_cannot_pass(self):
         fake = _FakeExecution(aliases={"Rebuild": "Original"})

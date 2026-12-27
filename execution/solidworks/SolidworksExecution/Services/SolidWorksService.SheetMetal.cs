@@ -163,6 +163,15 @@ namespace SolidworksExecution.Services
                         bfData.D1EndConditionDistance = width;
                         bfData.D1OffsetDistance = width;
                     }
+                    else
+                    {
+                        // v0.27.2 (N19): Avoid inheriting stale session/template defaults from
+                        // CreateDefinition when width is omitted on open-profile base_flange.
+                        bfData.D1EndConditionType = (int)swEndConditions_e.swEndCondBlind;
+                        bfData.D1OffsetType = (int)swFlangeOffsetTypes_e.swFlangeOffsetBlind;
+                        bfData.D1EndConditionDistance = 0.001;
+                        bfData.D1OffsetDistance = 0.001;
+                    }
 
                     feature = featureMgr.CreateFeature(bfData) as IFeature;
                 }
@@ -486,8 +495,12 @@ namespace SolidworksExecution.Services
                     if (efUseDefaultRadius)
                         efOpts |= (int)swInsertEdgeFlangeOptions_e.swInsertEdgeFlangeUseDefaultRadius;
 
+                    // v0.27.2 (N16): SolidWorks C# COM marshaling requires DispatchWrapper[] for
+                    // InsertSheetMetalEdgeFlange2(FlangeEdges, SketchFeats, ...) — matches length mode above.
+                    var efEdgeWrap = new DispatchWrapper[] { new DispatchWrapper(efEdge2) };
+                    var efSketchWrap = new DispatchWrapper[] { new DispatchWrapper((Feature)profFeat) };
                     feature = featureMgr.InsertSheetMetalEdgeFlange2(
-                        new Edge[] { efEdge2 }, new Feature[] { (Feature)profFeat },
+                        efEdgeWrap, efSketchWrap,
                         efOpts, efAngleDeg * Math.PI / 180.0, efRadius, efPos, 0.0,
                         (int)swSheetMetalReliefTypes_e.swSheetMetalReliefRectangular,
                         0.5, 0.001, 0.001, 0, null) as IFeature;
