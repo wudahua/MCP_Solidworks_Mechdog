@@ -45,6 +45,7 @@ _FIXTURE_SPECS: list[tuple[str, str, str]] = [
     ("N4", "conformance/valid/frame/N4_canonical_flipped_revTrue.ir.json", "hand_authored"),
     ("dual_verified_plate", "conformance/valid/core/dual_verified_plate.json", "hand_authored"),
     ("surface_cut_var_fillet", "conformance/valid/core/surface_cut_var_fillet.json", "hand_authored"),
+    ("sweep_non_adjacent_sketch", "conformance/valid/core/sweep_non_adjacent_sketch.json", "hand_authored"),
 ]
 
 
@@ -148,6 +149,25 @@ def _surface_cut_var_fillet_baseline() -> dict[str, Any]:
     }
 
 
+def _cylinder_z_baseline(radius: float, height: float, density: float = 1000.0) -> dict[str, Any]:
+    vol = math.pi * radius * radius * height
+    area = 2.0 * math.pi * radius * height + 2.0 * math.pi * radius * radius
+    mass = vol * density
+    ixx = mass * (3.0 * radius * radius + height * height) / 12.0
+    izz = mass * radius * radius / 2.0
+    return {
+        "volume_m3": vol,
+        "surface_area_m2": area,
+        "tight_bbox_m": {"min": [-radius, -radius, 0.0], "max": [radius, radius, height]},
+        "center_of_mass_m": [0.0, 0.0, height / 2.0],
+        "inertia_com_kg_m2": {
+            "Ixx": ixx, "Iyy": ixx, "Izz": izz,
+            "Ixy": 0.0, "Ixz": 0.0, "Iyz": 0.0,
+            "inertia_product_sign": "physics",
+        },
+    }
+
+
 def expected_baseline_for(label: str, density: float = 1000.0) -> dict[str, Any]:
     # F1..F4: 0.06 x 0.04 x 0.02 with cx=0.01, cy=0.0 (frame flips ydir, keeps +xdir)
     if label == "F1":
@@ -171,6 +191,8 @@ def expected_baseline_for(label: str, density: float = 1000.0) -> dict[str, Any]
         return _dual_verified_plate_baseline(density=density)
     if label == "surface_cut_var_fillet":
         return _surface_cut_var_fillet_baseline()
+    if label == "sweep_non_adjacent_sketch":
+        return _cylinder_z_baseline(0.005, 0.05, density=density)
     raise KeyError(f"No reference baseline defined for fixture {label!r}")
 
 

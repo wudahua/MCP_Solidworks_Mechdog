@@ -1,6 +1,6 @@
 # recipe-usage.md — The IR Generation Recipe (usage edition)
 
-**Version: 0.28.0-mechdog** · Owner: cad-planner · Served to the model section-by-section through
+**Version: 0.31.0-mechdog** · Owner: cad-planner · Served to the model section-by-section through
 **TWO channels reading this same file**: the **`get_recipe(section)` TOOL** — the one the model
 can actually call, restored 2026-09-03 (ADR-077) — and the `recipe://usage/<slug>` **MCP
 resources**, indexed by `recipe://usage/index` (ADR-069). Resources live in the CLIENT's
@@ -48,6 +48,17 @@ The same part must always yield the same IR, modulo parameter values:
   value — the reader reports them — and never reconstruct "an equivalent" from the resulting
   geometry. Two constructions can be B-rep-identical yet carry opposite intrinsic orientations
   that downstream features are measured against.
+- **CrossCAD-IR v1.2.0 interop checklist (before handing off to Creo / CATIA):**
+  - Always run `crosscad-ir validate` on any exported `.ir.json` / `crosscad-package/1` before
+    sending it to another CAD (expect 0 errors and 0 gaps).
+  - **Never manually alter `schema_version` casing** (keep exact lowercase `"crosscad-ir/1.2"`).
+  - Always emit explicit `"extrude_direction_basis": "sketch_frame"` and orthonormal `sketch.frame`
+    for new Layer 1 exports (never leak topology indices `edge_index`/`edge_indices`/`face_index`
+    or zero-anchors).
+  - For `surface_cut`, use canonical `side: "positive" | "negative"` (SW live calibration:
+    `flip = (side == "positive")`).
+  - For `var_fillet`, follow Option A (`edges` required; never use Layer 1 `radii`; choose strictly
+    either `control_points` or `start_radius`+`end_radius`).
 
 ## forward — Forward authoring (intent → IR, no original part)
 
@@ -58,10 +69,11 @@ original — these rules replace the readback discipline there. C1–C5 still ap
 
 - **Vocabulary + grammar come from the schema** (the `schema://feature-graph` resource — the
   capability registry; what is not in it cannot be built). Grammar essentials: `extrude` /
-  `revolve` / `rib` / `sweep` / `sheet_metal` / `sketched_bend` consume the ACTIVE sketch —
-  each must IMMEDIATELY follow its (profile) sketch node. `loft` profiles, a sweep's `path`,
-  pattern seeds (`feature`) and mirror `features` reference EARLIER nodes by id — never by
-  name (the compiler substitutes runtime names). Units METERS, angles RADIANS; nodes build in
+  `revolve` / `rib` / `sheet_metal` / `sketched_bend` consume the ACTIVE sketch —
+  each must IMMEDIATELY follow its (profile) sketch node. `sweep` (profile & path), `loft`
+  profiles, pattern seeds (`feature`) and mirror `features` reference EARLIER nodes by id — never by
+  name (the compiler substitutes runtime names; `sweep` passes explicit `profile_sketch` aligned
+  with CrossCAD-IR `ADJACENT_SKETCH_CONSUMERS`). Units METERS, angles RADIANS; nodes build in
   array order.
 - **Sketch profiles close by SHARED ENDPOINTS.** Consecutive primitives sharing identical
   endpoint coordinates close the contour — for **reverse reconstruction** keep

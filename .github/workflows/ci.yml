@@ -1,0 +1,55 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  offline-gate:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout MCP_Solidworks_Mechdog
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pytest
+
+      - name: Run full offline gate (46 checks)
+        run: python scripts/crosscad_offline_gate.py --json-out $env:RUNNER_TEMP\offline_gate_report.json
+
+      - name: Checkout CrossCAD-IR fixtures
+        uses: actions/checkout@v4
+        with:
+          repository: wudahua/CrossCAD-IR
+          ref: main
+          path: _crosscad_ir_repo
+
+      - name: Run CrossCAD-IR L1 conformance (SW adapter, 38/38)
+        run: |
+          $env:PYTHONPATH = "${{ github.workspace }}"
+          Push-Location _crosscad_ir_repo
+          try {
+            python -m crosscad_ir.cli conformance run --level L1 --cad sw --adapter "python -m adapters.claude.crosscad_adapter" --report "$env:RUNNER_TEMP/sw_l1_report.json"
+          } finally {
+            Pop-Location
+          }
+
+      - name: Upload CI reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sw-ci-reports
+          path: |
+            ${{ runner.temp }}/offline_gate_report.json
+            ${{ runner.temp }}/sw_l1_report.json

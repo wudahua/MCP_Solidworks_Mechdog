@@ -1,8 +1,8 @@
-# MCP_Solidworks_Mechdog 0.30.1
+# MCP_Solidworks_Mechdog 0.31.0
 
-![version](https://img.shields.io/badge/version-0.30.1-blue) ![license](https://img.shields.io/badge/license-AGPL--3.0-green) ![platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey) ![python](https://img.shields.io/badge/python-3.9%2B-blue) ![SolidWorks](https://img.shields.io/badge/SolidWorks-2024%20%2F%202025%20%2F%202026-orange) ![MCP](https://img.shields.io/badge/MCP-stdio-purple)
+![version](https://img.shields.io/badge/version-0.31.0-blue) ![license](https://img.shields.io/badge/license-AGPL--3.0-green) ![platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey) ![python](https://img.shields.io/badge/python-3.9%2B-blue) ![SolidWorks](https://img.shields.io/badge/SolidWorks-2024%20%2F%202025%20%2F%202026-orange) ![MCP](https://img.shields.io/badge/MCP-stdio-purple)
 
-当前正式版 **`v0.30.1`**（2026-12-28，公开工具 **84** / `search` 发现模式置顶 **5** 工具，14 个资源 + 2 个模板，离线门禁 **46/46 PASS**，实机冒烟 **23/23 PASS**，预编译执行层严格 10 文件白名单）。本版为 **CrossCAD-IR 跨内核兼容性与 L1/L3 认证增强补丁**：**① `var_fillet` §2.2.1 跨内核锥度对齐**（支持按实际 Parasolid 边方向 `(x,y,z)` 字典序反转 `ratio`/`start_radius`/`end_radius`，并支持 3D `control_points[].point` 沿原生边 `start->end` 投影排序）；**② 非邻接 `sweep` 轮廓草图执行支持**（C# `sweep` 支持显式 `profile_sketch`，对齐 CrossCAD-IR `ADJACENT_SKETCH_CONSUMERS`）；**③ L1 离线合规适配器升级**（`adapters/claude/crosscad_adapter.py` 融合 `crosscad_ir.validate()` 交换契约与 `ir_schema.validate()`，实现 38/38 全量 L1 判定）；**④ `scripts/crosscad_evidence.py` 扩展**（支持 `--handoff-source` / `--handoff-packages` 外部交接包与 `baseline_sha256` 校验，修正 `N1` 与 `dual_verified_plate` 的 `source_cad` 标注）。[实机冒烟基线](docs/LIVE_SMOKE_BASELINE.md) · [GitHub Release](https://github.com/wudahua/MCP_Solidworks_Mechdog/releases/tag/v0.30.1)
+当前正式版 **`v0.31.0`**（2026-12-28，公开工具 **84** / `search` 发现模式置顶 **5** 工具，14 个资源 + 2 个模板，离线门禁 **46/46 PASS**，实机冒烟 **23/23 PASS**，预编译执行层严格 10 文件白名单）。本版完成 **CrossCAD-IR SW 侧最后 3 项收口任务（SW-06 / SW-07 / SW-10，达成 10/10 满分收官）与代码健壮性加固**：**① SW-06 GitHub Actions CI**（新增 `.github/workflows/ci.yml`，在 `windows-latest` 上自动执行 46/46 离线门禁与官方 CrossCAD-IR L1 38/38 合规验证）；**② SW-07 许可与来源治理**（更新 `CLA.md` 对齐机械狗社区 AGPL-3.0 与 MIT Clean-Room 例外声明，新增 `PROVENANCE.md` 固化文件作者清单）；**③ SW-10 文档与配方升级**（扩充本页 CrossCAD 互通规范说明，升级 `cad-planner/recipe-usage.md` 至 `0.31.0-mechdog` 并对齐非邻接 `sweep` 与导出前自检清单）；**④ 静态防呆与证据扩面**（补齐 `server.py` `typing.Any` 导入、新增全量 AST 未定义全局名静态门禁，并在 `scripts/crosscad_evidence.py` 新增 `sweep_non_adjacent_sketch` 解析基准）。[实机冒烟基线](docs/LIVE_SMOKE_BASELINE.md) · [GitHub Release](https://github.com/wudahua/MCP_Solidworks_Mechdog/releases/tag/v0.31.0)
 
 > 让 AI 客户端通过 MCP，直接在 SolidWorks 里创建与逆向重建**原生可编辑的参数化特征树**——不是死网格，也不是脚本录屏模拟。
 
@@ -152,8 +152,22 @@ if (-not $msbuild) { throw "MSBuild not found; install Visual Studio 2022 Build 
 
 ---
 
-## CrossCAD 互通字段约定（拉伸精度、选区锚点与方向）
+## CrossCAD 互通字段约定与跨 CAD 规范（`CrossCAD-IR v1.2.0`）
 
+- **支持版本与认证状态**：锁定 `crosscad-ir @ git+https://github.com/wudahua/CrossCAD-IR@v1.2.0`，支持导入 `crosscad-ir/1.0`、`1.1`、`1.2`（默认导出 `1.2`）；在 `wudahua/CrossCAD-IR` 中已达成 **L0 ✅（38/38）/ L1 ✅（38/38）/ L3 ✅（16/16 `PASS_CORE_STRICT`）**。
+- **Layer 0 → Layer 1 导出收紧（`adapters/claude/crosscad_export.py`）**：
+  - 显式输出正交 `sketch.frame`；禁止向交换层写入拓扑下标（`edge_index`/`edge_indices`/`face_index`）及伪造零锚点（`FAKE_ZERO_ANCHOR`）。
+  - `box` 省略 `ref` 时在 Layer 1 默认展开为 `front`（XY 平面、`+Z` 拉伸），Layer 0 原生 SW 保持历史 `top`（`+Y`）。
+  - `surface_cut` 统一使用 `side ∈ {"positive", "negative"}`（SW 实机标定：`flip = (side == "positive")`）。
+  - `var_fillet` 遵循选项 A（`edges` 必填，禁用 Layer 1 `radii`，`control_points` 与 `start_radius`+`end_radius` 严格互斥）；导入执行时自动按实际 Parasolid 边方向 `(x, y, z)` 字典序反转半径序，或对 3D `control_points[].point` 沿原生边 `start -> end` 投影排序。
+  - `sweep` 轮廓草图允许引用任意前置草图（非邻接），与 `CrossCAD-IR` `ADJACENT_SKETCH_CONSUMERS` 严格对齐。
+- **拉伸方向基准与扩展声明**：
+  - `extrude_direction_basis` 支持 `"sketch_frame"`（新导出器统一推荐：恒沿 `n_f = xdir × ydir`）与 `"canonical_datum"`（历史兼容）。
+  - `extensions_used` / `extensions_required` 识别 `solidworks` 命名空间；忽略外部非必需扩展时冒泡 `EXTENSION_IGNORED:<ns>` 图级告警。
+- **跨端发包前必做清单**：
+  1. 向 Creo / CATIA 发送 `.ir.json` 或 `crosscad-package/1` 前，**务必先运行 `crosscad-ir validate` 自检**（0 错误 0 缺口）；
+  2. **严禁手改 `schema_version` 大小写**（必须保持精确小写 `"crosscad-ir/1.x"`）；
+  3. 仅可从 [`PROVENANCE.md`](PROVENANCE.md) 标明的纯原创文件评估 MIT Clean-Room 复用，上游 SolidPilot 派生代码严格保持 AGPL-3.0。
 - **拉伸/旋转精度与单位**：`save_analysis` 请求 `analyze_model` 的 `features` 与 `sketch` 时显式传 `precision=12`（默认 6 位会把非整微米深度如 `2.34375 mm = 0.00234375 m` 舍入成 `0.002344 m`）。`thin_ir_mapper` 保留 `depth`、`depth2`（米）、草图点/半径（米）、角度（弧度；下推到工具边界时 `math.degrees` 转度、不再二次舍入到 6 位）与阵列间距（米），基准面偏移/原点也不再 `round(..., 6)`。
 - **方向 `reversed`（布尔值，始终显式输出）**：
   - 拉伸（凸台/切除）：`reversed` 相对草图的**规范法向**定义——`Front` 面 `+Z`、`Top` 面 `+Y`、`Right` 面 `+X`（非正交基准面取草图局部 `+Z` 并对齐规范正轴）。`reversed=false` 表示沿该规范法向挤出/去除（凸台与切除在特征分析与自动 IR 中均显式写出 `false` 或 `true`，不再省略 `false`）；`mid_plane` 对称拉伸几何上不受方向影响。
@@ -167,23 +181,26 @@ if (-not $msbuild) { throw "MSBuild not found; install Visual Studio 2022 Build 
 
 ```text
 WorkBuddy / Claude / Cursor / Codex (MCP stdio)
-  → Python MCP Adapter (adapters/claude/server.py · 79 tools / search 5 tools)
+  → Python MCP Adapter (adapters/claude/server.py · 84 tools / search 5 tools)
   → Feature Graph IR + deterministic pycompiler (零二次 LLM 推理)
   → C# .NET 4.8 REST Execution Service (localhost:5001)
   → Single STA Thread → SolidWorks COM (动态 Interop 解析)
 ```
 
-只有 C# 执行层接触 SolidWorks COM；离线回归命令：
+只有 C# 执行层接触 SolidWorks COM；离线回归命令（已接入 `.github/workflows/ci.yml` 自动运行）：
 
 ```powershell
-# 全部适配器单元与契约测试（313 项）
+# 一键全量离线门禁（46/46 PASS，含 AST 未定义全局名扫描与工作树零污染校验）
+& .\.venv\Scripts\python.exe .\scripts\crosscad_offline_gate.py
+
+# 全部适配器单元与契约测试（567+ 项）
 & .\.venv\Scripts\python.exe -m unittest discover -s .\adapters\claude\tests -p "test_*.py"
 
-# 79 工具 / 14 资源 / 2 模板 / VERSION 同步门禁
+# 84 工具 / 14 资源 / 2 模板 / VERSION 同步门禁
 & .\.venv\Scripts\python.exe .\adapters\claude\tests\test_schema_contract.py
 ```
 
-> 离线测试通过不代表 SolidWorks COM 行为已验证；真实几何与配合回归需在目标 SolidWorks 版本上运行 `scripts/live_smoke_suite.py`（12 项实机冒烟基线见 [docs/LIVE_SMOKE_BASELINE.md](docs/LIVE_SMOKE_BASELINE.md)）。
+> 离线测试通过不代表 SolidWorks COM 行为已验证；真实几何与配合回归需在目标 SolidWorks 版本上运行 `scripts/live_smoke_suite.py`（23 项实机冒烟基线见 [docs/LIVE_SMOKE_BASELINE.md](docs/LIVE_SMOKE_BASELINE.md)）。
 
 ---
 

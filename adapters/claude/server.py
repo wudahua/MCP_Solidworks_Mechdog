@@ -3810,7 +3810,8 @@ def validate_ir(graph: str = "", graph_file: str = "", base_dir: str = "") -> st
     graph_file (optional, v0.12.2): path to a UTF-8 JSON file containing the graph (recommended for 20+ node graphs).
     base_dir (optional, v0.12.2): base directory for resolving relative component source.path entries (defaults to graph_file directory).
     Uses the same pycompiler validator as submit_feature_graph/rebuild_from_ir. Returns VALID with node count
-    and part/assembly kind, or INVALID with every structural/grammar error. It does NOT prove geometric feasibility."""
+    and part/assembly kind, or INVALID with every structural/grammar error. It does NOT prove geometric feasibility.
+    For cross-CAD handoff (Creo/CATIA), also run `crosscad-ir validate` and never alter `schema_version` casing."""
     graph_obj, load_err = _load_graph_input(graph, graph_file, base_dir)
     if load_err:
         return f"INVALID | {load_err}"
@@ -6956,13 +6957,14 @@ def submit_feature_graph(
         Replaying an ANALYZED part instead: `recipe://usage/canonicalization` +
         `recipe://usage/mapping_part` (…/mapping_sheet_metal, …/mapping_assembly).
         Essentials: units METERS, angles RADIANS (the compiler converts at tool boundaries);
-        nodes build in array order (tree order is law); extrude/revolve/rib/sweep/sheet_metal/
-        sketched_bend consume the IMMEDIATELY preceding sketch node; loft profiles, a sweep's
-        path, pattern seeds and mirror features reference EARLIER nodes by id; an optional
+        nodes build in array order (tree order is law); extrude/revolve/rib/sheet_metal/
+        sketched_bend consume the IMMEDIATELY preceding sketch node; sweep (profile & path), loft
+        profiles, pattern seeds and mirror features reference EARLIER nodes by id; an optional
         graph-level material {name, library?} applies after the last node.
-        External / Cross-CAD IR (`crosscad-ir/1.0`, no source `.SLDPRT` required): pass a graph
-        with `schema_version: "crosscad-ir/1.0"`, `units: "meters"`, `nodes: [...]` (`circle.radius`
-        is auto-normalized to `diameter`); recommend `fresh_document=True`, `discard_on_failure=True`,
+        External / Cross-CAD IR (`crosscad-ir/1.0`, `1.1`, `1.2`; no source `.SLDPRT` required): pass a graph
+        with lowercase `schema_version: "crosscad-ir/1.0"` (or `1.1`/`1.2`), `units: "meters"`, `nodes: [...]`
+        (`circle.radius` is auto-normalized to `diameter`; run `crosscad-ir validate` before cross-CAD handoff);
+        recommend `fresh_document=True`, `discard_on_failure=True`,
         and for large assemblies `defer_mate_rebuild=True` + `checkpoint_path`.
     graph_file (optional, v0.12.2): path to a UTF-8 JSON file containing the Feature Graph (mutually
         exclusive with graph; recommended for 20+ node / 30–60 KB graphs to avoid inline escaping).
