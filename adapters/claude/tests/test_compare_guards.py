@@ -120,8 +120,8 @@ class CompareGuardTests(unittest.TestCase):
             finally:
                 server._call_raw = original
             self.assertIn("verified_criteria=PASS", result)
-            self.assertIn(str(a), result)
-            self.assertIn(str(b), result)
+            self.assertIn(server._norm_long_path(str(a)).lower(), result.lower())
+            self.assertIn(server._norm_long_path(str(b)).lower(), result.lower())
             # Confirm A was closed before B was opened
             close_idx = [i for i, (t, _p) in enumerate(calls) if t == "close_document"]
             open_idx = [i for i, (t, _p) in enumerate(calls) if t == "open_document"]
