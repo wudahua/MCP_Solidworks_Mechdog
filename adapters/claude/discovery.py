@@ -44,6 +44,7 @@ TOOL_CATEGORIES: dict[str, str] = {
     "batch_export": "bootstrap",
     "verify_state": "bootstrap",
     "list_documents": "bootstrap",
+    "get_operation_status": "bootstrap",
     # IR mainline, validation, repair, capability & Stage 4 governance (13)
     "submit_feature_graph": "ir_primary",
     "rebuild_from_ir": "ir_primary",
@@ -178,6 +179,8 @@ _SYNONYM_MAP: dict[str, tuple[str, ...]] = {
     "体镜像": ("mirror_body", "surface_finish_feature", "mirror"),
     "布尔": ("combine", "surface_finish_feature", "add", "subtract", "common"),
     "组合": ("combine", "surface_finish_feature"),
+    "回执": ("operation", "status", "get_operation_status"),
+    "超时": ("operation", "status", "get_operation_status"),
 }
 
 

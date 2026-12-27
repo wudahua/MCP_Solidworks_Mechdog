@@ -22,6 +22,8 @@ class ExecutionPort(object):
         check, no increment). Used to seed a run and to resync afterwards.
     """
 
+    supports_live_reconcile = False
+
     def execute(self, tool, params, state_version):
         raise NotImplementedError
 
