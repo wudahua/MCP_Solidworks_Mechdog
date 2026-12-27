@@ -210,19 +210,29 @@ def export_crosscad_package(
     parts: list[dict[str, Any]] | None = None,
     assemblies: list[dict[str, Any]] | None = None,
     source_version: str = "",
-    generator_version: str = "0.20.2",
+    generator_version: str = "0.29.0",
+    profile: str = "1.0",
+    allow_partial: bool = False,
+    strict_profile: bool = False,
 ) -> dict[str, Any]:
     """Export parts and/or assemblies into a self-contained `crosscad-package/1` directory.
 
     Each entry in `parts` / `assemblies` accepts:
       - `source_name`: original filename or part label
       - `part_key` (optional): ASCII-safe key (auto-generated if omitted)
-      - `ir`: Feature Graph IR dict (normalized to `crosscad-ir/1.0`)
+      - `ir`: Feature Graph IR dict (normalized to `crosscad-ir/<profile>`)
       - `baseline`: baseline dict (optional; empty dict if unavailable)
       - OR `artifact_path`: path to an existing `*.analysis.json` (auto-extracts `ir` & `baseline`)
+
+    SW-04: When `strict_profile=True` or `profile in ('1.1', '1.2')`, runs
+    `crosscad_export.tighten_ir_to_profile()` and refuses to emit invalid `.ir.json` files
+    (recording GAP/errors in `compatibility.json` with `status='SKIPPED_INVALID'`).
     """
     out_root = os.path.abspath(output_dir)
     os.makedirs(out_root, exist_ok=True)
+    target_ir_schema = f"crosscad-ir/{profile}"
+    use_tightener = bool(strict_profile or profile in ("1.1", "1.2"))
+    skipped_parts: list[dict[str, Any]] = []
 
     used_keys: set[str] = set()
     part_records: list[dict[str, Any]] = []
@@ -254,10 +264,26 @@ def export_crosscad_package(
         ir_graph = copy.deepcopy(item.get("ir") or ((art.get("ir") or {}).get("graph") if art else None))
         if not isinstance(ir_graph, dict) or not ir_graph.get("nodes"):
             raise ValueError(f"Part '{src_name}' has no executable IR graph to export.")
-        ir_graph = ir_schema.normalize_crosscad_ir(ir_graph)
-        ir_graph["schema_version"] = IR_SCHEMA_VERSION
-        ir_graph["units"] = "meters"
-        ir_graph.setdefault("document_type", "part")
+        if use_tightener:
+            from . import crosscad_export
+            exp = crosscad_export.tighten_ir_to_profile(
+                ir_graph, profile=profile, artifact=art, allow_partial=allow_partial
+            )
+            if not exp["ok"]:
+                compat_parts[pkey] = {
+                    "status": "SKIPPED_INVALID",
+                    "gaps": exp["gaps"],
+                    "errors": exp["errors"],
+                    "warnings": exp["warnings"],
+                }
+                skipped_parts.append({"part_key": pkey, "source_name": src_name, "gaps": exp["gaps"], "errors": exp["errors"]})
+                continue
+            ir_graph = exp["ir"]
+        else:
+            ir_graph = ir_schema.normalize_crosscad_ir(ir_graph)
+            ir_graph["schema_version"] = target_ir_schema
+            ir_graph["units"] = "meters"
+            ir_graph.setdefault("document_type", "part")
 
         baseline = copy.deepcopy(item.get("baseline")) if isinstance(item.get("baseline"), dict) else (
             extract_baseline_from_artifact(art) if art else {}
@@ -374,11 +400,13 @@ def export_crosscad_package(
     _atomic_write_json(os.path.join(out_root, "hashes.json"), dict(sorted(hashes.items())))
 
     return {
-        "status": "EXPORTED",
+        "status": "EXPORTED" if not skipped_parts else "PARTIAL_EXPORT",
         "output_dir": out_root,
         "parts_count": len(part_records),
+        "skipped_parts_count": len(skipped_parts),
         "assemblies_count": len(asm_records),
         "file_count": len(hashes) + 1,
+        "profile": profile,
     }
 
 
@@ -419,6 +447,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--part-artifact", action="append", default=[], help="Path to part *.analysis.json")
     ap.add_argument("--part-ir", action="append", default=[], help="Path to standalone part *.ir.json")
     ap.add_argument("--baseline", default="", help="Optional baseline JSON paired with single --part-ir")
+    ap.add_argument("--profile", default="1.0", choices=["1.0", "1.1", "1.2"], help="Target CrossCAD-IR profile")
+    ap.add_argument("--strict-profile", action="store_true", help="Tighten & self-check every part against target profile")
+    ap.add_argument("--allow-partial", action="store_true", help="Omit unsupported nodes into extensions.solidworks.omitted_features")
     ap.add_argument("--verify", action="store_true", help="Verify an existing package directory")
     args = ap.parse_args(argv)
     if args.verify:
@@ -437,9 +468,12 @@ def main(argv: list[str] | None = None) -> int:
             with open(os.path.abspath(args.baseline), "r", encoding="utf-8-sig") as fh:
                 bl_d = json.load(fh)
         parts_list.append({"source_name": os.path.basename(p), "ir": ir_d, "baseline": bl_d})
-    res = export_crosscad_package(args.out, parts=parts_list)
+    res = export_crosscad_package(
+        args.out, parts=parts_list, profile=args.profile,
+        strict_profile=args.strict_profile, allow_partial=args.allow_partial,
+    )
     print(json.dumps(res, ensure_ascii=False, indent=2))
-    return 0
+    return 1 if res.get("skipped_parts_count", 0) > 0 else 0
 
 
 if __name__ == "__main__":

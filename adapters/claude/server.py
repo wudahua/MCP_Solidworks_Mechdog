@@ -166,6 +166,11 @@ def server_info() -> str:
     except RuntimeError:
         # Already inside a running event loop (e.g. MCP stdio dispatch) — read internal registry.
         tool_count = len(getattr(getattr(mcp, "_tool_manager", None), "_tools", {}) or {})
+    try:
+        import crosscad_ir as _cc_ir
+        _cc_ver = getattr(_cc_ir, "__version__", "unknown")
+    except Exception:
+        _cc_ver = "not_installed"
     info = {
         "name": "MCP_Solidworks_Mechdog",
         "version": MECHDOG_VERSION,
@@ -174,6 +179,13 @@ def server_info() -> str:
             "ir_schema": "0.8.0-mechdog-draft",
             "recipe_usage": "0.28.0-mechdog",
             "analysis_artifact": ANALYSIS_SCHEMA_VERSION,
+        },
+        "crosscad": {
+            "package_version": _cc_ver,
+            "profiles_supported": ["1.0", "1.1", "1.2"],
+            "export_default": "1.2",
+            "extensions_namespace": "solidworks",
+            "conformance_level": "L1",
         },
         "tool_count": tool_count,
         "execution_server_up": False,
