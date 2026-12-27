@@ -196,10 +196,15 @@ namespace SolidworksExecution.Services
 
                     string reliefStr = (p?.Value<string>("relief_type") ?? "").ToLowerInvariant();
                     double? reqReliefRatio = p?.Value<double?>("relief_ratio");
-                    bool useDefRelief = p?.Value<bool?>("use_default_relief")
-                        ?? (string.IsNullOrEmpty(reliefStr) && !reqReliefRatio.HasValue);
+                    double? reqReliefWidth = p?.Value<double?>("relief_width");
+                    double? reqReliefDepth = p?.Value<double?>("relief_depth");
+                    bool hasExplicitRelief = !string.IsNullOrEmpty(reliefStr) || reqReliefRatio.HasValue || reqReliefWidth.HasValue || reqReliefDepth.HasValue;
+                    bool useDefRelief = p?.Value<bool?>("use_default_relief") ?? !hasExplicitRelief;
                     int reliefType = ParseReliefType(reliefStr);
                     double reliefRatio = reqReliefRatio ?? 0.5;
+                    double reliefW = reqReliefWidth ?? 0.001;
+                    double reliefD = reqReliefDepth ?? 0.001;
+                    bool useReliefRatioFlag = reqReliefRatio.HasValue || !(reqReliefWidth.HasValue || reqReliefDepth.HasValue);
 
                     var flangeEdges = SelectFlangeEdges(modelDoc, p,
                         p?.Value<double?>("ex"), p?.Value<double?>("ey"), p?.Value<double?>("ez"),
@@ -225,7 +230,7 @@ namespace SolidworksExecution.Services
                         efSketches.Add((Feature)sk);
                     }
 
-                    int boolOpts = (int)swInsertEdgeFlangeOptions_e.swInsertEdgeFlangeUseReliefRatio;
+                    int boolOpts = useReliefRatioFlag ? (int)swInsertEdgeFlangeOptions_e.swInsertEdgeFlangeUseReliefRatio : 0;
                     if (useDefRadius)
                         boolOpts |= (int)swInsertEdgeFlangeOptions_e.swInsertEdgeFlangeUseDefaultRadius;
                     if (useDefRelief)
@@ -254,7 +259,7 @@ namespace SolidworksExecution.Services
                         efPos,
                         flangeLength,
                         reliefType,
-                        reliefRatio, 0.001, 0.001, 0, null) as IFeature;
+                        reliefRatio, reliefW, reliefD, 0, null) as IFeature;
                     ExecLog.Write($"edge_flange: InsertSheetMetalEdgeFlange2 edges={flangeEdges.Count} pos={efPos} defRad={useDefRadius} rad={efRadius} flip={efFlip} -> {(feature == null ? "NULL" : feature.Name)}");
 
                     // Fallback for multi-edge: if one-shot array call returned null, create on edge[0] and AddEdges(1..N-1).
@@ -267,7 +272,7 @@ namespace SolidworksExecution.Services
                             new DispatchWrapper[] { sketchWrappers[0] },
                             boolOpts, angleRad, efRadius,
                             efPos, flangeLength, reliefType,
-                            reliefRatio, 0.001, 0.001, 0, null) as IFeature;
+                            reliefRatio, reliefW, reliefD, 0, null) as IFeature;
                         if (feature != null)
                         {
                             var efDefAdd = feature.GetDefinition() as IEdgeFlangeFeatureData;
@@ -276,8 +281,23 @@ namespace SolidworksExecution.Services
                                 if (efDimType.HasValue)
                                     efDefAdd.OffsetDimType = efDimType.Value;
                                 efDefAdd.OffsetDistance = flangeLength;
-                                if (reqGap.HasValue && reqGap.Value >= 0.0)
+                                if (reqGap.HasValue)
                                     efDefAdd.GapDistance = reqGap.Value;
+                                if (!useDefRelief)
+                                {
+                                    try { efDefAdd.UseDefaultBendRelief = false; } catch { }
+                                    try { efDefAdd.AutoReliefType = reliefType; } catch { }
+                                    if (reqReliefRatio.HasValue)
+                                    {
+                                        try { efDefAdd.UseReliefRatio = true; efDefAdd.ReliefRatio = reliefRatio; } catch { }
+                                    }
+                                    else if (reqReliefWidth.HasValue || reqReliefDepth.HasValue)
+                                    {
+                                        try { efDefAdd.UseReliefRatio = false; } catch { }
+                                        if (reqReliefWidth.HasValue) try { efDefAdd.ReliefWidth = reqReliefWidth.Value; } catch { }
+                                        if (reqReliefDepth.HasValue) try { efDefAdd.ReliefDepth = reqReliefDepth.Value; } catch { }
+                                    }
+                                }
                                 var restEdges = new DispatchWrapper[flangeEdges.Count - 1];
                                 var restSketches = new DispatchWrapper[efSketches.Count - 1];
                                 for (int ei = 1; ei < flangeEdges.Count; ei++)
@@ -308,8 +328,23 @@ namespace SolidworksExecution.Services
                             if (efDimType.HasValue)
                                 efDef.OffsetDimType = efDimType.Value;
                             efDef.OffsetDistance = flangeLength;
-                            if (reqGap.HasValue && reqGap.Value >= 0.0)
+                            if (reqGap.HasValue)
                                 efDef.GapDistance = reqGap.Value;
+                            if (!useDefRelief)
+                            {
+                                try { efDef.UseDefaultBendRelief = false; } catch { }
+                                try { efDef.AutoReliefType = reliefType; } catch { }
+                                if (reqReliefRatio.HasValue)
+                                {
+                                    try { efDef.UseReliefRatio = true; efDef.ReliefRatio = reliefRatio; } catch { }
+                                }
+                                else if (reqReliefWidth.HasValue || reqReliefDepth.HasValue)
+                                {
+                                    try { efDef.UseReliefRatio = false; } catch { }
+                                    if (reqReliefWidth.HasValue) try { efDef.ReliefWidth = reqReliefWidth.Value; } catch { }
+                                    if (reqReliefDepth.HasValue) try { efDef.ReliefDepth = reqReliefDepth.Value; } catch { }
+                                }
+                            }
                             bool mod = feature.ModifyDefinition(efDef, modelDoc, null);
                             ExecLog.Write($"edge_flange: ModifyDefinition len={flangeLength} dimType={efDimType} gap={reqGap} -> mod={mod}");
                         }
@@ -348,10 +383,15 @@ namespace SolidworksExecution.Services
 
                     string reliefStr = (p?.Value<string>("relief_type") ?? "").ToLowerInvariant();
                     double? reqReliefRatio = p?.Value<double?>("relief_ratio");
-                    bool useDefRelief = p?.Value<bool?>("use_default_relief")
-                        ?? (string.IsNullOrEmpty(reliefStr) && !reqReliefRatio.HasValue);
+                    double? reqReliefWidth = p?.Value<double?>("relief_width");
+                    double? reqReliefDepth = p?.Value<double?>("relief_depth");
+                    bool hasExplicitRelief = !string.IsNullOrEmpty(reliefStr) || reqReliefRatio.HasValue || reqReliefWidth.HasValue || reqReliefDepth.HasValue;
+                    bool useDefRelief = p?.Value<bool?>("use_default_relief") ?? !hasExplicitRelief;
                     int reliefType = ParseReliefType(reliefStr);
                     double reliefRatio = reqReliefRatio ?? 0.5;
+                    double reliefW = reqReliefWidth ?? 0.001;
+                    double reliefD = reqReliefDepth ?? 0.001;
+                    bool useReliefRatioFlag = reqReliefRatio.HasValue || !(reqReliefWidth.HasValue || reqReliefDepth.HasValue);
 
                     var hemEdges = SelectFlangeEdges(modelDoc, p,
                         p?.Value<double?>("ex"), p?.Value<double?>("ey"), p?.Value<double?>("ez"),
@@ -478,33 +518,124 @@ namespace SolidworksExecution.Services
                         case "bend_sharp": efPos = 5; break;
                         default: efPos = 1; break; // material_inside
                     }
-                    var profFeat = modelDoc.SketchManager.ActiveSketch as IFeature;
-                    if (profFeat == null)
-                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                            "SKETCH_NOT_ACTIVE",
-                            "edge_flange_finish requires the generated profile sketch to be ACTIVE (run edge_flange_sketch, then draw the profile).");
-                    modelDoc.SketchManager.InsertSketch(true);
+                    double? reqEfGap = p?.Value<double?>("gap_distance");
+                    string efReliefStr = (p?.Value<string>("relief_type") ?? "").ToLowerInvariant();
+                    double? reqEfReliefRatio = p?.Value<double?>("relief_ratio");
+                    double? reqEfReliefWidth = p?.Value<double?>("relief_width");
+                    double? reqEfReliefDepth = p?.Value<double?>("relief_depth");
+                    bool efHasExplicitRelief = !string.IsNullOrEmpty(efReliefStr) || reqEfReliefRatio.HasValue || reqEfReliefWidth.HasValue || reqEfReliefDepth.HasValue;
+                    bool efUseDefRelief = p?.Value<bool?>("use_default_relief") ?? !efHasExplicitRelief;
+                    int efReliefType = ParseReliefType(efReliefStr);
+                    double efReliefRatio = reqEfReliefRatio ?? 0.5;
+                    double efReliefW = reqEfReliefWidth ?? 0.001;
+                    double efReliefD = reqEfReliefDepth ?? 0.001;
+                    bool efUseReliefRatioFlag = reqEfReliefRatio.HasValue || !(reqEfReliefWidth.HasValue || reqEfReliefDepth.HasValue);
+                    bool efFlipCustom = p?.Value<bool?>("flip") ?? false;
 
-                    var efEdge2 = SelectFlangeEdge(modelDoc, p, efx, efy, efz, out string efEdgeErr);
-                    if (efEdge2 == null)
-                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                            "EDGE_NOT_FOUND", efEdgeErr);
+                    string sketchNamesRaw = (p?.Value<string>("sketch_names") ?? "").Trim();
+                    DispatchWrapper[] efEdgeWrap;
+                    DispatchWrapper[] efSketchWrap;
+                    string skDesc;
+                    if (!string.IsNullOrEmpty(sketchNamesRaw))
+                    {
+                        if (modelDoc.SketchManager.ActiveSketch != null)
+                            modelDoc.SketchManager.InsertSketch(true);
+                        var skNameArr = JArray.Parse(sketchNamesRaw);
+                        var flangeEdgesMulti = SelectFlangeEdges(modelDoc, p, efx, efy, efz, out string efEdgeMultiErr);
+                        if (flangeEdgesMulti == null || flangeEdgesMulti.Count == 0)
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "EDGE_NOT_FOUND", efEdgeMultiErr);
+                        if (skNameArr.Count != flangeEdgesMulti.Count)
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "INVALID_PARAMETER", $"edge_flange_finish sketch_names count ({skNameArr.Count}) must match edges count ({flangeEdgesMulti.Count}).");
+                        var customSketches = new List<Feature>();
+                        for (int si = 0; si < skNameArr.Count; si++)
+                        {
+                            string snm = (skNameArr[si].Value<string>() ?? "").Trim();
+                            IFeature sf = null;
+                            try { sf = (modelDoc as IPartDoc)?.FeatureByName(snm) as IFeature; } catch { }
+                            if (sf == null)
+                                sf = FindFeatureByName(modelDoc, snm, null);
+                            if (sf == null)
+                            {
+                                modelDoc.ClearSelection2(true);
+                                if (modelDoc.Extension.SelectByID2(snm, "SKETCH", 0, 0, 0, false, 0, null, 0))
+                                    sf = (modelDoc.SelectionManager as ISelectionMgr)?.GetSelectedObject6(1, -1) as IFeature;
+                                modelDoc.ClearSelection2(true);
+                            }
+                            if (sf == null)
+                                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                    "SKETCH_NOT_FOUND", $"edge_flange_finish sketch '{snm}' not found.");
+                            customSketches.Add((Feature)sf);
+                        }
+                        efEdgeWrap = new DispatchWrapper[flangeEdgesMulti.Count];
+                        efSketchWrap = new DispatchWrapper[customSketches.Count];
+                        for (int si = 0; si < flangeEdgesMulti.Count; si++)
+                        {
+                            efEdgeWrap[si] = new DispatchWrapper(flangeEdgesMulti[si]);
+                            efSketchWrap[si] = new DispatchWrapper(customSketches[si]);
+                        }
+                        skDesc = sketchNamesRaw;
+                    }
+                    else
+                    {
+                        var profFeat = modelDoc.SketchManager.ActiveSketch as IFeature;
+                        if (profFeat == null)
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "SKETCH_NOT_ACTIVE",
+                                "edge_flange_finish requires the generated profile sketch to be ACTIVE (run edge_flange_sketch, then draw the profile).");
+                        modelDoc.SketchManager.InsertSketch(true);
 
-                    int efOpts = (int)(swInsertEdgeFlangeOptions_e.swInsertEdgeFlangeUseReliefRatio
-                                     | swInsertEdgeFlangeOptions_e.swInsertEdgeFlangeUseDefaultRelief);
+                        var efEdge2 = SelectFlangeEdge(modelDoc, p, efx, efy, efz, out string efEdgeErr);
+                        if (efEdge2 == null)
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "EDGE_NOT_FOUND", efEdgeErr);
+
+                        // v0.27.2 (N16): SolidWorks C# COM marshaling requires DispatchWrapper[] for
+                        // InsertSheetMetalEdgeFlange2(FlangeEdges, SketchFeats, ...) — matches length mode above.
+                        efEdgeWrap = new DispatchWrapper[] { new DispatchWrapper(efEdge2) };
+                        efSketchWrap = new DispatchWrapper[] { new DispatchWrapper((Feature)profFeat) };
+                        skDesc = profFeat.Name;
+                    }
+
+                    int efOpts = efUseReliefRatioFlag ? (int)swInsertEdgeFlangeOptions_e.swInsertEdgeFlangeUseReliefRatio : 0;
+                    if (efUseDefRelief)
+                        efOpts |= (int)swInsertEdgeFlangeOptions_e.swInsertEdgeFlangeUseDefaultRelief;
                     if (efUseDefaultRadius)
                         efOpts |= (int)swInsertEdgeFlangeOptions_e.swInsertEdgeFlangeUseDefaultRadius;
+                    if (efFlipCustom)
+                        efOpts |= (int)swInsertEdgeFlangeOptions_e.swInsertEdgeFlangeFlipDir;
 
-                    // v0.27.2 (N16): SolidWorks C# COM marshaling requires DispatchWrapper[] for
-                    // InsertSheetMetalEdgeFlange2(FlangeEdges, SketchFeats, ...) — matches length mode above.
-                    var efEdgeWrap = new DispatchWrapper[] { new DispatchWrapper(efEdge2) };
-                    var efSketchWrap = new DispatchWrapper[] { new DispatchWrapper((Feature)profFeat) };
                     feature = featureMgr.InsertSheetMetalEdgeFlange2(
                         efEdgeWrap, efSketchWrap,
                         efOpts, efAngleDeg * Math.PI / 180.0, efRadius, efPos, 0.0,
-                        (int)swSheetMetalReliefTypes_e.swSheetMetalReliefRectangular,
-                        0.5, 0.001, 0.001, 0, null) as IFeature;
-                    ExecLog.Write($"edge_flange_finish: InsertSheetMetalEdgeFlange2 sketch={profFeat.Name} pos={efPos} defRad={efUseDefaultRadius} -> {(feature == null ? "NULL" : feature.Name)}");
+                        efReliefType, efReliefRatio, efReliefW, efReliefD, 0, null) as IFeature;
+                    ExecLog.Write($"edge_flange_finish: InsertSheetMetalEdgeFlange2 sketch={skDesc} edges={efEdgeWrap.Length} pos={efPos} defRad={efUseDefaultRadius} gap={reqEfGap} -> {(feature == null ? "NULL" : feature.Name)}");
+                    if (feature != null && (reqEfGap.HasValue || !efUseDefRelief))
+                    {
+                        var efDefC = feature.GetDefinition() as IEdgeFlangeFeatureData;
+                        if (efDefC != null && efDefC.AccessSelections(modelDoc, null))
+                        {
+                            if (reqEfGap.HasValue)
+                                efDefC.GapDistance = reqEfGap.Value;
+                            if (!efUseDefRelief)
+                            {
+                                try { efDefC.UseDefaultBendRelief = false; } catch { }
+                                try { efDefC.AutoReliefType = efReliefType; } catch { }
+                                if (reqEfReliefRatio.HasValue)
+                                {
+                                    try { efDefC.UseReliefRatio = true; efDefC.ReliefRatio = efReliefRatio; } catch { }
+                                }
+                                else if (reqEfReliefWidth.HasValue || reqEfReliefDepth.HasValue)
+                                {
+                                    try { efDefC.UseReliefRatio = false; } catch { }
+                                    if (reqEfReliefWidth.HasValue) try { efDefC.ReliefWidth = reqEfReliefWidth.Value; } catch { }
+                                    if (reqEfReliefDepth.HasValue) try { efDefC.ReliefDepth = reqEfReliefDepth.Value; } catch { }
+                                }
+                            }
+                            feature.ModifyDefinition(efDefC, modelDoc, null);
+                        }
+                    }
                     if (feature != null)
                         modelDoc.EditRebuild3();
                 }

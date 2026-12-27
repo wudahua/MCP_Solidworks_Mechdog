@@ -29,9 +29,9 @@ DATUMS = frozenset(("front", "top", "right"))
 # Assembly sub-vocabulary (v0.6.0 — Phase B, ADR-047): component + mate. An assembly graph is
 # components first (tree order) then mates (creation order); part and assembly node types never
 # mix in one graph (a component references its part FILE — part IRs are not embedded).
-ASSEMBLY_NODE_TYPES = frozenset(("component", "mate", "belt_chain"))
+ASSEMBLY_NODE_TYPES = frozenset(("component", "component_pattern", "mate", "belt_chain"))
 MATE_TYPES = frozenset(("coincident", "concentric", "perpendicular", "parallel", "tangent",
-                        "distance", "angle", "gear", "width", "lock"))
+                        "distance", "angle", "gear", "width", "lock", "screw"))
 MATE_ALIGNMENTS = frozenset(("aligned", "anti_aligned", "closest"))
 # Anchor kinds mirror the reader's swMateEntity2ReferenceType_e names verbatim (C7). The kind
 # decides WHERE the resolver searches: face kinds vs edge kinds.
@@ -77,7 +77,7 @@ SURFACE_PRODUCERS = frozenset(("surface_extrude", "surface_revolve", "surface_sw
 # producers too: a grid composes as a pattern OF a pattern (the D2-less linear tool).
 FEATURE_PRODUCERS = frozenset(("box", "extrude", "revolve", "sweep", "rib", "hole", "fillet", "chamfer",
                                "shell", "loft", "linear_pattern", "circular_pattern", "curve_pattern", "sheet_metal",
-                               "sketched_bend", "mirror", "edge_flange", "hem", "belt_chain",
+                               "sketched_bend", "mirror", "edge_flange", "hem", "belt_chain", "component_pattern",
                                "projected_curve", "intersection_curve",
                                "surface_extrude", "surface_revolve", "surface_sweep", "surface_loft", "surface_planar",
                                "surface_offset", "surface_extend", "surface_fill", "surface_boundary", "ruled_surface",
@@ -919,26 +919,52 @@ def validate(graph, *, require_sketch_frame=False):
                     errors.append("%s: 'length_type' must be one of %s (got %r)."
                                   % (label, sorted(EDGE_FLANGE_LENGTH_TYPES), ltype))
                 gap = node.get("gap")
-                if gap is not None and (not _is_number(gap) or gap < 0):
-                    errors.append("%s: 'gap' must be a non-negative number (meters)." % label)
+                if gap is not None and (not _is_number(gap) or abs(gap) > 0.5):
+                    errors.append("%s: 'gap' must be a finite number in meters (|gap| <= 0.5; negative allowed for overlap)." % label)
                 if node.get("flip") is not None and not isinstance(node.get("flip"), bool):
                     errors.append("%s: 'flip' must be a boolean." % label)
+                rtype = node.get("relief_type")
+                if rtype is not None and rtype not in ("rectangular", "obround", "tear"):
+                    errors.append("%s: 'relief_type' must be 'rectangular', 'obround', or 'tear' (got %r)." % (label, rtype))
+                for rk in ("relief_ratio", "relief_width", "relief_depth"):
+                    if node.get(rk) is not None and not _is_pos_number(node.get(rk)):
+                        errors.append("%s: '%s' must be a positive number." % (label, rk))
+                if node.get("use_default_relief") is not None and not isinstance(node.get("use_default_relief"), bool):
+                    errors.append("%s: 'use_default_relief' must be a boolean." % label)
             else:
-                # MODE A — custom profile (the original v0.5.6 contract).
+                # MODE A — custom profile (single edge: frame+profile, OR multi-edge: edges+profiles).
+                profiles_list = node.get("profiles")
                 if edges_list is not None:
-                    errors.append("%s: multi-edge 'edges' is only supported in length mode." % label)
-                if (not isinstance(frame, dict)
-                        or not all(_is_point3(frame.get(k)) for k in ("origin", "xdir", "ydir"))):
-                    errors.append("%s: 'frame' is REQUIRED {origin, xdir, ydir} — the ORIGINAL profile "
-                                  "sketch's frame; the generated sketch's frame is unpredictable, so "
-                                  "the coordinate transform is mandatory (or give 'length' for the "
-                                  "simple full-width flange)." % label)
-                if not isinstance(profile, list) or len(profile) == 0:
-                    errors.append("%s: 'profile' must be a non-empty array of primitives (the ORIGINAL "
-                                  "profile sketch's segments, original 2D coords)." % label)
+                    if not isinstance(profiles_list, list) or len(profiles_list) != len(edges_list):
+                        errors.append("%s: multi-edge custom profile requires 'profiles' array matching len(edges)." % label)
+                    else:
+                        for pi, pobj in enumerate(profiles_list):
+                            if not isinstance(pobj, dict):
+                                errors.append("%s.profiles[%d]: must be {frame, profile}." % (label, pi))
+                                continue
+                            pf = pobj.get("frame")
+                            pp = pobj.get("profile")
+                            if (not isinstance(pf, dict)
+                                    or not all(_is_point3(pf.get(k)) for k in ("origin", "xdir", "ydir"))):
+                                errors.append("%s.profiles[%d]: 'frame' is REQUIRED {origin, xdir, ydir}." % (label, pi))
+                            if not isinstance(pp, list) or len(pp) == 0:
+                                errors.append("%s.profiles[%d]: 'profile' must be a non-empty array of primitives." % (label, pi))
+                            else:
+                                for j, prim in enumerate(pp):
+                                    _check_profile_prim(prim, "%s.profiles[%d].profile[%d]" % (label, pi, j), errors)
                 else:
-                    for j, prim in enumerate(profile):
-                        _check_profile_prim(prim, "%s.profile[%d]" % (label, j), errors)
+                    if (not isinstance(frame, dict)
+                            or not all(_is_point3(frame.get(k)) for k in ("origin", "xdir", "ydir"))):
+                        errors.append("%s: 'frame' is REQUIRED {origin, xdir, ydir} — the ORIGINAL profile "
+                                      "sketch's frame; the generated sketch's frame is unpredictable, so "
+                                      "the coordinate transform is mandatory (or give 'length' for the "
+                                      "simple full-width flange)." % label)
+                    if not isinstance(profile, list) or len(profile) == 0:
+                        errors.append("%s: 'profile' must be a non-empty array of primitives (the ORIGINAL "
+                                      "profile sketch's segments, original 2D coords)." % label)
+                    else:
+                        for j, prim in enumerate(profile):
+                            _check_profile_prim(prim, "%s.profile[%d]" % (label, j), errors)
                 if node.get("radius") is not None and not _is_pos_number(node.get("radius")):
                     errors.append("%s: 'radius' must be a positive number (meters); OMIT it to use the "
                                   "sheet's default bend radius." % label)
@@ -946,6 +972,17 @@ def validate(graph, *, require_sketch_frame=False):
                 if posn is not None and posn not in EDGE_FLANGE_POSITIONS:
                     errors.append("%s: 'position' must be one of %s (got %r)."
                                   % (label, sorted(EDGE_FLANGE_POSITIONS), posn))
+                gap = node.get("gap")
+                if gap is not None and (not _is_number(gap) or abs(gap) > 0.5):
+                    errors.append("%s: 'gap' must be a finite number in meters (|gap| <= 0.5; negative allowed for overlap)." % label)
+                rtype = node.get("relief_type")
+                if rtype is not None and rtype not in ("rectangular", "obround", "tear"):
+                    errors.append("%s: 'relief_type' must be 'rectangular', 'obround', or 'tear' (got %r)." % (label, rtype))
+                for rk in ("relief_ratio", "relief_width", "relief_depth"):
+                    if node.get(rk) is not None and not _is_pos_number(node.get(rk)):
+                        errors.append("%s: '%s' must be a positive number." % (label, rk))
+                if node.get("use_default_relief") is not None and not isinstance(node.get("use_default_relief"), bool):
+                    errors.append("%s: 'use_default_relief' must be a boolean." % label)
                 if node.get("flip") is not None and not isinstance(node.get("flip"), bool):
                     errors.append("%s: 'flip' must be a boolean." % label)
 
@@ -1089,12 +1126,60 @@ def validate(graph, *, require_sketch_frame=False):
                 errors.append("%s: 'fixed' must be a boolean." % label)
             if node.get("config") is not None and not isinstance(node.get("config"), str):
                 errors.append("%s: 'config' must be a string (referenced configuration name)." % label)
+            inst_name = node.get("instance_name")
+            if inst_name is not None:
+                if not isinstance(inst_name, str) or not inst_name.strip() or "/" in inst_name or "@" in inst_name:
+                    errors.append("%s: 'instance_name' must be a non-empty string without '/' or '@'." % label)
             rot_order = node.get("rotation_order")
             if rot_order is not None and rot_order not in ("row_major", "column_major"):
                 errors.append("%s: 'rotation_order' must be 'row_major' or 'column_major' (got %r)." % (label, rot_order))
             if seen_mate:
                 errors.append("%s: components must come BEFORE all mates (components in tree "
                               "order, then mates in creation order)." % label)
+
+        elif ntype == "component_pattern":
+            ptype = node.get("pattern_type")
+            if ptype not in ("linear", "circular"):
+                errors.append("%s: component_pattern 'pattern_type' must be 'linear' or 'circular' (got %r)." % (label, ptype))
+            comps = node.get("components")
+            if not isinstance(comps, list) or len(comps) == 0:
+                errors.append("%s: component_pattern 'components' must be a non-empty list of earlier component node IDs." % label)
+            else:
+                for ci, cid in enumerate(comps):
+                    if not isinstance(cid, str) or seen.get(cid) != "component":
+                        errors.append("%s.components[%d]: '%s' must reference an earlier component node." % (label, ci, cid))
+            cnt = node.get("count")
+            if not isinstance(cnt, int) or isinstance(cnt, bool) or cnt < 2:
+                errors.append("%s: component_pattern 'count' must be an integer >= 2." % label)
+            if ptype == "linear":
+                if not _is_pos_number(node.get("spacing")):
+                    errors.append("%s: linear component_pattern requires positive 'spacing' (meters)." % label)
+                if node.get("direction") is not None and not isinstance(node.get("direction"), str):
+                    errors.append("%s: 'direction' must be a string." % label)
+                if node.get("direction2") is not None and not isinstance(node.get("direction2"), str):
+                    errors.append("%s: 'direction2' must be a string." % label)
+                if node.get("spacing2") is not None and (not _is_number(node.get("spacing2")) or node.get("spacing2") < 0):
+                    errors.append("%s: 'spacing2' must be a non-negative number." % label)
+                cnt2 = node.get("count2")
+                if cnt2 is not None and (not isinstance(cnt2, int) or isinstance(cnt2, bool) or cnt2 < 1):
+                    errors.append("%s: 'count2' must be an integer >= 1." % label)
+                if node.get("flip2") is not None and not isinstance(node.get("flip2"), bool):
+                    errors.append("%s: 'flip2' must be a boolean." % label)
+            elif ptype == "circular":
+                if node.get("axis") is not None and not isinstance(node.get("axis"), str):
+                    errors.append("%s: 'axis' must be a string." % label)
+                if node.get("angle") is not None and (not _is_pos_number(node.get("angle")) or float(node.get("angle")) > 2.0 * math.pi + 1e-6):
+                    errors.append("%s: 'angle' must be in (0, 2*pi] radians." % label)
+                if node.get("spacing_deg") is not None and (not _is_pos_number(node.get("spacing_deg")) or float(node.get("spacing_deg")) > 360.0 + 1e-6):
+                    errors.append("%s: 'spacing_deg' must be in (0, 360] degrees." % label)
+                if node.get("equal_spacing") is not None and not isinstance(node.get("equal_spacing"), bool):
+                    errors.append("%s: 'equal_spacing' must be a boolean." % label)
+            if node.get("flip") is not None and not isinstance(node.get("flip"), bool):
+                errors.append("%s: 'flip' must be a boolean." % label)
+            skip_inst = node.get("skip_instances")
+            if skip_inst is not None:
+                if not isinstance(skip_inst, list) or not all(isinstance(s, int) and not isinstance(s, bool) and s >= 1 for s in skip_inst):
+                    errors.append("%s: 'skip_instances' must be a list of integers >= 1." % label)
 
         elif ntype == "mate":
             seen_mate = True
@@ -1109,6 +1194,13 @@ def validate(graph, *, require_sketch_frame=False):
             if mt in ("distance", "angle") and not _is_number(node.get("value")):
                 errors.append("%s: mate_type '%s' requires 'value' (SI — meters / RADIANS, C4)."
                               % (label, mt))
+            if mt == "screw":
+                spitch = node.get("pitch")
+                sval = node.get("value")
+                if spitch is not None and not _is_pos_number(spitch):
+                    errors.append("%s: screw 'pitch' must be a positive number (meters/revolution)." % label)
+                elif spitch is None and (sval is None or not _is_pos_number(sval)):
+                    errors.append("%s: mate_type 'screw' requires positive 'pitch' (meters/revolution) or positive 'value'." % label)
             if node.get("flip") is not None and not isinstance(node.get("flip"), bool):
                 errors.append("%s: 'flip' must be a boolean." % label)
             if node.get("lock_rotation") is not None and not isinstance(node.get("lock_rotation"), bool):
@@ -2027,3 +2119,176 @@ def _check_profile_prim(prim, label, errors):
         for k in ("x", "y"):
             if not _is_number(prim.get(k)):
                 errors.append("%s: point '%s' must be a number (exact 2D sketch coords, meters)." % (label, k))
+
+
+# ---------------------------------------------------------------------------
+# v0.28.0 (N12): Pure-Python static 2D sketch contour geometry pre-check
+# ---------------------------------------------------------------------------
+def _seg_pt_dist(px, py, x1, y1, x2, y2):
+    dx, dy = x2 - x1, y2 - y1
+    l2 = dx * dx + dy * dy
+    if l2 < 1e-18:
+        return math.hypot(px - x1, py - y1)
+    t = max(0.0, min(1.0, ((px - x1) * dx + (py - y1) * dy) / l2))
+    return math.hypot(px - (x1 + t * dx), py - (y1 + t * dy))
+
+
+def _line_pt_perp_dist(px, py, x1, y1, x2, y2):
+    dx, dy = x2 - x1, y2 - y1
+    llen = math.hypot(dx, dy)
+    if llen < 1e-12:
+        return math.hypot(px - x1, py - y1)
+    return abs(dx * (py - y1) - dy * (px - x1)) / llen
+
+
+def _check_profile_list_geometry(node_id, profile, warnings):
+    if not isinstance(profile, list):
+        return
+    segs = []  # (prim_idx, x1, y1, x2, y2)
+    circles = []  # (prim_idx, cx, cy, r)
+    for pi, prim in enumerate(profile):
+        if not isinstance(prim, dict) or prim.get("construction") is True:
+            continue
+        kind = prim.get("kind")
+        if kind == "line":
+            try:
+                x1, y1, x2, y2 = float(prim["x1"]), float(prim["y1"]), float(prim["x2"]), float(prim["y2"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if math.hypot(x2 - x1, y2 - y1) < 1e-7:
+                warnings.append({
+                    "code": "DEGENERATE_PRIMITIVE",
+                    "node_id": node_id,
+                    "prim_indices": [pi],
+                    "message": "line segment length < 1e-7 m",
+                })
+            else:
+                segs.append((pi, x1, y1, x2, y2))
+        elif kind == "rectangle":
+            try:
+                if "width" in prim and "height" in prim:
+                    cx = float(prim.get("cx", 0.0))
+                    cy = float(prim.get("cy", 0.0))
+                    hw = float(prim["width"]) / 2.0
+                    hh = float(prim["height"]) / 2.0
+                    x1, y1, x2, y2 = cx - hw, cy - hh, cx + hw, cy + hh
+                else:
+                    x1, y1, x2, y2 = float(prim["x1"]), float(prim["y1"]), float(prim["x2"]), float(prim["y2"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if abs(x2 - x1) < 1e-7 or abs(y2 - y1) < 1e-7:
+                warnings.append({
+                    "code": "DEGENERATE_PRIMITIVE",
+                    "node_id": node_id,
+                    "prim_indices": [pi],
+                    "message": "rectangle width or height <= 0",
+                })
+            else:
+                segs.append((pi, x1, y1, x2, y1))
+                segs.append((pi, x2, y1, x2, y2))
+                segs.append((pi, x2, y2, x1, y2))
+                segs.append((pi, x1, y2, x1, y1))
+        elif kind == "circle":
+            try:
+                cx, cy = float(prim["cx"]), float(prim["cy"])
+                r = float(prim["radius"]) if "radius" in prim else float(prim["diameter"]) / 2.0
+            except (KeyError, TypeError, ValueError):
+                continue
+            if r <= 0:
+                warnings.append({
+                    "code": "DEGENERATE_PRIMITIVE",
+                    "node_id": node_id,
+                    "prim_indices": [pi],
+                    "message": "circle radius <= 0",
+                })
+            else:
+                circles.append((pi, cx, cy, r))
+
+    col_tol = 1e-6
+    n_seg = len(segs)
+    for i in range(n_seg):
+        pi, ax1, ay1, ax2, ay2 = segs[i]
+        adx, ady = ax2 - ax1, ay2 - ay1
+        alen = math.hypot(adx, ady)
+        if alen < 1e-9:
+            continue
+        ux, uy = adx / alen, ady / alen
+        for j in range(i + 1, n_seg):
+            pj, bx1, by1, bx2, by2 = segs[j]
+            if pi == pj and any(isinstance(profile[pi], dict) and profile[pi].get("kind") == "rectangle" for _ in (0,)):
+                continue
+            bdx, bdy = bx2 - bx1, by2 - by1
+            blen = math.hypot(bdx, bdy)
+            if blen < 1e-9:
+                continue
+            # Check collinear overlap first
+            cross_dir = abs(ux * (bdy / blen) - uy * (bdx / blen))
+            if cross_dir < 1e-5:
+                d1 = _line_pt_perp_dist(bx1, by1, ax1, ay1, ax2, ay2)
+                d2 = _line_pt_perp_dist(bx2, by2, ax1, ay1, ax2, ay2)
+                if d1 < col_tol and d2 < col_tol:
+                    t1 = (bx1 - ax1) * ux + (by1 - ay1) * uy
+                    t2 = (bx2 - ax1) * ux + (by2 - ay1) * uy
+                    lo = max(0.0, min(t1, t2))
+                    hi = min(alen, max(t1, t2))
+                    if hi - lo > col_tol:
+                        warnings.append({
+                            "code": "OVERLAPPING_COLLINEAR_SEGMENTS",
+                            "node_id": node_id,
+                            "prim_indices": [pi, pj],
+                            "message": "collinear segments overlap by %.6fm" % (hi - lo),
+                        })
+                continue
+            # Proper interior crossing check (skip shared endpoints)
+            denom = adx * bdy - ady * bdx
+            if abs(denom) < 1e-18:
+                continue
+            t = ((bx1 - ax1) * bdy - (by1 - ay1) * bdx) / denom
+            u = ((bx1 - ax1) * ady - (by1 - ay1) * adx) / denom
+            eps_t = 1e-6 / max(alen, 1e-6)
+            eps_u = 1e-6 / max(blen, 1e-6)
+            if eps_t < t < 1.0 - eps_t and eps_u < u < 1.0 - eps_u:
+                warnings.append({
+                    "code": "SELF_INTERSECTING_CONTOUR",
+                    "node_id": node_id,
+                    "prim_indices": [pi, pj],
+                    "message": "non-adjacent segments cross at t=%.4f, u=%.4f" % (t, u),
+                })
+
+    n_cir = len(circles)
+    for i in range(n_cir):
+        pi, cx1, cy1, r1 = circles[i]
+        for j in range(i + 1, n_cir):
+            pj, cx2, cy2, r2 = circles[j]
+            if math.hypot(cx2 - cx1, cy2 - cy1) < 1e-6 and abs(r2 - r1) < 1e-6:
+                warnings.append({
+                    "code": "DUPLICATE_CIRCLE",
+                    "node_id": node_id,
+                    "prim_indices": [pi, pj],
+                    "message": "duplicate circle at (%.6f, %.6f) r=%.6fm" % (cx1, cy1, r1),
+                })
+
+
+def check_sketch_geometry_warnings(graph):
+    """Return a list of pure-Python 2D sketch geometry warnings across a Feature Graph IR.
+    Detects overlapping collinear segments, self-intersecting contours, degenerate primitives,
+    and duplicate circles without launching SolidWorks."""
+    warnings = []
+    if not isinstance(graph, dict):
+        return warnings
+    nodes = graph.get("nodes") or []
+    for node in nodes:
+        if not isinstance(node, dict):
+            continue
+        nid = str(node.get("id") or "?")
+        ntype = node.get("type")
+        if ntype == "sketch":
+            _check_profile_list_geometry(nid, node.get("profile"), warnings)
+        elif ntype == "edge_flange":
+            if isinstance(node.get("profile"), list):
+                _check_profile_list_geometry(nid, node.get("profile"), warnings)
+            if isinstance(node.get("profiles"), list):
+                for idx_p, pobj in enumerate(node["profiles"]):
+                    if isinstance(pobj, dict) and isinstance(pobj.get("profile"), list):
+                        _check_profile_list_geometry("%s.profiles[%d]" % (nid, idx_p), pobj["profile"], warnings)
+    return warnings

@@ -243,8 +243,8 @@ class TestV0272SW2026FeedbackFixes(unittest.TestCase):
         self.assertIn("GetLastAddedFeature", surface_cs)
         self.assertIn("GetLastFeatureAdded()", surface_cs)
 
-        self.assertIn("var efEdgeWrap = new DispatchWrapper[]", sheet_cs)
-        self.assertIn("var efSketchWrap = new DispatchWrapper[]", sheet_cs)
+        self.assertIn("efEdgeWrap = new DispatchWrapper[]", sheet_cs)
+        self.assertIn("efSketchWrap = new DispatchWrapper[]", sheet_cs)
         self.assertIn("Avoid inheriting stale session/template defaults", sheet_cs)
 
         self.assertNotIn("startIdx = baselineIdx;", analyze_cs)

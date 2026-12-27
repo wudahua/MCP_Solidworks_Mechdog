@@ -712,12 +712,28 @@ def lower_sketched_bend(node):
 
 
 def lower_edge_flange(node, edge_index):
-    """edge_flange — TWO MODES (v0.7.0 / v0.3.0):
+    """edge_flange — TWO MODES (v0.7.0 / v0.3.0 / v0.28.0):
     SIMPLE / MULTI-EDGE LENGTH mode (`length` given): ONE sheet_metal_feature(edge_flange) call
     supporting single `edge_index` or list of `edge_indices`, explicit `radius`, `position`,
-    `length_type`, `gap`, `flip`.
-    CUSTOM PROFILE mode (frame+profile given): three-phase edge_flange_sketch -> profile -> edge_flange_finish."""
+    `length_type`, `gap` (including negative for overlap), `relief_*`, `flip`.
+    CUSTOM PROFILE mode (frame+profile OR edges+profiles given): multi-phase edge_flange_sketch ->
+    profile -> (exit_sketch for multi-edge) -> edge_flange_finish."""
     angle_deg = math.degrees(float(node.get("angle") or (math.pi / 2.0)))
+
+    def _apply_relief_and_gap(target):
+        if node.get("gap") is not None:
+            target["gap_distance"] = float(node["gap"])
+        if node.get("relief_type") is not None:
+            target["relief_type"] = str(node["relief_type"])
+        if node.get("relief_ratio") is not None:
+            target["relief_ratio"] = float(node["relief_ratio"])
+        if node.get("relief_width") is not None:
+            target["relief_width"] = float(node["relief_width"])
+        if node.get("relief_depth") is not None:
+            target["relief_depth"] = float(node["relief_depth"])
+        if node.get("use_default_relief") is not None:
+            target["use_default_relief"] = bool(node["use_default_relief"])
+
     if node.get("length") is not None:
         params = {"feature_type": "edge_flange",
                   "flange_length": float(node["length"]), "angle": angle_deg}
@@ -735,12 +751,58 @@ def lower_edge_flange(node, edge_index):
             params["bend_position"] = node["position"]
         if node.get("length_type") is not None:
             params["length_type"] = node["length_type"]
-        if node.get("gap") is not None:
-            params["gap_distance"] = float(node["gap"])
+        _apply_relief_and_gap(params)
         if node.get("flip") is True:
             params["flip"] = True
         return [Op("sheet_metal_feature", params,
                    "edge flange (length): %g on edge(s) %s" % (float(node["length"]), edge_index))]
+
+    profiles_list = node.get("profiles")
+    if isinstance(profiles_list, list) and isinstance(edge_index, (list, tuple)) and len(profiles_list) == len(edge_index):
+        # SolidWorks auto-deletes unconsumed InsertSketchForEdgeFlange sketches on exit_sketch(),
+        # so consume each edge sequentially: [edge_flange_sketch -> profile -> edge_flange_finish].
+        # Edge 0 uses its pre-resolved edge_index; subsequent edges re-pick by world-space `near`
+        # coordinates because earlier flanges re-number FlattenEdges().
+        ops = []
+        edges_meta = node.get("edges") if isinstance(node.get("edges"), list) else []
+        for k, (ei, pobj) in enumerate(zip(edge_index, profiles_list)):
+            ei = int(ei)
+            near = None
+            if k >= 1 and k < len(edges_meta) and isinstance(edges_meta[k], dict):
+                cand = edges_meta[k].get("near")
+                if isinstance(cand, (list, tuple)) and len(cand) >= 3:
+                    near = [float(cand[0]), float(cand[1]), float(cand[2])]
+            edge_sel = ({"ex": near[0], "ey": near[1], "ez": near[2]} if near is not None
+                        else {"edge_index": ei})
+            gen = {"feature_type": "edge_flange_sketch", **edge_sel, "angle": angle_deg}
+            if node.get("flip") is True:
+                gen["flip"] = True
+            ops.append(Op("sheet_metal_feature", gen,
+                          "edge flange[%d]: generate+clear profile sketch (%s)" % (
+                              k, f"near={near}" if near is not None else f"edge #{ei}")))
+            profile_ops = [_profile_op(prim) for prim in pobj.get("profile", [])]
+            if len(profile_ops) >= 4:
+                ops.append(Op(
+                    "add_sketch_entities",
+                    {"segments": [po.params for po in profile_ops]},
+                    "batch %d sketch entities" % len(profile_ops),
+                ))
+            else:
+                ops.extend(profile_ops)
+            fin = {"feature_type": "edge_flange_finish", **edge_sel, "angle": angle_deg}
+            if node.get("radius") is not None:
+                fin["bend_radius"] = float(node["radius"])
+            else:
+                fin["use_default_radius"] = True
+            if node.get("position") not in (None, "material_inside"):
+                fin["bend_position"] = node["position"]
+            if node.get("flip") is True:
+                fin["flip"] = True
+            _apply_relief_and_gap(fin)
+            ops.append(Op("sheet_metal_feature", fin,
+                          "edge flange[%d] (custom): finish edge" % k))
+        return ops
+
     single_idx = int(edge_index[0]) if isinstance(edge_index, (list, tuple)) else int(edge_index)
     gen = {"feature_type": "edge_flange_sketch", "edge_index": single_idx,
            "angle": angle_deg}
@@ -765,6 +827,9 @@ def lower_edge_flange(node, edge_index):
         fin["use_default_radius"] = True
     if node.get("position") not in (None, "material_inside"):
         fin["bend_position"] = node["position"]
+    if node.get("flip") is True:
+        fin["flip"] = True
+    _apply_relief_and_gap(fin)
     ops.append(Op("sheet_metal_feature", fin, "edge flange: create from the edited profile"))
     return ops
 
@@ -926,9 +991,50 @@ def lower_component(node, resolved_source_path=None):
               "fixed": node.get("fixed") is True}
     if node.get("config"):
         params["config"] = node["config"]
+    if node.get("instance_name"):
+        params["instance_name"] = str(node["instance_name"]).strip()
     name = path.replace("\\", "/").rsplit("/", 1)[-1]
     return [Op("insert_component", params,
                "component %s%s" % (name, " (fixed)" if node.get("fixed") is True else ""))]
+
+
+def lower_component_pattern(node, component_names):
+    """v0.28.0: component_pattern -> ONE create_component_pattern call (linear or circular)."""
+    ptype = node["pattern_type"]
+    params = {
+        "pattern_type": ptype,
+        "component_names": json.dumps(list(component_names)),
+        "count": int(node["count"]),
+    }
+    if ptype == "linear":
+        params["direction"] = str(node.get("direction") or "X")
+        params["spacing"] = float(node["spacing"])
+        if node.get("flip") is True:
+            params["flip"] = True
+        if node.get("direction2"):
+            params["direction2"] = str(node["direction2"])
+        if node.get("spacing2") is not None:
+            params["spacing2"] = float(node["spacing2"])
+        if node.get("count2") is not None:
+            params["count2"] = int(node["count2"])
+        if node.get("flip2") is True:
+            params["flip2"] = True
+    else:
+        params["axis_name"] = str(node.get("axis") or "Z")
+        if node.get("spacing_deg") is not None:
+            params["spacing_deg"] = float(node["spacing_deg"])
+        elif node.get("angle") is not None:
+            params["spacing_deg"] = round(math.degrees(float(node["angle"])), 6)
+        else:
+            params["spacing_deg"] = 360.0
+        if node.get("equal_spacing") is False:
+            params["equal_spacing"] = False
+        if node.get("flip") is True:
+            params["flip"] = True
+    if node.get("skip_instances"):
+        params["skip_instances"] = json.dumps([int(i) for i in node["skip_instances"]])
+    return [Op("create_component_pattern", params,
+               "%s component_pattern (%d×)" % (ptype, int(node["count"])))]
 
 
 def lower_mate(node, sides):
@@ -967,6 +1073,9 @@ def lower_mate(node, sides):
     elif node["mate_type"] == "gear":
         params["gear_ratio_num"] = float(node.get("gear_ratio_num") or 1.0)
         params["gear_ratio_den"] = float(node.get("gear_ratio_den") or 1.0)
+    elif node["mate_type"] == "screw":
+        pitch_val = node.get("pitch") if node.get("pitch") is not None else node.get("value")
+        params["pitch"] = float(pitch_val)
     if node.get("lock_rotation") is True:
         params["lock_rotation"] = True
     if node.get("rebuild") is False:

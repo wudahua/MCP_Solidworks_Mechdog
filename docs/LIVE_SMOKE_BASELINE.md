@@ -1,24 +1,24 @@
-# MCP_Solidworks_Mechdog 跨版本 23 项实机冒烟测试基线（`v0.27.2`）
+# MCP_Solidworks_Mechdog 跨版本 23 项实机冒烟测试基线（`v0.28.0`）
 
-本基线对应官方实机冒烟脚本 `scripts/live_smoke_suite.py`（`T1`–`T23` 共 **23 项**）与一键离线门禁脚本 `scripts/crosscad_offline_gate.py`（**43 项**含 R9 工作树零污染校验），用于在 **SolidWorks 2024 SP4 / 2025 SP5 / 2026 SP0** 实机上捕获离线单测无法覆盖的 COM/API 回归。
+本基线对应官方实机冒烟脚本 `scripts/live_smoke_suite.py`（`T1`–`T23` 共 **23 项**）与一键离线门禁脚本 `scripts/crosscad_offline_gate.py`（**44 项**含 R9 工作树零污染校验），用于在 **SolidWorks 2024 SP4 / 2025 SP5 / 2026 SP0** 实机上捕获离线单测无法覆盖的 COM/API 回归。
 
 ## 1. 标准执行命令
 
 ```powershell
-# 1) 一键离线全量门禁（43 项：单测 + 编译器 + 三套契约 + 历代专项 + R9 工作树零污染）
+# 1) 一键离线全量门禁（44 项：单测 + 编译器 + 三套契约 + 历代专项 + R9 工作树零污染）
 .venv\Scripts\python.exe scripts\crosscad_offline_gate.py --json-out offline_gate_report.json
 
 # 2) 确保 SolidWorks 已启动（或允许 ensure_ready 自动冷启动），运行 23 项真机冒烟
-.venv\Scripts\python.exe scripts\live_smoke_suite.py --json-out docs\live-smoke-baseline-v0.27.2-sw2024.json
+.venv\Scripts\python.exe scripts\live_smoke_suite.py --json-out docs\live-smoke-baseline-v0.28.0-sw2024.json
 
 # 仅跑指定用例（例如最新扩充的 T20-T23 护城河项）
 .venv\Scripts\python.exe scripts\live_smoke_suite.py --only T20,T21,T22,T23
 ```
 
-> 离线契约与单测基线（`v0.27.2`，2026-12-27 实测全绿）：
-> - `scripts/crosscad_offline_gate.py`：**43 / 43 PASS**（含 `worktree_clean_after_tests`）
-> - `adapters/claude/tests/test_schema_contract.py`：**84 工具 / 14 资源 + 2 模板 / `VERSION=0.27.2` / `find_doc_drift()` 自动枚举门禁全绿**
-> - `compiler/solidworks/pycompiler/tests/test_ir_schema_contract.py`：**28 词表组 / 212 词元同步**
+> 离线契约与单测基线（`v0.28.0`，2026-12-27 实测全绿）：
+> - `scripts/crosscad_offline_gate.py`：**44 / 44 PASS**（含 `worktree_clean_after_tests`）
+> - `adapters/claude/tests/test_schema_contract.py`：**84 工具 / 14 资源 + 2 模板 / `VERSION=0.28.0` / `find_doc_drift()` 自动枚举门禁全绿**
+> - `compiler/solidworks/pycompiler/tests/test_ir_schema_contract.py`：**28 词表组 / 215 词元同步**
 > - `cad-planner/drawing/tests/test_draw_contract.py`：**10 组 / 37 词元同步**
 
 ---
@@ -51,8 +51,9 @@
 | **T22** | `move_copy_rot_deg_and_mirror_sheet_body` | **`v0.27.0` 移动/复制实体 `rot_deg` 四象限旋转复制 + 片体 `mirror_body`** | ✅ PASS (`8.7s`, `4 solids, 2 sheets`) | 待测 | 待测 | 校验 90°×3 真实分布（`x=[-19,19]mm`）且镜像面积一致 |
 | **T23** | `hide_sketches_and_planes_and_clean_capture` | **`v0.27.0` `hide_sketches_and_planes=True` 幂等隐藏与无杂线清选截图** | ✅ PASS (`7.4s`, `2->0 sketches, 40KB`) | 待测 | 待测 | 首次隐藏 2 个草图、二次幂等为 0、`hide_all_types=False` 截图正常 |
 
-- **SW2024 SP4 `v0.27.2` 原始 JSON 证据**：`docs/live-smoke-baseline-v0.27.2-sw2024.json`（**23/23 PASS**，2026-12-27）。
+- **SW2024 SP4 `v0.28.0` 原始 JSON 证据**：`docs/live-smoke-baseline-v0.28.0-sw2024.json`（**23/23 PASS**，2026-12-27）。
 - **历史基线归档**：
+  - `docs/live-smoke-baseline-v0.27.2-sw2024.json`（23/23 PASS，5m39s，2026-12-27）
   - `docs/live-smoke-baseline-v0.27.1-sw2024.json`（23/23 PASS，3m30s，2026-12-27）
   - `docs/live-smoke-baseline-v0.27.0-sw2024.json`（23/23 PASS，3m14s，2026-12-27）
   - `docs/live-smoke-baseline-v0.26.5-sw2024.json`（19/19 PASS，2026-12-24）

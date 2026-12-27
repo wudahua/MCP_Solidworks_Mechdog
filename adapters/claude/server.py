@@ -325,6 +325,7 @@ def insert_component(
     config: str = "",
     fixed: bool = False,
     transform_json: str = "[]",
+    instance_name: str = "",
 ) -> str:
     """Insert a part file as a component of the ACTIVE assembly (open_new_assembly first).
     This is the backward-compatible single-item wrapper of insert_components/AddComponents3.
@@ -341,6 +342,8 @@ def insert_component(
         params["config"] = config
     if transform_json and transform_json != "[]":
         params["transform_json"] = transform_json
+    if instance_name and instance_name.strip():
+        params["instance_name"] = instance_name.strip()
     return _call("insert_component", params)
 
 
@@ -458,7 +461,7 @@ def set_component_fixed(component_name: str, fixed: bool) -> str:
 @mcp.tool(structured_output=False)
 def add_mate(
     mate_type: Literal["coincident", "concentric", "perpendicular", "parallel",
-                       "tangent", "distance", "angle", "gear", "width", "lock"],
+                       "tangent", "distance", "angle", "gear", "width", "lock", "screw"],
     a_component: str,
     a_index: int,
     b_component: str,
@@ -478,6 +481,7 @@ def add_mate(
     value_max: float | None = None,
     gear_ratio_num: float = 1.0,
     gear_ratio_den: float = 1.0,
+    pitch: float = 0.0,
     lock_rotation: bool = False,
     for_positioning_only: bool = False,
     rebuild: bool = True,
@@ -530,6 +534,8 @@ def add_mate(
     if mate_type == "gear":
         params["gear_ratio_num"] = gear_ratio_num
         params["gear_ratio_den"] = gear_ratio_den
+    if mate_type == "screw" and pitch > 0:
+        params["pitch"] = pitch
     if lock_rotation:
         params["lock_rotation"] = True
     if for_positioning_only:
@@ -3113,10 +3119,13 @@ def sheet_metal_feature(
     edge_index: int = -1,
     edge_indices: str = "[]",
     hem_type: Literal["closed", "open", "tear_drop", "rolled"] = "closed",
-    gap_distance: Annotated[float, Field(ge=0.0, description="edge_flange corner gap or open-hem gap in METERS (0 = SW default)")] = 0.0,
+    gap_distance: Optional[float] = None,
     miter_gap: Annotated[float, Field(ge=0.0, description="hem miter gap between adjacent edges in METERS")] = 0.0002,
     relief_type: Literal["", "rectangular", "tear", "obround", "none"] = "",
     relief_ratio: Annotated[float, Field(ge=0.0, description="Custom bend relief ratio (0 = default 0.5)")] = 0.0,
+    relief_width: Annotated[float, Field(ge=0.0, description="Custom bend relief width in METERS (0 = SW default)")] = 0.0,
+    relief_depth: Annotated[float, Field(ge=0.0, description="Custom bend relief depth in METERS (0 = SW default)")] = 0.0,
+    sketch_names: str = "",
     use_default_relief: bool = True,
     length_type: Literal["", "outer_virtual_sharp", "inner_virtual_sharp", "tangent_bend"] = "",
     profile_sketch: str = "",
@@ -3196,12 +3205,18 @@ def sheet_metal_feature(
     if feature_type == "hem":
         params["hem_type"] = hem_type
         params["miter_gap"] = miter_gap
-    if gap_distance > 0:
+    if gap_distance is not None:
         params["gap_distance"] = gap_distance
     if relief_type:
         params["relief_type"] = relief_type
     if relief_ratio > 0:
         params["relief_ratio"] = relief_ratio
+    if relief_width > 0:
+        params["relief_width"] = relief_width
+    if relief_depth > 0:
+        params["relief_depth"] = relief_depth
+    if sketch_names and sketch_names.strip() not in ("", "[]"):
+        params["sketch_names"] = sketch_names.strip()
     if not use_default_relief:
         params["use_default_relief"] = False
     if length_type:
@@ -3795,9 +3810,25 @@ def validate_ir(graph: str = "", graph_file: str = "", base_dir: str = "") -> st
         return "INVALID | error_count=%d\n%s" % (
             len(errors), "\n".join("- " + e for e in errors))
     nodes = graph_obj.get("nodes") or []
-    is_assembly = any(isinstance(n, dict) and n.get("type") in ("component", "mate") for n in nodes)
-    return (f"VALID | schema_version={graph_obj.get('schema_version')} | nodes={len(nodes)} | "
-            f"kind={'assembly' if is_assembly else 'part'} | structural_only=true")
+    is_assembly = any(
+        isinstance(n, dict) and n.get("type") in ("component", "component_pattern", "mate", "belt_chain")
+        for n in nodes
+    )
+    out = (f"VALID | schema_version={graph_obj.get('schema_version')} | nodes={len(nodes)} | "
+           f"kind={'assembly' if is_assembly else 'part'} | structural_only=true")
+    try:
+        compiler_parent = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "compiler", "solidworks"))
+        if compiler_parent not in sys.path:
+            sys.path.insert(0, compiler_parent)
+        from pycompiler.ir_schema import check_sketch_geometry_warnings as _check_geom_warn
+        gwarns = _check_geom_warn(graph_obj)
+        if gwarns:
+            out += f" | geometry_warnings={len(gwarns)}\n" + "\n".join(
+                f"- [{w['code']}] {w['node_id']}: {w['message']}" for w in gwarns
+            )
+    except Exception:  # noqa: BLE001
+        pass
+    return out
 
 
 @mcp.tool(structured_output=False)

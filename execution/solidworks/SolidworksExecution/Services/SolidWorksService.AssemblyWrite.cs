@@ -21,7 +21,7 @@ namespace SolidworksExecution.Services
             // Backward-compatible single-item wrapper. Validation and execution live in ONE batch path.
             var p = request.Params as JObject ?? new JObject();
             var item = new JObject();
-            foreach (string key in new[] { "file_path", "x", "y", "z", "config", "fixed", "transform_json" })
+            foreach (string key in new[] { "file_path", "x", "y", "z", "config", "fixed", "transform_json", "instance_name" })
                 if (p[key] != null) item[key] = p[key].DeepClone();
             var batch = new ToolRequest
             {
@@ -255,6 +255,7 @@ namespace SolidworksExecution.Services
                 var configs = new List<string>();
                 var fixedFlags = new List<bool?>();
                 var coordinateSystems = new List<string>();
+                var instanceNames = new List<string>();
                 var expected = new List<double[]>();
                 // Validate EVERY item before inserting anything.
                 for (int i = 0; i < items.Count; i++)
@@ -290,6 +291,7 @@ namespace SolidworksExecution.Services
                     configs.Add(item.Value<string>("config") ?? "");
                     fixedFlags.Add(item.Value<bool?>("fixed"));
                     coordinateSystems.Add(item.Value<string>("coordinate_system") ?? "");
+                    instanceNames.Add((item.Value<string>("instance_name") ?? "").Trim());
                 }
 
                 string asmTitle = modelDoc.GetTitle();
@@ -339,6 +341,37 @@ namespace SolidworksExecution.Services
                     if (!string.IsNullOrEmpty(configs[i]) &&
                         !ConfigMatchesOrDefaultAlias(comp.ReferencedConfiguration, configs[i]))
                         comp.ReferencedConfiguration = configs[i];
+                    if (!string.IsNullOrEmpty(instanceNames[i]))
+                    {
+                        try
+                        {
+                            comp.ComponentReference = instanceNames[i];
+                            ExecLog.Write($"insert_components: set ComponentReference='{comp.ComponentReference}' (requested '{instanceNames[i]}')");
+                        }
+                        catch (Exception crEx)
+                        {
+                            ExecLog.Write($"insert_components: ComponentReference '{instanceNames[i]}' skipped: {crEx.Message}");
+                        }
+                        if (!string.Equals(comp.Name2, instanceNames[i], StringComparison.OrdinalIgnoreCase))
+                        {
+                            bool prevUpdateCompNames = true;
+                            try
+                            {
+                                prevUpdateCompNames = _solidWorks.GetUserPreferenceToggle((int)swUserPreferenceToggle_e.swExtRefUpdateCompNames);
+                                _solidWorks.SetUserPreferenceToggle((int)swUserPreferenceToggle_e.swExtRefUpdateCompNames, false);
+                                comp.Name2 = instanceNames[i];
+                                ExecLog.Write($"insert_components: renamed component -> '{comp.Name2}' (requested '{instanceNames[i]}', prevToggle={prevUpdateCompNames})");
+                            }
+                            catch (Exception rEx)
+                            {
+                                ExecLog.Write($"insert_components: rename to '{instanceNames[i]}' skipped: {rEx.Message}");
+                            }
+                            finally
+                            {
+                                try { _solidWorks.SetUserPreferenceToggle((int)swUserPreferenceToggle_e.swExtRefUpdateCompNames, prevUpdateCompNames); } catch { }
+                            }
+                        }
+                    }
                     if (fixedFlags[i].HasValue)
                     {
                         string stateError = ApplyFixedState(modelDoc, asm, comp, fixedFlags[i].Value);

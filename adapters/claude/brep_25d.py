@@ -205,6 +205,97 @@ def _loop_as_full_circle(
     return None
 
 
+def _fit_circle_2d(
+    pts: List[Tuple[float, float]],
+    tol: float = 5e-6,
+) -> Optional[Tuple[float, float, float, float]]:
+    """Algebraic Kasa 2D circle fit on sampled points (e.g. B-spline fillet edges).
+    Returns (cx, cy, radius, max_residual) if residual <= tol and sweep > 1e-3 rad, else None."""
+    n = len(pts)
+    if n < 3:
+        return None
+    sx = sum(p[0] for p in pts)
+    sy = sum(p[1] for p in pts)
+    mx, my = sx / n, sy / n
+    suu = suv = svv = suuu = svvv = suvv = svuu = 0.0
+    for px, py in pts:
+        u = px - mx
+        v = py - my
+        uu = u * u
+        vv = v * v
+        suu += uu
+        suv += u * v
+        svv += vv
+        suuu += uu * u
+        svvv += vv * v
+        suvv += u * vv
+        svuu += v * uu
+    det = 2.0 * (suu * svv - suv * suv)
+    if abs(det) < 1e-18:
+        return None
+    rhs1 = suuu + suvv
+    rhs2 = svvv + svuu
+    uc = (svv * rhs1 - suv * rhs2) / det
+    vc = (suu * rhs2 - suv * rhs1) / det
+    cx, cy = mx + uc, my + vc
+    radii = [math.hypot(px - cx, py - cy) for px, py in pts]
+    r = sum(radii) / n
+    if r <= 1e-6 or r > 10.0:
+        return None
+    max_resid = max(abs(ri - r) for ri in radii)
+    if max_resid > tol:
+        return None
+    ang0 = math.atan2(pts[0][1] - cy, pts[0][0] - cx)
+    ang1 = math.atan2(pts[-1][1] - cy, pts[-1][0] - cx)
+    if abs(math.atan2(math.sin(ang1 - ang0), math.cos(ang1 - ang0))) < 1e-3 and _dist2(pts[0], pts[-1]) > tol:
+        return None
+    return (cx, cy, r, max_resid)
+
+
+def _point_in_poly_2d(pt: Tuple[float, float], poly: List[Tuple[float, float]]) -> bool:
+    x, y = pt
+    inside = False
+    n = len(poly)
+    for i in range(n):
+        x1, y1 = poly[i]
+        x2, y2 = poly[(i + 1) % n]
+        if (y1 > y) != (y2 > y):
+            x_int = x1 + (y - y1) * (x2 - x1) / (y2 - y1)
+            if x < x_int:
+                inside = not inside
+    return inside
+
+
+def _clean_section_loops(
+    profiles: List[List[Dict[str, Any]]],
+    tol: float = _GEOM_TOL,
+) -> List[List[Dict[str, Any]]]:
+    """Deduplicate identical/reversed collinear overlapping line segments across section loops
+    so multi-ring boss extrusions never fill inner holes or fragment into spurious bodies."""
+    seen_lines: List[Tuple[float, float, float, float]] = []
+    cleaned_loops: List[List[Dict[str, Any]]] = []
+    for prof in profiles:
+        out_p: List[Dict[str, Any]] = []
+        for prim in prof:
+            if prim.get("kind") == "line":
+                x1, y1 = float(prim["x1"]), float(prim["y1"])
+                x2, y2 = float(prim["x2"]), float(prim["y2"])
+                dup = False
+                for ax1, ay1, ax2, ay2 in seen_lines:
+                    fwd = (_dist2((x1, y1), (ax1, ay1)) <= tol and _dist2((x2, y2), (ax2, ay2)) <= tol)
+                    rev = (_dist2((x1, y1), (ax2, ay2)) <= tol and _dist2((x2, y2), (ax1, ay1)) <= tol)
+                    if fwd or rev:
+                        dup = True
+                        break
+                if dup:
+                    continue
+                seen_lines.append((x1, y1, x2, y2))
+            out_p.append(prim)
+        if out_p:
+            cleaned_loops.append(out_p)
+    return cleaned_loops
+
+
 def _loop_to_profile(
     loop: Dict[str, Any],
     spec: Dict[str, Any],
@@ -287,7 +378,39 @@ def _loop_to_profile(
                 "y2": round(v2, precision),
             })
         else:
-            unsupported += 1
+            # v0.28.0: Attempt algebraic 2D circle fit on B-spline/spline fillet edges before giving up.
+            pts_raw = edge.get("points") or edge.get("sample_points") or []
+            pts_2d: List[Tuple[float, float]] = []
+            for rp in pts_raw:
+                p3 = _vec3(rp)
+                if p3 is not None:
+                    pts_2d.append(_project_uv(p3, spec))
+            fit = _fit_circle_2d(pts_2d) if len(pts_2d) >= 3 else None
+            if fit is not None:
+                fcx, fcy, fr, _fres = fit
+                p1_2d, pm_2d, p2_2d = pts_2d[0], pts_2d[len(pts_2d) // 2], pts_2d[-1]
+                if _dist2(p1_2d, p2_2d) <= _GEOM_TOL:
+                    prims.append({
+                        "kind": "circle",
+                        "cx": round(fcx, precision),
+                        "cy": round(fcy, precision),
+                        "diameter": round(2.0 * fr, precision),
+                    })
+                else:
+                    cross = (pm_2d[0] - p1_2d[0]) * (p2_2d[1] - p1_2d[1]) - (pm_2d[1] - p1_2d[1]) * (p2_2d[0] - p1_2d[0])
+                    arc_dir = -1 if cross > 0 else 1
+                    prims.append({
+                        "kind": "arc",
+                        "cx": round(fcx, precision),
+                        "cy": round(fcy, precision),
+                        "x1": round(p1_2d[0], precision),
+                        "y1": round(p1_2d[1], precision),
+                        "x2": round(p2_2d[0], precision),
+                        "y2": round(p2_2d[1], precision),
+                        "dir": arc_dir,
+                    })
+            else:
+                unsupported += 1
     return prims, unsupported
 
 
@@ -747,6 +870,8 @@ def _decompose_single_body(
                         chosen = _collect_outer_profiles(nc)
                         break
 
+        if chosen:
+            chosen = _clean_section_loops(chosen)
         for prof in chosen:
             sig = _profile_signature(prof)
             # Coalesce with previous slab if identical contour and contiguous elevation

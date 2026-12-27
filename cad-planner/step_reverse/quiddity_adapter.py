@@ -474,48 +474,106 @@ def _build_prismatic_ir_nodes(
                     handled_stepped = True
 
     if not handled_stepped:
-        cx_m, cy_m = _mm_to_m((x0 + x1) / 2.0), _mm_to_m((y0 + y1) / 2.0)
-        mid_z = _mm_to_m((z0 + z1) / 2.0)
-        nodes.append({
-            "id": f"qsk{seq}", "type": "sketch",
-            "ref": {"datum": "front", "offset": mid_z, "prefer_plane": True},
-            "profile": [{"kind": "rectangle", "cx": cx_m, "cy": cy_m, "width": _mm_to_m(dx), "height": _mm_to_m(dy)}],
-        })
+        # v0.28.0 (N11): Emit explicit canonical sketch frame on base block and support all 3 orthogonal
+        # planes for slots/pockets (XY -> front/Z, XZ -> top/Y, YZ -> right/X).
+        _ax_counts = {"x": 0, "y": 0, "z": 0}
+        for _feat_it in list(rec.get("slots") or []) + list(rec.get("pockets") or []):
+            _la = _normalize_axis_label(_feat_it.get("long_axis"))
+            _wa = _normalize_axis_label(_feat_it.get("width_axis"))
+            if _la in _ax_counts and _wa in _ax_counts and _la != _wa:
+                _ex_ax = ({"x", "y", "z"} - {_la, _wa}).pop()
+                _ax_counts[_ex_ax] += 1
+        _base_ax = max(("z", "y", "x"), key=lambda a: (_ax_counts[a], a == "z"))
+        if _base_ax == "y":
+            _mid_y = _mm_to_m((y0 + y1) / 2.0)
+            nodes.append({
+                "id": f"qsk{seq}", "type": "sketch",
+                "ref": {"datum": "top", "offset": _mid_y, "prefer_plane": True},
+                "frame": {"origin": [0.0, _mid_y, 0.0], "xdir": [1.0, 0.0, 0.0], "ydir": [0.0, 0.0, -1.0]},
+                "profile": [{"kind": "rectangle", "cx": _mm_to_m((x0 + x1) / 2.0), "cy": _mm_to_m(-(z0 + z1) / 2.0), "width": _mm_to_m(dx), "height": _mm_to_m(dz)}],
+            })
+            _base_depth = _mm_to_m(dy)
+        elif _base_ax == "x":
+            _mid_x = _mm_to_m((x0 + x1) / 2.0)
+            nodes.append({
+                "id": f"qsk{seq}", "type": "sketch",
+                "ref": {"datum": "right", "offset": _mid_x, "prefer_plane": True},
+                "frame": {"origin": [_mid_x, 0.0, 0.0], "xdir": [0.0, 0.0, -1.0], "ydir": [0.0, 1.0, 0.0]},
+                "profile": [{"kind": "rectangle", "cx": _mm_to_m(-(z0 + z1) / 2.0), "cy": _mm_to_m((y0 + y1) / 2.0), "width": _mm_to_m(dz), "height": _mm_to_m(dy)}],
+            })
+            _base_depth = _mm_to_m(dx)
+        else:
+            cx_m, cy_m = _mm_to_m((x0 + x1) / 2.0), _mm_to_m((y0 + y1) / 2.0)
+            mid_z = _mm_to_m((z0 + z1) / 2.0)
+            nodes.append({
+                "id": f"qsk{seq}", "type": "sketch",
+                "ref": {"datum": "front", "offset": mid_z, "prefer_plane": True},
+                "frame": {"origin": [0.0, 0.0, mid_z], "xdir": [1.0, 0.0, 0.0], "ydir": [0.0, 1.0, 0.0]},
+                "profile": [{"kind": "rectangle", "cx": cx_m, "cy": cy_m, "width": _mm_to_m(dx), "height": _mm_to_m(dy)}],
+            })
+            _base_depth = _mm_to_m(dz)
         nodes.append({
             "id": f"qb{seq}", "type": "extrude", "sketch": f"qsk{seq}",
-            "operation": "boss", "end": "mid_plane", "depth": _mm_to_m(dz),
+            "operation": "boss", "end": "mid_plane", "depth": _base_depth,
         })
         seq += 1
 
-    # 2. Slots (through rectangular or obround slots)
-    for sl in rec.get("slots") or []:
-        la = _normalize_axis_label(sl.get("long_axis"))
-        wa = _normalize_axis_label(sl.get("width_axis"))
-        if {la, wa} != {"x", "y"}:
-            warnings.append(f"skipping slot with non-XY axes ({la}, {wa})")
-            continue
-        lo_v, hi_v = float(sl["lo"]), float(sl["hi"])
-        w_v = float(sl["width"])
-        wc = float(sl.get("w_center") or 0.0)
-        d_lo, d_hi = float(sl.get("d_lo", z0)), float(sl.get("d_hi", z1))
-        er = sl.get("end_radius")
-        is_through = (d_lo <= z0 + 0.1 and d_hi >= z1 - 0.1)
-        mid_z_cut = _mm_to_m((d_lo + d_hi) / 2.0)
+    def _axis_plane_spec(la_lbl: Optional[str], wa_lbl: Optional[str]):
+        pair = {la_lbl, wa_lbl}
+        if pair == {"x", "y"}:
+            return ("front", "z", z0, z1, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], lambda x, y, z: (x, y))
+        if pair == {"x", "z"}:
+            return ("top", "y", y0, y1, [1.0, 0.0, 0.0], [0.0, 0.0, -1.0], lambda x, y, z: (x, -z))
+        if pair == {"y", "z"}:
+            return ("right", "x", x0, x1, [0.0, 0.0, -1.0], [0.0, 1.0, 0.0], lambda x, y, z: (-z, y))
+        return None
+
+    def _make_rect_or_slot_on_plane(feat_obj: Dict[str, Any], allow_slot: bool):
+        la = _normalize_axis_label(feat_obj.get("long_axis"))
+        wa = _normalize_axis_label(feat_obj.get("width_axis"))
+        spec = _axis_plane_spec(la, wa)
+        if spec is None:
+            return None, (la, wa)
+        datum, ex_ax, b_lo, b_hi, xdir, ydir, proj = spec
+        lo_v, hi_v = float(feat_obj["lo"]), float(feat_obj["hi"])
+        w_v = float(feat_obj["width"])
+        wc = float(feat_obj.get("w_center") or 0.0)
+        d_lo, d_hi = float(feat_obj.get("d_lo", b_lo)), float(feat_obj.get("d_hi", b_hi))
+        mid_d_mm = (d_lo + d_hi) / 2.0
+        mid_d_m = _mm_to_m(mid_d_mm)
+        origin = [0.0, 0.0, mid_d_m] if ex_ax == "z" else ([0.0, mid_d_m, 0.0] if ex_ax == "y" else [mid_d_m, 0.0, 0.0])
+
+        def _pt3(lval: float, wval: float):
+            coords = {"x": 0.0, "y": 0.0, "z": 0.0}
+            coords[la] = lval
+            coords[wa] = wval
+            coords[ex_ax] = mid_d_mm
+            return coords["x"], coords["y"], coords["z"]
+
+        er = feat_obj.get("end_radius") if allow_slot else None
         if er is not None and float(er) > 1e-4:
             r_mm = float(er)
-            c_lo, c_hi = lo_v + r_mm, hi_v - r_mm
-            if la == "x":
-                prof = [{"kind": "slot", "x1": _mm_to_m(c_lo), "y1": _mm_to_m(wc), "x2": _mm_to_m(c_hi), "y2": _mm_to_m(wc), "width": _mm_to_m(w_v)}]
-            else:
-                prof = [{"kind": "slot", "x1": _mm_to_m(wc), "y1": _mm_to_m(c_lo), "x2": _mm_to_m(wc), "y2": _mm_to_m(c_hi), "width": _mm_to_m(w_v)}]
+            u1, v1 = proj(*_pt3(lo_v + r_mm, wc))
+            u2, v2 = proj(*_pt3(hi_v - r_mm, wc))
+            prof = [{"kind": "slot", "x1": _mm_to_m(u1), "y1": _mm_to_m(v1), "x2": _mm_to_m(u2), "y2": _mm_to_m(v2), "width": _mm_to_m(w_v)}]
         else:
-            if la == "x":
-                prof = [{"kind": "rectangle", "cx": _mm_to_m((lo_v + hi_v) / 2.0), "cy": _mm_to_m(wc), "width": _mm_to_m(hi_v - lo_v), "height": _mm_to_m(w_v)}]
-            else:
-                prof = [{"kind": "rectangle", "cx": _mm_to_m(wc), "cy": _mm_to_m((lo_v + hi_v) / 2.0), "width": _mm_to_m(w_v), "height": _mm_to_m(hi_v - lo_v)}]
+            ua, va = proj(*_pt3(lo_v, wc - w_v / 2.0))
+            ub, vb = proj(*_pt3(hi_v, wc + w_v / 2.0))
+            prof = [{"kind": "rectangle", "cx": _mm_to_m((ua + ub) / 2.0), "cy": _mm_to_m((va + vb) / 2.0), "width": _mm_to_m(abs(ub - ua)), "height": _mm_to_m(abs(vb - va))}]
+        is_through = (d_lo <= b_lo + 0.1 and d_hi >= b_hi - 0.1)
+        return (datum, mid_d_m, {"origin": origin, "xdir": xdir, "ydir": ydir}, prof, is_through, d_hi - d_lo), None
+
+    # 2. Slots (through rectangular or obround slots across XY, XZ, YZ planes)
+    for sl in rec.get("slots") or []:
+        built, bad = _make_rect_or_slot_on_plane(sl, allow_slot=True)
+        if built is None:
+            warnings.append(f"skipping slot with unsupported axes {bad}")
+            continue
+        datum, mid_off, frame, prof, is_through, span_mm = built
         nodes.append({
             "id": f"qsk{seq}", "type": "sketch",
-            "ref": {"datum": "front", "offset": mid_z_cut, "prefer_plane": True},
+            "ref": {"datum": datum, "offset": mid_off, "prefer_plane": True},
+            "frame": frame,
             "profile": prof,
         })
         cut_node: Dict[str, Any] = {
@@ -524,30 +582,21 @@ def _build_prismatic_ir_nodes(
             "end": "through_all_both" if is_through else "mid_plane",
         }
         if not is_through:
-            cut_node["depth"] = _mm_to_m(d_hi - d_lo)
+            cut_node["depth"] = _mm_to_m(span_mm)
         nodes.append(cut_node)
         seq += 1
 
-    # 3. Pockets (rectangular blind/through pockets)
+    # 3. Pockets (rectangular blind/through pockets across XY, XZ, YZ planes)
     for pk in rec.get("pockets") or []:
-        la = _normalize_axis_label(pk.get("long_axis"))
-        wa = _normalize_axis_label(pk.get("width_axis"))
-        if {la, wa} != {"x", "y"}:
-            warnings.append(f"skipping pocket with non-XY axes ({la}, {wa})")
+        built, bad = _make_rect_or_slot_on_plane(pk, allow_slot=False)
+        if built is None:
+            warnings.append(f"skipping pocket with unsupported axes {bad}")
             continue
-        lo_v, hi_v = float(pk["lo"]), float(pk["hi"])
-        w_v = float(pk["width"])
-        wc = float(pk.get("w_center") or 0.0)
-        d_lo, d_hi = float(pk.get("d_lo", z0)), float(pk.get("d_hi", z1))
-        is_through = (d_lo <= z0 + 0.1 and d_hi >= z1 - 0.1)
-        mid_z_cut = _mm_to_m((d_lo + d_hi) / 2.0)
-        if la == "x":
-            prof = [{"kind": "rectangle", "cx": _mm_to_m((lo_v + hi_v) / 2.0), "cy": _mm_to_m(wc), "width": _mm_to_m(hi_v - lo_v), "height": _mm_to_m(w_v)}]
-        else:
-            prof = [{"kind": "rectangle", "cx": _mm_to_m(wc), "cy": _mm_to_m((lo_v + hi_v) / 2.0), "width": _mm_to_m(w_v), "height": _mm_to_m(hi_v - lo_v)}]
+        datum, mid_off, frame, prof, is_through, span_mm = built
         nodes.append({
             "id": f"qsk{seq}", "type": "sketch",
-            "ref": {"datum": "front", "offset": mid_z_cut, "prefer_plane": True},
+            "ref": {"datum": datum, "offset": mid_off, "prefer_plane": True},
+            "frame": frame,
             "profile": prof,
         })
         cut_node = {
@@ -556,7 +605,7 @@ def _build_prismatic_ir_nodes(
             "end": "through_all_both" if is_through else "mid_plane",
         }
         if not is_through:
-            cut_node["depth"] = _mm_to_m(d_hi - d_lo)
+            cut_node["depth"] = _mm_to_m(span_mm)
         nodes.append(cut_node)
         seq += 1
 

@@ -18,7 +18,7 @@ import time
 
 from . import lowering
 from .errors import FeatureError
-from .ir_schema import normalize_crosscad_ir, validate
+from .ir_schema import check_sketch_geometry_warnings, normalize_crosscad_ir, validate
 from .resolver import (resolve_center_on_face, resolve_component_entity_by_anchor,
                        resolve_edges_by_anchor, resolve_face_by_anchor, resolve_face_on_plane,
                        resolve_top_face)
@@ -341,6 +341,23 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
         result.elapsed_s = round(time.monotonic() - t_run_start, 3)
         return result
 
+    # v0.28.0 (N12): Pure-Python static 2D sketch contour pre-check.
+    geom_warnings = check_sketch_geometry_warnings(graph)
+    if geom_warnings:
+        result.warnings = getattr(result, "warnings", [])
+        for gw in geom_warnings:
+            result.warnings.append("%s (%s): %s" % (gw["code"], gw["node_id"], gw["message"]))
+        if graph.get("strict_contours") is True:
+            blocking = [gw for gw in geom_warnings if gw["code"] in ("OVERLAPPING_COLLINEAR_SEGMENTS", "SELF_INTERSECTING_CONTOUR")]
+            if blocking:
+                result.status = "FAILED"
+                result.error = {
+                    "code": "OVERLAPPING_CONTOUR_SEGMENTS",
+                    "message": "; ".join("%s (%s): %s" % (b["code"], b["node_id"], b["message"]) for b in blocking),
+                }
+                result.elapsed_s = round(time.monotonic() - t_run_start, 3)
+                return result
+
     nodes = graph["nodes"]
     result.nodes_total = len(nodes)
 
@@ -500,6 +517,8 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
         }
         if cnode.get("config"):
             spec["config"] = cnode["config"]
+        if cnode.get("instance_name"):
+            spec["instance_name"] = str(cnode["instance_name"]).strip()
         return spec
 
     def _parse_batch_comp_names(resp, expected_n):
@@ -655,11 +674,42 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
             frame_mirror = False
             last_created_sketch = None
             created_sketches = []
+            ef_sketches = []  # v0.28.0: tracks generated edge_flange_sketch names for multi-edge custom profiles
+            ef_prof_idx = 0
+            ef_cur_edge_idx = None
             for op in ops:
                 params = _fill_placeholders(
                     op, last_resp, node_features, nid, ntype,
                     last_created_sketch=last_created_sketch, created_sketches=created_sketches,
                 )
+                if (
+                    ntype == "edge_flange"
+                    and op.tool == "sheet_metal_feature"
+                    and isinstance(node.get("profiles"), list)
+                    and isinstance(node.get("edges"), list)
+                    and ef_prof_idx >= 1
+                ):
+                    if params.get("feature_type") == "edge_flange_sketch" and "ex" in params and ef_prof_idx < len(node["edges"]):
+                        _ef_idxs, _ = resolve_edges_by_anchor(port, sv, [node["edges"][ef_prof_idx]], node_id=nid)
+                        ef_cur_edge_idx = int(_ef_idxs[0])
+                        params = {k: v for k, v in params.items() if k not in ("ex", "ey", "ez")}
+                        params["edge_index"] = ef_cur_edge_idx
+                    elif params.get("feature_type") == "edge_flange_finish" and "ex" in params and ef_cur_edge_idx is not None:
+                        params = {k: v for k, v in params.items() if k not in ("ex", "ey", "ez")}
+                        params["edge_index"] = ef_cur_edge_idx
+                        ef_cur_edge_idx = None
+                if (
+                    ntype == "edge_flange"
+                    and op.tool == "sheet_metal_feature"
+                    and params.get("feature_type") == "edge_flange_finish"
+                    and isinstance(params.get("sketch_names"), str)
+                    and "<<EF_SKETCH_" in params["sketch_names"]
+                ):
+                    s_raw = params["sketch_names"]
+                    for si, snm in enumerate(ef_sketches):
+                        s_raw = s_raw.replace("<<EF_SKETCH_%d>>" % si, snm)
+                    params = dict(params)
+                    params["sketch_names"] = s_raw
                 if frame_fn is not None and op.tool == "add_sketch_entity":
                     params = _transform_entity_params(params, frame_fn, frame_mirror)
                 elif frame_fn is not None and op.tool == "add_sketch_entities" and isinstance(params.get("segments"), list):
@@ -766,6 +816,13 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                 src_frame = node.get("frame") or (
                     node["ref"].get("frame") if isinstance(node.get("ref"), dict) else None
                 )
+                if ntype == "edge_flange" and _echoes_frame(op) and isinstance(node.get("profiles"), list):
+                    _ef_sk = ((resp.get("cadState") or {}).get("activeSketch"))
+                    if _ef_sk:
+                        ef_sketches.append(_ef_sk)
+                    if ef_prof_idx < len(node["profiles"]) and isinstance(node["profiles"][ef_prof_idx], dict):
+                        src_frame = node["profiles"][ef_prof_idx].get("frame")
+                    ef_prof_idx += 1
                 if _echoes_frame(op) and src_frame:
                     # The node records the ORIGINAL sketch's frame; the response carries the
                     # frame the op just MEASURED (create_sketch — or edge_flange_sketch, whose
@@ -1223,6 +1280,16 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
         return lowering.lower_mirror(m_node, names, plane_face_index=plane_face_index)
     if ntype == "component":
         return lowering.lower_component(node, resolved_source_path=resolved_subasm_path)
+    if ntype == "component_pattern":
+        comp_names = []
+        for cid in node["components"]:
+            cnm = node_features.get(cid)
+            if not cnm:
+                raise FeatureError("component_pattern references component node '%s' with no recorded "
+                                   "runtime component name" % cid,
+                                   code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
+            comp_names.append(cnm)
+        return lowering.lower_component_pattern(node, comp_names)
     if ntype == "mate":
         # Each side: the component's RUNTIME Name2 comes from node_features (insert_component's
         # response — instance-numbered by SolidWorks, never guessed), and the COMPONENT-LOCAL

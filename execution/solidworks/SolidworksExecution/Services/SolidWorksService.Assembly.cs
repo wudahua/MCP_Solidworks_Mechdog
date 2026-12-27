@@ -69,6 +69,7 @@ namespace SolidworksExecution.Services
                 case "gear": return 10;
                 case "width": return 11;
                 case "lock": return 16;
+                case "screw": return 17;
                 default: return -1;
             }
         }
@@ -201,6 +202,13 @@ namespace SolidworksExecution.Services
                     string cn = comp.Name2 ?? "";
                     if (!isNested && cn.IndexOf('/') >= 0) continue;
                     if (string.Equals(cn, name, StringComparison.OrdinalIgnoreCase)) return comp;
+                    try
+                    {
+                        string cref = comp.ComponentReference ?? "";
+                        if (!string.IsNullOrEmpty(cref) && string.Equals(cref, name, StringComparison.OrdinalIgnoreCase))
+                            return comp;
+                    }
+                    catch { }
                 }
             }
             // v0.8.4 (A3): Nested subassembly child component lookup (e.g. "scissor assem 1-1/ELBOW-1").
@@ -214,6 +222,13 @@ namespace SolidworksExecution.Services
                         var comp = c as IComponent2;
                         if (comp == null) continue;
                         if (string.Equals(comp.Name2, name, StringComparison.OrdinalIgnoreCase)) return comp;
+                        try
+                        {
+                            string cref = comp.ComponentReference ?? "";
+                            if (!string.IsNullOrEmpty(cref) && string.Equals(cref, name, StringComparison.OrdinalIgnoreCase))
+                                return comp;
+                        }
+                        catch { }
                     }
                 }
                 // Fallback: walk GetChildren() segment by segment.
@@ -233,12 +248,37 @@ namespace SolidworksExecution.Services
                             string kn = kc.Name2 ?? "";
                             int slash = kn.LastIndexOf('/');
                             string leaf = slash >= 0 ? kn.Substring(slash + 1) : kn;
+                            string kref = "";
+                            try { kref = kc.ComponentReference ?? ""; } catch { }
                             if (string.Equals(kn, prefix, StringComparison.OrdinalIgnoreCase)
-                                || string.Equals(leaf, parts[i], StringComparison.OrdinalIgnoreCase))
+                                || string.Equals(leaf, parts[i], StringComparison.OrdinalIgnoreCase)
+                                || (!string.IsNullOrEmpty(kref) && string.Equals(kref, parts[i], StringComparison.OrdinalIgnoreCase)))
                             {
                                 next = kc;
                                 break;
                             }
+                        }
+                        if (next == null)
+                        {
+                            IComponent2 aliasMatch = null;
+                            int aliasCount = 0;
+                            string p1 = "rebuild_" + parts[i];
+                            string p2 = "rebuilt_" + parts[i];
+                            foreach (var ko in kids)
+                            {
+                                var kc = ko as IComponent2;
+                                if (kc == null) continue;
+                                string kn = kc.Name2 ?? "";
+                                int slash = kn.LastIndexOf('/');
+                                string leaf = slash >= 0 ? kn.Substring(slash + 1) : kn;
+                                if (string.Equals(leaf, p1, StringComparison.OrdinalIgnoreCase)
+                                    || string.Equals(leaf, p2, StringComparison.OrdinalIgnoreCase))
+                                {
+                                    aliasMatch = kc;
+                                    aliasCount++;
+                                }
+                            }
+                            if (aliasCount == 1) next = aliasMatch;
                         }
                     }
                     cur = next;
@@ -327,6 +367,12 @@ namespace SolidworksExecution.Services
             var cj = new JObject();
             cj["i"] = idx;
             cj["name"] = comp.Name2;
+            try
+            {
+                var cref = comp.ComponentReference;
+                if (!string.IsNullOrEmpty(cref)) cj["component_reference"] = cref;
+            }
+            catch { }
             try { cj["path"] = comp.GetPathName(); } catch { }
             try
             {
@@ -500,13 +546,18 @@ namespace SolidworksExecution.Services
                                 }
                             }
                             catch { }
-                            if (mtype == 5 || mtype == 6) // distance / angle carry a driving dimension
+                            if (mtype == 5 || mtype == 6 || mtype == 17) // distance / angle / screw carry a driving dimension
                             {
                                 try
                                 {
                                     var dd = mate.get_DisplayDimension2(0);
                                     var dim = dd?.GetDimension2(0);
-                                    if (dim != null) mj["value"] = Math.Round(dim.SystemValue, 9); // SI: m / rad
+                                    if (dim != null)
+                                    {
+                                        double dval = Math.Round(dim.SystemValue, 9);
+                                        mj["value"] = dval; // SI: m / rad / m-per-rev
+                                        if (mtype == 17) mj["pitch"] = dval;
+                                    }
                                 }
                                 catch { }
                             }
@@ -1298,10 +1349,11 @@ namespace SolidworksExecution.Services
                 if (mateTypeInt < 0)
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "UNSUPPORTED_MATE_TYPE",
-                        $"mate_type '{mateType}' is not supported. Supported: coincident, concentric, perpendicular, parallel, tangent, distance, angle, gear, width, lock.");
+                        $"mate_type '{mateType}' is not supported. Supported: coincident, concentric, perpendicular, parallel, tangent, distance, angle, gear, width, lock, screw.");
                 int alignInt = MateAlignFromName(p?.Value<string>("alignment"));
                 bool flip = p?.Value<bool?>("flip") ?? false;
                 double value = p?.Value<double?>("value") ?? 0.0;
+                double? reqPitch = p?.Value<double?>("pitch");
                 double? valueMin = p?.Value<double?>("value_min");
                 double? valueMax = p?.Value<double?>("value_max");
                 double gearRatioNum = p?.Value<double?>("gear_ratio_num") ?? 1.0;
@@ -1402,11 +1454,17 @@ namespace SolidworksExecution.Services
                 }
 
                 double dist = 0, distU = 0, distL = 0, ang = 0, angU = 0, angL = 0;
+                double screwPitch = 0;
                 if (mateTypeInt == 5)
                 {
                     dist = value;
                     distL = valueMin ?? value;
                     distU = valueMax ?? value;
+                }
+                else if (mateTypeInt == 17)
+                {
+                    screwPitch = reqPitch.HasValue && reqPitch.Value > 0 ? reqPitch.Value : (value > 0 ? value : 0.0);
+                    dist = screwPitch;
                 }
                 if (mateTypeInt == 6)
                 {
@@ -1434,6 +1492,25 @@ namespace SolidworksExecution.Services
                         $"AddMate5 returned null (ErrorStatus={errStat}, swAddMateError_e). Check the entity kinds fit the mate type (e.g. concentric wants cylindrical faces; coincident/concentric with a circular edge needs anchor.kind='circle' (edge), not 'cylinder') and the alignment.");
                 }
 
+                double? writtenPitch = null;
+                if (mateTypeInt == 17 && screwPitch > 0)
+                {
+                    try
+                    {
+                        var dd = mate.get_DisplayDimension2(0);
+                        var dim = dd?.GetDimension2(0);
+                        if (dim != null)
+                        {
+                            dim.SystemValue = screwPitch;
+                            writtenPitch = Math.Round(dim.SystemValue, 9);
+                        }
+                    }
+                    catch (Exception pex)
+                    {
+                        ExecLog.Write($"add_mate screw pitch set warning: {pex.Message}");
+                    }
+                }
+
                 swStage.Restart();
                 if (rebuild)
                     modelDoc.EditRebuild3();
@@ -1447,6 +1524,7 @@ namespace SolidworksExecution.Services
                     if (mateName != null) features.Add($"mate={mateName}");
                 }
                 features.Add($"type={MateTypeName(mateTypeInt)}");
+                if (writtenPitch.HasValue) features.Add($"pitch={writtenPitch.Value}");
                 features.Add($"error_status={errStat}");
                 features.Add($"created=true");
                 features.Add($"rebuilt={rebuild.ToString().ToLowerInvariant()}");
@@ -1939,13 +2017,15 @@ namespace SolidworksExecution.Services
                         int alignInt = MateAlignFromName(mp.Value<string>("alignment"));
                         bool flip = mp.Value<bool?>("flip") ?? false;
                         double val = mp.Value<double?>("value") ?? 0.0;
+                        double? mpPitch = mp.Value<double?>("pitch");
                         double? vMin = mp.Value<double?>("value_min");
                         double? vMax = mp.Value<double?>("value_max");
                         double gNum = mp.Value<double?>("gear_ratio_num") ?? 1.0;
                         double gDen = mp.Value<double?>("gear_ratio_den") ?? 1.0;
                         bool lockRot = mp.Value<bool?>("lock_rotation") ?? false;
                         bool posOnly = mp.Value<bool?>("for_positioning_only") ?? false;
-                        double dist = mtInt == 5 ? val : 0, distL = mtInt == 5 ? (vMin ?? val) : 0, distU = mtInt == 5 ? (vMax ?? val) : 0;
+                        double screwPitch = mtInt == 17 ? (mpPitch.HasValue && mpPitch.Value > 0 ? mpPitch.Value : (val > 0 ? val : 0.0)) : 0.0;
+                        double dist = mtInt == 5 ? val : (mtInt == 17 ? screwPitch : 0), distL = mtInt == 5 ? (vMin ?? val) : 0, distU = mtInt == 5 ? (vMax ?? val) : 0;
                         double ang = mtInt == 6 ? val * Math.PI / 180.0 : 0;
                         double angL = mtInt == 6 ? (vMin ?? val) * Math.PI / 180.0 : 0;
                         double angU = mtInt == 6 ? (vMax ?? val) * Math.PI / 180.0 : 0;
@@ -1956,6 +2036,20 @@ namespace SolidworksExecution.Services
                             mtInt == 10 ? gNum : 0.0, mtInt == 10 ? gDen : 0.0,
                             ang, angU, angL, posOnly, lockRot, 0, out errStat);
                         long solMs = swM.ElapsedMilliseconds;
+                        if (mate != null && mtInt == 17 && screwPitch > 0)
+                        {
+                            try
+                            {
+                                var dd = mate.get_DisplayDimension2(0);
+                                var dim = dd?.GetDimension2(0);
+                                if (dim != null)
+                                {
+                                    dim.SystemValue = screwPitch;
+                                    mres["pitch"] = Math.Round(dim.SystemValue, 9);
+                                }
+                            }
+                            catch (Exception pex) { ExecLog.Write($"add_mates[{mi}] screw pitch set warning: {pex.Message}"); }
+                        }
                         modelDoc.ClearSelection2(true);
                         RestoreActiveDoc(asmTitle);
 

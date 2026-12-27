@@ -97,6 +97,7 @@
     "assembly_node_types": [
       "belt_chain",
       "component",
+      "component_pattern",
       "mate"
     ],
     "profile_kinds": [
@@ -202,7 +203,8 @@
       "angle",
       "gear",
       "width",
-      "lock"
+      "lock",
+      "screw"
     ],
     "mate_alignments": [
       "aligned",
@@ -259,6 +261,7 @@
       "chamfer",
       "circular_pattern",
       "combine",
+      "component_pattern",
       "curve_pattern",
       "delete_face",
       "edge_flange",
@@ -965,17 +968,37 @@
       "subassembly_artifact": "string (optional, v0.5.1, mutually exclusive with source/subassembly_graph) — path to a subassembly .analysis.json artifact (from save_analysis(recursive=True)) whose ir.graph is compiled bottom-up",
       "save_as": "string (optional, v0.5.1 — used with subassembly_graph/subassembly_artifact) — explicit output .SLDASM path for the built subassembly",
       "config": "string (optional) — referenced configuration name",
+      "instance_name": "string (optional, v0.28.0) — desired runtime component Name2 (no '/' or '@')",
       "fixed": "boolean (optional, default false) — fixed occurrences take `transform` as their authoritative PLACEMENT; floating ones use it as the initial placement + verification ground truth (mates do the constraining)",
       "transform": "REQUIRED — 13 numbers: 3x3 rotation + translation xyz (meters) + scale — row-major by default (exactly analyze_assembly(components)' reported layout); execution layer applies Gram-Schmidt orthonormalization on near-orthogonal 4-decimal inputs",
       "rotation_order": "string (optional, v0.5.4, default 'row_major') — 'row_major' | 'column_major'; pass 'column_major' for column-major rotation matrices (e.g. SolidWorks Transform2.ArrayData) so the compiler transposes indices [0,3,6,1,4,7,2,5,8] automatically"
     },
     "mate": {
       "description": "One mate between two component occurrences. Lowers to add_mate (AddMate5) with INDEX-first entity selection: each side's COMPONENT-LOCAL anchor resolves to a face/edge index via analyze_assembly(faces|edges, component) (KNOWN-LIMITATIONS #6). Read the original's type/alignment/value from the ENUMS verbatim (C7) — display names are localized and unreliable; never derive them from resulting positions. Since v0.13.1, '@assembly' sides also accept geometric 'plane'/'circle'/'cylinder'/'line' anchors (resolved to canonical Front/Top/Right datum planes or assembly OriginProfileFeature).",
-      "mate_type": "'coincident' | 'concentric' | 'perpendicular' | 'parallel' | 'tangent' | 'distance' | 'angle' | 'gear' | 'width' | 'lock'",
+      "mate_type": "'coincident' | 'concentric' | 'perpendicular' | 'parallel' | 'tangent' | 'distance' | 'angle' | 'gear' | 'width' | 'lock' | 'screw'",
       "alignment": "'aligned' | 'anti_aligned' | 'closest' (optional; record the reader's RESOLVED alignment verbatim)",
       "value": "number (SI: meters for distance, RADIANS for angle — C4; the compiler converts to the tool boundary) — required for distance/angle",
+      "pitch": "number > 0 (optional, v0.28.0 — SI meters/revolution for mate_type='screw'; falls back to value if omitted)",
       "flip": "boolean (optional)",
       "sides": "EXACTLY 2 × (or 4 × for width) { component: <earlier component node id | '<node_id>/<child_name>' | '@assembly'>, anchor: { kind: 'plane'|'cylinder'|'cone'|'sphere'|'line'|'circle'|'datum_plane'|'swept_surface'|'set'|'origin', near?: [x,y,z] COMPONENT-LOCAL meters, datum?: 'front'|'top'|'right', face_index?: int, edge_index?: int, dir?: [dx,dy,dz], radius?: number, hint?: string } }"
+    },
+    "component_pattern": {
+      "description": "v0.28.0: Assembly-level linear or circular component pattern (LocalLPattern / LocalCirPattern). Lowers to create_component_pattern.",
+      "pattern_type": "'linear' | 'circular' (required)",
+      "components": "array of >= 1 earlier component node IDs (required)",
+      "count": "integer >= 2 (required — total instances incl. seed)",
+      "direction": "string (linear, optional, default 'X')",
+      "spacing": "number > 0 meters (linear, required)",
+      "flip": "boolean (optional)",
+      "direction2": "string (linear, optional)",
+      "spacing2": "number >= 0 meters (linear, optional)",
+      "count2": "integer >= 1 (linear, optional)",
+      "flip2": "boolean (linear, optional)",
+      "axis": "string (circular, optional, default 'Z')",
+      "angle": "number > 0 radians (circular, optional, default 2*pi)",
+      "spacing_deg": "number (0, 360] degrees (circular, optional)",
+      "equal_spacing": "boolean (circular, optional, default true)",
+      "skip_instances": "array of integer >= 1 (optional)"
     },
     "belt_chain": {
       "description": "v0.13.1: Native SolidWorks Belt/Chain assembly feature (IBeltChainFeatureData / swFmBeltAndChain=119). Lowers to create_belt_chain over >= 2 resolved pulley cylindrical faces or circular edges.",

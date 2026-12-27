@@ -187,6 +187,10 @@ COMMANDS: list[tuple[str, list[str]]] = [
         "sw2026_feedback_fixes_v0272",
         [str(ROOT / "adapters/claude/tests/test_v0272_sw2026_feedback_fixes.py")],
     ),
+    (
+        "wave2_capabilities_v0280",
+        [str(ROOT / "adapters/claude/tests/test_v0280_wave2_capabilities.py")],
+    ),
 ]
 
 
