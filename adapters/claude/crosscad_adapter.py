@@ -38,14 +38,49 @@ def extract_error_codes(errors: list[str]) -> list[str]:
 
 
 def evaluate_l1(raw_graph: Any) -> dict[str, Any]:
+    all_errors: list[str] = []
+    codes: list[str] = []
+    gaps: list[dict[str, Any]] = []
+    warnings: list[str] = []
+
+    if isinstance(raw_graph, dict) and str(raw_graph.get("schema_version") or "").startswith("crosscad-ir/"):
+        import crosscad_ir  # noqa: E402
+
+        rep = crosscad_ir.validate(raw_graph)
+        for err in rep.errors:
+            code = getattr(err, "code", None) or (err.get("code") if isinstance(err, dict) else None)
+            msg = getattr(err, "message", None) or (err.get("message") if isinstance(err, dict) else str(err))
+            if code and code not in codes:
+                codes.append(code)
+            formatted = f"{code}: {msg}" if code else str(msg)
+            if formatted not in all_errors:
+                all_errors.append(formatted)
+        for gap in rep.gaps:
+            if isinstance(gap, dict):
+                gaps.append(dict(gap))
+            else:
+                gaps.append({"code": getattr(gap, "code", "GAP"), "message": getattr(gap, "message", str(gap))})
+        for warn in getattr(rep, "warnings", []) or []:
+            warnings.append(str(warn if isinstance(warn, str) else getattr(warn, "message", warn)))
+
     errs = ir_schema.validate(raw_graph)
+    for err in errs:
+        if err not in all_errors:
+            all_errors.append(err)
+    for code in extract_error_codes(errs):
+        if code not in codes:
+            codes.append(code)
+
     return {
-        "accepted": len(errs) == 0,
+        "adapter": "MCP_Solidworks_Mechdog",
+        "level": "L1",
+        "accepted": len(all_errors) == 0,
         "compiled": False,
         "native_called": False,
-        "codes": extract_error_codes(errs),
-        "errors": errs,
-        "gaps": [],
+        "codes": codes,
+        "errors": all_errors,
+        "gaps": gaps,
+        "warnings": warnings,
     }
 
 

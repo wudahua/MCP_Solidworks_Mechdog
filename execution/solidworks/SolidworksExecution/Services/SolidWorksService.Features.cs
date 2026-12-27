@@ -1238,18 +1238,22 @@ namespace SolidworksExecution.Services
                     }
 
                     // Standard sweep needs profile (mark 1) + path (mark 4); circular-profile sweep needs only path (mark 4).
-                    if (!useCircular && string.IsNullOrEmpty(activeProfileSketchName))
+                    string profileSketchParam = p?.Value<string>("profile_sketch");
+                    string effectiveProfileSketch = !string.IsNullOrWhiteSpace(profileSketchParam)
+                        ? profileSketchParam.Trim()
+                        : activeProfileSketchName;
+                    if (!useCircular && string.IsNullOrEmpty(effectiveProfileSketch))
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                            "PROFILE_NOT_FOUND", "sweep needs an active profile sketch (or circular_diameter > 0). Create the profile sketch last and pass path_sketch.");
+                            "PROFILE_NOT_FOUND", "sweep needs an active profile sketch (or profile_sketch / circular_diameter > 0). Create the profile sketch last or pass profile_sketch and path_sketch.");
 
                     modelDoc.ClearSelection2(true);
                     bool appendNext = false;
                     if (!useCircular)
                     {
-                        bool profSel = SelectFeatureOrSketchByName(modelDoc, activeProfileSketchName, false, 1);
+                        bool profSel = SelectFeatureOrSketchByName(modelDoc, effectiveProfileSketch, false, 1);
                         if (!profSel)
                             return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                                "PROFILE_NOT_FOUND", $"Profile sketch '{activeProfileSketchName}' not found.");
+                                "PROFILE_NOT_FOUND", $"Profile sketch '{effectiveProfileSketch}' not found.");
                         appendNext = true;
                     }
 

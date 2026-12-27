@@ -743,8 +743,6 @@ def validate(graph, *, require_sketch_frame=False):
                     errors.append("%s: 'sketch' (id of the PROFILE sketch node) is required when circular_diameter is omitted." % label)
                 elif seen.get(sk) != "sketch":
                     errors.append("%s: 'sketch' must reference an earlier sketch node (got '%s')." % (label, sk))
-                elif not (isinstance(prev, dict) and prev.get("id") == sk):
-                    errors.append("%s: a sweep must immediately follow its PROFILE sketch node '%s'." % (label, sk))
             path = node.get("path")
             if not isinstance(path, str) or not path:
                 errors.append("%s: 'path' (id of an EARLIER sketch, sketch_3d, helix, projected_curve, or intersection_curve node) is required." % label)

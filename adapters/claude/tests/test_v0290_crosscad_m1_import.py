@@ -109,6 +109,11 @@ class TestV0290CrossCadM1Import(unittest.TestCase):
         self.assertFalse(lowering.lower_surface_cut({"side": "negative"}, "P1")[0].params["flip"])
         vf_params = lowering.lower_var_fillet(dict(g_ok["nodes"][4], edge_indices=[3]))[0].params
         self.assertEqual(json.loads(vf_params["radii"]), [0.001, 0.002])
+        # CrossCAD-IR v1.2 §2.2.1: descending world (x, y, z) edge reverses ratio=0->1 radii
+        self.assertTrue(compiler._is_edge_descending_lex([0.04, 0.03, 0.015], [0.04, 0.03, 0.0]))
+        self.assertFalse(compiler._is_edge_descending_lex([0.04, 0.03, 0.0], [0.04, 0.03, 0.015]))
+        vf_rev = lowering.lower_var_fillet(dict(g_ok["nodes"][4], edge_indices=[3], _reverse_radii=True))[0].params
+        self.assertEqual(json.loads(vf_rev["radii"]), [0.002, 0.001])
 
         # Valid v1.2 var_fillet(start_radius + end_radius)
         g_se = dict(g_ok, nodes=base_nodes + [
@@ -184,6 +189,102 @@ class TestV0290CrossCadM1Import(unittest.TestCase):
         if sc_vf.is_file():
             data = json.loads(sc_vf.read_text(encoding="utf-8"))
             self.assertEqual(ir_schema.validate(data), [], sc_vf.name)
+
+    def test_v0301_var_fillet_point_sorting_and_descending_lex(self):
+        from pycompiler import compiler as comp
+
+        # Ascending edge (0 -> 0.02): out-of-order 3D control_points sorted by projection t
+        cps = [
+            {"radius": 0.003, "point": [0.04, 0.03, 0.02]},
+            {"radius": 0.001, "point": [0.04, 0.03, 0.0]},
+        ]
+        sorted_asc, did_sort_asc = comp._sort_var_fillet_control_points_by_edge(
+            cps, [0.04, 0.03, 0.0], [0.04, 0.03, 0.02]
+        )
+        self.assertTrue(did_sort_asc)
+        self.assertEqual([c["radius"] for c in sorted_asc], [0.001, 0.003])
+
+        # Descending edge (0.02 -> 0): sorted along native start -> end (NO double-reverse)
+        sorted_desc, did_sort_desc = comp._sort_var_fillet_control_points_by_edge(
+            list(reversed(cps)), [0.04, 0.03, 0.02], [0.04, 0.03, 0.0]
+        )
+        self.assertTrue(did_sort_desc)
+        self.assertEqual([c["radius"] for c in sorted_desc], [0.003, 0.001])
+
+        # Ratio-based control_points fall through to _is_edge_descending_lex
+        ratio_cps = [{"radius": 0.001, "ratio": 0.0}, {"radius": 0.003, "ratio": 1.0}]
+        _, did_sort_ratio = comp._sort_var_fillet_control_points_by_edge(
+            ratio_cps, [0.04, 0.03, 0.02], [0.04, 0.03, 0.0]
+        )
+        self.assertFalse(did_sort_ratio)
+        self.assertTrue(comp._is_edge_descending_lex([0.04, 0.03, 0.02], [0.04, 0.03, 0.0]))
+        self.assertFalse(comp._is_edge_descending_lex([0.04, 0.03, 0.0], [0.04, 0.03, 0.02]))
+
+        # Lowering pre-sorted 3D control_points with _reverse_radii=False keeps exact order
+        op = lowering.lower_var_fillet({
+            "edge_indices": [0],
+            "control_points": sorted_desc,
+            "_reverse_radii": False,
+        })[0]
+        self.assertEqual(json.loads(op.params["radii"]), [0.003, 0.001])
+
+        # Lowering ratio control_points with _reverse_radii=True flips once
+        op_rev = lowering.lower_var_fillet({
+            "edge_indices": [0],
+            "control_points": ratio_cps,
+            "_reverse_radii": True,
+        })[0]
+        self.assertEqual(json.loads(op_rev.params["radii"]), [0.003, 0.001])
+
+    def test_v0301_sweep_non_adjacent_sketch_and_l1_adapter(self):
+        from adapters.claude import crosscad_adapter
+
+        g_sweep = {
+            "schema_version": "crosscad-ir/1.0",
+            "units": "meters",
+            "nodes": [
+                {
+                    "id": "profile_sk",
+                    "type": "sketch",
+                    "frame": {"origin": [0.0, 0.0, 0.0], "xdir": [1.0, 0.0, 0.0], "ydir": [0.0, 1.0, 0.0]},
+                    "profile": [{"kind": "circle", "cx": 0.0, "cy": 0.0, "diameter": 0.01}],
+                },
+                {
+                    "id": "path_sk",
+                    "type": "sketch",
+                    "frame": {"origin": [0.0, 0.0, 0.0], "xdir": [1.0, 0.0, 0.0], "ydir": [0.0, 0.0, 1.0]},
+                    "profile": [{"kind": "line", "x1": 0.0, "y1": 0.0, "x2": 0.0, "y2": 0.05}],
+                },
+                {"id": "sw1", "type": "sweep", "sketch": "profile_sk", "path": "path_sk", "operation": "boss"},
+            ],
+        }
+        self.assertEqual(ir_schema.validate(g_sweep), [])
+        l1_ok = crosscad_adapter.evaluate_l1(g_sweep)
+        self.assertTrue(l1_ok["accepted"])
+        self.assertEqual(l1_ok["adapter"], "MCP_Solidworks_Mechdog")
+        self.assertEqual(l1_ok["level"], "L1")
+        self.assertFalse(l1_ok["native_called"])
+
+        # lowering emits explicit profile_sketch sentinel so non-adjacent sweep executes cleanly
+        ops = lowering.lower_sweep(g_sweep["nodes"][2])
+        self.assertEqual(ops[0].params["profile_sketch"], lowering.node_feature("profile_sk"))
+        self.assertEqual(ops[0].params["path_sketch"], lowering.node_feature("path_sk"))
+
+        inv_dir = pathlib.Path(r"D:\CrossCAD-IR\CrossCAD-IR\conformance\invalid")
+        if inv_dir.is_dir():
+            expected_codes = {
+                "fake_zero_anchor.json": "FAKE_ZERO_ANCHOR",
+                "missing_sketch_frame.json": "MISSING_SKETCH_FRAME",
+                "non_orthonormal_frame.json": "FRAME_NOT_ORTHONORMAL",
+                "chiral_mirror_transform.json": "CHIRAL_MIRROR_TRANSFORM",
+                "topology_index_forbidden.json": "TOPOLOGY_INDEX_IN_EXCHANGE",
+            }
+            for fname, code in expected_codes.items():
+                fp = inv_dir / fname
+                if fp.is_file():
+                    res = crosscad_adapter.evaluate_l1(json.loads(fp.read_text(encoding="utf-8-sig")))
+                    self.assertFalse(res["accepted"], fname)
+                    self.assertIn(code, res["codes"], fname)
 
 
 if __name__ == "__main__":

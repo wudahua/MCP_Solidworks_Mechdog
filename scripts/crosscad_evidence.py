@@ -39,11 +39,11 @@ _FIXTURE_SPECS: list[tuple[str, str, str]] = [
     ("F4", "conformance/valid/frame/F4_control_normal_revFalse.ir.json", "creo"),
     ("F5", "conformance/valid/frame/F5_backface_creo_sketchframe_revFalse.ir.json", "creo"),
     ("F6", "conformance/valid/frame/F6_backface_sw_canonical_revTrue.ir.json", "hand_authored"),
-    ("N1", "conformance/valid/frame/N1_sketchframe_aligned_revTrue.ir.json", "creo"),
+    ("N1", "conformance/valid/frame/N1_sketchframe_aligned_revTrue.ir.json", "hand_authored"),
     ("N2", "conformance/valid/frame/N2_canonical_aligned_revFalse.ir.json", "hand_authored"),
     ("N3", "conformance/valid/frame/N3_canonical_aligned_revTrue.ir.json", "hand_authored"),
     ("N4", "conformance/valid/frame/N4_canonical_flipped_revTrue.ir.json", "hand_authored"),
-    ("dual_verified_plate", "conformance/valid/core/dual_verified_plate.json", "catia"),
+    ("dual_verified_plate", "conformance/valid/core/dual_verified_plate.json", "hand_authored"),
     ("surface_cut_var_fillet", "conformance/valid/core/surface_cut_var_fillet.json", "hand_authored"),
 ]
 
@@ -188,6 +188,7 @@ def build_evidence_payload(
     gaps: list[str],
     operator: str,
     notes: str = "",
+    baseline_sha256: str | None = None,
 ) -> dict[str, Any]:
     fpath = repo_root / fixture_rel
     fsha = cc_evidence.sha256_file(fpath)
@@ -217,7 +218,7 @@ def build_evidence_payload(
         "transfer_tier": "feature",
         "result": ev_res,
         "metrics": dict(cmp_result.get("metrics") or {}),
-        "baseline_sha256": None,
+        "baseline_sha256": baseline_sha256,
         "gaps": list(gaps),
         "warnings": list(warnings),
         "notes": notes,
@@ -261,6 +262,50 @@ def _actual_baseline_from_sw(mp: dict[str, Any], gm: dict[str, Any], include_ine
     return actual
 
 
+def _discover_tasks(repo_root: pathlib.Path, args: argparse.Namespace) -> list[dict[str, Any]]:
+    tasks: list[dict[str, Any]] = []
+    if args.handoff_packages:
+        src_dir = repo_root / "handoff" / args.handoff_source
+        if not src_dir.is_dir():
+            raise FileNotFoundError(f"Handoff source dir not found: {src_dir}")
+        wanted = (
+            None
+            if args.handoff_packages == "all"
+            else {s.strip() for s in args.handoff_packages.split(",") if s.strip()}
+        )
+        for pkg_dir in sorted(p for p in src_dir.iterdir() if p.is_dir()):
+            if wanted is not None and pkg_dir.name not in wanted:
+                continue
+            man_path = pkg_dir / "manifest.json"
+            ir_path = pkg_dir / "model.ir.json"
+            bl_path = pkg_dir / "baseline.json"
+            if not (man_path.is_file() and ir_path.is_file() and bl_path.is_file()):
+                continue
+            man = json.loads(man_path.read_text(encoding="utf-8-sig"))
+            ir_file = man.get("ir_file") or "model.ir.json"
+            bl_file = man.get("baseline_file") or "baseline.json"
+            tasks.append({
+                "label": pkg_dir.name,
+                "rel": (pkg_dir / ir_file).relative_to(repo_root).as_posix(),
+                "src_cad": man.get("source_cad") or args.handoff_source,
+                "baseline_path": pkg_dir / bl_file,
+                "is_handoff": True,
+            })
+        return tasks
+
+    wanted = None if args.fixtures == "all" else {s.strip() for s in args.fixtures.split(",") if s.strip()}
+    for label, rel, src_cad in _FIXTURE_SPECS:
+        if wanted is None or label in wanted:
+            tasks.append({
+                "label": label,
+                "rel": rel,
+                "src_cad": src_cad,
+                "baseline_path": None,
+                "is_handoff": False,
+            })
+    return tasks
+
+
 def run_live(args: argparse.Namespace) -> int:
     import server  # noqa: E402
 
@@ -268,10 +313,9 @@ def run_live(args: argparse.Namespace) -> int:
     out_dir = pathlib.Path(args.out_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    wanted = None if args.fixtures == "all" else {s.strip() for s in args.fixtures.split(",") if s.strip()}
-    specs = [s for s in _FIXTURE_SPECS if wanted is None or s[0] in wanted]
-    if not specs:
-        print(f"No fixtures matched --fixtures={args.fixtures!r}")
+    tasks = _discover_tasks(repo_root, args)
+    if not tasks:
+        print(f"No fixtures/packages matched (fixtures={args.fixtures!r}, handoff={args.handoff_packages!r})")
         return 1
 
     server.ensure_ready()
@@ -287,8 +331,13 @@ def run_live(args: argparse.Namespace) -> int:
 
     with tempfile.TemporaryDirectory() as td:
         td_real = server._norm_long_path(td)
-        for label, rel, src_cad in specs:
+        for task in tasks:
+            label = task["label"]
+            rel = task["rel"]
+            src_cad = task["src_cad"]
+            bl_path: pathlib.Path | None = task["baseline_path"]
             fpath = repo_root / rel
+            bl_sha: str | None = None
             print(f"=== {label}: {rel} ===")
             warnings: list[str] = []
             gaps: list[str] = []
@@ -308,14 +357,25 @@ def run_live(args: argparse.Namespace) -> int:
                 mp = _parse_kv_items(server._call_raw("analyze_model", {"analysis_type": "mass_properties", "precision": 12}), server)
                 gm = _parse_kv_items(server._call_raw("analyze_model", {"analysis_type": "geometry"}), server)
                 density = float(mp.get("density") or 1000.0)
-                exp_bl = expected_baseline_for(label, density=density)
+                if bl_path is not None:
+                    exp_bl = json.loads(bl_path.read_text(encoding="utf-8-sig"))
+                    bl_sha = cc_evidence.sha256_file(bl_path)
+                else:
+                    exp_bl = expected_baseline_for(label, density=density)
                 act_bl = _actual_baseline_from_sw(mp, gm, include_inertia=(exp_bl.get("inertia_com_kg_m2") is not None))
-                cmp_res = cc_baseline.compare(exp_bl, act_bl, tier="core_strict")
-                notes = (
-                    f"Analytic SI baseline (density={density}); {args.verify_mode} verified on {cad_label}."
-                    if label != "surface_cut_var_fillet"
-                    else f"Cross-verified vs Creo 10 (v0.127.0) baseline; {args.verify_mode} verified on {cad_label}."
+                print(
+                    f"  RAW vol={mp.get('volume')} area={mp.get('surface_area')} "
+                    f"COG_z={mp.get('cz')} bbox_z=[{gm.get('bbox_min_z')}, {gm.get('bbox_max_z')}]"
                 )
+                cmp_res = cc_baseline.compare(exp_bl, act_bl, tier="core_strict")
+                if task["is_handoff"]:
+                    notes = f"Cross-CAD handoff package replay vs {src_cad} baseline.json; {args.verify_mode} verified on {cad_label}."
+                else:
+                    notes = (
+                        f"Analytic SI baseline (density={density}); {args.verify_mode} verified on {cad_label}."
+                        if label != "surface_cut_var_fillet"
+                        else f"Cross-verified vs Creo 10 (v0.127.0) baseline; {args.verify_mode} verified on {cad_label}."
+                    )
             except Exception as ex:  # noqa: BLE001
                 cmp_res = {"verdict": "FAIL", "metrics": {
                     "volume_rel": None, "surface_area_rel": None, "bbox_abs_m": None,
@@ -342,13 +402,14 @@ def run_live(args: argparse.Namespace) -> int:
                 gaps=gaps,
                 operator=args.operator,
                 notes=notes,
+                baseline_sha256=bl_sha,
             )
-            stem = pathlib.Path(rel).stem
+            stem = label if task["is_handoff"] else pathlib.Path(rel).stem
             ev_name = f"{today}-{stem}-{src_cad}_to_sw.json"
             ev_path = out_dir / ev_name
             ev_path.write_text(json.dumps(ev, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
             ver_errs = cc_evidence.verify_file(ev_path, repo_root=repo_root)
-            print(f"  result={ev['result']}  metrics={ev['metrics']}  verify_errors={ver_errs}")
+            print(f"  result={ev['result']}  metrics={ev['metrics']}  baseline_sha256={ev['baseline_sha256']}  verify_errors={ver_errs}")
             if ver_errs or ev["result"] != "PASS_CORE_STRICT":
                 failures += 1
 
@@ -365,6 +426,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--repo-root", default=r"D:\CrossCAD-IR\CrossCAD-IR")
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--fixtures", default="all")
+    ap.add_argument("--handoff-source", default="catia")
+    ap.add_argument("--handoff-packages", default=None)
     ap.add_argument("--operator", default="agent:antigravity@sw2024-sp4")
     ap.add_argument("--verify-mode", default="final_reload", choices=["final_reload", "memory", "every_step_reload"])
     return run_live(ap.parse_args(argv))

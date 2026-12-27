@@ -1196,22 +1196,23 @@ def test_sweep_lowering_and_path_name_substitution():
     assert r.status == "COMPLETED", r.to_dict()
     sweep = port.calls[-1]
     assert sweep[0] == "extrude_feature" and sweep[1]["feature_type"] == "sweep"
-    # The PATH sketch was the FIRST create_sketch (sv=1 -> 'Çizim1'); the profile is the ACTIVE
-    # sketch, so nothing else is passed.
+    # Both path and profile sketches are substituted BY RUNTIME NAME (v0.30.1 aligns with
+    # CrossCAD-IR ADJACENT_SKETCH_CONSUMERS so sweep profile need not be immediately adjacent).
     assert sweep[1]["path_sketch"] == "Çizim1"
-    assert set(sweep[1]) == {"feature_type", "path_sketch"}
+    assert sweep[1]["profile_sketch"] == "Çizim4"
+    assert set(sweep[1]) == {"feature_type", "path_sketch", "profile_sketch"}
 
 
 def test_sweep_validation_rejections():
-    # Profile not immediately preceding; path == profile; path referencing a non-sketch node;
-    # unknown path id — all rejected at plan time, zero execution.
+    # path == profile; path referencing a non-sketch node; unknown path id; forward profile ref —
+    # all rejected at plan time, zero execution. (Non-adjacent earlier profile sketch is valid in v0.30.1.)
     path = {"id": "p1", "type": "sketch", "ref": {"datum": "front"},
             "profile": [{"kind": "line", "x1": 0, "y1": 0, "x2": 0.05, "y2": 0}]}
     prof = {"id": "s1", "type": "sketch", "ref": {"datum": "right"},
             "profile": [{"kind": "circle", "diameter": 0.008}]}
     box = {"id": "b1", "type": "box", "width": 0.01, "depth": 0.01, "height": 0.01}
     bads = [
-        [path, prof, box, {"id": "sw1", "type": "sweep", "sketch": "s1", "path": "p1"}],
+        [path, {"id": "sw1", "type": "sweep", "sketch": "future_s", "path": "p1"}, prof],
         [path, prof, {"id": "sw1", "type": "sweep", "sketch": "s1", "path": "s1"}],
         [box, prof, {"id": "sw1", "type": "sweep", "sketch": "s1", "path": "b1"}],
         [prof, {"id": "sw1", "type": "sweep", "sketch": "s1", "path": "p9"}],

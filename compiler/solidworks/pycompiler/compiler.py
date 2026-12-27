@@ -323,6 +323,50 @@ def _save_checkpoint(ckpt_path, payload):
     os.replace(tmp, full)
 
 
+def _is_edge_descending_lex(start, end, tol=1e-9):
+    """CrossCAD-IR v1.2 §2.2.1: Return True iff non-closed edge runs descending in world (x, y, z)."""
+    if not (isinstance(start, list) and len(start) >= 3 and isinstance(end, list) and len(end) >= 3):
+        return False
+    for axis in (0, 1, 2):
+        diff = float(start[axis]) - float(end[axis])
+        if abs(diff) > tol:
+            return diff > 0.0
+    return False
+
+
+def _sort_var_fillet_control_points_by_edge(control_points, start, end):
+    """Sort var_fillet control_points with 3D `point` anchors along edge direction start -> end.
+
+    Returns (sorted_points, did_sort_by_point). Only activates when every control point is a dict
+    carrying a 3-number `point` list (and no `ratio`) and `start`/`end` form a non-degenerate edge.
+    """
+    if not (isinstance(control_points, list) and control_points):
+        return control_points, False
+    if not (isinstance(start, (list, tuple)) and len(start) >= 3 and isinstance(end, (list, tuple)) and len(end) >= 3):
+        return control_points, False
+    for cp in control_points:
+        if not isinstance(cp, dict) or cp.get("ratio") is not None:
+            return control_points, False
+        pt = cp.get("point")
+        if not (isinstance(pt, (list, tuple)) and len(pt) >= 3):
+            return control_points, False
+        try:
+            _ = (float(pt[0]), float(pt[1]), float(pt[2]))
+        except (TypeError, ValueError):
+            return control_points, False
+    sx, sy, sz = float(start[0]), float(start[1]), float(start[2])
+    vx, vy, vz = float(end[0]) - sx, float(end[1]) - sy, float(end[2]) - sz
+    vlen2 = vx * vx + vy * vy + vz * vz
+    if vlen2 <= 1e-18:
+        return control_points, False
+
+    def _proj(cp):
+        pt = cp["point"]
+        return ((float(pt[0]) - sx) * vx + (float(pt[1]) - sy) * vy + (float(pt[2]) - sz) * vz) / vlen2
+
+    return sorted(control_points, key=_proj), True
+
+
 def _unit_normal_from_frame(frame):
     """Return unit normal [nx, ny, nz] = normalize(xdir x ydir) from a sketch frame dict, or None."""
     if not isinstance(frame, dict):
@@ -2302,9 +2346,10 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
             node = dict(node, face_indices=fidx)
         return lowering.lower_move_face(node)
     if ntype == "var_fillet":
+        edge_info = None
         if not node.get("edge_indices") and node.get("edges"):
             try:
-                eidx, _ = resolve_edges_by_anchor(port, state_version, node["edges"], node_id=node.get("id"))
+                eidx, edge_info = resolve_edges_by_anchor(port, state_version, node["edges"], node_id=node.get("id"))
             except FeatureError as _vfe:
                 if _vfe.code in ("REFERENCE_UNRESOLVED", "REFERENCE_AMBIGUOUS") and len(node_features) >= 100:
                     try:
@@ -2313,14 +2358,33 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
                             if isinstance(a, dict) else a
                             for a in node["edges"]
                         ]
-                        eidx, _ = resolve_edges_by_anchor(port, state_version, wide_va, node_id=node.get("id"), allow_coincident=True)
+                        eidx, edge_info = resolve_edges_by_anchor(port, state_version, wide_va, node_id=node.get("id"), allow_coincident=True)
                     except FeatureError:
                         if rec is not None:
                             rec["warning"] = "large_freeform_var_fillet_edge_skipped: %s" % _vfe
                         return []
                 else:
                     raise
-            node = dict(node, edge_indices=list(eidx))
+            rev_radii = False
+            sorted_cps = None
+            if (
+                not isinstance(node.get("radii"), list)
+                and isinstance(edge_info, dict)
+                and edge_info.get("resolved_edges")
+            ):
+                re0 = edge_info["resolved_edges"][0]
+                cps_sorted, did_sort_pt = _sort_var_fillet_control_points_by_edge(
+                    node.get("control_points"), re0.get("start"), re0.get("end")
+                )
+                if did_sort_pt:
+                    sorted_cps = cps_sorted
+                    rev_radii = False
+                elif _is_edge_descending_lex(re0.get("start"), re0.get("end")):
+                    rev_radii = True
+            updated = dict(node, edge_indices=list(eidx), _reverse_radii=rev_radii)
+            if sorted_cps is not None:
+                updated["control_points"] = sorted_cps
+            node = updated
         return lowering.lower_var_fillet(node)
     if ntype == "ruled_surface":
         resolved_re = None

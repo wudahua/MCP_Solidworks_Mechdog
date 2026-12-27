@@ -484,6 +484,8 @@ def lower_sweep(node, guide_names=None):
     """sweep -> ONE extrude_feature(sweep). Supports standard profile+path, native circular_diameter,
     3D sketch / helix paths, optional guide_curves (Mark=2), and merge_result."""
     params = {"feature_type": "sweep", "path_sketch": node_feature(node["path"])}
+    if node.get("sketch"):
+        params["profile_sketch"] = node_feature(node["sketch"])
     if node.get("operation") == "cut":
         params["operation"] = "cut"
     if node.get("circular_diameter") is not None:
@@ -1680,11 +1682,15 @@ def lower_var_fillet(node):
         radii_vals = [float(r) for r in node["radii"]]
     elif node.get("start_radius") is not None and node.get("end_radius") is not None:
         radii_vals = [float(node["start_radius"]), float(node["end_radius"])]
+        if node.get("_reverse_radii") is True:
+            radii_vals.reverse()
     elif isinstance(node.get("control_points"), list):
         cps = list(node["control_points"])
         if all(isinstance(cp, dict) and cp.get("ratio") is not None for cp in cps):
             cps.sort(key=lambda cp: float(cp["ratio"]))
         radii_vals = [float(cp["radius"]) for cp in cps]
+        if node.get("_reverse_radii") is True:
+            radii_vals.reverse()
     else:
         radii_vals = []
     params = {

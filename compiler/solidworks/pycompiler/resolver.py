@@ -954,7 +954,14 @@ def resolve_edges_by_anchor(port, state_version, anchors, node_id=None, allow_co
                                code="REFERENCE_AMBIGUOUS", node_id=node_id, step=step)
         taken[idx] = k
         resolved.append(idx)
-    info = {"edge_indices": resolved}
+    _edge_endpoints = {i: (s_pt, e_pt) for (i, _m, _cl, _al, _ek, _c, _r, _ax, s_pt, e_pt) in mids}
+    info = {
+        "edge_indices": resolved,
+        "resolved_edges": [
+            {"i": ei, "start": _edge_endpoints.get(ei, (None, None))[0], "end": _edge_endpoints.get(ei, (None, None))[1]}
+            for ei in resolved
+        ],
+    }
     if snaps:
         info["snaps"] = snaps
     return resolved, info
