@@ -236,6 +236,11 @@ _CROSSCAD_V11_ONLY_NODES = frozenset(("surface_revolve", "surface_sweep", "surfa
 _CROSSCAD_V12_ONLY_NODES = frozenset(("surface_cut", "var_fillet"))
 
 
+def is_crosscad_ir_schema(sv):
+    """Return True for CrossCAD-IR Layer 1 schema versions (e.g. 'crosscad-ir/1.0|1.1|1.2')."""
+    return isinstance(sv, str) and sv.startswith("crosscad-ir/")
+
+
 def normalize_crosscad_ir(graph):
     """S4 (v0.17.0) + SW-02 (v0.29.0): Lightweight adapter accepting crosscad-ir/1.0, 1.1, 1.2
     (or native SW IR) and normalizing cross-CAD conventions into SW pycompiler's canonical dict
@@ -289,7 +294,7 @@ def normalize_crosscad_ir(graph):
     return out
 
 
-def validate(graph, *, require_sketch_frame=False):
+def validate(graph, *, require_sketch_frame=False, doc_registry=None):
     """Return a list of human-readable error strings ([] == structurally valid)."""
     if not isinstance(graph, dict):
         return ["graph must be a JSON object."]
@@ -503,13 +508,33 @@ def validate(graph, *, require_sketch_frame=False):
                             errors.append("%s.region_anchors[%d]: must be an object." % (label, ai))
                             continue
                         ctr = aobj.get("center") or aobj.get("near")
-                        ip = aobj.get("interior_point")
+                        ip = aobj.get("interior_point") if aobj.get("interior_point") is not None else aobj.get("point_2d")
                         ctr_ok = isinstance(ctr, list) and len(ctr) == 3 and all(_is_number(x) for x in ctr)
                         ip_ok = isinstance(ip, list) and len(ip) == 2 and all(_is_number(x) for x in ip)
                         if not (ctr_ok or ip_ok):
-                            errors.append("%s.region_anchors[%d]: requires legacy 3D 'center' [x,y,z] (m, model space) or 'interior_point' [u,v] (m, sketch_local space)." % (label, ai))
+                            errors.append("%s.region_anchors[%d]: requires legacy 3D 'center' [x,y,z] (m, model space) or 'interior_point'/'point_2d' [u,v] (m, sketch_local space)." % (label, ai))
                         if ip is not None and not ip_ok:
-                            errors.append("%s.region_anchors[%d]: 'interior_point' must be [u, v] finite numbers in meters (sketch_local)." % (label, ai))
+                            errors.append("%s.region_anchors[%d]: 'interior_point'/'point_2d' must be [u, v] finite numbers in meters (sketch_local)." % (label, ai))
+                        if "exclude_points" in aobj:
+                            ep_list = aobj.get("exclude_points")
+                            if not isinstance(ep_list, list):
+                                errors.append("%s.region_anchors[%d]: 'exclude_points' must be an array of [u, v] points (meters)." % (label, ai))
+                            else:
+                                for ei, ep in enumerate(ep_list):
+                                    if not (isinstance(ep, list) and len(ep) == 2 and all(_is_number(x) for x in ep)):
+                                        errors.append("%s.region_anchors[%d].exclude_points[%d]: must be [u, v] finite numbers (meters)." % (label, ai, ei))
+                        if "excluded_regions" in aobj:
+                            er_list = aobj.get("excluded_regions")
+                            if not isinstance(er_list, list):
+                                errors.append("%s.region_anchors[%d]: 'excluded_regions' must be an array of region objects or [u, v] points." % (label, ai))
+                            else:
+                                for ei, er in enumerate(er_list):
+                                    if isinstance(er, dict):
+                                        er_pt = er.get("point_2d") if er.get("point_2d") is not None else er.get("interior_point")
+                                        if not (isinstance(er_pt, list) and len(er_pt) == 2 and all(_is_number(x) for x in er_pt)):
+                                            errors.append("%s.region_anchors[%d].excluded_regions[%d]: requires 'point_2d' or 'interior_point' [u, v] (meters)." % (label, ai, ei))
+                                    elif not (isinstance(er, list) and len(er) == 2 and all(_is_number(x) for x in er)):
+                                        errors.append("%s.region_anchors[%d].excluded_regions[%d]: must be [u, v] or object with 'point_2d'/'interior_point'." % (label, ai, ei))
                         if "min_clearance" in aobj and not _is_pos_number(aobj.get("min_clearance")):
                             errors.append("%s.region_anchors[%d]: 'min_clearance' must be > 0 (meters)." % (label, ai))
                         if "loops" in aobj and (not isinstance(aobj["loops"], list) or not aobj["loops"]):
@@ -1234,10 +1259,20 @@ def validate(graph, *, require_sketch_frame=False):
             elif src_modes > 1:
                 errors.append("%s: 'source', 'subassembly_graph', and 'subassembly_artifact' are mutually exclusive." % label)
             elif src is not None:
-                if not isinstance(src, dict) or not isinstance(src.get("path"), str) or not src.get("path"):
-                    errors.append("%s: 'source' must be {path: '<part or subassembly file>', hash?: 'sha256:...'}." % label)
-                elif src.get("hash") is not None and not isinstance(src.get("hash"), str):
-                    errors.append("%s: source.hash must be a string when present." % label)
+                if not isinstance(src, dict):
+                    errors.append("%s: 'source' must be {path: '<part or subassembly file>' | doc_key: '<document key>', hash?: 'sha256:...'}." % label)
+                else:
+                    has_path = isinstance(src.get("path"), str) and bool(src.get("path").strip())
+                    has_doc_key = isinstance(src.get("doc_key"), str) and bool(src.get("doc_key").strip())
+                    if not (has_path or has_doc_key):
+                        errors.append("%s: 'source' must be {path: '<part or subassembly file>', hash?: 'sha256:...'} or {doc_key: '<envelope document key>'}." % label)
+                    elif src.get("hash") is not None and not isinstance(src.get("hash"), str):
+                        errors.append("%s: source.hash must be a string when present." % label)
+                    if has_doc_key and doc_registry is not None and src.get("doc_key").strip() not in doc_registry:
+                        errors.append(
+                            "%s: DOC_KEY_UNRESOLVED — component source.doc_key '%s' not found in envelope document registry."
+                            % (label, src.get("doc_key").strip())
+                        )
             elif sub_graph is not None:
                 if not isinstance(sub_graph, dict):
                     errors.append("%s: 'subassembly_graph' must be a Feature Graph IR object." % label)

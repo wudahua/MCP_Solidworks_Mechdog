@@ -323,6 +323,43 @@ def _thin_params(node):
     return params
 
 
+def _normalize_region_anchors(reg_anchors):
+    """Return a non-mutating normalized copy of extrude region_anchors.
+
+    Maps CrossCAD-IR / Creo field aliases into SW execution canonical form:
+    - point_2d -> interior_point (when interior_point is absent)
+    - excluded_regions[*].point_2d / interior_point (or [u, v]) merged into exclude_points
+    """
+    out = []
+    for raw in reg_anchors:
+        if not isinstance(raw, dict):
+            out.append(raw)
+            continue
+        aobj = dict(raw)
+        if aobj.get("interior_point") is None and isinstance(aobj.get("point_2d"), list) and len(aobj["point_2d"]) == 2:
+            aobj["interior_point"] = [float(aobj["point_2d"][0]), float(aobj["point_2d"][1])]
+        ex_out = []
+        seen_ex = set()
+        for src_list in (aobj.get("exclude_points"), aobj.get("excluded_regions")):
+            if not isinstance(src_list, list):
+                continue
+            for item in src_list:
+                pt = None
+                if isinstance(item, dict):
+                    cand = item.get("point_2d") if item.get("point_2d") is not None else item.get("interior_point")
+                    if isinstance(cand, list) and len(cand) == 2:
+                        pt = (float(cand[0]), float(cand[1]))
+                elif isinstance(item, list) and len(item) == 2:
+                    pt = (float(item[0]), float(item[1]))
+                if pt is not None and pt not in seen_ex:
+                    seen_ex.add(pt)
+                    ex_out.append([pt[0], pt[1]])
+        if ex_out:
+            aobj["exclude_points"] = ex_out
+        out.append(aobj)
+    return out
+
+
 def lower_extrude(node, up_to_face_index=None):
     """extrude -> extrude_feature on the active sketch.
     End condition: explicit 'end' field first (blind | through_all | up_to_surface — the latter
@@ -356,7 +393,7 @@ def lower_extrude(node, up_to_face_index=None):
     reg_anchors = node.get("region_anchors")
     reg_idx = node.get("region_indices")
     if isinstance(reg_anchors, list) and len(reg_anchors) > 0:
-        extra["region_indices"] = json.dumps(reg_anchors)
+        extra["region_indices"] = json.dumps(_normalize_region_anchors(reg_anchors))
     elif reg_idx is not None:
         if isinstance(reg_idx, list):
             extra["region_indices"] = json.dumps([int(i) for i in reg_idx])
@@ -1677,15 +1714,35 @@ def lower_move_face(node):
 def lower_var_fillet(node):
     """var_fillet -> surface_finish_feature(operation='var_fillet').
     SW-02 (CrossCAD-IR v1.2 Option A): accepts Layer 0 `radii` or Layer 1 `control_points` /
-    `start_radius`+`end_radius`."""
+    `start_radius`+`end_radius`. Emits `control_points` + `canonical_endpoint_order=True` for
+    Layer 1 forms so C# projects curved/multi-point edges directly without Python double-flip;
+    also retains `radii` for backward compatibility with existing tests and older executors."""
+    cp_payload = None
+    canonical_order = False
     if isinstance(node.get("radii"), list):
         radii_vals = [float(r) for r in node["radii"]]
     elif node.get("start_radius") is not None and node.get("end_radius") is not None:
-        radii_vals = [float(node["start_radius"]), float(node["end_radius"])]
+        sr = float(node["start_radius"])
+        er = float(node["end_radius"])
+        cp_payload = [{"ratio": 0.0, "radius": sr}, {"ratio": 1.0, "radius": er}]
+        canonical_order = True
+        radii_vals = [sr, er]
         if node.get("_reverse_radii") is True:
             radii_vals.reverse()
     elif isinstance(node.get("control_points"), list):
-        cps = list(node["control_points"])
+        raw_cps = list(node["control_points"])
+        cp_payload = []
+        for cp in raw_cps:
+            if not isinstance(cp, dict):
+                continue
+            item = {"radius": float(cp["radius"])}
+            if cp.get("ratio") is not None:
+                item["ratio"] = float(cp["ratio"])
+            if cp.get("point") is not None:
+                item["point"] = [float(c) for c in cp["point"]]
+            cp_payload.append(item)
+        canonical_order = len(cp_payload) >= 2
+        cps = list(raw_cps)
         if all(isinstance(cp, dict) and cp.get("ratio") is not None for cp in cps):
             cps.sort(key=lambda cp: float(cp["ratio"]))
         radii_vals = [float(cp["radius"]) for cp in cps]
@@ -1699,6 +1756,9 @@ def lower_var_fillet(node):
         "radii": json.dumps(radii_vals),
         "propagate_tangent": bool(node.get("propagate_tangent", True)),
     }
+    if cp_payload is not None and len(cp_payload) >= 2:
+        params["control_points"] = json.dumps(cp_payload)
+        params["canonical_endpoint_order"] = canonical_order
     return [Op("surface_finish_feature", params, "var_fillet radii=%s" % radii_vals)]
 
 

@@ -9177,22 +9177,32 @@ namespace SolidworksExecution.Services
                 }
                 else if (operation == "var_fillet")
                 {
-                    // Wave S5-B (v0.15.1): Variable Radius Fillet (IFeatureManager.FeatureFillet3, Ftyp=1)
+                    // Wave S5-B (v0.15.1) + CrossCAD-IR v1.2.0: Variable Radius Fillet (FeatureFillet3, Ftyp=1)
+                    // Supports control_points ([{radius, ratio|point}]) with per-edge lexicographic (x,y,z)
+                    // endpoint canonicalization (ratio=0 at lex-min endpoint, ratio=1 at lex-max endpoint),
+                    // curved-edge ICurve.GetClosestPointOn projection, IVariableFilletFeatureData2 intermediate
+                    // control points, and legacy radii. When control_points has >=2 entries it is authoritative
+                    // (ignoring legacy radii so Python never double-flips).
                     string eIdxRaw = (p?.Value<string>("edge_indices") ?? "").Trim();
                     string radiiRaw = (p?.Value<string>("radii") ?? "").Trim();
+                    string cpRaw = (p?.Value<string>("control_points") ?? "").Trim();
+                    bool canonicalOrder = p?.Value<bool?>("canonical_endpoint_order") ?? false;
                     bool propTan = p?.Value<bool?>("propagate_tangent") ?? true;
-                    if (string.IsNullOrEmpty(eIdxRaw) || string.IsNullOrEmpty(radiiRaw))
+                    if (string.IsNullOrEmpty(eIdxRaw) || (string.IsNullOrEmpty(radiiRaw) && string.IsNullOrEmpty(cpRaw)))
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                            "MISSING_PARAMETER", "surface_finish_feature(var_fillet) requires 'edge_indices' and 'radii' (JSON array of >= 2 radii in meters).");
+                            "MISSING_PARAMETER", "surface_finish_feature(var_fillet) requires 'edge_indices' and 'control_points' or 'radii'.");
 
                     var idxArr = JArray.Parse(eIdxRaw);
-                    var radArrJson = JArray.Parse(radiiRaw);
+                    var cpArrJson = !string.IsNullOrEmpty(cpRaw) ? JArray.Parse(cpRaw) : null;
                     var radList = new List<double>();
-                    foreach (var rTok in radArrJson)
-                        radList.Add(rTok.Value<double>());
-                    if (radList.Count < 2)
+                    if (!string.IsNullOrEmpty(radiiRaw))
+                    {
+                        foreach (var rTok in JArray.Parse(radiiRaw))
+                            radList.Add(rTok.Value<double>());
+                    }
+                    if ((cpArrJson == null || cpArrJson.Count < 2) && radList.Count < 2)
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                            "INVALID_PARAMETER", "var_fillet requires 'radii' with >= 2 positive radii (start/end vertex radii in meters).");
+                            "INVALID_PARAMETER", "var_fillet requires >= 2 control_points or >= 2 positive radii (meters).");
 
                     var allEdges = new List<IEdge>();
                     foreach (int bt in new[] { (int)swBodyType_e.swSolidBody, (int)swBodyType_e.swSheetBody })
@@ -9213,21 +9223,176 @@ namespace SolidworksExecution.Services
                     var sd1 = selMgr?.CreateSelectData();
                     if (sd1 != null) sd1.Mark = 1;
                     int selEdges = 0;
+                    var selectedEdges = new List<IEdge>();
+                    var selectedIndices = new List<int>();
                     foreach (var tok in idxArr)
                     {
                         int ei = tok.Value<int>();
                         if (ei >= 0 && ei < allEdges.Count && ((IEntity)allEdges[ei]).Select4(selEdges > 0, sd1))
+                        {
                             selEdges++;
+                            selectedEdges.Add(allEdges[ei]);
+                            selectedIndices.Add(ei);
+                        }
                     }
                     if (selEdges == 0)
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                             "SELECTION_FAILED", $"var_fillet selected 0 edges from edge_indices={eIdxRaw} (total={allEdges.Count}).");
 
+                    double[] radiiArr;
+                    var intermediateCps = new List<Tuple<double, double>>(); // (nativeRatio, radius)
+                    if ((cpArrJson != null && cpArrJson.Count >= 2) || canonicalOrder)
+                    {
+                        Func<double[], double[], int> lexCmp = (a, b) =>
+                        {
+                            for (int k = 0; k < 3; k++)
+                            {
+                                double diff = a[k] - b[k];
+                                if (Math.Abs(diff) > 1e-9) return diff < 0.0 ? -1 : 1;
+                            }
+                            return 0;
+                        };
+                        var resolvedRadii = new List<double>();
+                        for (int si = 0; si < selectedEdges.Count; si++)
+                        {
+                            IEdge ee = selectedEdges[si];
+                            double[] sp = null, ep = null;
+                            double uStart = 0.0, uEnd = 1.0;
+                            bool hasParams = false;
+                            try
+                            {
+                                var svtx = ee.GetStartVertex() as IVertex;
+                                var evtx = ee.GetEndVertex() as IVertex;
+                                if (svtx != null) sp = svtx.GetPoint() as double[];
+                                if (evtx != null) ep = evtx.GetPoint() as double[];
+                            }
+                            catch { }
+                            try
+                            {
+                                var cparams = ee.GetCurveParams2() as double[];
+                                if (cparams != null && cparams.Length >= 8)
+                                {
+                                    if (sp == null || sp.Length < 3) sp = new[] { cparams[0], cparams[1], cparams[2] };
+                                    if (ep == null || ep.Length < 3) ep = new[] { cparams[3], cparams[4], cparams[5] };
+                                    uStart = cparams[6];
+                                    uEnd = cparams[7];
+                                    hasParams = true;
+                                }
+                            }
+                            catch { }
+
+                            bool nativeReversed = (sp != null && ep != null && sp.Length >= 3 && ep.Length >= 3 && lexCmp(sp, ep) > 0);
+                            var edgePts = new List<Tuple<double, double>>();
+                            if (cpArrJson != null && cpArrJson.Count >= 2)
+                            {
+                                foreach (var cpTok in cpArrJson)
+                                {
+                                    var cpObj = cpTok as JObject;
+                                    if (cpObj == null) continue;
+                                    double rad = cpObj.Value<double>("radius");
+                                    double natRatio = 0.0;
+                                    var ratioTok = cpObj["ratio"];
+                                    var ptTok = cpObj["point"] as JArray;
+                                    if (ratioTok != null && ratioTok.Type != JTokenType.Null)
+                                    {
+                                        double rVal = ratioTok.Value<double>();
+                                        natRatio = nativeReversed ? (1.0 - rVal) : rVal;
+                                    }
+                                    else if (ptTok != null && ptTok.Count == 3)
+                                    {
+                                        double px = (double)ptTok[0], py = (double)ptTok[1], pz = (double)ptTok[2];
+                                        bool projected = false;
+                                        if (hasParams && Math.Abs(uEnd - uStart) > 1e-12)
+                                        {
+                                            try
+                                            {
+                                                var crv = ee.GetCurve() as ICurve;
+                                                var close = (crv != null ? crv.GetClosestPointOn(px, py, pz) : ee.GetClosestPointOn(px, py, pz)) as double[];
+                                                if (close != null && close.Length >= 4)
+                                                {
+                                                    double uProj = close[3];
+                                                    double tParam = (uProj - uStart) / (uEnd - uStart);
+                                                    var pAtUStart = (crv != null ? crv.Evaluate2(uStart, 0) : ee.Evaluate2(uStart, 0)) as double[];
+                                                    if (pAtUStart != null && pAtUStart.Length >= 3 && sp != null && ep != null)
+                                                    {
+                                                        double dSp = Math.Pow(pAtUStart[0] - sp[0], 2) + Math.Pow(pAtUStart[1] - sp[1], 2) + Math.Pow(pAtUStart[2] - sp[2], 2);
+                                                        double dEp = Math.Pow(pAtUStart[0] - ep[0], 2) + Math.Pow(pAtUStart[1] - ep[1], 2) + Math.Pow(pAtUStart[2] - ep[2], 2);
+                                                        if (dEp < dSp) tParam = 1.0 - tParam;
+                                                    }
+                                                    natRatio = tParam;
+                                                    projected = true;
+                                                }
+                                            }
+                                            catch { }
+                                        }
+                                        if (!projected && sp != null && ep != null && sp.Length >= 3 && ep.Length >= 3)
+                                        {
+                                            double vx = ep[0] - sp[0], vy = ep[1] - sp[1], vz = ep[2] - sp[2];
+                                            double len2 = vx * vx + vy * vy + vz * vz;
+                                            natRatio = len2 > 1e-24
+                                                ? ((px - sp[0]) * vx + (py - sp[1]) * vy + (pz - sp[2]) * vz) / len2
+                                                : 0.0;
+                                        }
+                                    }
+                                    if (natRatio < 0.0) natRatio = 0.0;
+                                    if (natRatio > 1.0) natRatio = 1.0;
+                                    edgePts.Add(Tuple.Create(natRatio, rad));
+                                }
+                            }
+                            else
+                            {
+                                double r0 = radList[0];
+                                double r1 = radList[radList.Count - 1];
+                                edgePts.Add(Tuple.Create(nativeReversed ? 1.0 : 0.0, r0));
+                                edgePts.Add(Tuple.Create(nativeReversed ? 0.0 : 1.0, r1));
+                            }
+                            edgePts.Sort((a, b) => a.Item1.CompareTo(b.Item1));
+                            double rStart = edgePts[0].Item2;
+                            double rEnd = edgePts[edgePts.Count - 1].Item2;
+                            resolvedRadii.Add(rStart);
+                            resolvedRadii.Add(rEnd);
+                            if (si == 0 && edgePts.Count > 2)
+                            {
+                                for (int ci = 1; ci < edgePts.Count - 1; ci++)
+                                    if (edgePts[ci].Item1 > 0.001 && edgePts[ci].Item1 < 0.999)
+                                        intermediateCps.Add(edgePts[ci]);
+                            }
+                            ExecLog.Write(
+                                $"var_fillet: edge#{selectedIndices[si]} sp={(sp != null ? $"[{sp[0]:G6},{sp[1]:G6},{sp[2]:G6}]" : "null")} " +
+                                $"ep={(ep != null ? $"[{ep[0]:G6},{ep[1]:G6},{ep[2]:G6}]" : "null")} " +
+                                $"nativeReversed={nativeReversed} radii=[{rStart:G6},{rEnd:G6}]");
+                        }
+                        radiiArr = resolvedRadii.ToArray();
+                    }
+                    else
+                    {
+                        radiiArr = radList.ToArray();
+                    }
+
                     int vfOpts = (propTan ? 2 : 0) | 128; // swFeatureFilletPropagate(2) | swFeatureFilletKeepFeatures(128)
-                    double[] radiiArr = radList.ToArray();
                     createdFeat = featureMgr.FeatureFillet3(
                         vfOpts, radiiArr[0], 0.0, 0.0, 1 /* swFeatureFilletType_VariableRadius */,
                         0 /* Default overflow */, 0, radiiArr, null, null, null, null, null, null) as IFeature;
+                    if (createdFeat != null && intermediateCps.Count > 0)
+                    {
+                        try
+                        {
+                            var vfData = createdFeat.GetDefinition() as IVariableFilletFeatureData2;
+                            if (vfData != null && vfData.AccessSelections(modelDoc, null))
+                            {
+                                int cpCount = vfData.GetControlPointsCount();
+                                int setN = Math.Min(cpCount, intermediateCps.Count);
+                                for (int ci = 0; ci < setN; ci++)
+                                    vfData.SetControlPointRadiusAtIndex(ci, intermediateCps[ci].Item1, intermediateCps[ci].Item2);
+                                createdFeat.ModifyDefinition(vfData, modelDoc, null);
+                                vfData.ReleaseSelectionAccess();
+                            }
+                        }
+                        catch (Exception cpEx)
+                        {
+                            ExecLog.Write($"var_fillet: intermediate control_points apply warning: {cpEx.Message}");
+                        }
+                    }
                     if (createdFeat == null && radiiArr.Length > 0)
                     {
                         // v0.27.0: Fallback to simple constant-radius fillet at min(radii), then pass-through
@@ -9251,7 +9416,7 @@ namespace SolidworksExecution.Services
                     }
                     if (createdFeat == null)
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                            "VAR_FILLET_FAILED", $"FeatureFillet3(variable_radius, radii={radiiRaw}) returned null.");
+                            "VAR_FILLET_FAILED", $"FeatureFillet3(variable_radius, radii={radiiRaw}, control_points={cpRaw}) returned null.");
                 }
                 else if (operation == "dome")
                 {
