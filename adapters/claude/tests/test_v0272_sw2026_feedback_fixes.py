@@ -45,6 +45,173 @@ class TestV0272SW2026FeedbackFixes(unittest.TestCase):
         self.assertNotIn("_client.health()", src)
         self.assertIn("h_info = get_health()", src)
 
+    def test_server_py_has_no_undefined_global_names(self):
+        import ast
+        import builtins
+
+        src = pathlib.Path(server.__file__).read_text(encoding="utf-8")
+        tree = ast.parse(src, filename="server.py")
+
+        def target_names(t):
+            if isinstance(t, ast.Name):
+                return {t.id}
+            if isinstance(t, (ast.Tuple, ast.List)):
+                out = set()
+                for e in t.elts:
+                    out |= target_names(e)
+                return out
+            if isinstance(t, ast.Starred):
+                return target_names(t.value)
+            return set()
+
+        def pattern_names(p):
+            out = set()
+            for ch in ast.walk(p):
+                if isinstance(ch, ast.MatchAs) and ch.name:
+                    out.add(ch.name)
+                elif isinstance(ch, ast.MatchStar) and ch.name:
+                    out.add(ch.name)
+                elif isinstance(ch, ast.MatchMapping) and ch.rest:
+                    out.add(ch.rest)
+            return out
+
+        def collect_defs(nodes):
+            found = set()
+            for n in nodes:
+                if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    found.add(n.name)
+                elif isinstance(n, (ast.Import, ast.ImportFrom)):
+                    for alias in n.names:
+                        if alias.name != "*":
+                            found.add(alias.asname or alias.name.split(".")[0])
+                elif isinstance(n, (ast.Assign,)):
+                    for t in n.targets:
+                        found |= target_names(t)
+                elif isinstance(n, (ast.AnnAssign, ast.AugAssign)):
+                    found |= target_names(n.target)
+                elif isinstance(n, (ast.For, ast.AsyncFor)):
+                    found |= target_names(n.target)
+                    found |= collect_defs(n.body) | collect_defs(n.orelse)
+                elif isinstance(n, (ast.With, ast.AsyncWith)):
+                    for item in n.items:
+                        if item.optional_vars:
+                            found |= target_names(item.optional_vars)
+                    found |= collect_defs(n.body)
+                elif isinstance(n, ast.If):
+                    found |= collect_defs(n.body) | collect_defs(n.orelse)
+                elif isinstance(n, ast.Try):
+                    found |= collect_defs(n.body) | collect_defs(n.orelse) | collect_defs(n.finalbody)
+                    for h in n.handlers:
+                        if h.name:
+                            found.add(h.name)
+                        found |= collect_defs(h.body)
+                elif isinstance(n, ast.While):
+                    found |= collect_defs(n.body) | collect_defs(n.orelse)
+                elif isinstance(n, ast.Match):
+                    for case in n.cases:
+                        found |= pattern_names(case.pattern) | collect_defs(case.body)
+            return found
+
+        def collect_all_local_defs(func_node):
+            local = set()
+            args = func_node.args
+            for a in args.posonlyargs + args.args + args.kwonlyargs:
+                local.add(a.arg)
+            if args.vararg:
+                local.add(args.vararg.arg)
+            if args.kwarg:
+                local.add(args.kwarg.arg)
+
+            def walk_body(node):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node is not func_node:
+                    local.add(node.name)
+                    return
+                if isinstance(node, (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+                    return
+                if isinstance(node, (ast.Import, ast.ImportFrom)):
+                    for alias in node.names:
+                        if alias.name != "*":
+                            local.add(alias.asname or alias.name.split(".")[0])
+                elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+                    local.add(node.id)
+                elif isinstance(node, ast.ExceptHandler) and node.name:
+                    local.add(node.name)
+                elif isinstance(node, ast.NamedExpr):
+                    local.update(target_names(node.target))
+                for ch in ast.iter_child_nodes(node):
+                    walk_body(ch)
+
+            for stmt in func_node.body:
+                walk_body(stmt)
+            return local
+
+        builtin_names = set(dir(builtins)) | {
+            "__file__", "__name__", "__doc__", "__package__", "__spec__",
+            "__builtins__", "__cached__", "__annotations__",
+        }
+        mod_defs = collect_defs(tree.body)
+        missing = []
+
+        def visit(node, scopes):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for d in node.decorator_list:
+                    visit(d, scopes)
+                for d in node.args.defaults + [x for x in node.args.kw_defaults if x is not None]:
+                    visit(d, scopes)
+                for a in node.args.posonlyargs + node.args.args + node.args.kwonlyargs:
+                    if a.annotation:
+                        visit(a.annotation, scopes)
+                if node.args.vararg and node.args.vararg.annotation:
+                    visit(node.args.vararg.annotation, scopes)
+                if node.args.kwarg and node.args.kwarg.annotation:
+                    visit(node.args.kwarg.annotation, scopes)
+                if node.returns:
+                    visit(node.returns, scopes)
+                local = collect_all_local_defs(node)
+                for s in node.body:
+                    visit(s, scopes + [local])
+            elif isinstance(node, ast.ClassDef):
+                for b in node.bases:
+                    visit(b, scopes)
+                for kw in node.keywords:
+                    visit(kw.value, scopes)
+                for d in node.decorator_list:
+                    visit(d, scopes)
+                cdefs = collect_defs(node.body)
+                for s in node.body:
+                    visit(s, scopes + [cdefs])
+            elif isinstance(node, ast.Lambda):
+                for d in node.args.defaults + [x for x in node.args.kw_defaults if x is not None]:
+                    visit(d, scopes)
+                largs = {a.arg for a in node.args.posonlyargs + node.args.args + node.args.kwonlyargs}
+                if node.args.vararg:
+                    largs.add(node.args.vararg.arg)
+                if node.args.kwarg:
+                    largs.add(node.args.kwarg.arg)
+                visit(node.body, scopes + [largs])
+            elif isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+                cur = list(scopes)
+                for gen in node.generators:
+                    visit(gen.iter, cur)
+                    cur.append(target_names(gen.target))
+                    for cond in gen.ifs:
+                        visit(cond, cur)
+                if isinstance(node, ast.DictComp):
+                    visit(node.key, cur)
+                    visit(node.value, cur)
+                else:
+                    visit(node.elt, cur)
+            elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+                if node.id not in builtin_names and not any(node.id in s for s in scopes):
+                    missing.append((node.lineno, node.id))
+            else:
+                for ch in ast.iter_child_nodes(node):
+                    visit(ch, scopes)
+
+        for stmt in tree.body:
+            visit(stmt, [mod_defs])
+        self.assertEqual(missing, [], f"Undefined global names in server.py: {missing}")
+
     def test_compare_parts_feature_level_strict_catches_sw2026_dumb_step(self):
         state = {"active": None}
 

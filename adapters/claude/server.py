@@ -8,7 +8,7 @@ import os
 import sys
 import uuid
 from datetime import datetime, timezone
-from typing import Annotated, Literal, Optional
+from typing import Annotated, Any, Literal, Optional
 from pydantic import Field
 from mcp import types as mcp_types
 from mcp.server import MCPServer
