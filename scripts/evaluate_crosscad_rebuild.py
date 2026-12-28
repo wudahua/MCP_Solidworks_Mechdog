@@ -801,11 +801,16 @@ def compute_component_pose_errors(
         if rt_comp is None:
             entries.append(
                 {
+                    "component": nid,
                     "node_id": nid,
                     "runtime_name": rt_name,
                     "matched": False,
+                    "translation_abs_m": None,
+                    "rotation_deg": None,
                     "translation_error_m": None,
                     "rotation_error_deg": None,
+                    "expected_origin_m": [round(float(x), 9) for x in t_exp],
+                    "actual_origin_m": None,
                     "fixed_expected": fixed_exp,
                     "fixed_actual": None,
                     "suppression_state": None,
@@ -825,11 +830,16 @@ def compute_component_pose_errors(
         max_rot = max(max_rot, r_err)
         entries.append(
             {
+                "component": nid,
                 "node_id": nid,
                 "runtime_name": str(rt_comp.get("name") or rt_name or ""),
                 "matched": True,
+                "translation_abs_m": t_err,
+                "rotation_deg": r_err,
                 "translation_error_m": t_err,
                 "rotation_error_deg": r_err,
+                "expected_origin_m": [round(float(x), 9) for x in t_exp],
+                "actual_origin_m": [round(float(x), 9) for x in t_meas],
                 "fixed_expected": fixed_exp,
                 "fixed_actual": bool(rt_comp.get("fixed")) if rt_comp.get("fixed") is not None else None,
                 "suppression_state": rt_comp.get("suppression_state"),
@@ -862,6 +872,9 @@ def compute_constraint_summary(
     by_type: dict[str, int] = {}
     solved = 0
     failed = 0
+    gapped = 0
+    failed_ids: list[str] = []
+    gap_ids: list[str] = []
     gaps: list[dict[str, Any]] = []
     for mn in mate_nodes:
         mid = str(mn.get("id") or "")
@@ -872,17 +885,27 @@ def compute_constraint_summary(
         if st in ("COMPLETED", "COMPLETED_RECONCILED"):
             solved += 1
         elif st in ("SKIPPED", "GAP", "UNSUPPORTED"):
+            gapped += 1
+            gap_ids.append(mid)
             gaps.append({"id": mid, "mate_type": mtype, "reason": rec.get("note") or rec.get("error") or st})
         elif st:
             failed += 1
+            failed_ids.append(mid)
             gaps.append({"id": mid, "mate_type": mtype, "reason": rec.get("error") or st})
         else:
+            gapped += 1
+            gap_ids.append(mid)
             gaps.append({"id": mid, "mate_type": mtype, "reason": "not_executed"})
 
     summary: dict[str, Any] = {
+        "total": len(mate_nodes),
         "target_total": len(mate_nodes),
         "solved": solved,
         "failed": failed,
+        "gapped": gapped,
+        "failed_ids": failed_ids,
+        "gap_ids": gap_ids,
+        "mate_types": sorted(by_type.keys()),
         "gaps": gaps,
         "by_type": by_type,
     }
@@ -962,6 +985,65 @@ def build_assembly_metrics(
         "part_sha256_map": psha["part_sha256_map"],
         "part_sha256_verified": psha["verified"],
         "part_sha256_mismatches": psha["mismatches"],
+    }
+
+
+def to_crosscad_evidence_assembly_metrics(asm_metrics: dict[str, Any]) -> dict[str, Any]:
+    """Convert evaluator assembly_metrics to strict CrossCAD-IR PR #38 crosscad-evidence/1 schema."""
+    poses_out: list[dict[str, Any]] = []
+    for entry in asm_metrics.get("component_pose_errors") or []:
+        if not isinstance(entry, dict):
+            continue
+        trans = entry.get("translation_abs_m")
+        if trans is None:
+            trans = entry.get("translation_error_m")
+        rot = entry.get("rotation_deg")
+        if rot is None:
+            rot = entry.get("rotation_error_deg")
+        if not isinstance(trans, (int, float)) or not isinstance(rot, (int, float)):
+            continue
+        comp_id = str(entry.get("component") or entry.get("node_id") or "")
+        if not comp_id:
+            continue
+        rec: dict[str, Any] = {
+            "component": comp_id,
+            "translation_abs_m": float(trans),
+            "rotation_deg": float(rot),
+        }
+        exp_o = entry.get("expected_origin_m")
+        if isinstance(exp_o, list) and len(exp_o) == 3:
+            rec["expected_origin_m"] = [float(x) for x in exp_o]
+        act_o = entry.get("actual_origin_m")
+        if isinstance(act_o, list) and len(act_o) == 3:
+            rec["actual_origin_m"] = [float(x) for x in act_o]
+        poses_out.append(rec)
+
+    cs_in = asm_metrics.get("constraint_summary") or {}
+    failed_ids = [str(x) for x in (cs_in.get("failed_ids") or [])]
+    gap_ids = [str(x) for x in (cs_in.get("gap_ids") or [])]
+    total = int(cs_in.get("total") if cs_in.get("total") is not None else cs_in.get("target_total") or 0)
+    solved = int(cs_in.get("solved") or 0)
+    failed = int(cs_in.get("failed") if cs_in.get("failed") is not None else len(failed_ids))
+    gapped = int(cs_in.get("gapped") if cs_in.get("gapped") is not None else len(gap_ids))
+    mate_types = list(cs_in.get("mate_types") or sorted((cs_in.get("by_type") or {}).keys()))
+    cs_out: dict[str, Any] = {
+        "total": total,
+        "solved": solved,
+        "failed": failed,
+        "gapped": gapped,
+        "failed_ids": failed_ids,
+        "gap_ids": gap_ids,
+        "mate_types": mate_types,
+    }
+
+    part_map = {
+        str(k): str(v).lower()
+        for k, v in (asm_metrics.get("part_sha256_map") or {}).items()
+    }
+    return {
+        "component_pose_errors": poses_out,
+        "constraint_summary": cs_out,
+        "part_sha256_map": part_map,
     }
 
 

@@ -211,6 +211,7 @@ def build_evidence_payload(
     operator: str,
     notes: str = "",
     baseline_sha256: str | None = None,
+    assembly_metrics: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     fpath = repo_root / fixture_rel
     fsha = cc_evidence.sha256_file(fpath)
@@ -225,7 +226,7 @@ def build_evidence_payload(
         ev_res = "FAIL"
     else:
         ev_res = "UNKNOWN"
-    return {
+    payload = {
         "evidence_schema": "crosscad-evidence/1",
         "fixture": fixture_rel.replace("\\", "/"),
         "fixture_sha256": fsha,
@@ -247,6 +248,9 @@ def build_evidence_payload(
         "run_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "operator": operator,
     }
+    if isinstance(assembly_metrics, dict):
+        payload["assembly_metrics"] = assembly_metrics
+    return payload
 
 
 def _parse_kv_items(resp: Any, server_mod: Any) -> dict[str, Any]:
