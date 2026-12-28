@@ -48,6 +48,52 @@ class CadDoctorTests(unittest.TestCase):
             self.assertEqual(fail_res.status, cad_doctor.STATUS_FAIL)
             self.assertIn("mcp", fail_res.summary)
 
+    def test_d1_missing_optional_capability_packages_warns(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            venv_py = os.path.join(tmp, ".venv", "Scripts", "python.exe")
+            os.makedirs(os.path.dirname(venv_py), exist_ok=True)
+            with open(venv_py, "w", encoding="utf-8") as fh:
+                fh.write("")
+
+            warn_res = cad_doctor.check_python_venv(
+                tmp,
+                _probe_fn=lambda p: {
+                    "python_exe": p,
+                    "python_version": "3.12.1",
+                    "version_tuple": [3, 12, 1],
+                    "packages": {"mcp": "2.3.0", "pydantic": "2.11.0", "httpx": "0.28.1"},
+                    "optional_packages": {"ezdxf": None, "quiddity": "0.7.3", "crosscad-ir": None},
+                },
+            )
+            self.assertEqual(warn_res.status, cad_doctor.STATUS_WARN)
+            self.assertIn("ezdxf", warn_res.summary)
+            self.assertIn("crosscad-ir", warn_res.summary)
+            self.assertNotIn("quiddity", warn_res.summary)
+
+            ok_res = cad_doctor.check_python_venv(
+                tmp,
+                _probe_fn=lambda p: {
+                    "python_exe": p,
+                    "python_version": "3.12.1",
+                    "version_tuple": [3, 12, 1],
+                    "packages": {"mcp": "2.3.0", "pydantic": "2.11.0", "httpx": "0.28.1"},
+                    "optional_packages": {"ezdxf": "1.4.5", "quiddity": "0.7.3", "crosscad-ir": "1.2.1"},
+                },
+            )
+            self.assertEqual(ok_res.status, cad_doctor.STATUS_OK)
+            self.assertIn("ezdxf==1.4.5", ok_res.summary)
+            self.assertIn("crosscad-ir==1.2.1", ok_res.summary)
+
+    def test_unified_requirements_single_source_of_truth(self):
+        repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+        with open(os.path.join(repo_root, "requirements.txt"), encoding="utf-8") as fh:
+            root_req = fh.read()
+        for pkg in ("mcp>=", "httpx>=", "python-dotenv>=", "ezdxf>=", "quiddity>=", "crosscad-ir @"):
+            self.assertIn(pkg, root_req)
+        with open(os.path.join(repo_root, "adapters", "claude", "requirements.txt"), encoding="utf-8") as fh:
+            adapter_req = fh.read()
+        self.assertIn("-r ../../requirements.txt", adapter_req)
+
     def test_d2_and_d3_release_artifacts_and_stale_interop(self):
         with tempfile.TemporaryDirectory() as tmp:
             for name in cad_doctor.REQUIRED_RELEASE_FILES:

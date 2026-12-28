@@ -47,6 +47,11 @@ REQUIRED_RELEASE_FILES = (
     "System.Web.Http.Owin.dll",
 )
 REQUIRED_PYTHON_PACKAGES = ("mcp", "pydantic", "httpx")
+OPTIONAL_CAPABILITY_PACKAGES: dict[str, str] = {
+    "ezdxf": "analyze_drawing (DXF)",
+    "quiddity": "step_to_sldprt (STEP B-Rep recognition)",
+    "crosscad-ir": "CrossCAD-IR L0/L1/L3 interop",
+}
 STATUS_OK = "OK"
 STATUS_WARN = "WARN"
 STATUS_FAIL = "FAIL"
@@ -77,7 +82,7 @@ def find_repo_python(repo_root: str = REPO_ROOT) -> Optional[str]:
 
 
 def _probe_python_packages(python_exe: str) -> dict[str, Any]:
-    """Inspect Python version and required packages inside *python_exe*."""
+    """Inspect Python version, core required packages, and optional capability packages inside *python_exe*."""
     if os.path.normcase(os.path.abspath(python_exe)) == os.path.normcase(os.path.abspath(sys.executable)):
         versions: dict[str, Optional[str]] = {}
         for pkg in REQUIRED_PYTHON_PACKAGES:
@@ -85,21 +90,32 @@ def _probe_python_packages(python_exe: str) -> dict[str, Any]:
                 versions[pkg] = importlib.metadata.version(pkg)
             except importlib.metadata.PackageNotFoundError:
                 versions[pkg] = None
+        optional_versions: dict[str, Optional[str]] = {}
+        for pkg in OPTIONAL_CAPABILITY_PACKAGES:
+            try:
+                optional_versions[pkg] = importlib.metadata.version(pkg)
+            except importlib.metadata.PackageNotFoundError:
+                optional_versions[pkg] = None
         return {
             "python_exe": python_exe,
             "python_version": platform.python_version(),
             "version_tuple": list(sys.version_info[:3]),
             "packages": versions,
+            "optional_packages": optional_versions,
         }
 
     probe_code = (
         "import importlib.metadata, json, platform, sys; "
         f"pkgs = {list(REQUIRED_PYTHON_PACKAGES)!r}; "
+        f"opt_pkgs = {list(OPTIONAL_CAPABILITY_PACKAGES.keys())!r}; "
         "out = {'python_exe': sys.executable, 'python_version': platform.python_version(), "
-        "'version_tuple': list(sys.version_info[:3]), 'packages': {}}; "
+        "'version_tuple': list(sys.version_info[:3]), 'packages': {}, 'optional_packages': {}}; "
         "\nfor p in pkgs:\n"
         "  try: out['packages'][p] = importlib.metadata.version(p)\n"
         "  except Exception: out['packages'][p] = None\n"
+        "for p in opt_pkgs:\n"
+        "  try: out['optional_packages'][p] = importlib.metadata.version(p)\n"
+        "  except Exception: out['optional_packages'][p] = None\n"
         "print(json.dumps(out))"
     )
     proc = subprocess.run(
@@ -161,6 +177,16 @@ def check_python_venv(
         "python_version": info.get("python_version"),
         "packages": packages,
     }
+    has_optional_probe = "optional_packages" in info
+    optional_packages = info.get("optional_packages") or {}
+    missing_optional = (
+        [p for p in OPTIONAL_CAPABILITY_PACKAGES if not optional_packages.get(p)]
+        if has_optional_probe
+        else []
+    )
+    if has_optional_probe:
+        details["optional_packages"] = optional_packages
+        details["missing_optional"] = missing_optional
 
     if ver_tuple < (3, 10):
         return CheckResult(
@@ -198,11 +224,24 @@ def check_python_venv(
             details=details,
             remediation="Recommended: create `.venv` at repo root so MCP clients use an isolated interpreter.",
         )
+    if missing_optional:
+        impact = "; ".join(f"{p} ({OPTIONAL_CAPABILITY_PACKAGES[p]})" for p in missing_optional)
+        return CheckResult(
+            id="D1",
+            name="Python & Virtual Environment",
+            status=STATUS_WARN,
+            summary=f"Core deps OK, but missing capability package(s): {impact}",
+            details=details,
+            remediation=f'Run `"{target_py}" -m pip install -r requirements.txt`.',
+        )
+    opt_suffix = ""
+    if has_optional_probe:
+        opt_suffix = ", " + ", ".join(f"{p}=={optional_packages.get(p)}" for p in OPTIONAL_CAPABILITY_PACKAGES)
     return CheckResult(
         id="D1",
         name="Python & Virtual Environment",
         status=STATUS_OK,
-        summary=f"Python {info.get('python_version')} (.venv), mcp=={mcp_ver}, pydantic=={packages.get('pydantic')}",
+        summary=f"Python {info.get('python_version')} (.venv), mcp=={mcp_ver}, pydantic=={packages.get('pydantic')}{opt_suffix}",
         details=details,
     )
 

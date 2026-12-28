@@ -1,6 +1,6 @@
 # MCP_Solidworks_Mechdog 生产运维手册
 
-> 适用版本：`v0.33.1`（面向 `v1.0.0` LTS 收口）  
+> 适用版本：`v0.34.0`（面向 `v1.0.0` LTS 收口）  
 > 目标环境：Windows 10/11 x64 + SolidWorks 2024 / 2025 / 2026 + .NET Framework 4.8 + Python 3.9+
 
 ---
@@ -12,7 +12,7 @@
 | 操作系统 | Windows 10/11 x64 | COM Automation 仅支持 Windows |
 | SolidWorks | 2024 SP4 / 2025 SP5 / 2026 SP0 | 需本机已激活有效许可；启动时动态解析 Interop |
 | .NET 运行时 | .NET Framework 4.8 | Win10/11 默认自带；预编译 ZIP 无需 VS2022 |
-| Python | 3.9+ x64（推荐 3.11+ 独立 `.venv`） | 依赖见 `adapters/claude/requirements.txt` |
+| Python | 3.9+ x64（推荐 3.11+ 独立 `.venv`） | 依赖见仓库根目录 `requirements.txt`（单一权威清单） |
 | 执行层目录 | `execution\solidworks\SolidworksExecution\bin\Release\` | 严格 **10 文件运行时白名单**，禁止混入 `SolidWorks.Interop.*.dll` |
 
 ### 标准安装步骤（免编译）
@@ -21,7 +21,7 @@
 git clone https://github.com/wudahua/MCP_Solidworks_Mechdog.git
 cd MCP_Solidworks_Mechdog
 python -m venv .venv
-& .\.venv\Scripts\python.exe -m pip install -r .\adapters\claude\requirements.txt
+& .\.venv\Scripts\python.exe -m pip install -r .\requirements.txt
 # 从 GitHub Releases 下载对应版本 ZIP，解压根目录 10 个运行时文件至 bin\Release\
 # 执行只读 8 项体检与客户端一键注册
 & .\.venv\Scripts\python.exe .\scripts\cad_doctor.py
@@ -109,7 +109,7 @@ Get-Content .\SHA256SUMS.txt
 ## 5. 离线门禁与实机冒烟验证流程
 
 ```powershell
-# 1. 全量离线门禁（57/57 PASS，含全量单测、三套契约、AST 未定义全局名扫描与工作树零污染）
+# 1. 全量离线门禁（61/61 PASS，含全量单测、三套契约、AST 未定义全局名扫描与工作树零污染）
 & .\.venv\Scripts\python.exe .\scripts\crosscad_offline_gate.py
 
 # 2. 单独验证 Schema 与工具契约（85 工具 / 14 资源 / 2 模板 / VERSION 同步）

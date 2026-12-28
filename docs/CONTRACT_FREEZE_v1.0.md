@@ -1,7 +1,7 @@
 # MCP_Solidworks_Mechdog v1.0 契约冻结清单
 
-> 基线版本：`v0.33.1`（2026-12-28，面向 `v1.0.0` 正式冻结）  
-> 权威校验源：`execution/solidworks/contracts/tool-schemas.json`、`adapters/claude/server.py`、`compiler/solidworks/pycompiler/ir_schema.py`（受 `test_schema_contract.py` 与 57 项离线门禁强制守护）
+> 基线版本：`v0.34.0`（2026-12-28，面向 `v1.0.0` 正式冻结）  
+> 权威校验源：`execution/solidworks/contracts/tool-schemas.json`、`adapters/claude/server.py`、`compiler/solidworks/pycompiler/ir_schema.py`（受 `test_schema_contract.py` 与 61 项离线门禁强制守护）
 
 ---
 
@@ -64,7 +64,7 @@
 | `crosscad-ir/1.2` | **默认导出 & 完整支持** | 必须显式声明 `extrude_direction_basis`（推荐 `"sketch_frame"`）；严格禁用 Layer 1 拓扑下标与伪造零锚点 |
 | `crosscad-ir/1.1` / `1.0` | **兼容导入** | 自动规范化至内部编译表示 |
 | `crosscad-package/1` | **完整支持** | 支持 `entry` / `root` / `ir_file` 解包、`parts/*.ir.json` `doc_registry` 闭包与 `baseline.json` 对照 |
-| `crosscad-evidence/1` | **完整支持** | L3 实机证据校验（`final_reload` 强制门禁，CRLF→LF 归一化 SHA-256） |
+| `crosscad-evidence/1` | **完整支持** | L3 实机证据校验（`final_reload` 强制门禁，CRLF→LF 归一化 SHA-256；含 PR #38 可选 `assembly_metrics` 扩展） |
 | `creo-analysis/1` | **兼容导入** | 支持多文档包解包与 `source.doc_key` 引用 |
 | `creo-ir/1.0` | **已移除（拒收）** | Fail-closed 报错引导升级至 `crosscad-ir/1.2` |
 
@@ -94,11 +94,13 @@
 | `EXTRUDE_DIRECTION_BASES` | 2 | `sketch_frame`, `canonical_datum` |
 | `DATUMS` | 3 | `front`, `top`, `right` |
 
-### 3.3 PR #25 互通语义定案（`v0.33.1`）
+### 3.3 PR #25 / PR #38 / PR #40 互通语义定案（`v0.33.1–v0.34.0`）
 
 - **CrossCAD `rib` 节点**：导入时自动将 `symmetric` 映射为 `two_sided`，且除显式 `mode="from_side"` 外默认 `is_norm_to_sketch=true`。
 - **单侧 `mate(mate_type="lock")`**：`sides=[{component, kind="component"}]` 自动提升为目标组件 `fixed=true`，编译期记为 `grounded_via_component_fixed`（零冗余配合操作）。
 - **`cylinder` 锚点双阶段解析**：优先 Pass 1 柱面点匹配（`|dist(near, axis) - R| <= tol`）；未命中时进入 Pass 2 严格唯一轴心点匹配（`dist(near, axis) <= tol` + 轴向 bbox 包络校验），多同轴异径面仍 fail-closed 返回 `REFERENCE_AMBIGUOUS`。
+- **`assembly_metrics` 对齐（PR #38，`v0.34.0`）**：`evaluate_crosscad_rebuild.py` 提供 `to_crosscad_evidence_assembly_metrics()`，输出规范键 `component_pose_errors` / `constraint_summary` / `part_sha256_map` 并接入 `crosscad_evidence.build_evidence_payload()`。
+- **原点 `datum_plane` 法向推导与嵌套子装配 ID 映射（PR #40，`v0.34.0`）**：`ir_schema.py` 支持从原点 `datum_plane` 锚点单位法向 `dir` 推导 `front`/`top`/`right`；`compiler.py` 在子装配缓存中记录 `{child_ir_node_id: runtime_Name2}` 并自动翻译跨层级引用。
 
 ---
 
@@ -116,4 +118,4 @@
 2. **Minor（`1.x.0`）**：允许新增可选参数、新增工具、新增 IR 节点或扩展词表，保持向后兼容。
 3. **弃用周期（Deprecation Policy）**：任何待移除或重命名的公开工具/参数/字段，必须先标记 `deprecated` 并在 `CHANGELOG`/工具描述中说明替代项，**至少保留 1 个完整 minor 版本周期**后方可在下一个 Major（`2.0.0`）移除。
 4. **Major（`2.0.0`）**：仅在发生不兼容的 Schema、工具签名或协议重构时递增。
-5. **契约守护**：所有公开工具、资源、模板与 IR 词表变更必须同步更新 `execution/solidworks/contracts/tool-schemas.json` 并通过 `test_schema_contract.py` 与 `scripts/crosscad_offline_gate.py`（57/57）。
+5. **契约守护**：所有公开工具、资源、模板与 IR 词表变更必须同步更新 `execution/solidworks/contracts/tool-schemas.json` 并通过 `test_schema_contract.py` 与 `scripts/crosscad_offline_gate.py`（61/61）。

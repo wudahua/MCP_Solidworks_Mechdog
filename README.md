@@ -9,7 +9,7 @@
 **MCP_Solidworks_Mechdog** 是由 **[机械狗社区](https://mechdog.cn/about.html)** 发起并开源的本地 MCP 服务（stdio）。本仓库分叉自已归档的上游项目 [eyfel/mcp-server-solidworks](https://github.com/eyfel/mcp-server-solidworks)（SolidPilot，基线 `17656272`），围绕真实工程中的**执行可信度、逆向重建、大装配配合与 Feature Graph IR** 持续深度维护。它通过本机 .NET 4.8 单 STA 执行服务（默认端口 `localhost:5001`）封装 SolidWorks 官方 COM API（当前 **85 个公开工具**，并支持 `MECHDOG_MCP_DISCOVERY=search` 节省约 94.9% 上下文 Token），让 **WorkBuddy、Claude Desktop、Cursor、Codex** 等 AI 客户端能够直接在本机 SolidWorks 中生成、读取、修改、比较并校验 `.SLDPRT` / `.SLDASM` 原生模型。
 
 - **适合**：参数化零件与多级装配建模、已有 `.SLDPRT`/`.SLDASM` 逆向分析与高保真 IR 重建回环、2.5D STEP/哑实体半自动反特征识别、钣金与基础曲面建模、批量改尺寸出变体与自动化质量/惯性核验。
-- **不适合**：高度依赖手工交互的高阶自由曲面造型（如 `Boundary-Surface` / `Surface-Fill` / `DeleteFace` 等，规划在后续版本推进）、无本机 SolidWorks 与许可的纯云端建模、多客户端并发操作同一 SolidWorks 进程。
+- **不适合**：纯手工艺术雕塑/A级汽车造型与 `Indent` 压凹、无本机 SolidWorks 与许可的纯云端建模、多客户端并发操作同一 SolidWorks 进程。
 
 ---
 
@@ -43,7 +43,7 @@
 | **参数化草图** | 2D/3D 草图（直线/圆/圆弧/3点弧/矩形/椭圆/样条/直槽/弧槽/点 + **B-Spline 控制点/阶数/节点向量精确写入** + **任意固定倾斜基准面 `sketch.ref.plane`**）；跨基准面 `add_dimension` / 原点锚定 `FullyDefineSketch`；多环草图重叠静态预检；`submit_feature_graph(sketch_mode="frozen"|"auto_dimension"|"fully_defined")` | — |
 | **钣金特征** | 基体法兰（含开轮廓宽度/中面）、草图折弯、边线法兰（自定义多边轮廓与 gap/ReliefRatio）、褶边（`hem`）、斜接法兰（`miter_flange`）、闭合角（`closed_corner`）、实体转钣金（`convert_to_sheet_metal`） | 钣金薄壁切除、成形工具 |
 | **装配体与配合** | 多层嵌套子装配递归分析与自底向上重建（内容哈希去重）、批插组件 `insert_components`、零部件阵列 `component_pattern`、标准配合 + `width` + `gear` + `screw` 螺距 + `set` / 单侧 `lock`（自动接地为 `fixed=true`）+ `origin` + `cylinder` 双阶段锚点（柱面点 + 严格唯一轴心点）、`@assembly` 几何锚点、原生 `Belt/Chain` 皮带链、`add_mates` 单次批建；**三方 `crosscad-package/1` 纯 Layer 1 装配包 `catia_block_pin_assembly` 5/5 `PASS_CORE_STRICT`** | `PathMate` 创建 |
-| **高阶自由曲面（Stage S1–S5-C）** | `surface_extrude`（含 3D 草图拔模）、`surface_revolve`、`surface_loft`、`surface_planar`、`surface_offset`、`surface_extend`、`surface_fill`、`surface_boundary`（NetBlend 双向边界）、`surface_sweep`、`delete_face`、`surface_cut`（`side` 正反极性）、`split_line`、`move_face`、`var_fillet`、`knit_surface`（链式缝合）、`thicken`、`trim_surface`（`PostTrimSurface` 正反极性）、`mirror_body`、`hide_sketches_and_planes`；纯曲面 `PASS_SURFACE_ONLY` 与 `GetMassProperties2` 高精度模式 | PS5 手柄 282 片体收敛至 21 壳体（封存现场，规划 `v0.34.0`）、`Indent` |
+| **高阶自由曲面（Stage S1–S5-C）** | `surface_extrude`（含 3D 草图拔模）、`surface_revolve`、`surface_loft`、`surface_planar`、`surface_offset`、`surface_extend`、`surface_fill`、`surface_boundary`（NetBlend 双向边界）、`surface_sweep`、`delete_face`、`surface_cut`（`side` 正反极性）、`split_line`、`move_face`、`var_fillet`、`knit_surface`（链式缝合）、`thicken`、`trim_surface`（`PostTrimSurface` 正反极性）、`mirror_body`、`hide_sketches_and_planes`；纯曲面 `PASS_SURFACE_ONLY` 与 `GetMassProperties2` 高精度模式 | PS5 手柄 282 片体收敛至 21 壳体（封存现场，规划后续版本）、`Indent` |
 | **跨 CAD 互通与工程治理** | **`CrossCAD-IR v1.2.1`** L0（38/38）/ L1（38/38）/ L3 SW 侧 25/25 `PASS_CORE_STRICT`（全仓 9/9 链路：`catia -> solidworks` 9/9 + `creo -> solidworks` 7/7 + `solidworks` hand-authored 9/9；**三方装配双向全闭环**）；PR #38 `assembly_metrics` 全对齐、PR #40 原点 `datum_plane` 法向推导与嵌套子装配子件 ID 映射、`creo-analysis/1` & `crosscad-package/1` 解包；**`.mechdog/` 统一目录 + `checkpoint v2` + 512 槽 `RUNNING`-safe 回执池**；**85 工具 / 14 资源 / 2 模板 / 61 离线门禁 / 24 项实机冒烟** | 单客户端串行 STA 执行（不支持多客户端并发操作同一 SolidWorks） |
 
 </details>
@@ -76,7 +76,7 @@
 2. 创建 Python 虚拟环境并安装依赖：
    ```powershell
    python -m venv .venv
-   & .\.venv\Scripts\python.exe -m pip install -r .\adapters\claude\requirements.txt
+   & .\.venv\Scripts\python.exe -m pip install -r .\requirements.txt
    ```
 3. 从 [GitHub Releases](https://github.com/wudahua/MCP_Solidworks_Mechdog/releases) 下载对应版本的 `MCP_Solidworks_Mechdog-vX.Y.Z-win-x64.zip`，将压缩包根目录中的全部 10 个运行时文件直接解压到 `execution\solidworks\SolidworksExecution\bin\Release\`（若目录中存在旧版本残留的 `SolidWorks.Interop.*.dll`，请先删除）。
 4. **后续一键安全升级（推荐）**：
@@ -90,7 +90,7 @@
 
 ```powershell
 python -m venv .venv
-& .\.venv\Scripts\python.exe -m pip install -r .\adapters\claude\requirements.txt
+& .\.venv\Scripts\python.exe -m pip install -r .\requirements.txt
 
 # packages.config 必须先由 NuGet CLI 还原（仅 MSBuild -restore 不会还原 packages.config）
 New-Item -ItemType Directory -Force .\.tools | Out-Null
