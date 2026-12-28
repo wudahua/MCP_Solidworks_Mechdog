@@ -330,7 +330,9 @@
         "conic_type": "integer (fillet only, optional, default 0 — cross-section profile: 0=Circular, 1=ConicRho, 2=ConicRadius, 3=CurvatureContinuous)",
         "conic_rho": "number (fillet only, optional, default 0.0 — rho in (0, 1) when conic_type=1, or conic radius in meters > 0 when conic_type=2)",
         "full_round_faces_json": "string (fillet only, optional — JSON array of 3 non-empty solid face-index arrays [[side1...],[center...],[side2...]] for a FullRound fillet; radius_or_distance may be 0)",
-        "resolve_only": "boolean (optional, default false — resolve and report matched edges without creating a feature or bumping state_version)"
+        "resolve_only": "boolean (optional, default false — resolve and report matched edges without creating a feature or bumping state_version)",
+        "fillet_policy": "string (fillet only, optional, default 'legacy' — 'legacy' | 'strict' | 'verified'; enables smooth-rail exclusion, coverage absorption proof, propagation clamping, and null-kernel no-propagate fallback)",
+        "watch_targets_json": "string (fillet only, optional — JSON array of upcoming fillet anchors [{id, near:[x,y,z]}] audited as intact/consumed after feature creation)"
       }
     },
     "output": "→ see execution-response.json"

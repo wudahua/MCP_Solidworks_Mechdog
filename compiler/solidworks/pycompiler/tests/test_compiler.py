@@ -567,6 +567,35 @@ def test_sketch_frame_transform_mirror():
     assert arc["direction"] == -1  # mirror flips the sweep sense
 
 
+def test_crosscad_reversed_uses_ir_normal_once():
+    positive = {"origin": [0, 0, 0], "xdir": [1, 0, 0], "ydir": [0, 0, -1]}
+    negative = dict(positive, ydir=[0, 0, 1])
+
+    def run(declared, measured, reverse=False, end="blind", **options):
+        graph = {"schema_version": "crosscad-ir/1.0", "units": "meters", "nodes": [
+            {"id": "s", "type": "sketch", "ref": {"datum": "top"}, "frame": declared,
+             "profile": [{"kind": "circle", "cx": 0, "cy": 0, "diameter": 0.01}]},
+            {"id": "e", "type": "extrude", "operation": "cut", "sketch": "s",
+             "depth": 0.005, "end": end, "reversed": reverse},
+        ], **options}
+        port = FakePort(sketch_frame=measured)
+        result = compile_and_run(port, graph)
+        assert result.status == "COMPLETED", result.to_dict()
+        return next(p.get("reverse", False) for tool, p in port.calls if tool == "extrude_feature")
+
+    assert run(positive, negative)
+    assert run(negative, positive)
+    assert not run(negative, negative)
+    assert not run(negative, positive, reverse=True)
+    assert not run(positive, negative, end="through_all_both")
+    assert not run(positive, negative, end="mid_plane")
+    assert not run(positive, negative, sketch_normal_reference="legacy")
+    assert not run(positive, negative, compensate_flipped_face_normal=False)
+    assert run(negative, negative, auto_generated=True)
+    assert not run(negative, negative, auto_generated=True, sketch_normal_reference="ir_frame")
+    assert run(negative, positive, schema_version="0.8.0-mechdog-draft", sketch_normal_reference="ir_frame")
+
+
 def test_sketch_frame_identity_no_transform_and_missing_frame_error():
     ident = {"origin": [0.0, 0.0, 0.0], "xdir": [1.0, 0.0, 0.0], "ydir": [0.0, 1.0, 0.0]}
     g = {

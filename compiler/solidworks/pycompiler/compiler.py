@@ -603,6 +603,7 @@ def _compute_trailing_unaccounted(live_features, claimed_names, allow_skip_leadi
 def _build_checkpoint_payload(
     *, graph_sha, active_document, server_instance, completed_nodes, nodes_total,
     last_completed_id, node_features, state_version, sketch_frames=None,
+    fillet_feature_to_node=None,
     pending_node=None, pending_op_index=None, pending_tool=None,
     operation_id=None, completed_sub_ops=None,
 ):
@@ -625,6 +626,8 @@ def _build_checkpoint_payload(
     }
     if sketch_frames:
         payload["sketch_frames"] = dict(sketch_frames)
+    if fillet_feature_to_node:
+        payload["fillet_feature_to_node"] = dict(fillet_feature_to_node)
     return payload
 
 
@@ -639,6 +642,98 @@ def _extract_unconfirmed_op_id(exc):
         if tok:
             return tok
     return None
+
+
+def _detect_overlapping_sketch_contours(profile):
+    """Detect closed contours in a sketch profile whose 2D bounding boxes overlap.
+
+    Covers closed primitives (circle, rectangle, ellipse, slot, slot_arc) and connected
+    closed loops built from line / arc / arc_3point segments.
+    """
+    if not isinstance(profile, list) or not profile:
+        return []
+    boxes = []
+    segs = []
+    for prim in profile:
+        if not isinstance(prim, dict) or prim.get("construction") is True:
+            continue
+        kind = prim.get("kind")
+        if kind == "circle":
+            d = prim.get("diameter")
+            r = float(d) / 2.0 if isinstance(d, (int, float)) else float(prim.get("radius") or 0.0)
+            if r > 0.0:
+                cx = float(prim.get("cx") or 0.0)
+                cy = float(prim.get("cy") or 0.0)
+                boxes.append((cx - r, cy - r, cx + r, cy + r))
+        elif kind == "rectangle":
+            w = float(prim.get("width") or 0.0)
+            h = float(prim.get("height") or 0.0)
+            if w > 0.0 and h > 0.0:
+                cx = float(prim.get("cx") or 0.0)
+                cy = float(prim.get("cy") or 0.0)
+                boxes.append((cx - w / 2.0, cy - h / 2.0, cx + w / 2.0, cy + h / 2.0))
+        elif kind == "ellipse":
+            cx = float(prim.get("cx") or 0.0)
+            cy = float(prim.get("cy") or 0.0)
+            rx = abs(float(prim.get("x1") or cx) - cx)
+            ry = abs(float(prim.get("y2") or cy) - cy)
+            rad = max(rx, ry)
+            if rad > 0.0:
+                boxes.append((cx - rx if rx > 0 else cx - rad, cy - ry if ry > 0 else cy - rad,
+                              cx + rx if rx > 0 else cx + rad, cy + ry if ry > 0 else cy + rad))
+        elif kind in ("slot", "slot_arc"):
+            pts = []
+            for px, py in (("x1", "y1"), ("x2", "y2")):
+                if isinstance(prim.get(px), (int, float)) and isinstance(prim.get(py), (int, float)):
+                    pts.append((float(prim[px]), float(prim[py])))
+            w = float(prim.get("width") or 0.0) / 2.0
+            if pts:
+                xs = [p[0] for p in pts]
+                ys = [p[1] for p in pts]
+                boxes.append((min(xs) - w, min(ys) - w, max(xs) + w, max(ys) + w))
+        elif kind in ("line", "arc", "arc_3point"):
+            if all(isinstance(prim.get(k), (int, float)) for k in ("x1", "y1", "x2", "y2")):
+                pts = [(float(prim["x1"]), float(prim["y1"])), (float(prim["x2"]), float(prim["y2"]))]
+                if kind == "arc_3point" and isinstance(prim.get("xm"), (int, float)) and isinstance(prim.get("ym"), (int, float)):
+                    pts.append((float(prim["xm"]), float(prim["ym"])))
+                segs.append(pts)
+
+    # Group connected open segments into closed loops
+    def _near(a, b, tol=1e-5):
+        return (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 <= tol * tol
+
+    used = [False] * len(segs)
+    for i in range(len(segs)):
+        if used[i]:
+            continue
+        used[i] = True
+        comp_pts = list(segs[i])
+        stack = [segs[i][0], segs[i][1]]
+        changed = True
+        while changed:
+            changed = False
+            for j in range(len(segs)):
+                if used[j]:
+                    continue
+                if any(_near(segs[j][0], s) or _near(segs[j][1], s) for s in stack):
+                    used[j] = True
+                    comp_pts.extend(segs[j])
+                    stack.extend([segs[j][0], segs[j][1]])
+                    changed = True
+        if len(comp_pts) >= 4:
+            xs = [p[0] for p in comp_pts]
+            ys = [p[1] for p in comp_pts]
+            if max(xs) - min(xs) > 1e-6 and max(ys) - min(ys) > 1e-6:
+                boxes.append((min(xs), min(ys), max(xs), max(ys)))
+
+    overlaps = []
+    for i in range(len(boxes)):
+        ax0, ay0, ax1, ay1 = boxes[i]
+        for j in range(i + 1, len(boxes)):
+            bx0, by0, bx1, by1 = boxes[j]
+            if (min(ax1, bx1) - max(ax0, bx0) > 1e-6) and (min(ay1, by1) - max(ay0, by0) > 1e-6):
+                overlaps.append((i, j))
+    return overlaps
 
 
 def compile_and_run(port, graph, *, require_sketch_frame=False,
@@ -717,7 +812,11 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
     # (lowering.node_feature — e.g. a circular_pattern's seed), localization-proof.
     node_features = {}
     node_defs = {}
+    fillet_feature_to_node = {}
+    prev_solid_volume = None
+    missing_dir_nodes = []
     use_ir_normal = graph.get("sketch_normal_reference") == "ir_frame"
+    graph_fillet_policy = graph.get("fillet_policy") or "legacy"
     sketch_normal_flipped = {}    # sketch node id -> True when measured_frame normal is anti-parallel to canonical datum normal
     sketch_declared_normals = {}  # SW-03: sketch node id -> unit normal from declared sketch.frame
     sketch_measured_normals = {}  # SW-03: sketch node id -> unit normal from create_sketch measured_frame
@@ -760,6 +859,8 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
             last_completed_id = ck.get("last_completed_id")
             if isinstance(ck.get("node_features"), dict):
                 node_features.update(ck["node_features"])
+            if isinstance(ck.get("fillet_feature_to_node"), dict):
+                fillet_feature_to_node.update(ck["fillet_feature_to_node"])
             ck_doc = ck.get("document") or ck.get("active_document")
             if ck_doc:
                 result.active_document = ck_doc
@@ -1238,6 +1339,23 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                     port, node, node["source"]["path"].strip(), sv, subassembly_cache, _depth, require_sketch_frame, rec
                 )
                 result.exec_calls += part_calls
+            upcoming_fillet_targets = []
+            if ntype == "fillet":
+                for fn in nodes[idx_node + 1:]:
+                    if not isinstance(fn, dict) or fn.get("type") != "fillet":
+                        continue
+                    if fn.get("mode") in ("full_round", "face"):
+                        continue
+                    for fe in (fn.get("edges") or []):
+                        if isinstance(fe, dict) and isinstance(fe.get("near"), list) and len(fe["near"]) >= 3:
+                            upcoming_fillet_targets.append({
+                                "id": fn.get("id"),
+                                "near": [float(fe["near"][0]), float(fe["near"][1]), float(fe["near"][2])],
+                            })
+                            if len(upcoming_fillet_targets) >= 250:
+                                break
+                    if len(upcoming_fillet_targets) >= 250:
+                        break
             ops = _plan_node(port, node, sv, node_features, rec,
                              component_entity_cache=component_entity_cache,
                              node_defs=node_defs,
@@ -1247,7 +1365,9 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                              auto_dimension_sketches=bool(graph.get("auto_dimension_sketches")),
                              fully_define_sketches=bool(graph.get("fully_define_sketches")),
                              disable_sketch_batch=(nid in curve_path_sketches),
-                             graph_schema_version=graph.get("schema_version"))  # may do a live (read-only) resolve
+                             graph_schema_version=graph.get("schema_version"),
+                             fillet_policy=graph_fillet_policy,
+                             watch_targets=upcoming_fillet_targets or None)  # may do a live (read-only) resolve
             if defer_mate_rebuild and ntype == "mate" and idx_node != last_mate_idx and "rebuild" not in node:
                 for _op in ops:
                     if _op.tool == "add_mate":
@@ -1391,10 +1511,82 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                             _new_ra.append(_a2)
                         params = dict(params)
                         params["region_indices"] = json.dumps(_new_ra)
+                # Task 03 diagnostics: direction conflict, overlapping contours, missing explicit reversed.
+                if ntype == "extrude" and op.tool == "extrude_feature":
+                    _sk_def = node_defs.get(node.get("sketch")) if isinstance(node_defs, dict) else None
+                    _prof = (_sk_def.get("profile") or []) if isinstance(_sk_def, dict) else []
+                    _end_k = node.get("end", "blind")
+                    if _end_k in ("mid_plane", "through_all_both") and node.get("reversed") is not None:
+                        _cw = (
+                            "DIRECTION_CONFLICT_IGNORED: node %s specifies reversed=%s with bidirectional "
+                            "end='%s'; 'reversed' is ignored." % (nid, node.get("reversed"), _end_k)
+                        )
+                        rec.setdefault("warnings", []).append(_cw)
+                        result.warnings.append(_cw)
+                    _wdir = node.get("world_direction")
+                    if isinstance(_wdir, list) and len(_wdir) == 3 and isinstance(_sk_def, dict):
+                        _sfr = _sk_def.get("frame") or ((_sk_def.get("ref") or {}).get("frame") if isinstance(_sk_def.get("ref"), dict) else None)
+                        if isinstance(_sfr, dict) and isinstance(_sfr.get("xdir"), list) and isinstance(_sfr.get("ydir"), list):
+                            _xd, _yd = _sfr["xdir"], _sfr["ydir"]
+                            _nir = [
+                                _xd[1] * _yd[2] - _xd[2] * _yd[1],
+                                _xd[2] * _yd[0] - _xd[0] * _yd[2],
+                                _xd[0] * _yd[1] - _xd[1] * _yd[0],
+                            ]
+                            if node.get("reversed") is True:
+                                _nir = [-_nir[0], -_nir[1], -_nir[2]]
+                            _nlen = math.sqrt(sum(c * c for c in _nir)) or 1.0
+                            _wlen = math.sqrt(sum(float(c) * float(c) for c in _wdir)) or 1.0
+                            _dot_w = sum((_nir[k] / _nlen) * (float(_wdir[k]) / _wlen) for k in range(3))
+                            if _dot_w < -0.5:
+                                raise FeatureError(
+                                    "extrude direction conflicts with declared world_direction (dot=%.3f)" % _dot_w,
+                                    code="EXTRUDE_DIRECTION_CONFLICT", node_id=nid, node_type=ntype, step="check_direction",
+                                )
+                    _overlaps = _detect_overlapping_sketch_contours(_prof)
+                    if _overlaps and not node.get("region_anchors") and not node.get("region_indices"):
+                        rec["overlapping_contours_detected"] = {"overlap_pairs": len(_overlaps)}
+                        _ow = (
+                            "OVERLAPPING_CONTOURS_EVEN_ODD_ADVISORY: node %s sketch '%s' has %d overlapping "
+                            "closed contour pair(s) without explicit region_anchors/region_indices (using default even-odd region)."
+                            % (nid, node.get("sketch"), len(_overlaps))
+                        )
+                        rec.setdefault("warnings", []).append(_ow)
+                        result.warnings.append(_ow)
+                    if (
+                        (graph.get("schema_version") == "crosscad-ir/1.0" or use_ir_normal)
+                        and _end_k in ("blind", "through_all", "up_to_next")
+                        and node.get("reversed") is None
+                    ):
+                        rec["direction_diagnostic"] = "MISSING_EXPLICIT_REVERSED_DEFAULTED_PLUS_NORMAL"
+                        missing_dir_nodes.append(str(nid))
+                # Task 03 diagnostic: single-sided through_all cut/boss on multi-contour sketch without explicit region or reversed.
+                if (
+                    ntype == "extrude"
+                    and op.tool == "extrude_feature"
+                    and node.get("end") == "through_all"
+                    and "reversed" not in node
+                    and not node.get("region_anchors")
+                    and not node.get("region_indices")
+                ):
+                    _sk_def = node_defs.get(node.get("sketch")) if isinstance(node_defs, dict) else None
+                    _prof = (_sk_def.get("profile") or []) if isinstance(_sk_def, dict) else []
+                    _closed_prims = sum(1 for pr in _prof if isinstance(pr, dict) and pr.get("kind") in ("circle", "rectangle", "ellipse", "slot", "slot_arc"))
+                    _line_prims = sum(1 for pr in _prof if isinstance(pr, dict) and pr.get("kind") in ("line", "arc", "arc_3point", "spline"))
+                    if _closed_prims >= 2 or (_closed_prims >= 1 and _line_prims >= 2):
+                        _dw = (
+                            "SINGLE_SIDED_THROUGH_ALL_MULTI_CONTOUR_ADVISORY: node %s uses single-sided "
+                            "end='through_all' without explicit 'reversed' on a multi-contour sketch '%s'; "
+                            "verify whether end='through_all_both' or explicit region_anchors is intended."
+                            % (nid, node.get("sketch"))
+                        )
+                        rec.setdefault("warnings", []).append(_dw)
+                        result.warnings.append(_dw)
                 # SW-03: Resolve extrude direction via extrude_direction_basis ('sketch_frame' vs 'canonical_datum').
                 # - 'sketch_frame': align desired world direction (+/- n_declared) against create_sketch's measured
                 #   normal n_measured so zero-offset flipped frames (e.g. Creo F1/F2) extrude in the declared direction.
                 # - 'canonical_datum': preserve historical v0.8.3/v0.8.5 behavior verbatim (Wheel n8/n10 zero regression).
+                # Compensate once, even when both legacy and IR options are set.
                 if (
                     ntype == "extrude"
                     and op.tool == "extrude_feature"
@@ -1463,6 +1655,7 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                                 node_features=node_features,
                                 state_version=sv,
                                 sketch_frames=sketch_frames_meta,
+                                fillet_feature_to_node=fillet_feature_to_node,
                                 pending_node=nid,
                                 pending_op_index=_op_idx,
                                 pending_tool=_op_tool,
@@ -1512,8 +1705,74 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                 if cad_state.get("activeDocument"):
                     result.active_document = cad_state["activeDocument"]
                 feats = cad_state.get("features") or []
+                _cur_vol = ((resp.get("result_geometry") or {}).get("volume")) if isinstance(resp, dict) else None
+                if isinstance(_cur_vol, (int, float)):
+                    if (
+                        ntype == "extrude"
+                        and op.tool == "extrude_feature"
+                        and node.get("operation") == "cut"
+                        and resp.get("status") == "COMPLETED"
+                        and prev_solid_volume is not None
+                        and abs(float(_cur_vol) - float(prev_solid_volume)) <= 1e-12
+                    ):
+                        _zw = "ZERO_VOLUME_CHANGE_CUT_WARNING: node %s (cut) produced zero volume change (V=%s)." % (nid, _cur_vol)
+                        rec.setdefault("warnings", []).append(_zw)
+                        result.warnings.append(_zw)
+                    prev_solid_volume = float(_cur_vol)
+                if (
+                    ntype == "extrude"
+                    and op.tool == "extrude_feature"
+                    and isinstance(resp, dict)
+                    and resp.get("status") == "COMPLETED"
+                    and (isinstance(node.get("region_anchors"), list) or isinstance(node.get("region_indices"), list))
+                ):
+                    _req_regs = node.get("region_anchors") if isinstance(node.get("region_anchors"), list) else node.get("region_indices")
+                    _expected_rc = len(_req_regs)
+                    _sel_rc = (resp.get("result_geometry") or {}).get("selected_region_count")
+                    rec["region_selection_verified"] = {"requested": _expected_rc, "selected": _sel_rc}
+                    if isinstance(_sel_rc, int) and _sel_rc != _expected_rc:
+                        raise FeatureError(
+                            "requested %d sketch region(s) but SolidWorks selected %d" % (_expected_rc, _sel_rc),
+                            code="REGION_SELECTION_MISMATCH", node_id=nid, node_type=ntype, step="extrude_feature",
+                        )
                 if nid and feats and feats[0] and op.tool not in ("add_sketch_entity", "add_sketch_entities", "add_3d_sketch_entity"):
                     node_features[nid] = feats[0]
+                    if ntype == "fillet" and op.tool == "add_edge_feature":
+                        fillet_feature_to_node[feats[0]] = nid
+                if ntype == "fillet" and op.tool == "add_edge_feature" and isinstance(resp, dict):
+                    _rg = resp.get("result_geometry") or {}
+                    if isinstance(_rg.get("fillet_audit"), dict):
+                        rec["fillet_audit"] = _rg["fillet_audit"]
+                    if _rg.get("fillet_outcome") == "COVERED_BY_PRIOR_FILLET":
+                        _covering = list(_rg.get("covering_features") or [])
+                        _abs_cf = next((cf for cf in _covering if cf in fillet_feature_to_node), None)
+                        if _abs_cf is not None:
+                            rec["fillet_outcome"] = "ABSORBED"
+                            rec["absorbed_by"] = fillet_feature_to_node[_abs_cf]
+                            rec["absorbed_by_feature"] = _abs_cf
+                            _fw = "node %s (fillet): ABSORBED by %s (%s) with geometric coverage evidence" % (
+                                nid, fillet_feature_to_node[_abs_cf], _abs_cf
+                            )
+                        else:
+                            rec["fillet_outcome"] = "ALREADY_APPLIED"
+                            rec["covering_features"] = _covering
+                            _fw = "node %s (fillet): ALREADY_APPLIED by existing fillet feature(s) %s" % (
+                                nid, _covering
+                            )
+                        rec.setdefault("warnings", []).append(_fw)
+                        result.warnings.append(_fw)
+                    else:
+                        if _rg.get("fillet_execution_mode"):
+                            rec["fillet_execution_mode"] = _rg["fillet_execution_mode"]
+                            if _rg["fillet_execution_mode"] == "FALLBACK_NO_PROPAGATE":
+                                _fw = "node %s (fillet): FALLBACK_NO_PROPAGATE succeeded after propagate_tangent=true returned null" % nid
+                                rec.setdefault("warnings", []).append(_fw)
+                                result.warnings.append(_fw)
+                        if _rg.get("propagation_clamped_reason"):
+                            rec["propagation_clamped_reason"] = _rg["propagation_clamped_reason"]
+                            _fw = "node %s (fillet): propagation clamped (%s)" % (nid, _rg["propagation_clamped_reason"])
+                            rec.setdefault("warnings", []).append(_fw)
+                            result.warnings.append(_fw)
                 if op.tool in ("create_sketch", "create_3d_sketch"):
                     # A sketch's runtime NAME (renumbered/localized on the rebuild) lives in
                     # cadState.activeSketch, not features — record it so a later loft/sweep can
@@ -1521,6 +1780,9 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                     ask = (resp.get("cadState") or {}).get("activeSketch")
                     if nid and ask:
                         node_features[nid] = ask
+                src_frame = node.get("frame") or (
+                    node["ref"].get("frame") if isinstance(node.get("ref"), dict) else None
+                )
                 if _echoes_frame(op) and ntype == "sketch":
                     _ref_obj = node.get("ref") if isinstance(node.get("ref"), dict) else {}
                     _dk = _ref_obj.get("datum")
@@ -1533,7 +1795,8 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                     if nid and _n_meas is not None:
                         sketch_measured_normals[nid] = _n_meas
                     if (
-                        nid
+                        not (use_ir_normal and src_frame)
+                        and nid
                         and _dk in _CANONICAL_DATUM_BASIS
                         and _n_meas is not None
                     ):
@@ -1575,6 +1838,10 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                     frame_fn, frame_mirror = _sketch_frame_transform(src_frame, measured)
                     if nid and ntype == "sketch" and isinstance(measured, dict):
                         sketch_measured_frames[nid] = measured
+                    # det of the in-plane transform equals (Xd x Yd) dot (Xm x Ym).
+                    if use_ir_normal and nid and ntype == "sketch" and frame_mirror:
+                        sketch_normal_flipped[nid] = True
+                        rec["sketch_normal_flipped"] = True
                     if nid and ntype == "sketch" and frame_fn is not None:
                         sketch_frame_fns[nid] = frame_fn
                         sketch_frames_meta[nid] = {
@@ -1674,7 +1941,10 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
             if nid and nid in node_features:
                 rec["feature_name"] = node_features[nid]
             rec["elapsed_s"] = round(time.monotonic() - t_node_start, 3)
-            rec["status"] = "COMPLETED_RECOVERED" if rec.get("recovered_sub_ops") else "COMPLETED"
+            if rec.get("fillet_outcome") in ("ABSORBED", "ALREADY_APPLIED"):
+                rec["status"] = rec["fillet_outcome"]
+            else:
+                rec["status"] = "COMPLETED_RECOVERED" if rec.get("recovered_sub_ops") else "COMPLETED"
             _bubble_node_warnings(result, nid, rec)
             result.node_log.append(rec)
             result.nodes_completed += 1
@@ -1691,13 +1961,22 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                         node_features=node_features,
                         state_version=sv,
                         sketch_frames=sketch_frames_meta,
+                        fillet_feature_to_node=fillet_feature_to_node,
                     ))
                 except OSError as ck_ex:
                     result.warnings.append("checkpoint write warning: %s" % ck_ex)
         except FeatureError as fe:
             _bubble_node_warnings(result, nid, rec)
             rec["elapsed_s"] = round(time.monotonic() - t_node_start, 3)
-            rec["status"] = "FAILED"
+            if ntype == "fillet":
+                if fe.code in ("AMBIGUOUS", "REFERENCE_AMBIGUOUS"):
+                    rec["status"] = "AMBIGUOUS"
+                elif fe.code in ("EDGE_NOT_FOUND", "EDGE_SELECTION_FAILED", "REFERENCE_UNRESOLVED"):
+                    rec["status"] = "EDGE_NOT_FOUND"
+                else:
+                    rec["status"] = "FAILED"
+            else:
+                rec["status"] = "FAILED"
             result.node_log.append(rec)
             result.status = "FAILED"
             result.resume_from_node = nid
@@ -1761,12 +2040,17 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
             result.final_state_version = sv
             return result
 
+    if missing_dir_nodes:
+        result.warnings.append(
+            "MISSING_EXTRUDE_DIRECTION_ADVISORY: %d single-sided extrude node(s) omitted explicit 'reversed' (%s); defaulted to +sketch_normal."
+            % (len(missing_dir_nodes), ",".join(missing_dir_nodes[:10]))
+        )
     result.final_state_version = sv
     result.elapsed_s = round(time.monotonic() - t_run_start, 3)
     return result
 
 
-def _plan_node(port, node, state_version, node_features, rec=None, component_entity_cache=None, node_defs=None, resolved_subasm_path=None, prefer_plane=False, direct_edge_coords=False, auto_dimension_sketches=False, fully_define_sketches=False, disable_sketch_batch=False, graph_schema_version=None):
+def _plan_node(port, node, state_version, node_features, rec=None, component_entity_cache=None, node_defs=None, resolved_subasm_path=None, prefer_plane=False, direct_edge_coords=False, auto_dimension_sketches=False, fully_define_sketches=False, disable_sketch_batch=False, graph_schema_version=None, fillet_policy=None, watch_targets=None):
     ntype = node["type"]
     if ntype == "box":
         return lowering.lower_box(node)
@@ -1817,9 +2101,24 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
             # exists — matches original authoring; a scaffolding plane only as the fallback.
             # v0.8.2: Skipped when graph.prefer_plane=True or ref.prefer_plane=True / use_face=False
             # (eliminates 75-150s ReadFaces + 85s on_face sketch overhead on 500-800+ face parts).
+            _pref_n = None
+            _near_pt = None
+            _fr = node.get("frame") or (ref.get("frame") if isinstance(ref, dict) else None)
+            if isinstance(_fr, dict):
+                _xd, _yd, _og = _fr.get("xdir"), _fr.get("ydir"), _fr.get("origin")
+                if isinstance(_xd, list) and len(_xd) >= 3 and isinstance(_yd, list) and len(_yd) >= 3:
+                    _pref_n = [
+                        _xd[1] * _yd[2] - _xd[2] * _yd[1],
+                        _xd[2] * _yd[0] - _xd[0] * _yd[2],
+                        _xd[0] * _yd[1] - _xd[1] * _yd[0],
+                    ]
+                if isinstance(_og, list) and len(_og) >= 3:
+                    _near_pt = _og
             face_index = resolve_face_on_plane(port, state_version,
                                                ref.get("datum", "top"), offset,
-                                               node_id=node.get("id"))
+                                               node_id=node.get("id"),
+                                               preferred_normal=_pref_n,
+                                               near_point=_near_pt)
         return _filter_layer1_frozen_sketch_ops(lowering.lower_sketch(
             node, face_index=face_index,
             auto_dimension_default=auto_dimension_sketches,
@@ -1986,6 +2285,25 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
                 if rec is not None:
                     rec["resolution"] = {"edge_conditions_face": f_ev}
             return lower_fn(node, resolved_conditions=cond)
+        eff_policy = node.get("fillet_policy") or fillet_policy or "legacy"
+        if ntype == "fillet" and eff_policy in ("strict", "verified") and isinstance(node.get("edges"), list):
+            rich_edges = []
+            for e in node["edges"]:
+                if not isinstance(e, dict) or not (isinstance(e.get("near"), list) and len(e["near"]) >= 3):
+                    rich_edges = None
+                    break
+                entry = {"ex": float(e["near"][0]), "ey": float(e["near"][1]), "ez": float(e["near"][2])}
+                for opt_k in ("kind", "length", "radius", "dir", "adjacent_normals", "anchor_source", "snap_tol"):
+                    if e.get(opt_k) is not None:
+                        entry[opt_k] = e[opt_k]
+                rich_edges.append(entry)
+            if rich_edges is not None:
+                return lower_fn(
+                    node,
+                    direct_edges=rich_edges,
+                    fillet_policy=eff_policy,
+                    watch_targets=watch_targets,
+                )
         # v0.9.10: Opt-in direct_edge_coords fast path — pass pure [x,y,z] coordinates directly
         # to C# add_edge_feature(edges_json=...) and skip per-node analyze_model(edges) HTTP round-trips.
         use_direct = bool(direct_edge_coords or node.get("direct_edge_coords") is True)

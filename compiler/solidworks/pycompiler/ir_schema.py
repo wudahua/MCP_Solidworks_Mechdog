@@ -63,6 +63,7 @@ FACE_SELECTORS = frozenset(("top",))          # v0.5: only 'top'
 POSITIONS = frozenset(("center",))            # v0.5: only 'center'
 THROUGH_DEPTHS = frozenset(("through_all", "through"))
 EXTRUDE_ENDS = frozenset(("blind", "through_all", "up_to_surface", "offset_from_surface", "up_to_body", "mid_plane", "up_to_next", "through_all_both"))
+EXTRUDE_ENDS_DIR2 = frozenset(("blind", "through_all", "up_to_next"))
 THIN_TYPES = frozenset(("one_direction", "opposite_direction", "mid_plane", "two_direction"))
 # Canonical model axes for linear_pattern's direction (the tool selects the default plane whose
 # normal is that axis; 'flip' patterns toward the negative axis).
@@ -112,6 +113,7 @@ def _is_face_anchor(v):
     return has_near != has_index and ("near" in v) == has_near and ("face_index" in v) == has_index
 
 
+FILLET_POLICIES = frozenset({"legacy", "strict", "verified"})
 _EDGE_CONDITION_KEYS = frozenset({
     "kind", "axis", "min_length", "max_length", "near", "max_distance",
     "center", "center_tol", "radius", "radius_tol", "face_index", "face", "loop",
@@ -265,6 +267,15 @@ def normalize_crosscad_ir(graph):
     if is_crosscad:
         out.setdefault("units", "meters")
         out.setdefault("document_type", "part")
+        # SW reverse graphs already encode directions against canonical datums.
+        if (
+            not out.get("auto_generated")
+            and "compensate_flipped_face_normal" not in out
+            and out.get("extrude_direction_basis") != "canonical_datum"
+        ):
+            out.setdefault("sketch_normal_reference", "ir_frame")
+        if not out.get("auto_generated"):
+            out.setdefault("fillet_policy", "verified")
     for node in out.get("nodes") or []:
         if not isinstance(node, dict):
             continue
@@ -367,6 +378,12 @@ def validate(graph, *, require_sketch_frame=False, doc_registry=None):
                     "UNDECLARED_EXTENSION: extension namespace %r used without listing in "
                     "extensions_used/extensions_required." % ns
                 )
+
+    if graph.get("sketch_normal_reference", "legacy") not in ("legacy", "ir_frame"):
+        errors.append("graph.sketch_normal_reference must be 'legacy' or 'ir_frame'.")
+
+    if graph.get("fillet_policy", "legacy") not in FILLET_POLICIES:
+        errors.append("graph.fillet_policy must be one of %s." % sorted(FILLET_POLICIES))
 
     strict_frame = bool(
         require_sketch_frame
@@ -562,11 +579,25 @@ def validate(graph, *, require_sketch_frame=False, doc_registry=None):
                 elif node.get("draft_outward") is True and not (_is_number(draft_angle) and draft_angle > 0.0):
                     errors.append("%s: 'draft_outward=true' requires 'draft_angle' > 0." % label)
             depth2 = node.get("depth2")
+            end2 = node.get("end2")
+            if end2 is not None:
+                if end2 not in EXTRUDE_ENDS_DIR2:
+                    errors.append("%s: 'end2' %r unsupported (only %s)." % (label, end2, sorted(EXTRUDE_ENDS_DIR2)))
+                elif node.get("end") in ("mid_plane", "through_all_both"):
+                    errors.append("%s: 'end2' conflicts with symmetric/bidirectional end='%s'." % (label, node.get("end")))
+                elif end2 == "blind" and depth2 is None:
+                    errors.append("%s: end2='blind' requires positive 'depth2' (meters)." % label)
+                elif depth2 is not None and end2 in ("through_all", "up_to_next"):
+                    errors.append("%s: 'depth2' conflicts with end2='%s'." % (label, end2))
             if depth2 is not None:
                 if not _is_pos_number(depth2):
                     errors.append("%s: 'depth2' must be a positive number (meters)." % label)
-                elif node.get("end") == "mid_plane":
-                    errors.append("%s: 'depth2' conflicts with end='mid_plane'." % label)
+                elif node.get("end") in ("mid_plane", "through_all_both"):
+                    errors.append("%s: 'depth2' conflicts with end='%s'." % (label, node.get("end")))
+            wdir = node.get("world_direction")
+            if wdir is not None:
+                if not _is_point3(wdir) or (wdir[0] * wdir[0] + wdir[1] * wdir[1] + wdir[2] * wdir[2]) <= 1e-12:
+                    errors.append("%s: 'world_direction' must be a non-zero 3D vector [dx, dy, dz]." % label)
             _check_extrude_end(node, op, label, errors)
             _check_thin(node, label, errors)
 
@@ -914,6 +945,8 @@ def validate(graph, *, require_sketch_frame=False, doc_registry=None):
                         errors.append("%s.remove_faces[%d]: must be an integer >= 0 or a face anchor ({near:[x,y,z]} or {face_index:N})." % (label, rj))
 
         elif ntype == "fillet":
+            if node.get("fillet_policy") is not None and node.get("fillet_policy") not in FILLET_POLICIES:
+                errors.append("%s: 'fillet_policy' must be one of %s." % (label, sorted(FILLET_POLICIES)))
             if node.get("propagate_tangent") is not None and not isinstance(node.get("propagate_tangent"), bool):
                 errors.append("%s: 'propagate_tangent' must be a boolean." % label)
             if node.get("keep_features") is not None and not isinstance(node.get("keep_features"), bool):

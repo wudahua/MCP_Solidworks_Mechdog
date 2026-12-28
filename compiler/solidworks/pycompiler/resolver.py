@@ -157,6 +157,26 @@ def _face_resolution(face, resolution, near=None, plane_distance=None, coplanar_
     return info
 
 
+def _point_bbox_dist(pt, bbox):
+    """Distance from 3D point pt to finite axis-aligned bbox [minx,miny,minz,maxx,maxy,maxz]."""
+    if not (isinstance(bbox, (list, tuple)) and len(bbox) >= 6):
+        return 0.0
+    dx = max(float(bbox[0]) - float(pt[0]), 0.0, float(pt[0]) - float(bbox[3]))
+    dy = max(float(bbox[1]) - float(pt[1]), 0.0, float(pt[1]) - float(bbox[4]))
+    dz = max(float(bbox[2]) - float(pt[2]), 0.0, float(pt[2]) - float(bbox[5]))
+    return (dx * dx + dy * dy + dz * dz) ** 0.5
+
+
+def _norm3(v):
+    if not (isinstance(v, (list, tuple)) and len(v) >= 3):
+        return None
+    x, y, z = float(v[0]), float(v[1]), float(v[2])
+    n = (x * x + y * y + z * z) ** 0.5
+    if n < 1e-12:
+        return None
+    return (x / n, y / n, z / n)
+
+
 def resolve_face_by_anchor(port, state_version, anchor, node_id=None, allow_nearest_non_planar=False):
     """Resolve {face_index:N} OR {near:[x,y,z]} to a planar face with full evidence.
 
@@ -198,6 +218,7 @@ def resolve_face_by_anchor(port, state_version, anchor, node_id=None, allow_near
         raise FeatureError("face anchor requires exactly one of face_index or near",
                            code="REFERENCE_UNRESOLVED", node_id=node_id, step=step)
     want_kind = str(anchor.get("kind") or "").strip().lower() if isinstance(anchor, dict) else ""
+    want_dir = _norm3(anchor.get("dir") or anchor.get("normal")) if isinstance(anchor, dict) else None
 
     # v0.4.2: Cylindrical face anchor support (explicit kind='cylinder', or fallback when no planar face matches).
     def _match_cylinders():
@@ -206,8 +227,6 @@ def resolve_face_by_anchor(port, state_version, anchor, node_id=None, allow_near
         for f in faces:
             if f.get("kind") != "cylinder":
                 continue
-            # v0.5.9: Analyze.cs emits cylinder axis origin under 'origin' and an on-surface
-            # representative point under 'point'. Always prefer 'origin' (axis point) over 'point'!
             origin = f.get("origin") or f.get("point")
             axis = f.get("axis")
             rad = f.get("radius")
@@ -222,19 +241,21 @@ def resolve_face_by_anchor(port, state_version, anchor, node_id=None, allow_near
             if rad_err <= _PLANE_TOL:
                 fpt = f.get("point")
                 pt_dist = _dist3(near, fpt) if (isinstance(fpt, list) and len(fpt) >= 3) else float("inf")
-                cyl_hits.append((rad_err, pt_dist, int(f.get("i", -1)), f))
+                bbox_dist = _point_bbox_dist(near, f.get("bbox"))
+                cyl_hits.append((rad_err, bbox_dist, pt_dist, int(f.get("i", -1)), f))
         return cyl_hits
 
     def _pick_cylinder_hit(cyl_hits):
-        cyl_hits.sort(key=lambda x: (x[0], x[1]))
+        cyl_hits.sort(key=lambda x: (x[0], round(x[1], 5), x[2]))
         disambiguated_by = None
-        cands = [x[2] for x in cyl_hits]
+        cands = [x[3] for x in cyl_hits]
         if len(cyl_hits) > 1 and abs(cyl_hits[0][0] - cyl_hits[1][0]) < 1e-6:
-            # v0.5.12: Multiple coaxial same-radius cylinders (e.g. symmetric upper/lower rim faces).
-            # Disambiguate by 3D distance from 'near' to each candidate face's representative point.
-            by_pt = sorted(cyl_hits, key=lambda x: (x[1], x[0]))
-            if by_pt[0][1] < float("inf") and (by_pt[1][1] - by_pt[0][1]) > 1e-4:
-                cyl_hits = by_pt
+            by_box = sorted(cyl_hits, key=lambda x: (round(x[1], 5), x[2], x[0]))
+            if abs(by_box[1][1] - by_box[0][1]) > 1e-4:
+                cyl_hits = by_box
+                disambiguated_by = "finite_bbox"
+            elif by_box[0][2] < float("inf") and (by_box[1][2] - by_box[0][2]) > 1e-4:
+                cyl_hits = by_box
                 disambiguated_by = "nearest_point"
             else:
                 raise FeatureError("cylinder face anchor %s matched %d faces (candidate_face_indices=%s) — ambiguous"
@@ -243,17 +264,70 @@ def resolve_face_by_anchor(port, state_version, anchor, node_id=None, allow_near
         best_c = cyl_hits[0]
         ev = {
             "method": "near_cylinder",
-            "face_index": best_c[2],
+            "face_index": best_c[3],
             "kind": "cylinder",
-            "radius": best_c[3].get("radius"),
-            "axis": best_c[3].get("axis"),
+            "radius": best_c[4].get("radius"),
+            "axis": best_c[4].get("axis"),
             "radial_error": best_c[0],
+            "bbox_distance": round(best_c[1], 6),
         }
         if disambiguated_by:
             ev["disambiguated_by"] = disambiguated_by
-            ev["point_distance"] = best_c[1]
+            ev["point_distance"] = best_c[2]
             ev["candidate_face_indices"] = cands
-        return best_c[2], ev
+        return best_c[3], ev
+
+    def _match_cones():
+        cone_hits = []
+        for f in faces:
+            if f.get("kind") != "cone":
+                continue
+            origin = f.get("origin")
+            axis = _norm3(f.get("axis"))
+            rad = f.get("radius")
+            ha = f.get("half_angle")
+            if not (isinstance(origin, list) and len(origin) >= 3 and axis is not None
+                    and isinstance(rad, (int, float)) and isinstance(ha, (int, float))):
+                continue
+            vx, vy, vz = float(near[0]) - float(origin[0]), float(near[1]) - float(origin[1]), float(near[2]) - float(origin[2])
+            axial = vx * axis[0] + vy * axis[1] + vz * axis[2]
+            rx, ry, rz = vx - axial * axis[0], vy - axial * axis[1], vz - axial * axis[2]
+            radial = (rx * rx + ry * ry + rz * rz) ** 0.5
+            import math as _m
+            expected_r = max(0.0, float(rad) + axial * _m.tan(float(ha)))
+            cone_err = abs(radial - expected_r) * _m.cos(float(ha))
+            if cone_err <= _PLANE_TOL * 2.0:
+                sign_pen = 0
+                if want_dir is not None and f.get("normal"):
+                    fn = _norm3(f["normal"])
+                    if fn is not None:
+                        dp = fn[0] * want_dir[0] + fn[1] * want_dir[1] + fn[2] * want_dir[2]
+                        if abs(dp) < 0.80:
+                            continue
+                        sign_pen = 0 if dp >= 0.80 else 1
+                fpt = f.get("point")
+                pt_dist = _dist3(near, fpt) if (isinstance(fpt, list) and len(fpt) >= 3) else float("inf")
+                bbox_dist = _point_bbox_dist(near, f.get("bbox"))
+                cone_hits.append((sign_pen, cone_err, bbox_dist, pt_dist, int(f.get("i", -1)), f))
+        return cone_hits
+
+    def _pick_cone_hit(cone_hits):
+        if want_dir is not None and any(x[0] == 0 for x in cone_hits):
+            cone_hits = [x for x in cone_hits if x[0] == 0]
+        cone_hits.sort(key=lambda x: (x[0], round(x[2], 5), x[1], x[3]))
+        if len(cone_hits) > 1 and abs(cone_hits[0][2] - cone_hits[1][2]) < 1e-4 and abs(cone_hits[0][3] - cone_hits[1][3]) < 1e-4:
+            cands = [x[4] for x in cone_hits]
+            raise FeatureError("cone face anchor %s matched %d faces (candidate_face_indices=%s) — ambiguous"
+                               % (list(near), len(cone_hits), cands),
+                               code="REFERENCE_AMBIGUOUS", node_id=node_id, step=step)
+        bc = cone_hits[0]
+        return bc[4], {
+            "method": "near_cone",
+            "face_index": bc[4],
+            "kind": "cone",
+            "cone_error": round(bc[1], 6),
+            "bbox_distance": round(bc[2], 6),
+        }
 
     if want_kind == "cylinder":
         cyl_hits = _match_cylinders()
@@ -263,7 +337,15 @@ def resolve_face_by_anchor(port, state_version, anchor, node_id=None, allow_near
                                code="REFERENCE_UNRESOLVED", node_id=node_id, step=step)
         return _pick_cylinder_hit(cyl_hits)
 
-    matches = []  # (euclidean_dist_to_point, face_index, plane_key, plane_distance, face)
+    if want_kind == "cone":
+        cone_hits = _match_cones()
+        if not cone_hits:
+            raise FeatureError("no conical face matched anchor %s within %g m"
+                               % (list(near), _PLANE_TOL * 2.0),
+                               code="REFERENCE_UNRESOLVED", node_id=node_id, step=step)
+        return _pick_cone_hit(cone_hits)
+
+    matches = []  # (sign_pen, bbox_dist, euclidean_dist_to_point, face_index, plane_key, plane_distance, face)
     for f in faces:
         if not f.get("planar"):
             continue
@@ -271,20 +353,37 @@ def resolve_face_by_anchor(port, state_version, anchor, node_id=None, allow_near
         p = f.get("point")
         if not (isinstance(n, list) and isinstance(p, list) and len(n) >= 3 and len(p) >= 3):
             continue
-        plane_dist = abs((near[0] - p[0]) * n[0] + (near[1] - p[1]) * n[1] + (near[2] - p[2]) * n[2])
+        n_unit = _norm3(n)
+        if n_unit is None:
+            continue
+        plane_dist = abs((near[0] - p[0]) * n_unit[0] + (near[1] - p[1]) * n_unit[1] + (near[2] - p[2]) * n_unit[2])
         if plane_dist <= _PLANE_TOL:
-            nn = tuple(round(abs(c), 3) for c in n[:3])
-            d = round(abs(near[0] * n[0] + near[1] * n[1] + near[2] * n[2]), 5)
-            matches.append((_dist3(near, p), int(f.get("i", -1)), (nn, d), plane_dist, f))
+            sign_pen = 0
+            if want_dir is not None:
+                ndot = n_unit[0] * want_dir[0] + n_unit[1] * want_dir[1] + n_unit[2] * want_dir[2]
+                if abs(ndot) < 0.85:
+                    continue
+                sign_pen = 0 if ndot >= 0.85 else 1
+            bbox_dist = _point_bbox_dist(near, f.get("bbox"))
+            nn = tuple(round(c, 3) for c in n_unit)
+            d_signed = round(near[0] * n_unit[0] + near[1] * n_unit[1] + near[2] * n_unit[2], 5)
+            plane_key = (nn, d_signed) if want_dir is not None else (tuple(round(abs(c), 3) for c in n_unit), round(abs(d_signed), 5))
+            matches.append((sign_pen, bbox_dist, _dist3(near, p), int(f.get("i", -1)), plane_key, plane_dist, f))
+
+    if want_dir is not None and any(m[0] == 0 for m in matches):
+        matches = [m for m in matches if m[0] == 0]
 
     if not matches:
-        # Fallback: try cylindrical face when kind was not forced to 'plane'
+        # Fallback: try cylindrical / conical face when kind was not forced to 'plane'
         if want_kind != "plane":
             cyl_hits = _match_cylinders()
             if cyl_hits:
                 return _pick_cylinder_hit(cyl_hits)
+            cone_hits = _match_cones()
+            if cone_hits:
+                return _pick_cone_hit(cone_hits)
         # v0.26.5: Fallback for non-planar freeform faces (bspline/cone/torus/sphere, e.g. split_line / delete_face)
-        if want_kind not in ("plane", "cylinder"):
+        if want_kind not in ("plane", "cylinder", "cone"):
             np_hits = []
             np_all = []
             for f in faces:
@@ -320,40 +419,51 @@ def resolve_face_by_anchor(port, state_version, anchor, node_id=None, allow_near
         raise FeatureError("no planar face's plane contains the anchor point %s — the up-to face "
                            "could not be resolved" % (list(near),),
                            code="REFERENCE_UNRESOLVED", node_id=node_id, step=step)
-    distinct_planes = set(m[2] for m in matches)
+    matches.sort(key=lambda m: (m[0], round(m[1], 6), m[2]))
+    distinct_planes = set(m[4] for m in matches)
     if len(distinct_planes) > 1:
-        cand_ids = [m[1] for m in matches]
-        raise FeatureError("face anchor %s matches faces on %d DISTINCT planes (candidate_face_indices=%s) — ambiguous; pass face_index to disambiguate"
-                           % (list(near), len(distinct_planes), cand_ids),
-                           code="REFERENCE_AMBIGUOUS", node_id=node_id, step=step)
-    matches.sort(key=lambda m: m[0])
+        best_pk = matches[0][4]
+        other_min_bbox = min(m[1] for m in matches if m[4] != best_pk)
+        if not (matches[0][1] <= 1e-3 and other_min_bbox > 5e-3):
+            cand_scores = [
+                {"face_index": m[3], "bbox_dist": round(m[1], 6), "plane_dist": round(m[5], 6), "sign_pen": m[0]}
+                for m in matches[:8]
+            ]
+            cand_ids = [m[3] for m in matches]
+            raise FeatureError("face anchor %s matches faces on %d DISTINCT planes (candidate_face_indices=%s, scores=%s) — ambiguous; pass face_index to disambiguate"
+                               % (list(near), len(distinct_planes), cand_ids, cand_scores),
+                               code="REFERENCE_AMBIGUOUS", node_id=node_id, step=step)
+        matches = [m for m in matches if m[4] == best_pk]
     match = matches[0]
-    idx = match[1]
+    idx = match[3]
     if idx < 0:
         raise FeatureError("anchored face has no valid index",
                            code="REFERENCE_UNRESOLVED", node_id=node_id, step=step)
-    return idx, _face_resolution(match[4], "near_plane", near=near, plane_distance=match[3],
-                                coplanar_candidates=len(matches))
+    ev = _face_resolution(match[6], "near_plane", near=near, plane_distance=match[5],
+                          coplanar_candidates=len(matches))
+    ev["bbox_distance"] = round(match[1], 6)
+    if want_dir is not None:
+        ev["normal_matched"] = (match[0] == 0)
+    return idx, ev
 
 
 _DATUM_AXIS = {"front": (0.0, 0.0, 1.0), "top": (0.0, 1.0, 0.0), "right": (1.0, 0.0, 0.0)}
 
 
-def resolve_face_on_plane(port, state_version, datum, offset, node_id=None):
+def resolve_face_on_plane(port, state_version, datum, offset, node_id=None,
+                          preferred_normal=None, near_point=None):
     """An EXISTING planar face lying ON the (datum, offset) plane -> face index, or None.
 
-    Preference order for an offset sketch (decided with the user, 2026-07-05): sketch ON the
-    face when one exists there — matching how the original was authored and avoiding scaffolding
-    planes; create a reference plane only when no face lies on that plane. Among coplanar
-    candidates the LARGEST face wins (most robust support; they share the same plane anyway).
-    Unlike the anchor resolvers, None is a NORMAL outcome (no body yet / plane in empty space) —
-    the caller falls back to add_reference_geometry."""
+    When preferred_normal is given, prefers faces whose outward normal aligns with it (dot > 0.9)
+    so offset sketches avoid landing on opposite-normal coplanar patches. When near_point is given,
+    breaks ties by finite bbox distance before falling back to largest face area."""
     try:
         data = _analyze_payload(port, state_version, "faces", node_id, "resolve_face_on_plane")
     except FeatureError:
         return None  # e.g. first sketch, no solid body yet
     axis = _DATUM_AXIS[datum]
-    best = None  # (area, face_index)
+    pref_n = _norm3(preferred_normal)
+    best = None  # (key_tuple, face_index)
     for f in data.get("faces") or []:
         if not f.get("planar"):
             continue
@@ -361,15 +471,25 @@ def resolve_face_on_plane(port, state_version, datum, offset, node_id=None):
         p = f.get("point")
         if not (isinstance(n, list) and isinstance(p, list) and len(n) >= 3 and len(p) >= 3):
             continue
-        if abs(n[0] * axis[0] + n[1] * axis[1] + n[2] * axis[2]) < 0.999:
+        n_unit = _norm3(n)
+        if n_unit is None:
+            continue
+        if abs(n_unit[0] * axis[0] + n_unit[1] * axis[1] + n_unit[2] * axis[2]) < 0.999:
             continue  # not parallel to the datum
         pos = p[0] * axis[0] + p[1] * axis[1] + p[2] * axis[2]
         if abs(pos - float(offset)) > _PLANE_TOL:
             continue
-        area = f.get("area") or 0.0
+        area = float(f.get("area") or 0.0)
         idx = int(f.get("i", -1))
-        if idx >= 0 and (best is None or area > best[0]):
-            best = (area, idx)
+        if idx < 0:
+            continue
+        norm_ok = 0
+        if pref_n is not None:
+            norm_ok = 0 if (n_unit[0] * pref_n[0] + n_unit[1] * pref_n[1] + n_unit[2] * pref_n[2]) > 0.9 else 1
+        bdist = _point_bbox_dist(near_point, f.get("bbox")) if (isinstance(near_point, (list, tuple)) and len(near_point) >= 3) else 0.0
+        key = (norm_ok, round(bdist, 5), -area)
+        if best is None or key < best[0]:
+            best = (key, idx)
     return best[1] if best else None
 
 
