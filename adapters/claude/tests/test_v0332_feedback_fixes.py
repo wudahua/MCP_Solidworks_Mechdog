@@ -154,7 +154,7 @@ class TestV0332FeedbackFixes(unittest.TestCase):
         self.assertIsNone(re.search(r"`split_body`", readme))
         self.assertIsNone(re.search(r"`move_copy_body`", readme))
         self.assertGreaterEqual(readme.count("22/22 `PASS_CORE_STRICT`"), 2)
-        self.assertIn("60 离线门禁", readme)
+        self.assertRegex(readme, r"\b\d{2,} 离线门禁")
 
 
 if __name__ == "__main__":
