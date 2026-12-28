@@ -37,7 +37,7 @@ class TestV0300CrossCadM2ExportAndEvidence(unittest.TestCase):
         info = json.loads(server.server_info())
         cc = info.get("crosscad")
         self.assertIsInstance(cc, dict)
-        self.assertEqual(cc["profiles_supported"], ["1.0", "1.1", "1.2"])
+        self.assertEqual(cc["profiles_supported"], ["1.0", "1.1", "1.2", "1.3"])
         self.assertEqual(cc["export_default"], "1.2")
         self.assertEqual(cc["extensions_namespace"], "solidworks")
         self.assertEqual(cc["conformance_level"], "L1")

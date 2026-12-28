@@ -259,6 +259,10 @@ COMMANDS: list[tuple[str, list[str]]] = [
         "sw2026_s09_and_benchmark_v0333",
         [str(ROOT / "adapters/claude/tests/test_v0333_sw2026_s09_and_benchmark.py")],
     ),
+    (
+        "profile13_l1_and_replay_v0350",
+        [str(ROOT / "adapters/claude/tests/test_v0350_profile13_l1_and_replay.py")],
+    ),
 ]
 
 

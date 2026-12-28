@@ -205,6 +205,7 @@ SUPPORTED_EXTERNAL_SCHEMAS = frozenset((
     "crosscad-ir/1.0",
     "crosscad-ir/1.1",
     "crosscad-ir/1.2",
+    "crosscad-ir/1.3",
 ))
 SKETCH_MODES = frozenset(("frozen", "auto_dimension", "fully_defined"))
 
@@ -384,6 +385,66 @@ def normalize_crosscad_ir(graph):
         and not out.get("preserve_sketch_constraints")
     )
     bypassed = []
+    sketches_by_id = {
+        n.get("id"): n
+        for n in (out.get("nodes") or [])
+        if isinstance(n, dict) and n.get("type") == "sketch" and n.get("id")
+    }
+    _CANON_SK_BASIS = {
+        "front": ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)),
+        "top": ((1.0, 0.0, 0.0), (0.0, 0.0, -1.0), (0.0, 1.0, 0.0)),
+        "right": ((0.0, 0.0, -1.0), (0.0, 1.0, 0.0), (1.0, 0.0, 0.0)),
+    }
+
+    def _cross3(a, b):
+        return (
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        )
+
+    def _dot3(a, b):
+        return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+    def _unit3(v):
+        ln = math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
+        if ln <= 1e-12:
+            return None
+        return (v[0] / ln, v[1] / ln, v[2] / ln)
+
+    def _sketch_basis_and_tangent(sk_node):
+        if not isinstance(sk_node, dict):
+            return None, None
+        xdir = ydir = ndir = None
+        fr = sk_node.get("frame")
+        if isinstance(fr, dict) and isinstance(fr.get("xdir"), list) and isinstance(fr.get("ydir"), list):
+            if len(fr["xdir"]) >= 3 and len(fr["ydir"]) >= 3:
+                xu = _unit3([float(fr["xdir"][i]) for i in range(3)])
+                yu = _unit3([float(fr["ydir"][i]) for i in range(3)])
+                if xu and yu:
+                    xdir, ydir = xu, yu
+                    ndir = _unit3(_cross3(xu, yu))
+        if ndir is None:
+            ref = sk_node.get("ref")
+            dk = str(ref.get("datum") or "").strip().lower() if isinstance(ref, dict) else ""
+            if dk in _CANON_SK_BASIS:
+                xdir, ydir, ndir = _CANON_SK_BASIS[dk]
+        tang = None
+        prof = sk_node.get("profile")
+        if xdir and ydir and isinstance(prof, list):
+            for prim in prof:
+                if isinstance(prim, dict) and prim.get("kind") == "line":
+                    dx2 = float(prim.get("x2", 0.0)) - float(prim.get("x1", 0.0))
+                    dy2 = float(prim.get("y2", 0.0)) - float(prim.get("y1", 0.0))
+                    tw = (
+                        dx2 * xdir[0] + dy2 * ydir[0],
+                        dx2 * xdir[1] + dy2 * ydir[1],
+                        dx2 * xdir[2] + dy2 * ydir[2],
+                    )
+                    tang = _unit3(tw)
+                    if tang:
+                        break
+        return ndir, tang
     for node in out.get("nodes") or []:
         if not isinstance(node, dict):
             continue
@@ -442,10 +503,55 @@ def normalize_crosscad_ir(graph):
             if tside in ("both", "side1", "side2"):
                 if "two_sided" not in node:
                     node["two_sided"] = (tside == "both")
-                if tside == "side1" and "reverse_thickness_dir" not in node:
-                    node["reverse_thickness_dir"] = False
-                elif tside == "side2" and "reverse_thickness_dir" not in node:
-                    node["reverse_thickness_dir"] = True
+            # Profile 1.3 explicit world vectors: material_direction & thickness_direction.
+            # Per RFC-001 SW sign-off, thickness_direction ALWAYS points directly to the
+            # thickened side regardless of whether thickness_side is 'side1' or 'side2'.
+            sk_node = sketches_by_id.get(node.get("sketch"))
+            n_sk, t_w = _sketch_basis_and_tangent(sk_node)
+            mat_d = node.get("material_direction")
+            mat_u = (
+                _unit3([float(mat_d[i]) for i in range(3)])
+                if isinstance(mat_d, list) and len(mat_d) == 3 and all(_is_number(c) for c in mat_d)
+                else None
+            )
+            thk_d = node.get("thickness_direction")
+            thk_u = (
+                _unit3([float(thk_d[i]) for i in range(3)])
+                if isinstance(thk_d, list) and len(thk_d) == 3 and all(_is_number(c) for c in thk_d)
+                else None
+            )
+            rib_dir = node.get("direction")
+            if rib_dir == "normal_to_sketch":
+                if mat_u and n_sk and "reverse_material_dir" not in node:
+                    node["reverse_material_dir"] = (_dot3(mat_u, n_sk) > 0.0)
+                if tside in ("side1", "side2") and thk_u and n_sk and t_w and "reverse_thickness_dir" not in node:
+                    def_thk = _unit3(_cross3(n_sk, t_w))
+                    if def_thk:
+                        node["reverse_thickness_dir"] = (_dot3(thk_u, def_thk) < 0.0)
+            elif rib_dir == "parallel_to_sketch":
+                if mat_u and n_sk and t_w and "reverse_material_dir" not in node:
+                    def_mat = _unit3(_cross3(n_sk, t_w))
+                    if def_mat:
+                        node["reverse_material_dir"] = (_dot3(mat_u, def_mat) < 0.0)
+            if tside == "side1" and "reverse_thickness_dir" not in node:
+                node["reverse_thickness_dir"] = False
+            elif tside == "side2" and "reverse_thickness_dir" not in node:
+                node["reverse_thickness_dir"] = True
+        if (
+            is_crosscad
+            and ntype == "sheet_metal"
+            and out.get("extrude_direction_basis") == "sketch_frame"
+            and "reverse_thickness" not in node
+            and node.get("symmetric_thickness") is not True
+        ):
+            # SolidWorks CreateDefinition(swFmBaseFlange) defaults to -sketch_normal;
+            # CrossCAD sketch_frame base flanges thicken along +sketch_normal (e.g. z in [0, t]).
+            node["reverse_thickness"] = True
+        if is_crosscad and ntype == "edge_flange":
+            if node.get("position") is None and isinstance(node.get("bend_position"), str) and node["bend_position"].strip():
+                node["position"] = node["bend_position"].strip()
+            if node.get("radius") is None and _is_number(node.get("bend_radius")):
+                node["radius"] = float(node["bend_radius"])
         if ntype == "sketch":
             if isinstance(node.get("profile"), list):
                 for prim in node["profile"]:
@@ -544,9 +650,44 @@ def validate(graph, *, require_sketch_frame=False, doc_registry=None):
                 % (raw_sv, sorted(SUPPORTED_EXTERNAL_SCHEMAS))
             )
 
+    is_crosscad_v13 = (raw_sv == "crosscad-ir/1.3")
+    # Validate Profile 1.3 strict node rules on RAW fields before normalization masks invalid inputs.
+    if is_crosscad_v13 and isinstance(graph.get("nodes"), list):
+        for _ri, _rn in enumerate(graph["nodes"]):
+            if not isinstance(_rn, dict):
+                continue
+            _rt = _rn.get("type")
+            _rlbl = "nodes[%d] (%s '%s')" % (_ri, _rt, _rn.get("id"))
+            if _rt == "draft":
+                _ang = _rn.get("angle")
+                if not _is_number(_ang) or float(_ang) <= 0.0 or float(_ang) >= math.pi / 2.0:
+                    errors.append("%s: Profile 1.3 draft requires 0 < 'angle' < pi/2 radians (got %r)." % (_rlbl, _ang))
+                _pd = _rn.get("pull_direction")
+                if not (isinstance(_pd, list) and len(_pd) == 3 and all(_is_number(c) for c in _pd)):
+                    errors.append("%s: Profile 1.3 draft requires 3-element unit vector 'pull_direction'." % _rlbl)
+                else:
+                    _pln = math.sqrt(sum(float(c) * float(c) for c in _pd))
+                    if abs(_pln - 1.0) > 1e-6:
+                        errors.append("%s: Profile 1.3 draft 'pull_direction' must be a unit vector (norm=%.6g)." % (_rlbl, _pln))
+            elif _rt == "rib":
+                _rdir = _rn.get("direction")
+                if _rdir not in ("normal_to_sketch", "parallel_to_sketch"):
+                    errors.append("%s: Profile 1.3 rib requires 'direction' in ('normal_to_sketch', 'parallel_to_sketch') (got %r)." % (_rlbl, _rdir))
+                if _rdir == "normal_to_sketch" and _rn.get("thickness_side") in ("side1", "side2"):
+                    _td = _rn.get("thickness_direction")
+                    if not (isinstance(_td, list) and len(_td) == 3 and all(_is_number(c) for c in _td)):
+                        errors.append("%s: Profile 1.3 rib(normal_to_sketch) single-sided requires unit vector 'thickness_direction'." % _rlbl)
+                if _rdir == "parallel_to_sketch":
+                    _md = _rn.get("material_direction")
+                    if not (isinstance(_md, list) and len(_md) == 3 and all(_is_number(c) for c in _md)):
+                        errors.append("%s: Profile 1.3 rib(parallel_to_sketch) requires unit vector 'material_direction'." % _rlbl)
+            elif _rt == "surface_offset":
+                if _rn.get("closed") is True:
+                    errors.append("%s: Profile 1.3 surface_offset forbids 'closed': true (must be open sheet body, closed=false)." % _rlbl)
+
     graph = normalize_crosscad_ir(graph)
     is_crosscad = isinstance(raw_sv, str) and raw_sv.startswith("crosscad-ir/")
-    is_crosscad_v12 = (raw_sv == "crosscad-ir/1.2")
+    is_crosscad_v12 = raw_sv in ("crosscad-ir/1.2", "crosscad-ir/1.3")
 
     if graph.get("units") != "meters":
         errors.append("units must be 'meters' (got %r)." % graph.get("units"))
@@ -1869,6 +2010,8 @@ def validate(graph, *, require_sketch_frame=False, doc_registry=None):
             odir = node.get("offset_direction")
             if odir is not None and not _is_point3(odir):
                 errors.append("%s: 'offset_direction' must be a [x, y, z] direction vector." % label)
+            if node.get("closed") is not None and not isinstance(node.get("closed"), bool):
+                errors.append("%s: 'closed' must be a boolean." % label)
 
         elif ntype == "surface_extend":
             # Stage S5 (v0.15.0): Extend Surface (InsertExtendSurface)
