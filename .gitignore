@@ -15,6 +15,7 @@
 !docs/CONTRACT_FREEZE_v1.0.md
 !docs/STEP_REVERSE_BENCHMARK_*.md
 !docs/LIVE_SMOKE_BASELINE.md
+!docs/P2B_PROFILE13_SW_CALIBRATION.md
 
 # SW-06 (v0.31.0): Public GitHub Actions CI is now enabled (.github/workflows/ci.yml).
 

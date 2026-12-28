@@ -405,11 +405,47 @@ def normalize_crosscad_ir(graph):
             pl = node.get("placement")
             if pl in ("fixed", "float"):
                 node["fixed"] = (pl == "fixed")
+        if is_crosscad and ntype == "draft":
+            # P2-B Profile 1.3 RFC pre-calibration (SW2024 SP4 32.4.0 verified):
+            # - neutral_plane -> plane
+            # - angle (radians) -> angle_deg (degrees)
+            # - pull_direction vs canonical neutral normal -> reverse (reverse=False shrinks inward
+            #   away from neutral along +n_neutral; reverse=True flares outward, err ~ 1e-16).
+            if not node.get("plane") and node.get("neutral_plane") is not None:
+                np_val = node.get("neutral_plane")
+                if isinstance(np_val, str) and np_val.strip():
+                    node["plane"] = np_val.strip()
+                elif isinstance(np_val, dict) and isinstance(np_val.get("datum"), str) and np_val["datum"].strip():
+                    node["plane"] = np_val["datum"].strip()
+            if node.get("angle_deg") is None and _is_number(node.get("angle")):
+                node["angle_deg"] = math.degrees(float(node["angle"]))
+            if "reverse" not in node and isinstance(node.get("pull_direction"), list) and len(node["pull_direction"]) == 3:
+                _pdir = node["pull_direction"]
+                if all(_is_number(c) for c in _pdir):
+                    _CANON_N = {"front": (0.0, 0.0, 1.0), "top": (0.0, 1.0, 0.0), "right": (1.0, 0.0, 0.0)}
+                    _pk = str(node.get("plane") or "").strip().lower()
+                    if _pk in _CANON_N:
+                        _nn = _CANON_N[_pk]
+                        _dot = float(_pdir[0]) * _nn[0] + float(_pdir[1]) * _nn[1] + float(_pdir[2]) * _nn[2]
+                        if abs(_dot) > 1e-9:
+                            node["reverse"] = (_dot < 0.0)
         if is_crosscad and ntype == "rib":
             if "two_sided" not in node and isinstance(node.get("symmetric"), bool):
                 node["two_sided"] = node["symmetric"]
+            if "is_norm_to_sketch" not in node and node.get("direction") in ("normal_to_sketch", "parallel_to_sketch"):
+                node["is_norm_to_sketch"] = (node["direction"] == "normal_to_sketch")
             if "is_norm_to_sketch" not in node and node.get("mode") != "from_side":
                 node["is_norm_to_sketch"] = True
+            if "reverse_material_dir" not in node and isinstance(node.get("flip_material"), bool):
+                node["reverse_material_dir"] = node["flip_material"]
+            tside = node.get("thickness_side")
+            if tside in ("both", "side1", "side2"):
+                if "two_sided" not in node:
+                    node["two_sided"] = (tside == "both")
+                if tside == "side1" and "reverse_thickness_dir" not in node:
+                    node["reverse_thickness_dir"] = False
+                elif tside == "side2" and "reverse_thickness_dir" not in node:
+                    node["reverse_thickness_dir"] = True
         if ntype == "sketch":
             if isinstance(node.get("profile"), list):
                 for prim in node["profile"]:
