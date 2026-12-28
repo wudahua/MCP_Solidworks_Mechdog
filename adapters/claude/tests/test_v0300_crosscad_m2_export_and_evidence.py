@@ -41,7 +41,7 @@ class TestV0300CrossCadM2ExportAndEvidence(unittest.TestCase):
         self.assertEqual(cc["export_default"], "1.2")
         self.assertEqual(cc["extensions_namespace"], "solidworks")
         self.assertEqual(cc["conformance_level"], "L1")
-        self.assertEqual(cc["package_version"], "1.2.0")
+        self.assertEqual(cc["package_version"], "1.2.1")
 
     def test_sw04_tighten_ir_rules_and_self_check(self):
         # 1) Unsupported node -> GAP_UNSUPPORTED_NODE_V1 (or omitted with allow_partial=True)

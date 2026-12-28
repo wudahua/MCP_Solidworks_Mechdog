@@ -44,7 +44,7 @@
 | **钣金特征** | 基体法兰（含开轮廓宽度/中面）、草图折弯、边线法兰（自定义多边轮廓与 gap/ReliefRatio）、褶边（`hem`）、斜接法兰（`miter_flange`）、闭合角（`closed_corner`）、实体转钣金（`convert_to_sheet_metal`） | 钣金薄壁切除、成形工具 |
 | **装配体与配合** | 多层嵌套子装配递归分析与自底向上重建（内容哈希去重）、批插组件 `insert_components`、零部件阵列 `component_pattern`、标准配合 + `width` + `gear` + `screw` 螺距 + `set` / 单侧 `lock`（自动接地为 `fixed=true`）+ `origin` + `cylinder` 双阶段锚点（柱面点 + 严格唯一轴心点）、`@assembly` 几何锚点、原生 `Belt/Chain` 皮带链、`add_mates` 单次批建；**三方 `crosscad-package/1` 纯 Layer 1 装配包 `catia_block_pin_assembly` 5/5 `PASS_CORE_STRICT`** | `PathMate` 创建 |
 | **高阶自由曲面（Stage S1–S5-C）** | `surface_extrude`（含 3D 草图拔模）、`surface_revolve`、`surface_loft`、`surface_planar`、`surface_offset`、`surface_extend`、`surface_fill`、`surface_boundary`（NetBlend 双向边界）、`surface_sweep`、`delete_face`、`surface_cut`（`side` 正反极性）、`split_line`、`move_face`、`var_fillet`、`knit_surface`（链式缝合）、`thicken`、`trim_surface`（`PostTrimSurface` 正反极性）、`mirror_body`、`hide_sketches_and_planes`；纯曲面 `PASS_SURFACE_ONLY` 与 `GetMassProperties2` 高精度模式 | PS5 手柄 282 片体收敛至 21 壳体（封存现场，规划 `v0.34.0`）、`Indent` |
-| **跨 CAD 互通与工程治理** | **`CrossCAD-IR v1.2.0`** L0（38/38）/ L1（38/38）/ L3 **`catia -> solidworks` 7/7 `PASS_CORE_STRICT`**（PR #25 3/3 证据 [PR #26](https://github.com/wudahua/CrossCAD-IR/pull/26) 已合入 `de7f788`）；`creo-analysis/1` & `crosscad-package/1`（`entry`/`root`/`ir_file`）解包、`evaluate_crosscad_rebuild.py` 免预处理直读标准 `baseline.json`；**`.mechdog/` 统一目录 + `checkpoint v2` + 512 槽 `RUNNING`-safe 回执池**；**85 工具 / 14 资源 / 2 模板 / 57 离线门禁 / 24 项实机冒烟** | 单客户端串行 STA 执行（不支持多客户端并发操作同一 SolidWorks） |
+| **跨 CAD 互通与工程治理** | **`CrossCAD-IR v1.2.1`** L0（38/38）/ L1（38/38）/ L3 **`catia -> solidworks` 7/7 `PASS_CORE_STRICT`**（PR #25 3/3 证据 [PR #26](https://github.com/wudahua/CrossCAD-IR/pull/26) 已合入 `de7f788`）；`creo-analysis/1` & `crosscad-package/1`（`entry`/`root`/`ir_file`）解包、`evaluate_crosscad_rebuild.py` 免预处理直读标准 `baseline.json`；**`.mechdog/` 统一目录 + `checkpoint v2` + 512 槽 `RUNNING`-safe 回执池**；**85 工具 / 14 资源 / 2 模板 / 57 离线门禁 / 24 项实机冒烟** | 单客户端串行 STA 执行（不支持多客户端并发操作同一 SolidWorks） |
 
 </details>
 
@@ -152,9 +152,9 @@ if (-not $msbuild) { throw "MSBuild not found; install Visual Studio 2022 Build 
 
 ---
 
-## CrossCAD 互通字段约定与跨 CAD 规范（`CrossCAD-IR v1.2.0`）
+## CrossCAD 互通字段约定与跨 CAD 规范（`CrossCAD-IR v1.2.1`）
 
-- **支持版本与认证状态**：锁定 `crosscad-ir @ git+https://github.com/wudahua/CrossCAD-IR@v1.2.0`，支持导入 `crosscad-ir/1.0`、`1.1`、`1.2`（默认导出 `1.2`）；在 `wudahua/CrossCAD-IR` 中已达成 **L0 ✅（38/38）/ L1 ✅（38/38）/ L3 ✅（16/16 `PASS_CORE_STRICT`）**。
+- **支持版本与认证状态**：锁定 `crosscad-ir @ git+https://github.com/wudahua/CrossCAD-IR@v1.2.1`（含 PR #16 `normalize.py` flip 方向修复），支持导入 `crosscad-ir/1.0`、`1.1`、`1.2`（默认导出 `1.2`）；在 `wudahua/CrossCAD-IR` 中已达成 **L0 ✅（38/38）/ L1 ✅（38/38）/ L3 ✅（`catia -> solidworks` 7/7 `PASS_CORE_STRICT`）**。
 - **Layer 0 → Layer 1 导出收紧（`adapters/claude/crosscad_export.py`）**：
   - 显式输出正交 `sketch.frame`；禁止向交换层写入拓扑下标（`edge_index`/`edge_indices`/`face_index`）及伪造零锚点（`FAKE_ZERO_ANCHOR`）。
   - `box` 省略 `ref` 时在 Layer 1 默认展开为 `front`（XY 平面、`+Z` 拉伸），Layer 0 原生 SW 保持历史 `top`（`+Y`）。
