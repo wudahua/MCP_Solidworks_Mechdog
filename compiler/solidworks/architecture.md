@@ -34,13 +34,17 @@ Feature Graph IR  ──▶  compiler/solidworks  ──▶  Execution Layer (RE
 
 ## Status
 
-**Implemented as `pycompiler/` (working v0).** A pure Python package behind an injected
+**Implemented as `pycompiler/`.** A pure Python package behind an injected
 `ExecutionPort` (no MCP, no COM, no HTTP of its own) that runs in-process in the adapter today
 and is extractable to a standalone service later. Modules map to the table above:
-`lowering.py`, `resolver.py` (geometric anchors v0 — replay-exact, edit-fragile),
+`lowering.py`, `resolver.py` (geometric anchors + normal/finite-bbox/cone face scoring),
 `ir_schema.py` (structural validation), `compiler.py` (orchestration + feature-level failure
 mapping), with an offline test suite (`pycompiler/tests/`, fake port — runs in CI, no
-SolidWorks needed). Reached in production through the adapter's `rebuild_from_ir` tool; the
-direct `submit_feature_graph` door exists as a commented-out test tool. Both doors run this
-same compiler. The low-level MCP tools remain the primary build path until the vocabulary and
-a durable (edit-surviving) reference resolver are ready.
+SolidWorks needed). Both `submit_feature_graph` and `rebuild_from_ir` are live in production
+and run this same compiler.
+
+For Cross-CAD `crosscad-ir/1.0` replay, `pycompiler/` additionally supports:
+- `sketch_normal_reference="ir_frame"` (with `prefer_plane`) automatic normal compensation and `sketch_mode="frozen"` raw constraint/dimension bypass;
+- `fillet_policy="verified"` geometric coverage proof (`ABSORBED` / `ALREADY_APPLIED`), smooth-rail exclusion, prior-endcap bridge clamping, and `FALLBACK_NO_PROPAGATE` / `FALLBACK_PROPAGATE_REQUIRED` retry;
+- pre-write checkpoint v2 (`pending_node`, `operation_id`, `document`, `server_instance`, `graph_sha256`, `sketch_frames`) with post-restart live feature-tree reconciliation (`COMPLETED_RECONCILED`);
+- declarative external patch ledgers (`apply_ir_patch` / `patch_file`), dependency analysis, and `plan_safe_slices` cross-batch persistence.

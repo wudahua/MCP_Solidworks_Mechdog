@@ -9,13 +9,13 @@ The communication bridge between the AI host (Claude) and the system. Pure trans
 This is the key architectural decision: **MCP is the boundary where the AI host meets the system — not an internal transport.**
 
 - **Target (Feature Graph architecture):** the adapter exposes **one** high-level tool, `submit_feature_graph(graph)` (plus a few read-only tools like `verify_state`). The host model (Claude) emits the CAD-neutral IR; everything below the IR (compiler → resolver → execution) is deterministic and is reached over plain REST, **not** MCP.
-- **Phase 1 (current, transitional):** the adapter still exposes the low-level tools directly (46 today, plus adapter-only orchestration tools like `save_analysis` / `rebuild_from_ir`) so the working end-to-end path keeps running while the IR vocabulary grows. The low-level surface collapses into `submit_feature_graph` once the vocabulary and resolver are ready.
-- **The recipe/contract prose is a RESOURCE surface, not tools** (ADR-069, 2026-07-30): 13 read-only resources over `cad-planner/` (`recipe://usage/*`, `schema://*`). Tools are for *doing*; resources are for *reading* near-static, caller-independent content. The distinction is economic as well as conceptual — a tool's docstring is paid on every turn, a resource's body only when read.
+- **Phase 1 (current, transitional):** the adapter exposes **85** MCP tools (or **5** pinned tools when `MECHDOG_MCP_DISCOVERY=search` is enabled), including low-level tools plus orchestration/reliability tools such as `submit_feature_graph`, `get_operation_status`, `save_analysis`, and `rebuild_from_ir`. The low-level surface collapses further as the IR vocabulary and durable resolver mature.
+- **The recipe/contract prose is a RESOURCE surface, not tools** (ADR-069, 2026-07-30): **14** static read-only resources and **2** resource templates over `cad-planner/` (`recipe://usage/*`, `schema://*`). Tools are for *doing*; resources are for *reading* near-static, caller-independent content. The distinction is economic as well as conceptual — a tool's docstring is paid on every turn, a resource's body only when read.
 
 ```
 Target:   Claude ──MCP: submit_feature_graph(graph)──▶ [adapter] ──REST──▶ compiler ──▶ execution
-Phase 1:  Claude ──MCP: 38 low-level tools──────────▶ [adapter] ──REST──▶ execution
-          Claude ──MCP: rebuild_from_ir──────────────▶ [adapter] ─(in-process pycompiler)─REST──▶ execution
+Phase 1:  Claude ──MCP: 85 tools (5 in search mode)─▶ [adapter] ──REST──▶ execution
+          Claude ──MCP: submit_feature_graph / rebuild_from_ir ─(in-process pycompiler)─REST──▶ execution
 ```
 
 ## Responsibilities
@@ -23,6 +23,7 @@ Phase 1:  Claude ──MCP: 38 low-level tools──────────▶ 
 - Implement the MCP protocol server (official MCP Python SDK v2 — `MCPServer`, stdio).
 - Translate host tool calls into Execution Layer REST requests.
 - Generate `operation_id` (UUID4) per call; track `state_version`.
+- Recover from HTTP timeouts and HTTP `409` responses via non-blocking `GET /api/tool/operations/{operationId}` receipt polling (`execution_client.py` / `get_operation_status`).
 - Map `ExecutionResponse` → MCP result.
 
 ## Constraints

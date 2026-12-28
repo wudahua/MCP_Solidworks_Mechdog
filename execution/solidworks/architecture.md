@@ -19,6 +19,7 @@ The compiler (deterministic) drives this layer over plain REST. In Phase 1 the M
 - State management (documents, sketches, features) — single source of truth for CAD state.
 - Input validation and safety checks.
 - REST endpoints for all tool operations (`POST /api/tool/execute`).
+- Non-blocking in-memory operation receipt lookup (`GET /api/tool/operations/{operationId}`) served outside the STA queue, with eviction protection for `RUNNING` receipts.
 - Idempotency + `state_version` optimistic concurrency (`OperationGuard`).
 
 ## Constraints

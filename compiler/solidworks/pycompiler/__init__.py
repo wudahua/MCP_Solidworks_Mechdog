@@ -15,4 +15,12 @@ This is the experimental IR path. It coexists with the 26 low-level tools and do
 them. See logs-ir.md for the ledger (IR-ADR-NNN).
 """
 
-from .compiler import compile_and_run, CompileResult  # noqa: F401
+from .compiler import (  # noqa: F401
+    compile_and_run,
+    CompileResult,
+    resolve_package_component_paths,
+    analyze_node_dependencies,
+    plan_safe_slices,
+    load_batch_context,
+)
+from .ir_schema import apply_ir_patch  # noqa: F401
