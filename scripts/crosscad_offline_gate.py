@@ -239,6 +239,10 @@ COMMANDS: list[tuple[str, list[str]]] = [
         "step_industrial_fixes_v0330",
         [str(ROOT / "adapters/claude/tests/test_v0330_step_industrial_fixes.py")],
     ),
+    (
+        "pr25_catia_interop_v0340",
+        [str(ROOT / "adapters/claude/tests/test_v0340_pr25_catia_interop.py")],
+    ),
 ]
 
 

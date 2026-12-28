@@ -1480,14 +1480,21 @@ namespace SolidworksExecution.Services
                     bool hasGuides = guideArray != null && guideArray.Count > 0;
                     int profileMark = hasGuides ? 1 : 0;
 
-                    modelDoc.ClearSelection2(true);
-                    for (int i = 0; i < profileArray.Count; i++)
+                    bool usedAlignedSegs = false;
+                    if (!hasGuides && profileArray.Count >= 2)
+                        usedAlignedSegs = TrySelectAlignedLoftProfiles(modelDoc, profileArray, profileMark);
+
+                    if (!usedAlignedSegs)
                     {
-                        string skName = profileArray[i].Value<string>();
-                        bool sel = SelectFeatureOrSketchByName(modelDoc, skName, i > 0, profileMark);
-                        if (!sel)
-                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                                "SKETCH_NOT_FOUND", $"Profile sketch '{skName}' not found.");
+                        modelDoc.ClearSelection2(true);
+                        for (int i = 0; i < profileArray.Count; i++)
+                        {
+                            string skName = profileArray[i].Value<string>();
+                            bool sel = SelectFeatureOrSketchByName(modelDoc, skName, i > 0, profileMark);
+                            if (!sel)
+                                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                    "SKETCH_NOT_FOUND", $"Profile sketch '{skName}' not found.");
+                        }
                     }
 
                     if (hasGuides)
@@ -1509,6 +1516,25 @@ namespace SolidworksExecution.Services
                         !useDefModify && reverseStartTan, !useDefModify && reverseEndTan,
                         false, 0.0, 0.0, 0,
                         mergeResult, true, true, 0) as IFeature;
+
+                    if (feature == null && usedAlignedSegs)
+                    {
+                        // Fallback cleanly to legacy sketch-name selection if segment pick failed to build
+                        modelDoc.ClearSelection2(true);
+                        for (int i = 0; i < profileArray.Count; i++)
+                        {
+                            string skName = profileArray[i].Value<string>();
+                            SelectFeatureOrSketchByName(modelDoc, skName, i > 0, profileMark);
+                        }
+                        feature = featureMgr.InsertProtrusionBlend2(
+                            closedLoft, maintainTangency, false, 0.1,
+                            startTanCode, endTanCode,
+                            startTanCode != 0 ? startTanLen : 0.0,
+                            endTanCode != 0 ? endTanLen : 0.0,
+                            !useDefModify && reverseStartTan, !useDefModify && reverseEndTan,
+                            false, 0.0, 0.0, 0,
+                            mergeResult, true, true, 0) as IFeature;
+                    }
 
                     if (feature != null && useDefModify)
                     {
@@ -7073,6 +7099,152 @@ namespace SolidworksExecution.Services
             }
             catch { }
             return lastSketch;
+        }
+
+        private bool TrySelectAlignedLoftProfiles(IModelDoc2 modelDoc, JArray profileArray, int profileMark)
+        {
+            try
+            {
+                var mathUtil = _solidWorks.GetMathUtility() as IMathUtility;
+                var selMgr = modelDoc.SelectionManager as ISelectionMgr;
+                if (mathUtil == null || selMgr == null) return false;
+
+                var pickItems = new List<Tuple<ISketchSegment, double[]>>();
+                double[] refDir = null;
+
+                for (int i = 0; i < profileArray.Count; i++)
+                {
+                    string skName = profileArray[i].Value<string>();
+                    if (string.IsNullOrEmpty(skName)) return false;
+
+                    modelDoc.ClearSelection2(true);
+                    if (!SelectFeatureOrSketchByName(modelDoc, skName, false, 0))
+                        return false;
+                    var feat = selMgr.GetSelectedObject6(1, -1) as IFeature;
+                    var sk = feat?.GetSpecificFeature2() as ISketch;
+                    if (sk == null) return false;
+
+                    var invXf = (sk.ModelToSketchTransform as IMathTransform)?.Inverse() as IMathTransform;
+                    var segs = sk.GetSketchSegments() as object[];
+                    if (invXf == null || segs == null || segs.Length == 0) return false;
+
+                    var pts3d = new List<Tuple<ISketchSegment, double[]>>();
+                    foreach (var obj in segs)
+                    {
+                        var seg = obj as ISketchSegment;
+                        if (seg == null || seg.ConstructionGeometry) continue;
+                        var curve = seg.GetCurve() as ICurve;
+                        if (curve == null) continue;
+                        double u0 = 0.0, u1 = 0.0;
+                        bool isClosed = false, isPeriodic = false;
+                        if (!curve.GetEndParams(out u0, out u1, out isClosed, out isPeriodic)) continue;
+                        if (Math.Abs(u1 - u0) < 1e-12) continue;
+                        int samples = isClosed ? 64 : 12;
+                        for (int s = 0; s < samples; s++)
+                        {
+                            double t = u0 + (u1 - u0) * (isClosed ? (double)s / samples : (double)s / Math.Max(1, samples - 1));
+                            var ev = curve.Evaluate2(t, 0) as double[];
+                            if (ev == null || ev.Length < 3) continue;
+                            var mp = mathUtil.CreatePoint(new[] { ev[0], ev[1], ev[2] }) as IMathPoint;
+                            var wp = mp?.MultiplyTransform(invXf) as IMathPoint;
+                            var wa = wp?.ArrayData as double[];
+                            if (wa != null && wa.Length >= 3)
+                                pts3d.Add(Tuple.Create(seg, new[] { wa[0], wa[1], wa[2] }));
+                        }
+                    }
+                    if (pts3d.Count == 0) return false;
+
+                    double cx = 0.0, cy = 0.0, cz = 0.0;
+                    foreach (var item in pts3d) { cx += item.Item2[0]; cy += item.Item2[1]; cz += item.Item2[2]; }
+                    cx /= pts3d.Count; cy /= pts3d.Count; cz /= pts3d.Count;
+
+                    Tuple<ISketchSegment, double[]> bestItem = null;
+                    if (i == 0)
+                    {
+                        double bestDist2 = -1.0;
+                        foreach (var item in pts3d)
+                        {
+                            var pt = item.Item2;
+                            double dx = pt[0] - cx, dy = pt[1] - cy, dz = pt[2] - cz;
+                            double d2 = dx * dx + dy * dy + dz * dz;
+                            bool better = false;
+                            if (bestItem == null || d2 > bestDist2 + 1e-12)
+                            {
+                                better = true;
+                            }
+                            else if (Math.Abs(d2 - bestDist2) <= 1e-12)
+                            {
+                                var bp = bestItem.Item2;
+                                if (pt[0] > bp[0] + 1e-9 ||
+                                    (Math.Abs(pt[0] - bp[0]) <= 1e-9 && pt[1] > bp[1] + 1e-9) ||
+                                    (Math.Abs(pt[0] - bp[0]) <= 1e-9 && Math.Abs(pt[1] - bp[1]) <= 1e-9 && pt[2] > bp[2] + 1e-9))
+                                {
+                                    better = true;
+                                }
+                            }
+                            if (better)
+                            {
+                                bestDist2 = d2;
+                                bestItem = item;
+                            }
+                        }
+                        if (bestItem == null || bestDist2 < 1e-16) return false;
+                        var bestPt0 = bestItem.Item2;
+                        double len = Math.Sqrt(bestDist2);
+                        refDir = new[] { (bestPt0[0] - cx) / len, (bestPt0[1] - cy) / len, (bestPt0[2] - cz) / len };
+                    }
+                    else
+                    {
+                        double bestDot = double.NegativeInfinity;
+                        foreach (var item in pts3d)
+                        {
+                            var pt = item.Item2;
+                            double dx = pt[0] - cx, dy = pt[1] - cy, dz = pt[2] - cz;
+                            double len = Math.Sqrt(dx * dx + dy * dy + dz * dz);
+                            if (len < 1e-9) continue;
+                            double dot = (dx * refDir[0] + dy * refDir[1] + dz * refDir[2]) / len;
+                            if (dot > bestDot)
+                            {
+                                bestDot = dot;
+                                bestItem = item;
+                            }
+                        }
+                        if (bestItem == null) return false;
+                    }
+                    pickItems.Add(bestItem);
+                }
+
+                modelDoc.ClearSelection2(true);
+                for (int i = 0; i < pickItems.Count; i++)
+                {
+                    var bestSeg = pickItems[i].Item1;
+                    var pt = pickItems[i].Item2;
+                    bool ok = modelDoc.Extension.SelectByID2("", "EXTSKETCHSEGMENT", pt[0], pt[1], pt[2], i > 0, profileMark, null, 0);
+                    if (!ok)
+                    {
+                        var selData = selMgr.CreateSelectData();
+                        if (selData != null)
+                        {
+                            selData.Mark = profileMark;
+                            selData.X = pt[0];
+                            selData.Y = pt[1];
+                            selData.Z = pt[2];
+                            ok = bestSeg.Select4(i > 0, selData);
+                        }
+                    }
+                    if (!ok)
+                    {
+                        modelDoc.ClearSelection2(true);
+                        return false;
+                    }
+                }
+                return true;
+            }
+            catch
+            {
+                try { modelDoc.ClearSelection2(true); } catch { }
+                return false;
+            }
         }
 
         private IFeature FeatureCutOnce(IFeatureManager featureMgr, bool dir, bool singleDir, bool flipSideToCut,

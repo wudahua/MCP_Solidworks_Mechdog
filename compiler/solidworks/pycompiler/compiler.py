@@ -2827,6 +2827,10 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
             comp_names.append(cnm)
         return lowering.lower_component_pattern(node, comp_names)
     if ntype == "mate":
+        if node.get("mate_type") == "lock" and len(node.get("sides") or []) == 1:
+            if rec is not None:
+                rec["note"] = "grounded_via_component_fixed"
+            return []
         # Each side: the component's RUNTIME Name2 comes from node_features (insert_component's
         # response — instance-numbered by SolidWorks, never guessed), and the COMPONENT-LOCAL
         # anchor resolves to a face/edge INDEX on that component (live read-only reads).

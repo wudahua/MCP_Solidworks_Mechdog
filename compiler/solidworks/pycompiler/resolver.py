@@ -843,6 +843,40 @@ def resolve_component_entity_by_anchor(port, state_version, component_name, anch
                 tie = _dist3(near, p) if isinstance(p, list) and len(p) >= 3 else 0.0
                 matches.append((tie, idx, key))
 
+    # Pass 2 (v0.34.0): CrossCAD-IR assembly mates (e.g. catia_block_pin_assembly) may place
+    # anchor.near ON THE CYLINDER AXIS (dist=0) rather than on the cylindrical wall (dist=R).
+    # Only engage when surface-point Pass 1 found nothing; enforce axial bbox span when present,
+    # and keep the exact same coaxial/radius grouping key so distinct coaxial cylinders still fail closed.
+    if kind == "cylinder" and not matches:
+        for f in data.get("faces") or []:
+            if f.get("kind") != "cylinder":
+                continue
+            origin, axis, radius = f.get("origin"), f.get("axis"), f.get("radius")
+            if not (isinstance(origin, list) and isinstance(axis, list) and _is_num(radius)):
+                continue
+            if a_dir is not None and abs(axis[0] * a_dir[0] + axis[1] * a_dir[1] + axis[2] * a_dir[2]) < 0.999:
+                continue
+            if a_radius is not None and abs(float(radius) - float(a_radius)) > _PLANE_TOL:
+                continue
+            d_axis = _point_axis_distance(near, origin, axis)
+            if d_axis > _EDGE_TOL:
+                continue
+            bbox = f.get("bbox")
+            bmin = bmax = None
+            if isinstance(bbox, list) and len(bbox) >= 6:
+                bmin, bmax = bbox[:3], bbox[3:6]
+            elif isinstance(bbox, dict) and isinstance(bbox.get("min"), list) and isinstance(bbox.get("max"), list):
+                if len(bbox["min"]) >= 3 and len(bbox["max"]) >= 3:
+                    bmin, bmax = bbox["min"][:3], bbox["max"][:3]
+            if bmin is not None and bmax is not None:
+                if any(float(near[k]) < float(bmin[k]) - _EDGE_TOL or float(near[k]) > float(bmax[k]) + _EDGE_TOL for k in range(3)):
+                    continue
+            idx = int(f.get("i", -1))
+            ax = tuple(round(abs(c), 3) for c in axis[:3])
+            op_ = _point_axis_distance((0.0, 0.0, 0.0), origin, axis)
+            key = (ax, round(op_, 5), round(float(radius), 5))
+            matches.append((d_axis, idx, key))
+
     if not matches:
         raise FeatureError("%s anchor %s matched no face on '%s'"
                            % (kind, list(near), component_name),

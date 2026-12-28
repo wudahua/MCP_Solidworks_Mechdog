@@ -3927,7 +3927,7 @@ def _unpack_crosscad_package_manifest(manifest: dict, manifest_path: str) -> tup
                     if key:
                         doc_registry[str(key)] = resolved_obj
 
-    root_rel = manifest.get("root") or manifest.get("ir_file")
+    root_rel = manifest.get("root") or manifest.get("entry") or manifest.get("ir_file")
     if not root_rel:
         asms = manifest.get("assemblies") if isinstance(manifest.get("assemblies"), list) else []
         parts = manifest.get("parts") if isinstance(manifest.get("parts"), list) else []
@@ -4136,6 +4136,21 @@ def attach_ir(artifact_path: str, graph: str = "", graph_file: str = "", base_di
             "FAILED | VALIDATION_FAILED | received a top-level save_analysis artifact instead of a Feature Graph IR; "
             "pass artifact['ir']['graph'] to submit_feature_graph or call rebuild_from_ir(artifact_path=...)."
         )
+    doc_registry = None
+    if isinstance(graph_obj, dict) and graph_obj.get("schema_version") == "creo-analysis/1":
+        graph_obj, doc_registry, _meta, env_err = _unpack_creo_analysis_envelope(
+            graph_obj, source_path=os.path.abspath(graph_file.strip()) if graph_file and graph_file.strip() else ""
+        )
+        if env_err:
+            _fail(f"FAILED | {env_err}")
+    elif isinstance(graph_obj, dict) and graph_obj.get("package_schema") == "crosscad-package/1":
+        if not (graph_file and graph_file.strip()):
+            _fail("FAILED | PACKAGE_REQUIRES_FILE | pass crosscad-package/1 manifest.json via graph_file")
+        graph_obj, doc_registry, _meta, pkg_err = _unpack_crosscad_package_manifest(
+            graph_obj, os.path.abspath(graph_file.strip())
+        )
+        if pkg_err:
+            _fail(f"FAILED | {pkg_err}")
     try:
         errors = _ir_validation_errors(graph_obj)
     except Exception as ex:
@@ -7344,6 +7359,21 @@ def submit_feature_graph(
             "FAILED | VALIDATION_FAILED | received a top-level save_analysis artifact instead of a Feature Graph IR; "
             "pass artifact['ir']['graph'] to submit_feature_graph or call rebuild_from_ir(artifact_path=...)."
         )
+    doc_registry = None
+    if isinstance(graph_obj, dict) and graph_obj.get("schema_version") == "creo-analysis/1":
+        graph_obj, doc_registry, _meta, env_err = _unpack_creo_analysis_envelope(
+            graph_obj, source_path=os.path.abspath(graph_file.strip()) if graph_file and graph_file.strip() else ""
+        )
+        if env_err:
+            _fail(f"FAILED | {env_err}")
+    elif isinstance(graph_obj, dict) and graph_obj.get("package_schema") == "crosscad-package/1":
+        if not (graph_file and graph_file.strip()):
+            _fail("FAILED | PACKAGE_REQUIRES_FILE | pass crosscad-package/1 manifest.json via graph_file")
+        graph_obj, doc_registry, _meta, pkg_err = _unpack_crosscad_package_manifest(
+            graph_obj, os.path.abspath(graph_file.strip())
+        )
+        if pkg_err:
+            _fail(f"FAILED | {pkg_err}")
     if isinstance(graph_obj, dict) and patch_file and patch_file.strip():
         pf_path = os.path.abspath(patch_file.strip())
         if not os.path.isfile(pf_path):
@@ -7383,6 +7413,7 @@ def submit_feature_graph(
         checkpoint_path=checkpoint_path,
         resume=resume,
         discard_on_failure=discard_on_failure,
+        doc_registry=doc_registry,
     )
     if not ok or text.startswith("FAILED"):
         _fail(text)

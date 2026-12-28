@@ -11,6 +11,10 @@
 !architecture.md
 !recipe-usage.md
 !cad-planner/subskills/**/recipe.md
+!docs/OPERATIONS_HANDBOOK.md
+!docs/CONTRACT_FREEZE_v1.0.md
+!docs/STEP_REVERSE_BENCHMARK_*.md
+!docs/LIVE_SMOKE_BASELINE.md
 
 # SW-06 (v0.31.0): Public GitHub Actions CI is now enabled (.github/workflows/ci.yml).
 

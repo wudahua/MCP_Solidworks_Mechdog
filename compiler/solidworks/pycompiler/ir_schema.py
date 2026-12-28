@@ -405,6 +405,11 @@ def normalize_crosscad_ir(graph):
             pl = node.get("placement")
             if pl in ("fixed", "float"):
                 node["fixed"] = (pl == "fixed")
+        if is_crosscad and ntype == "rib":
+            if "two_sided" not in node and isinstance(node.get("symmetric"), bool):
+                node["two_sided"] = node["symmetric"]
+            if "is_norm_to_sketch" not in node and node.get("mode") != "from_side":
+                node["is_norm_to_sketch"] = True
         if ntype == "sketch":
             if isinstance(node.get("profile"), list):
                 for prim in node["profile"]:
@@ -429,6 +434,21 @@ def normalize_crosscad_ir(graph):
     if bypassed:
         existing = list(out.get("_bypassed_sketch_constraints") or [])
         out["_bypassed_sketch_constraints"] = existing + bypassed
+    if is_crosscad:
+        # Promote single-sided CrossCAD `mate(mate_type='lock')` grounding into component.fixed = True.
+        comp_by_id = {
+            n.get("id"): n for n in (out.get("nodes") or [])
+            if isinstance(n, dict) and n.get("type") == "component" and n.get("id")
+        }
+        for n in out.get("nodes") or []:
+            if not isinstance(n, dict) or n.get("type") != "mate" or n.get("mate_type") != "lock":
+                continue
+            sides = n.get("sides")
+            if isinstance(sides, list) and len(sides) == 1 and isinstance(sides[0], dict):
+                s0 = sides[0]
+                cid = s0.get("component")
+                if cid in comp_by_id and (s0.get("kind") == "component" or s0.get("anchor") is None):
+                    comp_by_id[cid]["fixed"] = True
     return out
 
 
@@ -1569,6 +1589,19 @@ def validate(graph, *, require_sketch_frame=False, doc_registry=None):
                 if node.get(lk) is not None and not _is_number(node.get(lk)):
                     errors.append("%s: '%s' must be a number." % (label, lk))
             sides = node.get("sides")
+            if mt == "lock" and isinstance(sides, list) and len(sides) == 1:
+                s0 = sides[0]
+                if not isinstance(s0, dict):
+                    errors.append("%s.sides[0] must be an object." % label)
+                else:
+                    cid = s0.get("component")
+                    if not isinstance(cid, str) or not cid or seen.get(cid) != "component":
+                        errors.append("%s.sides[0]: component '%s' must reference an earlier component node." % (label, cid))
+                    elif s0.get("anchor") is not None and not isinstance(s0.get("anchor"), dict):
+                        errors.append("%s.sides[0]: anchor must be an object when present." % label)
+                    elif s0.get("kind") not in (None, "component") and s0.get("anchor") is None:
+                        errors.append("%s.sides[0]: single-side lock mate must use kind='component' or omit kind/anchor." % label)
+                continue
             expected_sides = 4 if mt == "width" else 2
             if not isinstance(sides, list) or len(sides) != expected_sides:
                 errors.append("%s: 'sides' must be exactly %d entries%s."
