@@ -157,6 +157,9 @@ def _build_subassembly(port, node, sv, subassembly_cache, depth, require_sketch_
         cached_path = subassembly_cache[cache_key]
         if rec is not None:
             rec["subassembly_reused"] = cached_path
+            cf_cached = subassembly_cache.get("__child_features__:" + cache_key)
+            if isinstance(cf_cached, dict):
+                rec["_child_features"] = dict(cf_cached)
         return cached_path, sv, 0
 
     exec_calls = 0
@@ -208,8 +211,15 @@ def _build_subassembly(port, node, sv, subassembly_cache, depth, require_sketch_
     sv = port.get_state()
 
     subassembly_cache[cache_key] = save_path
+    child_feat_map = {
+        str(nr.get("id")): str(nr.get("feature_name"))
+        for nr in (sub_res.node_log or [])
+        if isinstance(nr, dict) and nr.get("id") and nr.get("feature_name")
+    }
+    subassembly_cache["__child_features__:" + cache_key] = child_feat_map
     if rec is not None:
         rec["subassembly_built"] = save_path
+        rec["_child_features"] = dict(child_feat_map)
     return save_path, sv, exec_calls
 
 
@@ -471,6 +481,9 @@ def _build_doc_key_component(port, node, doc_key, doc_registry, sv, subassembly_
         cached_path = doc_key_map[doc_key]
         if rec is not None:
             rec["doc_key_reused"] = cached_path
+            cf_cached = subassembly_cache.get("__dockey_child_features__:" + str(doc_key))
+            if isinstance(cf_cached, dict):
+                rec["_child_features"] = dict(cf_cached)
         return cached_path, sv, 0
 
     is_asm = (
@@ -484,6 +497,9 @@ def _build_doc_key_component(port, node, doc_key, doc_registry, sv, subassembly_
         doc_key_map[doc_key] = cached_path
         if rec is not None:
             rec["doc_key_reused"] = cached_path
+            cf_cached = subassembly_cache.get("__child_features__:" + cache_key)
+            if isinstance(cf_cached, dict):
+                rec["_child_features"] = dict(cf_cached)
         return cached_path, sv, 0
 
     exec_calls = 0
@@ -542,6 +558,16 @@ def _build_doc_key_component(port, node, doc_key, doc_registry, sv, subassembly_
 
     subassembly_cache[cache_key] = save_path
     doc_key_map[doc_key] = save_path
+    if is_asm:
+        child_feat_map = {
+            str(nr.get("id")): str(nr.get("feature_name"))
+            for nr in (child_res.node_log or [])
+            if isinstance(nr, dict) and nr.get("id") and nr.get("feature_name")
+        }
+        subassembly_cache["__child_features__:" + cache_key] = child_feat_map
+        subassembly_cache["__dockey_child_features__:" + str(doc_key)] = child_feat_map
+        if rec is not None:
+            rec["_child_features"] = dict(child_feat_map)
     if rec is not None:
         rec["doc_key_built"] = save_path
     return save_path, sv, exec_calls
@@ -1176,6 +1202,7 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
     sketch_frame_fns = {}         # v0.9.16: sketch node id -> 2D frame transform fn (revolve.axis & extrude.region_anchors)
     sketch_frames_meta = {}       # checkpoint v2: persist frame metadata so resume restores transform & normal flip
     component_entity_cache = {}
+    nested_child_features = {}
     subassembly_cache = {} if _subassembly_cache is None else _subassembly_cache
     doc_key_map = {} if _doc_key_map is None else _doc_key_map
     visiting_doc_keys = set() if _visiting_doc_keys is None else set(_visiting_doc_keys)
@@ -1732,6 +1759,8 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                     port, node, node["source"]["path"].strip(), sv, subassembly_cache, _depth, require_sketch_frame, rec
                 )
                 result.exec_calls += part_calls
+            if isinstance(rec.get("_child_features"), dict):
+                nested_child_features[nid] = rec.pop("_child_features")
             upcoming_fillet_targets = []
             if ntype == "fillet":
                 for fn in nodes[idx_node + 1:]:
@@ -1760,7 +1789,8 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                              disable_sketch_batch=(nid in curve_path_sketches),
                              graph_schema_version=graph.get("schema_version"),
                              fillet_policy=graph_fillet_policy,
-                             watch_targets=upcoming_fillet_targets or None)  # may do a live (read-only) resolve
+                             watch_targets=upcoming_fillet_targets or None,
+                             nested_child_features=nested_child_features)  # may do a live (read-only) resolve
             if defer_mate_rebuild and ntype == "mate" and idx_node != last_mate_idx and "rebuild" not in node:
                 for _op in ops:
                     if _op.tool == "add_mate":
@@ -2484,7 +2514,7 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
     return result
 
 
-def _plan_node(port, node, state_version, node_features, rec=None, component_entity_cache=None, node_defs=None, resolved_subasm_path=None, prefer_plane=False, direct_edge_coords=False, auto_dimension_sketches=False, fully_define_sketches=False, disable_sketch_batch=False, graph_schema_version=None, fillet_policy=None, watch_targets=None):
+def _plan_node(port, node, state_version, node_features, rec=None, component_entity_cache=None, node_defs=None, resolved_subasm_path=None, prefer_plane=False, direct_edge_coords=False, auto_dimension_sketches=False, fully_define_sketches=False, disable_sketch_batch=False, graph_schema_version=None, fillet_policy=None, watch_targets=None, nested_child_features=None):
     ntype = node["type"]
     if ntype == "box":
         return lowering.lower_box(node)
@@ -2846,6 +2876,9 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
                     raise FeatureError("mate side references nested component path '%s' whose root node '%s' "
                                        "has no recorded runtime component name" % (cid, root_id),
                                        code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
+                child_map = (nested_child_features or {}).get(root_id) or {}
+                if child_rel in child_map:
+                    child_rel = child_map[child_rel]
                 comp_name = "%s/%s" % (root_name, child_rel)
             else:
                 comp_name = node_features.get(cid)
@@ -2878,6 +2911,9 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
                     raise FeatureError("belt_chain pulley references nested component path '%s' whose root node '%s' "
                                        "has no recorded runtime component name" % (cid, root_id),
                                        code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
+                child_map = (nested_child_features or {}).get(root_id) or {}
+                if child_rel in child_map:
+                    child_rel = child_map[child_rel]
                 comp_name = "%s/%s" % (root_name, child_rel)
             else:
                 comp_name = node_features.get(cid)

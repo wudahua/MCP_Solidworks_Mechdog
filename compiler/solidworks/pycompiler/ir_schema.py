@@ -477,14 +477,45 @@ def normalize_crosscad_ir(graph):
             if isinstance(n, dict) and n.get("type") == "component" and n.get("id")
         }
         for n in out.get("nodes") or []:
-            if not isinstance(n, dict) or n.get("type") != "mate" or n.get("mate_type") != "lock":
+            if not isinstance(n, dict) or n.get("type") != "mate":
                 continue
             sides = n.get("sides")
-            if isinstance(sides, list) and len(sides) == 1 and isinstance(sides[0], dict):
+            if n.get("mate_type") == "lock" and isinstance(sides, list) and len(sides) == 1 and isinstance(sides[0], dict):
                 s0 = sides[0]
                 cid = s0.get("component")
                 if cid in comp_by_id and (s0.get("kind") == "component" or s0.get("anchor") is None):
                     comp_by_id[cid]["fixed"] = True
+            # CrossCAD-IR PR #40: infer canonical SW datum ('front'/'top'/'right') for origin
+            # datum_plane anchors expressed via unit normal `dir` instead of explicit `datum`.
+            if isinstance(sides, list):
+                for s in sides:
+                    if not isinstance(s, dict):
+                        continue
+                    anc = s.get("anchor")
+                    if (
+                        isinstance(anc, dict)
+                        and anc.get("kind") == "datum_plane"
+                        and anc.get("datum") not in DATUMS
+                    ):
+                        near = anc.get("near")
+                        dvec = anc.get("dir")
+                        if (
+                            isinstance(near, list) and len(near) >= 3
+                            and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in near[:3])
+                            and max(abs(float(v)) for v in near[:3]) <= 1e-6
+                            and isinstance(dvec, list) and len(dvec) >= 3
+                            and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in dvec[:3])
+                        ):
+                            dx, dy, dz = float(dvec[0]), float(dvec[1]), float(dvec[2])
+                            nlen = math.sqrt(dx * dx + dy * dy + dz * dz)
+                            if nlen > 1e-9:
+                                ux, uy, uz = abs(dx) / nlen, abs(dy) / nlen, abs(dz) / nlen
+                                if uz >= 0.999:
+                                    anc["datum"] = "front"
+                                elif uy >= 0.999:
+                                    anc["datum"] = "top"
+                                elif ux >= 0.999:
+                                    anc["datum"] = "right"
     return out
 
 

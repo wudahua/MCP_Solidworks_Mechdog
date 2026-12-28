@@ -266,6 +266,84 @@ class TestP2AAssemblyMetrics(unittest.TestCase):
         )
         self.assertEqual(ev["assembly_metrics"], am)
 
+    def test_pr40_datum_plane_dir_inference_and_nested_child_id_mapping(self) -> None:
+        compiler_dir = REPO_ROOT / "compiler" / "solidworks"
+        if str(compiler_dir) not in sys.path:
+            sys.path.insert(0, str(compiler_dir))
+        from unittest import mock
+        from pycompiler import compiler as comp_mod
+        from pycompiler.ir_schema import normalize_crosscad_ir, validate
+
+        asm_ir = {
+            "schema_version": "crosscad-ir/1.2",
+            "document_type": "assembly",
+            "units": "meters",
+            "extrude_direction_basis": "sketch_frame",
+            "nodes": [
+                {"id": "base_1", "type": "component", "source": {"path": "parts/base.sldprt"}, "transform": [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]},
+                {"id": "sub_1", "type": "component", "source": {"path": "assemblies/sub.sldasm"}, "transform": [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0.01, 1]},
+                {
+                    "id": "m_yz", "type": "mate", "mate_type": "coincident",
+                    "sides": [
+                        {"component": "base_1", "kind": "datum_plane", "anchor": {"kind": "datum_plane", "near": [0, 0, 0], "dir": [1, 0, 0]}},
+                        {"component": "sub_1/blk_1", "kind": "datum_plane", "anchor": {"kind": "datum_plane", "near": [0, 0, 0], "dir": [1, 0, 0]}},
+                    ],
+                },
+                {
+                    "id": "m_zx", "type": "mate", "mate_type": "coincident",
+                    "sides": [
+                        {"component": "base_1", "kind": "datum_plane", "anchor": {"kind": "datum_plane", "near": [0, 0, 0], "dir": [0, 1, 0]}},
+                        {"component": "sub_1/blk_1", "kind": "datum_plane", "anchor": {"kind": "datum_plane", "near": [0, 0, 0], "dir": [0, 1, 0]}},
+                    ],
+                },
+                {
+                    "id": "m_xy", "type": "mate", "mate_type": "distance", "value": 0.01,
+                    "sides": [
+                        {"component": "base_1", "kind": "datum_plane", "anchor": {"kind": "datum_plane", "near": [0, 0, 0], "dir": [0, 0, 1]}},
+                        {"component": "sub_1/blk_1", "kind": "datum_plane", "anchor": {"kind": "datum_plane", "near": [0, 0, 0], "dir": [0, 0, 1]}},
+                    ],
+                },
+            ],
+        }
+        norm = normalize_crosscad_ir(asm_ir)
+        self.assertEqual(norm["nodes"][2]["sides"][0]["anchor"]["datum"], "right")
+        self.assertEqual(norm["nodes"][3]["sides"][0]["anchor"]["datum"], "top")
+        self.assertEqual(norm["nodes"][4]["sides"][0]["anchor"]["datum"], "front")
+        self.assertEqual(validate(asm_ir), [])
+
+        # Confirm nested child IR node id translates to runtime Name2, while raw runtime names pass through unchanged.
+        seen_comps = []
+
+        def _fake_resolve(_port, _sv, comp_name, _anc, **_kw):
+            seen_comps.append(comp_name)
+            return "datum_plane", 0
+
+        with mock.patch.object(comp_mod, "resolve_component_entity_by_anchor", side_effect=_fake_resolve):
+            comp_mod._plan_node(
+                None,
+                norm["nodes"][2],
+                0,
+                {"base_1": "base-1", "sub_1": "sub_1_abc-1"},
+                nested_child_features={"sub_1": {"blk_1": "sub_block_xyz-1"}},
+            )
+            comp_mod._plan_node(
+                None,
+                {
+                    "id": "m_raw", "type": "mate", "mate_type": "coincident",
+                    "sides": [
+                        {"component": "base_1", "kind": "datum_plane", "anchor": {"kind": "datum_plane", "datum": "front"}},
+                        {"component": "sub_1/PCB_txt-1", "kind": "datum_plane", "anchor": {"kind": "datum_plane", "datum": "front"}},
+                    ],
+                },
+                0,
+                {"base_1": "base-1", "sub_1": "sub_1_abc-1"},
+                nested_child_features={"sub_1": {"blk_1": "sub_block_xyz-1"}},
+            )
+        self.assertEqual(
+            seen_comps,
+            ["base-1", "sub_1_abc-1/sub_block_xyz-1", "base-1", "sub_1_abc-1/PCB_txt-1"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
