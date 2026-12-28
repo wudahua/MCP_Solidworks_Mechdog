@@ -6966,6 +6966,38 @@ namespace SolidworksExecution.Services
                                             }
                                             catch { }
                                         }
+                                        // v0.33.3: SW2026 can report closed circular hole edges as BCURVE/SPCURVE
+                                        // (edgeKind == "spline"/"other") instead of CIRCLE_TYPE. Verify geometry
+                                        // with seam + midpoint + quarter-point before emitting center/radius/axis.
+                                        else if (chord <= 1e-6 && len > 0.0 && (edgeKind == "spline" || edgeKind == "other") && midPt != null)
+                                        {
+                                            double cx = (sp[0] + midPt[0]) / 2.0;
+                                            double cy = (sp[1] + midPt[1]) / 2.0;
+                                            double cz = (sp[2] + midPt[2]) / 2.0;
+                                            double ddx = sp[0] - midPt[0], ddy = sp[1] - midPt[1], ddz = sp[2] - midPt[2];
+                                            double rad = Math.Sqrt(ddx * ddx + ddy * ddy + ddz * ddz) / 2.0;
+                                            if (rad > 1e-6 && Math.Abs(len - 2.0 * Math.PI * rad) <= Math.Max(1e-4, 0.02 * len))
+                                            {
+                                                var qPt = edge.Evaluate2(uMin + (uMax - uMin) * 0.25, 0) as double[];
+                                                if (qPt != null && qPt.Length >= 3)
+                                                {
+                                                    double qx = qPt[0] - cx, qy = qPt[1] - cy, qz = qPt[2] - cz;
+                                                    double qRad = Math.Sqrt(qx * qx + qy * qy + qz * qz);
+                                                    if (Math.Abs(qRad - rad) <= Math.Max(5e-5, 0.01 * rad))
+                                                    {
+                                                        ej["center"] = new JArray(R6(cx), R6(cy), R6(cz));
+                                                        ej["radius"] = R6(rad);
+                                                        double sx = sp[0] - cx, sy = sp[1] - cy, sz = sp[2] - cz;
+                                                        double nx = sy * qz - sz * qy;
+                                                        double ny = sz * qx - sx * qz;
+                                                        double nz = sx * qy - sy * qx;
+                                                        double nLen = Math.Sqrt(nx * nx + ny * ny + nz * nz);
+                                                        if (nLen > 1e-12)
+                                                            ej["axis"] = new JArray(R6(nx / nLen), R6(ny / nLen), R6(nz / nLen));
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                     catch { }
                                 }

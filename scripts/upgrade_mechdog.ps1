@@ -25,6 +25,7 @@ param(
     [string]$Version = "latest",
     [string]$Repo = "wudahua/MCP_Solidworks_Mechdog",
     [switch]$SkipGitPull,
+    [switch]$SkipPipSync,
     [switch]$SkipDoctor,
     [switch]$AllowVersionMismatch
 )
@@ -113,6 +114,27 @@ if (-not $SkipGitPull) {
     }
 } else {
     Write-Step "2/6 Skipping git pull (-SkipGitPull)"
+}
+
+if (-not $SkipPipSync) {
+    Write-Step "2.5/6 Syncing Python dependencies (requirements.txt)"
+    $VenvPythonSync = Join-Path $RepoRoot ".venv\Scripts\python.exe"
+    $PythonSyncExe = if (Test-Path $VenvPythonSync) { $VenvPythonSync } else { "python" }
+    $ReqFile = Join-Path $RepoRoot "requirements.txt"
+    if (Test-Path $ReqFile) {
+        try {
+            & $PythonSyncExe -m pip install -r $ReqFile
+            if ($LASTEXITCODE -ne 0) {
+                Write-Warning "pip install -r requirements.txt exited with code $LASTEXITCODE. If offline, re-run manually: $PythonSyncExe -m pip install -r `"$ReqFile`""
+            }
+        } catch {
+            Write-Warning "Failed to sync Python dependencies: $($_.Exception.Message). Re-run manually: $PythonSyncExe -m pip install -r `"$ReqFile`""
+        }
+    } else {
+        Write-Host "requirements.txt not found; skipping Python dependency sync."
+    }
+} else {
+    Write-Step "2.5/6 Skipping Python dependency sync (-SkipPipSync)"
 }
 
 Write-Step "3/6 Resolving release tag & downloading assets from $Repo"

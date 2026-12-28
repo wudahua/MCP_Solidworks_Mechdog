@@ -255,6 +255,10 @@ COMMANDS: list[tuple[str, list[str]]] = [
         "feedback_fixes_v0332",
         [str(ROOT / "adapters/claude/tests/test_v0332_feedback_fixes.py")],
     ),
+    (
+        "sw2026_s09_and_benchmark_v0333",
+        [str(ROOT / "adapters/claude/tests/test_v0333_sw2026_s09_and_benchmark.py")],
+    ),
 ]
 
 

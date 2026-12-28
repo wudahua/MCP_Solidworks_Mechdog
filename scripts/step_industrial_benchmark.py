@@ -16,6 +16,7 @@ import argparse
 import json
 import math
 import os
+import shutil
 import sys
 import tempfile
 import time
@@ -30,6 +31,7 @@ for _p in (str(_CLAUDE_DIR), str(_PLANNER_DIR), str(_COMPILER_DIR)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+import execution_client  # noqa: E402
 import server  # noqa: E402
 from step_reverse.corpus import BENCHMARK_PARTS  # noqa: E402
 from step_reverse.pipeline import run_step_to_sldprt  # noqa: E402
@@ -257,7 +259,24 @@ EXTERNAL_REAL_MODELS: List[Dict[str, str]] = [
 ]
 
 
+def _detect_sw_version() -> str:
+    try:
+        health = execution_client.get_health()
+        ver = health.get("swVersion")
+        if ver:
+            return str(ver)
+    except Exception:
+        pass
+    return "unknown"
+
+
 def _close_all_docs() -> None:
+    try:
+        resp = server._call_raw("close_document", {"close_all": True, "save": False})
+        if isinstance(resp, dict) and resp.get("status") == "COMPLETED":
+            return
+    except Exception:
+        pass
     try:
         raw = server._call_raw("list_documents", {})
         feats = (raw.get("cadState") or {}).get("features") or []
@@ -308,7 +327,7 @@ def _summarize_step_report(sample_id: str, category: str, q_ms: float, q_res: Di
     }
 
 
-def _run_parametric_sample(spec: Dict[str, Any], work_dir: Path) -> Dict[str, Any]:
+def _run_parametric_sample(spec: Dict[str, Any], work_dir: Path, sw_version: str) -> Dict[str, Any]:
     sid = spec["id"]
     ref_part = work_dir / f"{sid}_ref.SLDPRT"
     step_file = work_dir / f"{sid}.STEP"
@@ -354,15 +373,29 @@ def _run_parametric_sample(spec: Dict[str, Any], work_dir: Path) -> Dict[str, An
         reference_sldprt=str(ref_part),
         sketch_mode="fully_defined",
         verify_gates=True,
-        sw_version="32.4.0",
+        sw_version=sw_version,
     )
     _close_all_docs()
     return _summarize_step_report(sid, spec["category"], q_ms, q_res, rep)
 
 
-def _run_external_sample(spec: Dict[str, str], work_dir: Path) -> Dict[str, Any]:
+def _run_external_sample(spec: Dict[str, str], work_dir: Path, sw_version: str, external_dir: str = "") -> Dict[str, Any]:
     sid = spec["id"]
     src_path = Path(spec["path"])
+    if external_dir and not src_path.is_file():
+        # Match by relative tail under external_dir override if author root doesn't exist locally.
+        marker = "测试用例"
+        raw_p = spec["path"]
+        idx = raw_p.find(marker)
+        if idx >= 0:
+            tail = raw_p[idx + len(marker):].lstrip("\\/")
+            cand = Path(external_dir) / tail
+            if cand.is_file():
+                src_path = cand
+        if not src_path.is_file():
+            cand_flat = Path(external_dir) / src_path.name
+            if cand_flat.is_file():
+                src_path = cand_flat
     if not src_path.is_file():
         return {"id": sid, "category": spec["kind"], "achieved_level": "MISSING_FILE", "path": str(src_path)}
 
@@ -408,7 +441,7 @@ def _run_external_sample(spec: Dict[str, str], work_dir: Path) -> Dict[str, Any]
         reference_sldprt=str(src_path),
         sketch_mode="fully_defined",
         verify_gates=True,
-        sw_version="32.4.0",
+        sw_version=sw_version,
     )
     _close_all_docs()
     return _summarize_step_report(sid, "real_sldprt_to_step", q_ms, q_res, rep)
@@ -418,6 +451,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Run 16-sample industrial STEP reverse benchmark on live SolidWorks.")
     parser.add_argument("--out-json", default=str(_REPO_ROOT / "docs" / "step-reverse-benchmark-v0.33.0-sw2024.json"))
     parser.add_argument("--only", default="", help="Comma-separated sample IDs to run.")
+    parser.add_argument("--skip-external", action="store_true", help="Skip EXTERNAL_REAL_MODELS samples.")
+    parser.add_argument(
+        "--external-dir",
+        default=os.getenv("MECHDOG_EXTERNAL_TEST_DIR", ""),
+        help="Optional root directory overriding external real model paths (or set MECHDOG_EXTERNAL_TEST_DIR).",
+    )
     args = parser.parse_args()
 
     selected = {x.strip() for x in args.only.split(",") if x.strip()} if args.only else None
@@ -428,42 +467,75 @@ def main() -> int:
         print("ERROR: SolidWorks is not attached/ready.", file=sys.stderr)
         return 2
 
+    sw_version = _detect_sw_version()
     all_param = list(BENCHMARK_PARTS) + EXTENDED_INDUSTRIAL_PARTS
     results: List[Dict[str, Any]] = []
     t_all = time.monotonic()
 
-    with tempfile.TemporaryDirectory(prefix="mechdog_step_bench_") as td:
-        work_dir = Path(td)
+    work_dir = Path(tempfile.mkdtemp(prefix="mechdog_step_bench_"))
+    try:
         for spec in all_param:
             if selected and spec["id"] not in selected:
                 continue
             print(f"=== {spec['id']} ({spec['category']}) ===", flush=True)
-            row = _run_parametric_sample(spec, work_dir)
+            try:
+                row = _run_parametric_sample(spec, work_dir, sw_version)
+            except Exception as ex:
+                _close_all_docs()
+                row = {
+                    "id": spec["id"],
+                    "category": spec["category"],
+                    "route": "exception",
+                    "supported": False,
+                    "achieved_level": "EXCEPTION",
+                    "error": f"{type(ex).__name__}: {ex}"[:500],
+                }
             print(
                 f"  -> level={row.get('achieved_level')} route={row.get('route')} "
                 f"q={row.get('quiddity_ms')}ms verdict={row.get('geometry_verdict')} "
                 f"dV={row.get('dV')} E={row.get('gate_e')} F={row.get('gate_f')} "
-                f"t={row.get('elapsed_s')}s lims={row.get('limitations')}",
+                f"t={row.get('elapsed_s')}s lims={row.get('limitations')}"
+                + (f" err={row.get('error')}" if row.get("error") else ""),
                 flush=True,
             )
             results.append(row)
 
-        for spec in EXTERNAL_REAL_MODELS:
-            if selected and spec["id"] not in selected:
-                continue
-            print(f"=== {spec['id']} ({spec['kind']}) ===", flush=True)
-            row = _run_external_sample(spec, work_dir)
-            print(f"  -> {json.dumps(row, ensure_ascii=False)}", flush=True)
-            results.append(row)
+        if not args.skip_external:
+            for spec in EXTERNAL_REAL_MODELS:
+                if selected and spec["id"] not in selected:
+                    continue
+                print(f"=== {spec['id']} ({spec['kind']}) ===", flush=True)
+                try:
+                    row = _run_external_sample(spec, work_dir, sw_version, external_dir=args.external_dir)
+                except Exception as ex:
+                    _close_all_docs()
+                    row = {
+                        "id": spec["id"],
+                        "category": spec["kind"],
+                        "route": "exception",
+                        "supported": False,
+                        "achieved_level": "EXCEPTION",
+                        "error": f"{type(ex).__name__}: {ex}"[:500],
+                    }
+                print(f"  -> {json.dumps(row, ensure_ascii=False)}", flush=True)
+                results.append(row)
+    finally:
+        # Always close SolidWorks documents BEFORE removing temp dir so Windows releases file locks.
+        _close_all_docs()
+        time.sleep(0.3)
+        shutil.rmtree(work_dir, ignore_errors=True)
 
-    _close_all_docs()
     out_path = Path(args.out_json)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "benchmark": "step_industrial_16_v0330",
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-        "sw_version": "32.4.0",
-        "mcp_version": server._repo_version() if hasattr(server, "_repo_version") else "0.32.0",
+        "sw_version": sw_version,
+        "mcp_version": (
+            (_REPO_ROOT / "VERSION").read_text(encoding="utf-8").strip()
+            if (_REPO_ROOT / "VERSION").is_file()
+            else (server._repo_version() if hasattr(server, "_repo_version") else "unknown")
+        ),
         "total_samples": len(results),
         "total_elapsed_s": round(time.monotonic() - t_all, 2),
         "summary": {
@@ -471,9 +543,10 @@ def main() -> int:
             "L4": sum(1 for r in results if r.get("achieved_level") == "L4"),
             "L3_OR_PARTIAL": sum(1 for r in results if r.get("achieved_level") == "L3_OR_PARTIAL"),
             "SKELETON_READY": sum(1 for r in results if r.get("achieved_level") == "SKELETON_READY"),
+            "MISSING_FILE": sum(1 for r in results if r.get("achieved_level") == "MISSING_FILE"),
             "FAIL_OR_UNSUPPORTED": sum(
                 1 for r in results
-                if r.get("achieved_level") not in ("L5", "L4", "L3_OR_PARTIAL", "SKELETON_READY")
+                if r.get("achieved_level") not in ("L5", "L4", "L3_OR_PARTIAL", "SKELETON_READY", "MISSING_FILE")
             ),
         },
         "results": results,

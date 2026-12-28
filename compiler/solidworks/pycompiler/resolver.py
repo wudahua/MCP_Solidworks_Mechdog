@@ -960,16 +960,34 @@ def resolve_edges_by_anchor(port, state_version, anchors, node_id=None, allow_co
         in_ball = [(d, i, clen, alen, ekind)
                    for (i, m, clen, alen, ekind, _c, _r, _ax, _s, _en) in mids
                    for d in (_dist3(near, m),) if d <= _EDGE_TOL]
-        # v0.3.7: full-circle antipodal / on-rim fallback — if midpoint didn't hit because SW parameterized
-        # the closed circle opposite the anchor, match a circle whose rim passes through `near` within tol.
+        # v0.3.7 + v0.33.3: full-circle antipodal / on-rim fallback — if midpoint didn't hit because SW
+        # parameterized the closed circle opposite the anchor (or SW2026 reported a closed circular edge
+        # as kind="spline"), match a closed circle/circular-spline whose seam or rim passes through `near`.
         if not in_ball:
             rim_hits = []
-            for (i, _m, clen, alen, ekind, center, radius, axis, _s, _en) in mids:
-                if ekind != "circle" or center is None or radius is None:
-                    continue
-                rd = _circle_rim_dist(near, center, radius, axis)
-                if rd is not None and rd <= _EDGE_TOL:
-                    rim_hits.append((rd, i, clen, alen, ekind))
+            for (i, m, clen, alen, ekind, center, radius, axis, s_pt, _en) in mids:
+                ek_low = str(ekind or "").lower()
+                if ek_low in ("circle", "spline", "other") and center is not None and radius is not None:
+                    rd = _circle_rim_dist(near, center, radius, axis)
+                    if rd is not None and rd <= _EDGE_TOL:
+                        rim_hits.append((rd, i, clen, alen, ekind))
+                        continue
+                # Fallback for older C# binaries that didn't emit center/radius on closed circular splines.
+                if ek_low in ("spline", "other") and clen is not None and clen <= 1e-6 and s_pt is not None:
+                    d_seam = _dist3(near, s_pt)
+                    if d_seam <= _EDGE_TOL:
+                        rim_hits.append((d_seam, i, clen, alen, ekind))
+                        continue
+                    if alen is not None and alen > 1e-6:
+                        diam = _dist3(s_pt, m)
+                        if diam > 1e-6 and abs(alen - math.pi * diam) <= max(1e-4, 0.02 * alen):
+                            inferred_center = [
+                                (float(s_pt[j]) + float(m[j])) / 2.0 for j in range(3)
+                            ]
+                            inferred_radius = diam / 2.0
+                            rd = _circle_rim_dist(near, inferred_center, inferred_radius, axis)
+                            if rd is not None and rd <= _EDGE_TOL:
+                                rim_hits.append((rd, i, clen, alen, ekind))
             if rim_hits:
                 in_ball = rim_hits
         # SW-02 / CrossCAD-IR v1.2: line on-segment fallback — CrossCAD-IR anchors (`near`) may lie
