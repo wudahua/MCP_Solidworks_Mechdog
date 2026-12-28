@@ -1,6 +1,6 @@
 # MCP_Solidworks_Mechdog v1.0 契约冻结清单
 
-> 基线版本：`v0.33.0+`（2026-12-28，面向 `v1.0.0` 正式冻结）  
+> 基线版本：`v0.33.1`（2026-12-28，面向 `v1.0.0` 正式冻结）  
 > 权威校验源：`execution/solidworks/contracts/tool-schemas.json`、`adapters/claude/server.py`、`compiler/solidworks/pycompiler/ir_schema.py`（受 `test_schema_contract.py` 与 57 项离线门禁强制守护）
 
 ---
@@ -94,7 +94,7 @@
 | `EXTRUDE_DIRECTION_BASES` | 2 | `sketch_frame`, `canonical_datum` |
 | `DATUMS` | 3 | `front`, `top`, `right` |
 
-### 3.3 PR #25 互通语义定案（`v0.33.0+`）
+### 3.3 PR #25 互通语义定案（`v0.33.1`）
 
 - **CrossCAD `rib` 节点**：导入时自动将 `symmetric` 映射为 `two_sided`，且除显式 `mode="from_side"` 外默认 `is_norm_to_sketch=true`。
 - **单侧 `mate(mate_type="lock")`**：`sides=[{component, kind="component"}]` 自动提升为目标组件 `fixed=true`，编译期记为 `grounded_via_component_fixed`（零冗余配合操作）。

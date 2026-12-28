@@ -1,23 +1,23 @@
-# MCP_Solidworks_Mechdog 跨版本 24 项实机冒烟测试基线（`v0.33.0`）
+# MCP_Solidworks_Mechdog 跨版本 24 项实机冒烟测试基线（`v0.33.1`）
 
-本基线对应官方实机冒烟脚本 `scripts/live_smoke_suite.py`（`T1`–`T24` 共 **24 项**）与一键离线门禁脚本 `scripts/crosscad_offline_gate.py`（**56 项**含 R9 工作树零污染校验），用于在 **SolidWorks 2024 SP4 / 2025 SP5 / 2026 SP0** 实机上捕获离线单测无法覆盖的 COM/API 回归。
+本基线对应官方实机冒烟脚本 `scripts/live_smoke_suite.py`（`T1`–`T24` 共 **24 项**）与一键离线门禁脚本 `scripts/crosscad_offline_gate.py`（**57 项**含 R9 工作树零污染校验），用于在 **SolidWorks 2024 SP4 / 2025 SP5 / 2026 SP0** 实机上捕获离线单测无法覆盖的 COM/API 回归。
 
 ## 1. 标准执行命令
 
 ```powershell
-# 1) 一键离线全量门禁（56 项：单测 + 编译器 + 三套契约 + 历代专项 + PR #3 8 套专项 + v0.33.0 工业 STEP 专项 + R9 工作树零污染）
+# 1) 一键离线全量门禁（57 项：单测 + 编译器 + 三套契约 + 历代专项 + PR #3 8 套专项 + v0.33.0 工业 STEP 专项 + PR #25 CATIA 互通专项 + R9 工作树零污染）
 .venv\Scripts\python.exe scripts\crosscad_offline_gate.py --json-out offline_gate_report.json
 
 # 2) 确保 SolidWorks 已启动（或允许 ensure_ready 自动冷启动），运行 24 项真机冒烟
-.venv\Scripts\python.exe scripts\live_smoke_suite.py --json-out docs\live-smoke-baseline-v0.33.0-sw2024.json
+.venv\Scripts\python.exe scripts\live_smoke_suite.py --json-out docs\live-smoke-baseline-v0.33.1-sw2024.json
 
 # 仅跑指定用例（例如最新扩充的 T20-T24 护城河项）
 .venv\Scripts\python.exe scripts\live_smoke_suite.py --only T20,T21,T22,T23,T24
 ```
 
-> 离线契约与单测基线（`v0.33.0`，2026-12-28 实测全绿）：
-> - `scripts/crosscad_offline_gate.py`：**56 / 56 PASS**（含 `worktree_clean_after_tests`、PR #3 全部 8 套专项、PR #4 消费端回归、`test_v0330_step_industrial_fixes`、AST 未定义全局名扫描与 CrossCAD-IR L1 子进程合规测试）
-> - `adapters/claude/tests/test_schema_contract.py`：**85 工具 / 14 资源 + 2 模板 / `VERSION=0.33.0` / `find_doc_drift()` 自动枚举门禁全绿**
+> 离线契约与单测基线（`v0.33.1`，2026-12-28 实测全绿）：
+> - `scripts/crosscad_offline_gate.py`：**57 / 57 PASS**（含 `worktree_clean_after_tests`、PR #3 全部 8 套专项、PR #4 消费端回归、`test_v0330_step_industrial_fixes`、`test_v0340_pr25_catia_interop`、AST 未定义全局名扫描与 CrossCAD-IR L1 子进程合规测试）
+> - `adapters/claude/tests/test_schema_contract.py`：**85 工具 / 14 资源 + 2 模板 / `VERSION=0.33.1` / `find_doc_drift()` 自动枚举门禁全绿**
 > - `compiler/solidworks/pycompiler/tests/test_ir_schema_contract.py`：**28 词表组 / 220 词元同步**
 > - `cad-planner/drawing/tests/test_draw_contract.py`：**10 组 / 37 词元同步**
 
@@ -52,8 +52,9 @@
 | **T23** | `hide_sketches_and_planes_and_clean_capture` | **`v0.27.0` `hide_sketches_and_planes=True` 幂等隐藏与无杂线清选截图** | ✅ PASS (`6.11s`, `2->0 sketches, 40KB`) | 待测 | 待测 | 首次隐藏 2 个草图、二次幂等为 0、`hide_all_types=False` 截图正常 |
 | **T24** | `crosscad_directions` | **`v0.32.0`（PR #3）`ir_frame` 旋转轴选择与双向拉伸读回** | ✅ PASS (`7.67s`, `revolve_cx=0.03, extrude_cz=-0.01`) | 待测 | 待测 | 校验多构造线精确轴回读与 `depth2` / `through_all_both` 双向终止条件 |
 
-- **SW2024 SP4 `v0.33.0` 原始 JSON 证据**：`docs/live-smoke-baseline-v0.33.0-sw2024.json`（**24/24 PASS**，2026-12-28）。
+- **SW2024 SP4 `v0.33.1` 原始 JSON 证据**：`docs/live-smoke-baseline-v0.33.1-sw2024.json`（**24/24 PASS**，2026-12-28）。
 - **历史基线归档**：
+  - `docs/live-smoke-baseline-v0.33.0-sw2024.json`（24/24 PASS，2026-12-28）
   - `docs/live-smoke-baseline-v0.32.0-sw2024.json`（24/24 PASS，2026-12-28）
   - `docs/live-smoke-baseline-v0.31.1-sw2024.json`（23/23 PASS，2026-12-28）
   - `docs/live-smoke-baseline-v0.31.0-sw2024.json`（23/23 PASS，2026-12-28）
