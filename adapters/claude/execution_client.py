@@ -11,6 +11,7 @@ from config import (
     ENSURE_ENDPOINT,
     HTTP_TIMEOUT,
     MATE_HTTP_TIMEOUT,
+    SWEEP_HTTP_TIMEOUT,
     ENSURE_TIMEOUT,
     CONNECT_TIMEOUT,
     EXECUTION_EXE_PATH,
@@ -299,11 +300,21 @@ def call_tool(tool_name: str, operation_id: str, state_version: int, params: dic
         "close_document",
         "analyze_assembly",
     )
-    effective_timeout = MATE_HTTP_TIMEOUT if tool_name in LONG_OP_TOOLS else HTTP_TIMEOUT
+    if tool_name == "extrude_feature" and isinstance(params, dict) and params.get("feature_type") == "sweep":
+        effective_timeout = SWEEP_HTTP_TIMEOUT
+    else:
+        effective_timeout = MATE_HTTP_TIMEOUT if tool_name in LONG_OP_TOOLS else HTTP_TIMEOUT
 
     def _do():
         with _http_client(timeout=effective_timeout) as client:
             return client.post(EXECUTE_ENDPOINT, json=payload)
+
+    _STA_RECOVERY_HINT = (
+        "SolidWorks runs COM on a single STA thread (no in-flight cancel). "
+        "Poll get_operation_status; if sldworks_responding=false or hung on a helical cut, "
+        "terminate SLDWORKS.exe and call ensure_ready() before retrying with "
+        "near_tangent_policy='snap' or via_boss_then_subtract=true."
+    )
 
     try:
         response = _request_with_autostart(_do, tool_name)
@@ -313,9 +324,15 @@ def call_tool(tool_name: str, operation_id: str, state_version: int, params: dic
         r_status = receipt.get("status")
         if r_status in ("COMPLETED", "FAILED", "DUPLICATE"):
             return receipt
+        extra = ""
+        if isinstance(receipt, dict):
+            if receipt.get("elapsed_s") is not None:
+                extra += f" elapsed_s={receipt['elapsed_s']}"
+            if receipt.get("sldworks_responding") is not None:
+                extra += f" sldworks_responding={receipt['sldworks_responding']}"
         raise UnconfirmedOperationError(
             f"Unconfirmed {tool_name} after {type(exc).__name__}; operation_id={operation_id} "
-            f"status={r_status}. Check get_operation_status before retrying.",
+            f"status={r_status}{extra}. {_STA_RECOVERY_HINT}",
             operation_id=operation_id,
             tool_name=tool_name,
             receipt_status=str(r_status or "UNKNOWN"),

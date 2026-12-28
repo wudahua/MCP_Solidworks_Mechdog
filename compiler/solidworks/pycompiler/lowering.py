@@ -525,6 +525,8 @@ def lower_sweep(node, guide_names=None):
         params["profile_sketch"] = node_feature(node["sketch"])
     if node.get("operation") == "cut":
         params["operation"] = "cut"
+        if node.get("via_boss_then_subtract") is True:
+            params["via_boss_then_subtract"] = True
     if node.get("circular_diameter") is not None:
         params["circular_diameter"] = float(node["circular_diameter"])
     if guide_names:

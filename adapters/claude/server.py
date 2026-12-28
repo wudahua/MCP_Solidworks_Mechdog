@@ -1066,6 +1066,7 @@ def extrude_feature(
     twist_ctrl: str = "",
     twist_angle: float = 0.0,
     target_bodies: str = "",
+    via_boss_then_subtract: bool = False,
 ) -> str:
     """Extrude/feature the active sketch profile.
     feature_type='boss' (default): solid extrusion, requires depth.
@@ -1163,6 +1164,8 @@ def extrude_feature(
         params["allow_direction_recovery"] = False
     if feature_type in ("revolve", "sweep") and operation == "cut":
         params["operation"] = "cut"
+    if feature_type == "sweep" and operation == "cut" and via_boss_then_subtract:
+        params["via_boss_then_subtract"] = True
     if thin:
         params.update({
             "thin": True,
@@ -2110,7 +2113,16 @@ def get_operation_status(operation_id: str) -> str:
     """
     from execution_client import operation_status
     try:
-        return json.dumps(operation_status(operation_id), ensure_ascii=False)
+        res = operation_status(operation_id)
+        if isinstance(res, dict) and res.get("status") == "RUNNING" and not res.get("recovery_hint"):
+            res = dict(res)
+            res["recovery_hint"] = (
+                "SolidWorks runs COM on a single STA thread (no in-flight cancel). "
+                "Wait while sldworks_responding=true; if hung on a helical cut, "
+                "terminate SLDWORKS.exe and call ensure_ready() before retrying with "
+                "near_tangent_policy='snap' or via_boss_then_subtract=true."
+            )
+        return json.dumps(res, ensure_ascii=False)
     except ValueError as exc:
         return json.dumps(
             {"status": "INVALID_ID", "operationId": operation_id, "error": str(exc)},

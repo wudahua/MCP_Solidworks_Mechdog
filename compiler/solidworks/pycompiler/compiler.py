@@ -18,7 +18,15 @@ import time
 
 from . import lowering
 from .errors import FeatureError
-from .ir_schema import apply_ir_patch, check_sketch_geometry_warnings, is_crosscad_ir_schema, normalize_crosscad_ir, validate
+from .ir_schema import (
+    analyze_helical_sweep_near_tangent,
+    apply_ir_patch,
+    check_sketch_geometry_warnings,
+    is_crosscad_ir_schema,
+    normalize_crosscad_ir,
+    snap_helical_sweep_profile,
+    validate,
+)
 from .resolver import (resolve_center_on_face, resolve_component_entity_by_anchor,
                        resolve_edges_by_anchor, resolve_face_by_anchor, resolve_face_on_plane,
                        resolve_top_face)
@@ -1167,7 +1175,62 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
             if ew not in result.warnings:
                 result.warnings.append(ew)
 
-    nodes = graph["nodes"]
+    nodes = list(graph["nodes"])
+    # Helical sweep-cut near-tangent guard/snap (prevents InsertCutSwept5 kernel hangs on 40 nm–10 um gaps).
+    _pre_sweep_warnings = {}
+    for _sw_idx, _sw_node in enumerate(nodes):
+        if not isinstance(_sw_node, dict) or _sw_node.get("type") != "sweep" or _sw_node.get("operation") != "cut":
+            continue
+        _eps = float(_sw_node.get("near_tangent_eps") or 1.5e-5)
+        _nt = analyze_helical_sweep_near_tangent({"nodes": nodes}, _sw_node, eps=_eps)
+        if not _nt:
+            continue
+        _pol = _sw_node.get("near_tangent_policy")
+        if _pol is None:
+            if graph.get("auto_generated") is True:
+                _pol = "snap"
+            elif _sw_node.get("via_boss_then_subtract") is True:
+                _pol = "allow"
+            else:
+                _pol = "guard"
+        _sw_id = _sw_node.get("id") or f"nodes[{_sw_idx}]"
+        if _pol == "guard":
+            result.status = "FAILED"
+            result.error = {
+                "code": "PROFILE_PATH_NEAR_TANGENT_SNAP_REQUIRED",
+                "node_id": _sw_id,
+                "node_type": "sweep",
+                "message": (
+                    f"sweep cut '{_sw_id}' has {len(_nt['offending'])} profile vertex/vertices within "
+                    f"{_nt['min_gap_m']:.3e} m of helix '{_nt['helix_id']}' radius {_nt['helix_radius_m']:.6f} m "
+                    f"(eps={_eps:.3e} m). InsertCutSwept5 can hang on near-tangent boolean slivers. "
+                    "Set near_tangent_policy='snap', via_boss_then_subtract=true, or near_tangent_policy='allow'."
+                ),
+                "near_tangent": _nt,
+            }
+            result.elapsed_s = round(time.monotonic() - t_run_start, 3)
+            return result
+        if _pol == "snap":
+            _prof_id = _nt["profile_sketch_id"]
+            for _pi, _pn in enumerate(nodes):
+                if isinstance(_pn, dict) and _pn.get("id") == _prof_id:
+                    _snapped_sk, _scount = snap_helical_sweep_profile(_pn, _nt)
+                    nodes[_pi] = _snapped_sk
+                    _wmsg = (
+                        f"HELIX_NEAR_TANGENT_SNAPPED: snapped {_scount} vertex/vertices of sketch "
+                        f"'{_prof_id}' onto helix '{_nt['helix_id']}' radius {_nt['helix_radius_m']:.6f} m "
+                        f"(min_gap={_nt['min_gap_m']:.3e} m)"
+                    )
+                    result.warnings.append(f"node {_sw_id}: {_wmsg}")
+                    _pre_sweep_warnings.setdefault(_sw_id, []).append(_wmsg)
+                    break
+        elif _pol == "allow":
+            _wmsg = (
+                f"HELIX_NEAR_TANGENT_ALLOWED: {len(_nt['offending'])} vertex/vertices within "
+                f"{_nt['min_gap_m']:.3e} m of helix '{_nt['helix_id']}' radius {_nt['helix_radius_m']:.6f} m"
+            )
+            result.warnings.append(f"node {_sw_id}: {_wmsg}")
+            _pre_sweep_warnings.setdefault(_sw_id, []).append(_wmsg)
     result.nodes_total = len(nodes)
 
     # 2) Seed state_version from the authoritative source (also the basis for the post-run resync).
@@ -2405,8 +2468,20 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
             result.node_log.append(rec)
             result.status = "FAILED"
             result.resume_from_node = nid
+            err_msg_out = fe.message
+            if (
+                ntype == "extrude"
+                and fe.code == "EXTRUSION_FAILED"
+                and sketch_normal_flipped.get(node.get("sketch")) is True
+                and not rec.get("extrude_direction_compensated")
+            ):
+                err_msg_out += (
+                    " [hint: profile sketch landed on an anti-parallel face — pass ir_reversed from "
+                    "analyze_model(features), or set graph.compensate_flipped_face_normal=true / "
+                    "extrude_direction_basis='sketch_frame']"
+                )
             err_obj = {
-                "code": fe.code, "message": fe.message,
+                "code": fe.code, "message": err_msg_out,
                 "node_id": fe.node_id or nid, "node_type": ntype, "step": fe.step,
                 "last_completed_id": last_completed_id,
                 "last_completed_feature": node_features.get(last_completed_id) if last_completed_id else None,

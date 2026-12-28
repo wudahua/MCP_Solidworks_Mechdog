@@ -1235,6 +1235,16 @@ def validate(graph, *, require_sketch_frame=False, doc_registry=None):
                 errors.append("%s: 'twist_angle' must be a number (radians)." % label)
             if node.get("twist_turns") is not None and not _is_number(node.get("twist_turns")):
                 errors.append("%s: 'twist_turns' must be a number (revolutions)." % label)
+            if node.get("via_boss_then_subtract") is not None:
+                if not isinstance(node.get("via_boss_then_subtract"), bool):
+                    errors.append("%s: 'via_boss_then_subtract' must be a boolean." % label)
+                elif node.get("via_boss_then_subtract") is True and node.get("operation") != "cut":
+                    errors.append("%s: 'via_boss_then_subtract': true requires operation='cut'." % label)
+            ntp = node.get("near_tangent_policy")
+            if ntp is not None and ntp not in ("guard", "snap", "allow"):
+                errors.append("%s: 'near_tangent_policy' must be one of ('guard', 'snap', 'allow') (got %r)." % (label, ntp))
+            if node.get("near_tangent_eps") is not None and not _is_pos_number(node.get("near_tangent_eps")):
+                errors.append("%s: 'near_tangent_eps' must be a positive number (meters)." % label)
             _check_thin(node, label, errors)
 
         elif ntype == "linear_pattern":
@@ -2994,3 +3004,204 @@ def check_sketch_geometry_warnings(graph):
                     if isinstance(pobj, dict) and isinstance(pobj.get("profile"), list):
                         _check_profile_list_geometry("%s.profiles[%d]" % (nid, idx_p), pobj["profile"], warnings)
     return warnings
+
+
+_CANON_DATUM_BASIS = {
+    "front": ((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)),
+    "top": ((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 0.0, -1.0), (0.0, 1.0, 0.0)),
+    "right": ((0.0, 0.0, 0.0), (0.0, 0.0, -1.0), (0.0, 1.0, 0.0), (1.0, 0.0, 0.0)),
+}
+
+
+def _sketch_plane_frame_3d(sk_node):
+    """Return (origin, xdir, ydir, normal) unit basis tuples for a 2D sketch node, or None."""
+    if not isinstance(sk_node, dict):
+        return None
+    fr = sk_node.get("frame")
+    if not isinstance(fr, dict) and isinstance(sk_node.get("ref"), dict):
+        fr = sk_node["ref"].get("frame") or sk_node["ref"].get("plane")
+    if isinstance(fr, dict):
+        orig = fr.get("origin")
+        xd = fr.get("xdir")
+        yd = fr.get("ydir")
+        if _is_point3(orig) and _is_point3(xd) and _is_point3(yd):
+            lx = math.sqrt(sum(float(c) * float(c) for c in xd))
+            ly = math.sqrt(sum(float(c) * float(c) for c in yd))
+            if lx > 1e-12 and ly > 1e-12:
+                xu = (float(xd[0]) / lx, float(xd[1]) / lx, float(xd[2]) / lx)
+                yu = (float(yd[0]) / ly, float(yd[1]) / ly, float(yd[2]) / ly)
+                nx = xu[1] * yu[2] - xu[2] * yu[1]
+                ny = xu[2] * yu[0] - xu[0] * yu[2]
+                nz = xu[0] * yu[1] - xu[1] * yu[0]
+                ln = math.sqrt(nx * nx + ny * ny + nz * nz)
+                if ln > 1e-12:
+                    return (
+                        (float(orig[0]), float(orig[1]), float(orig[2])),
+                        xu,
+                        yu,
+                        (nx / ln, ny / ln, nz / ln),
+                    )
+    ref = sk_node.get("ref")
+    if isinstance(ref, dict):
+        dk = str(ref.get("datum") or "").strip().lower()
+        if dk in _CANON_DATUM_BASIS:
+            _, xu, yu, nu = _CANON_DATUM_BASIS[dk]
+            off = float(ref.get("offset") or 0.0) if _is_number(ref.get("offset")) else 0.0
+            return ((nu[0] * off, nu[1] * off, nu[2] * off), xu, yu, nu)
+    return None
+
+
+def _iter_profile_vertices_2d(profile):
+    """Yield (prim_index, field_spec, u, v) for editable 2D vertices in a sketch profile."""
+    if not isinstance(profile, list):
+        return
+    for pi, prim in enumerate(profile):
+        if not isinstance(prim, dict):
+            continue
+        kind = prim.get("kind")
+        if kind in ("line", "arc"):
+            for xk, yk in (("x1", "y1"), ("x2", "y2")):
+                if _is_number(prim.get(xk)) and _is_number(prim.get(yk)):
+                    yield pi, ("pair", xk, yk), float(prim[xk]), float(prim[yk])
+        elif kind == "arc_3point":
+            for xk, yk in (("x1", "y1"), ("xm", "ym"), ("x2", "y2")):
+                if _is_number(prim.get(xk)) and _is_number(prim.get(yk)):
+                    yield pi, ("pair", xk, yk), float(prim[xk]), float(prim[yk])
+        elif kind == "spline" and isinstance(prim.get("points"), list):
+            for si, pt in enumerate(prim["points"]):
+                if isinstance(pt, (list, tuple)) and len(pt) >= 2 and _is_number(pt[0]) and _is_number(pt[1]):
+                    yield pi, ("spline_pt", si), float(pt[0]), float(pt[1])
+        elif kind == "rectangle":
+            if _is_number(prim.get("cx")) and _is_number(prim.get("cy")) and _is_pos_number(prim.get("width")) and _is_pos_number(prim.get("height")):
+                cx, cy = float(prim["cx"]), float(prim["cy"])
+                hw, hh = float(prim["width"]) * 0.5, float(prim["height"]) * 0.5
+                for sx in (-1.0, 1.0):
+                    for sy in (-1.0, 1.0):
+                        yield pi, ("rect_corner", sx, sy), cx + sx * hw, cy + sy * hh
+
+
+def analyze_helical_sweep_near_tangent(graph, sweep_node, eps=1.5e-5):
+    """Detect profile vertices within (1e-12, eps] m radially of a helix sweep path cylinder.
+
+    InsertCutSwept5 can hang indefinitely on SolidWorks kernels when a sweep-cut profile sits
+    40 nm–10 um from the helix radius (near-tangent boolean sliver). Returns a dict summary
+    when offending vertices exist, or None otherwise.
+    """
+    if not isinstance(graph, dict) or not isinstance(sweep_node, dict):
+        return None
+    if sweep_node.get("type") != "sweep":
+        return None
+    path_id = sweep_node.get("path")
+    prof_id = sweep_node.get("sketch")
+    if not isinstance(path_id, str) or not isinstance(prof_id, str):
+        return None
+    by_id = {
+        n.get("id"): n
+        for n in (graph.get("nodes") or [])
+        if isinstance(n, dict) and n.get("id")
+    }
+    helix_node = by_id.get(path_id)
+    if not isinstance(helix_node, dict) or helix_node.get("type") != "helix":
+        return None
+    helix_sk = by_id.get(helix_node.get("sketch"))
+    prof_sk = by_id.get(prof_id)
+    h_frame = _sketch_plane_frame_3d(helix_sk)
+    p_frame = _sketch_plane_frame_3d(prof_sk)
+    if not h_frame or not p_frame:
+        return None
+    # Locate the circle primitive in the helix base sketch
+    circle = None
+    for prim in (helix_sk.get("profile") or []):
+        if isinstance(prim, dict) and prim.get("kind") == "circle":
+            circle = prim
+            break
+    if circle is None:
+        return None
+    diam = circle.get("diameter")
+    rad_val = circle.get("radius")
+    if _is_pos_number(diam):
+        r_h = float(diam) * 0.5
+    elif _is_pos_number(rad_val):
+        r_h = float(rad_val)
+    else:
+        return None
+    cx = float(circle.get("cx") or 0.0) if _is_number(circle.get("cx")) else 0.0
+    cy = float(circle.get("cy") or 0.0) if _is_number(circle.get("cy")) else 0.0
+    orig_h, x_h, y_h, n_h = h_frame
+    orig_p, x_p, y_p, _n_p = p_frame
+    c_3d = (
+        orig_h[0] + cx * x_h[0] + cy * y_h[0],
+        orig_h[1] + cx * x_h[1] + cy * y_h[1],
+        orig_h[2] + cx * x_h[2] + cy * y_h[2],
+    )
+    eps_f = float(eps)
+    offending = []
+    for pi, fspec, u, v in _iter_profile_vertices_2d(prof_sk.get("profile")):
+        p3 = (
+            orig_p[0] + u * x_p[0] + v * y_p[0],
+            orig_p[1] + u * x_p[1] + v * y_p[1],
+            orig_p[2] + u * x_p[2] + v * y_p[2],
+        )
+        dx, dy, dz = p3[0] - c_3d[0], p3[1] - c_3d[1], p3[2] - c_3d[2]
+        dn = dx * n_h[0] + dy * n_h[1] + dz * n_h[2]
+        rx, ry, rz = dx - dn * n_h[0], dy - dn * n_h[1], dz - dn * n_h[2]
+        r = math.sqrt(rx * rx + ry * ry + rz * rz)
+        gap = abs(r - r_h)
+        if 1e-12 < gap <= eps_f and r > 1e-12:
+            scale = (r_h - r) / r
+            p_snap = (p3[0] + rx * scale, p3[1] + ry * scale, p3[2] + rz * scale)
+            sdx, sdy, sdz = p_snap[0] - orig_p[0], p_snap[1] - orig_p[1], p_snap[2] - orig_p[2]
+            u_snap = sdx * x_p[0] + sdy * x_p[1] + sdz * x_p[2]
+            v_snap = sdx * y_p[0] + sdy * y_p[1] + sdz * y_p[2]
+            offending.append({
+                "prim_index": pi,
+                "field_spec": fspec,
+                "u": u,
+                "v": v,
+                "u_snap": round(u_snap, 9),
+                "v_snap": round(v_snap, 9),
+                "radius_m": r,
+                "gap_m": gap,
+            })
+    if not offending:
+        return None
+    gaps = [o["gap_m"] for o in offending]
+    return {
+        "helix_id": path_id,
+        "profile_sketch_id": prof_id,
+        "helix_radius_m": r_h,
+        "eps_m": eps_f,
+        "min_gap_m": min(gaps),
+        "max_gap_m": max(gaps),
+        "offending": offending,
+    }
+
+
+def snap_helical_sweep_profile(profile_sketch_node, analysis):
+    """Return (snapped_sketch_copy, snapped_vertex_count) snapping near-tangent vertices onto R_h."""
+    import copy as _copy
+
+    sk_out = _copy.deepcopy(profile_sketch_node)
+    prof = sk_out.get("profile")
+    if not isinstance(prof, list) or not isinstance(analysis, dict):
+        return sk_out, 0
+    snapped = 0
+    for item in analysis.get("offending") or []:
+        pi = item["prim_index"]
+        if not (0 <= pi < len(prof)) or not isinstance(prof[pi], dict):
+            continue
+        fspec = item["field_spec"]
+        u_new, v_new = item["u_snap"], item["v_snap"]
+        if fspec[0] == "pair":
+            _, xk, yk = fspec
+            prof[pi][xk] = u_new
+            prof[pi][yk] = v_new
+            snapped += 1
+        elif fspec[0] == "spline_pt":
+            _, si = fspec
+            pts = prof[pi].get("points")
+            if isinstance(pts, list) and 0 <= si < len(pts) and isinstance(pts[si], list) and len(pts[si]) >= 2:
+                pts[si][0] = u_new
+                pts[si][1] = v_new
+                snapped += 1
+    return sk_out, snapped

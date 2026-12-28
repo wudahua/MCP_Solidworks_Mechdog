@@ -23,6 +23,8 @@ HTTP_TIMEOUT = float(os.getenv("HTTP_TIMEOUT", "120"))
 # v0.9.12: Heavy assembly operations (add_mate, add_mates, insert_components, rebuild_model) can exceed
 # 120s in long sessions on 80+ component assemblies; give them a higher default floor unless overridden.
 MATE_HTTP_TIMEOUT = float(os.getenv("MATE_HTTP_TIMEOUT", str(max(HTTP_TIMEOUT, 300.0))))
+# Helical / complex sweep cuts can exceed 300s on dense threads; give sweeps a higher floor.
+SWEEP_HTTP_TIMEOUT = float(os.getenv("SWEEP_HTTP_TIMEOUT", str(max(MATE_HTTP_TIMEOUT, 600.0))))
 # ensure_ready may cold-launch SolidWorks, which can take tens of seconds — give it room.
 ENSURE_TIMEOUT = float(os.getenv("ENSURE_TIMEOUT", "120"))
 # The CONNECT phase gets its own budget, deliberately NOT derived from the timeouts above.

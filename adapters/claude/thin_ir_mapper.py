@@ -78,7 +78,7 @@ _MAPPABLE_BLOCKS = (
     "surface_extrude", "surface_revolve", "surface_offset", "surface_extend", "surface_cut",
     "trim_surface", "delete_face", "split_line", "move_face", "var_fillet",
     "projected_curve", "surface_boundary", "surface_fill", "knit_surface", "thicken", "ruled_surface", "delete_body",
-    "loft", "sweep", "rib",
+    "loft", "sweep", "helix", "rib",
     "planar_surface", "untrim_surface", "draft", "split_body", "move_copy_body",
 )
 
@@ -245,6 +245,7 @@ def map_thin_graph(features: dict, read_sketch, *, allow_unconsumed_sketches: bo
             extrude = feature.get("extrude")
             revolve = feature.get("revolve")
             base_flange = feature.get("base_flange")
+            helix = feature.get("helix")
             mirror = feature.get("mirror")
             circular_pattern = feature.get("circular_pattern")
             linear_pattern = feature.get("linear_pattern")
@@ -265,7 +266,7 @@ def map_thin_graph(features: dict, read_sketch, *, allow_unconsumed_sketches: bo
             delete_body = feature.get("delete_body")
             loft = feature.get("loft")
 
-            if isinstance(extrude, dict) or isinstance(revolve, dict) or isinstance(base_flange, dict) or isinstance(surface_extrude, dict) or isinstance(surface_revolve, dict):
+            if isinstance(extrude, dict) or isinstance(revolve, dict) or isinstance(base_flange, dict) or isinstance(surface_extrude, dict) or isinstance(surface_revolve, dict) or isinstance(helix, dict):
                 if isinstance(extrude, dict):
                     consumer = _extrude_node(feature, extrude)
                 elif isinstance(revolve, dict):
@@ -274,6 +275,8 @@ def map_thin_graph(features: dict, read_sketch, *, allow_unconsumed_sketches: bo
                     consumer = _surface_extrude_node(feature, surface_extrude)
                 elif isinstance(surface_revolve, dict):
                     consumer = _surface_revolve_node(feature, surface_revolve)
+                elif isinstance(helix, dict):
+                    consumer = _helix_node(feature, helix)
                 else:
                     consumer = _sheet_metal_node(feature, base_flange)
 
@@ -466,6 +469,22 @@ def map_thin_graph(features: dict, read_sketch, *, allow_unconsumed_sketches: bo
     if not nodes:
         raise ThinIrMappingError("VOCABULARY_GAP", "no mappable parametric feature nodes")
     out_graph: dict = {"schema_version": IR_SCHEMA_VERSION, "units": "meters", "auto_generated": True, "nodes": nodes}
+    # Auto-snap near-tangent helical sweep cuts so replaying auto-mapped threads never hangs SW.
+    try:
+        import os as _os
+        import sys as _sys
+
+        _comp_dir = _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "..", "..", "compiler", "solidworks"))
+        if _comp_dir not in _sys.path:
+            _sys.path.insert(0, _comp_dir)
+        from pycompiler import ir_schema as _ir_schema
+
+        for _n in nodes:
+            if isinstance(_n, dict) and _n.get("type") == "sweep" and _n.get("operation") == "cut":
+                if _ir_schema.analyze_helical_sweep_near_tangent(out_graph, _n):
+                    _n["near_tangent_policy"] = "snap"
+    except Exception:
+        pass
     if ignored_sketches:
         out_graph["ignored_sketches"] = ignored_sketches
     if skipped_suppressed_features:
@@ -1622,6 +1641,31 @@ def _surface_sweep_node(feature: dict, block: dict, ensure_curve_id) -> dict:
     return node
 
 
+def _helix_node(feature: dict, block: dict) -> dict:
+    """Map SolidWorks Helix/Spiral feature block -> IR helix node."""
+    dby = str(block.get("defined_by") or "pitch_and_revolution").strip().lower()
+    if dby not in ("pitch_and_revolution", "height_and_revolution", "height_and_pitch"):
+        dby = "pitch_and_revolution"
+    node: dict = {"type": "helix", "defined_by": dby}
+    if dby in ("pitch_and_revolution", "height_and_pitch") and isinstance(block.get("pitch"), (int, float)) and block["pitch"] > 0:
+        node["pitch"] = float(block["pitch"])
+    if dby in ("pitch_and_revolution", "height_and_revolution") and isinstance(block.get("revolutions"), (int, float)) and block["revolutions"] > 0:
+        node["revolutions"] = float(block["revolutions"])
+    if dby in ("height_and_revolution", "height_and_pitch") and isinstance(block.get("height"), (int, float)) and block["height"] > 0:
+        node["height"] = float(block["height"])
+    if isinstance(block.get("start_angle"), (int, float)) and not isinstance(block.get("start_angle"), bool):
+        node["start_angle"] = float(block["start_angle"])
+    if block.get("clockwise") is True:
+        node["clockwise"] = True
+    if block.get("reverse") is True:
+        node["reverse"] = True
+    if isinstance(block.get("taper_angle"), (int, float)) and block["taper_angle"] > 0:
+        node["taper_angle"] = float(block["taper_angle"])
+    if block.get("taper_outward") is True:
+        node["taper_outward"] = True
+    return node
+
+
 def _solid_sweep_node(feature: dict, block: dict, ensure_curve_id, unrecovered=None) -> dict:
     """S1 (v0.17.1) + v0.23.0: Map solid sweep (Sweep) -> IR sweep node with guide_curves & verified twist."""
     name = feature.get("name", "Sweep")
@@ -1646,6 +1690,8 @@ def _solid_sweep_node(feature: dict, block: dict, ensure_curve_id, unrecovered=N
         raise ThinIrMappingError(
             "VOCABULARY_GAP", f"{name}: sweep profile and path must reference different sketches")
     node: dict[str, Any] = {"type": "sweep", "sketch": prof_id, "path": path_id}
+    if block.get("operation") == "cut" or "cut" in str(feature.get("type") or "").lower():
+        node["operation"] = "cut"
     if gids:
         node["guide_curves"] = gids
     if block.get("merge_result") is False:

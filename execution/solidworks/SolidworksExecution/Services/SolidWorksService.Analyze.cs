@@ -1123,7 +1123,7 @@ namespace SolidworksExecution.Services
 
             // v0.8.3 / v0.8.5: Record parent ProfileFeature name for sketch-consuming features so auto-IR
             // can associate non-adjacent or absorbed/shared sketches. Check GetParents() first, then GetFirstSubFeature().
-            if (ex != null || revolve != null || type == "SMBaseFlange")
+            if (ex != null || revolve != null || type == "SMBaseFlange" || type == "Helix")
             {
                 try
                 {
@@ -2635,9 +2635,12 @@ namespace SolidworksExecution.Services
                 string type = feat.GetTypeName2() ?? "";
                 var def = feat.GetDefinition() as ISweepFeatureData;
                 if (def == null) return;
+                bool isSurfaceSweep = type.IndexOf("RefSurf", StringComparison.OrdinalIgnoreCase) >= 0;
+                bool isCutSweep = !isSurfaceSweep && type.IndexOf("Cut", StringComparison.OrdinalIgnoreCase) >= 0;
                 var sj = new JObject
                 {
-                    ["is_surface"] = type.IndexOf("RefSurf", StringComparison.OrdinalIgnoreCase) >= 0,
+                    ["is_surface"] = isSurfaceSweep,
+                    ["operation"] = isCutSweep ? "cut" : "boss",
                     ["merge_result"] = def.Merge,
                     ["maintain_tangency"] = def.MaintainTangency,
                 };
@@ -5203,15 +5206,22 @@ namespace SolidworksExecution.Services
                     isCut = featureType == "ICE";
                 }
                 ej["operation"] = isCut ? "cut" : "boss";
+                int normalSign = ProfileSketchNormalSign(feat);
                 bool rev = ed.ReverseDirection;
                 if (isCut) rev = !rev;
-                if (ProfileSketchNormalSign(feat) < 0) rev = !rev;
+                bool irRev = rev;
+                if (normalSign < 0) rev = !rev;
                 // Canonical direction normal: sketch local +Z mapped to model space, oriented to the
                 // canonical datum +axis for axis-aligned planes (Front +Z, Top +Y, Right +X).
                 // reversed=false means extrude along that canonical normal (never omit for bosses);
                 // reversed=true means opposite. For cuts, raw SW ReverseDirection is inverted above
                 // so `rev` denotes the material-removal direction along the same canonical normal.
+                // `ir_reversed` skips the canonical normal-sign flip so callers replaying directly
+                // into a sketch_normal-based IR node (e.g. negative-offset plane with flip_side_to_cut)
+                // can pass the replayable value without guessing.
                 ej["reversed"] = rev;
+                ej["ir_reversed"] = irRev;
+                ej["sketch_normal_sign"] = normalSign;
                 ej["reverse_native"] = ed.ReverseDirection;
                 try
                 {

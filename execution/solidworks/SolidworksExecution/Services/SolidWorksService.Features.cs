@@ -1409,7 +1409,75 @@ namespace SolidworksExecution.Services
                     else if (Math.Abs(twistAngle) > 1e-9)
                         twistCtrl = 8;
 
-                    if (sweepCut)
+                    bool viaBossThenSubtract = p?.Value<bool?>("via_boss_then_subtract") ?? false;
+                    if (sweepCut && viaBossThenSubtract)
+                    {
+                        feature = null;
+                        // Bypass InsertCutSwept5's slow near-tangent boolean kernel path by creating
+                        // an unmerged swept tool solid and subtracting it via InsertCombineFeature(SWBODYCUT).
+                        var partDocSw = modelDoc as IPartDoc;
+                        var preBodySet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        var preBodyNames = new List<string>();
+                        var preBodies = partDocSw?.GetBodies2((int)swBodyType_e.swSolidBody, true) as object[];
+                        if (preBodies != null)
+                        {
+                            foreach (var bo in preBodies)
+                            {
+                                var bn = (bo as IBody2)?.Name;
+                                if (!string.IsNullOrEmpty(bn) && preBodySet.Add(bn))
+                                    preBodyNames.Add(bn);
+                            }
+                        }
+
+                        var toolSweep = featureMgr.InsertProtrusionSwept4(
+                            false, false, twistCtrl, false, false,
+                            0, 0,
+                            thin, thin ? thinThickness : 0.0, thin ? thinThickness2 : 0.0, thin ? thinTypeValue : 0, 0,
+                            false /* mergeResult */, true, true,
+                            twistAngle, false, useCircular, useCircular ? circularDiam.Value : 0.0, 0) as IFeature;
+                        if (toolSweep != null)
+                        {
+                            var newBodyNames = new List<string>();
+                            var postBodies = partDocSw?.GetBodies2((int)swBodyType_e.swSolidBody, true) as object[];
+                            if (postBodies != null)
+                            {
+                                foreach (var bo in postBodies)
+                                {
+                                    var bn = (bo as IBody2)?.Name;
+                                    if (!string.IsNullOrEmpty(bn) && !preBodySet.Contains(bn))
+                                        newBodyNames.Add(bn);
+                                }
+                            }
+                            if (preBodyNames.Count == 0 || newBodyNames.Count == 0)
+                                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                    "SWEEP_SUBTRACT_FAILED",
+                                    $"via_boss_then_subtract created sweep boss '{toolSweep.Name}' but found pre_bodies={preBodyNames.Count}, new_tool_bodies={newBodyNames.Count}.");
+
+                            IFeature lastSub = null;
+                            foreach (var mainName in preBodyNames)
+                            {
+                                modelDoc.ClearSelection2(true);
+                                if (!SelectBodyByName(modelDoc, mainName, false, 1, (int)swBodyType_e.swSolidBody))
+                                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                        "SWEEP_SUBTRACT_FAILED",
+                                        $"via_boss_then_subtract could not select target body '{mainName}' (tool sweep '{toolSweep.Name}' remains in document).");
+                                foreach (var tName in newBodyNames)
+                                {
+                                    if (!SelectBodyByName(modelDoc, tName, true, 2, (int)swBodyType_e.swSolidBody))
+                                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                            "SWEEP_SUBTRACT_FAILED",
+                                            $"via_boss_then_subtract could not select tool body '{tName}' (tool sweep '{toolSweep.Name}' remains in document).");
+                                }
+                                lastSub = featureMgr.InsertCombineFeature((int)swBodyOperationType_e.SWBODYCUT, null, null) as IFeature;
+                                if (lastSub == null)
+                                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                        "SWEEP_SUBTRACT_FAILED",
+                                        $"InsertCombineFeature(SWBODYCUT) returned null subtracting [{string.Join(", ", newBodyNames)}] from '{mainName}' (tool sweep '{toolSweep.Name}').");
+                            }
+                            feature = lastSub;
+                        }
+                    }
+                    else if (sweepCut)
                     {
                         // v0.2.7 (#5) + v0.4.0 thin sweep cut + v0.13.0 twist control.
                         feature = featureMgr.InsertCutSwept5(

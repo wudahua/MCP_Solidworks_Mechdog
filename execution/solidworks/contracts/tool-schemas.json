@@ -264,7 +264,8 @@
         "region_indices": "string (optional, boss/cut — 'all', JSON int array '[0,1,...]', or JSON geometric region_anchors array. New anchors keep legacy center (m, model 3D) / edge_count / perimeter (m) and add sketch-local strict interior_point [u,v] (m), min_clearance (m), sketch_frame (model-space basis), ordered loops (outer first, then holes; each edge has curve_id, u_min/u_max/start_param/end_param/reversed and start_uv/end_uv in meters, radians for arc params) plus selection_index/region_index/sketch_feature/owner_feature. Selection matches by sketch-local interior_point containment; unresolved anchors fail explicitly with anchor_unresolved (never whole-sketch fallback). Old center-only anchors remain supported",
         "twist_ctrl": "string (optional, v0.13.0 sweep — 'follow_path'|'keep_normal_constant'|'constant_twist_along_path'|'normal_constant_twist_along_path')",
         "twist_angle": "number (optional, v0.13.0 sweep — twist angle in RADIANS along the sweep path)",
-        "target_bodies": "string (optional, v0.20.2 cut only — JSON array of solid body names e.g. '[\"Boss-Extrude1\"]' to restrict FeatureCut4 Feature Scope via Mark=8 + UseAutoSelect=false so adjacent touching bodies are untouched)"
+        "target_bodies": "string (optional, v0.20.2 cut only — JSON array of solid body names e.g. '[\"Boss-Extrude1\"]' to restrict FeatureCut4 Feature Scope via Mark=8 + UseAutoSelect=false so adjacent touching bodies are untouched)",
+        "via_boss_then_subtract": "boolean (optional, sweep cut only — create unmerged swept tool solid via InsertProtrusionSwept4 then subtract via InsertCombineFeature(SWBODYCUT), bypassing InsertCutSwept5 near-tangent slow paths)"
       }
     },
     "output": "→ see execution-response.json"

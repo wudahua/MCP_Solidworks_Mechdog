@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http;
 using System.Web.Http;
@@ -147,22 +148,68 @@ namespace SolidworksExecution.Controllers
         private static readonly object ReceiptLock = new object();
         private static readonly Dictionary<string, object> Receipts =
             new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+        private static readonly Dictionary<string, DateTimeOffset> RunningStartedAt =
+            new Dictionary<string, DateTimeOffset>(StringComparer.OrdinalIgnoreCase);
         private static readonly Queue<string> Finished = new Queue<string>();
+
+        private const string RunningRecoveryHint =
+            "SolidWorks executes COM on a single STA thread (in-flight calls cannot be cancelled). " +
+            "Poll get_operation_status; if sldworks_responding=false or hung on a helical cut, " +
+            "terminate SLDWORKS.exe and call ensure_ready() before retrying with near_tangent_policy='snap' " +
+            "or via_boss_then_subtract=true.";
 
         [HttpGet]
         [Route("operations/{id}")]
         public HttpResponseMessage Operation(string id)
         {
             string key = (id ?? "").Trim();
+            object receipt;
+            DateTimeOffset startedAt = default(DateTimeOffset);
+            bool hasStart = false;
             lock (ReceiptLock)
-                return Receipts.TryGetValue(key, out var receipt)
-                    ? Request.CreateResponse(HttpStatusCode.OK, receipt)
-                    : Request.CreateResponse(HttpStatusCode.NotFound, new
+            {
+                if (!Receipts.TryGetValue(key, out receipt))
+                    return Request.CreateResponse(HttpStatusCode.NotFound, new
                     {
                         status = "UNKNOWN",
                         operationId = key,
                         server_instance = ServerInstanceId,
                     });
+                if (IsRunningReceipt(receipt))
+                    hasStart = RunningStartedAt.TryGetValue(key, out startedAt);
+            }
+            if (IsRunningReceipt(receipt))
+            {
+                double? elapsedS = hasStart
+                    ? (double?)Math.Round((DateTimeOffset.UtcNow - startedAt).TotalSeconds, 1)
+                    : null;
+                int? swPid = null;
+                bool? swResponding = null;
+                try
+                {
+                    var procs = Process.GetProcessesByName("SLDWORKS");
+                    if (procs != null && procs.Length > 0)
+                    {
+                        swPid = procs[0].Id;
+                        swResponding = procs[0].Responding;
+                    }
+                }
+                catch { }
+                var toolProp = receipt.GetType().GetProperty("tool");
+                var opTool = toolProp?.GetValue(receipt) as string;
+                return Request.CreateResponse(HttpStatusCode.OK, new
+                {
+                    status = "RUNNING",
+                    operationId = key,
+                    tool = opTool,
+                    server_instance = ServerInstanceId,
+                    elapsed_s = elapsedS,
+                    sldworks_pid = swPid,
+                    sldworks_responding = swResponding,
+                    recovery_hint = RunningRecoveryHint,
+                });
+            }
+            return Request.CreateResponse(HttpStatusCode.OK, receipt);
         }
 
         private static bool IsRunningReceipt(object obj)
@@ -180,6 +227,7 @@ namespace SolidworksExecution.Controllers
             lock (ReceiptLock)
             {
                 Receipts[id] = receipt;
+                RunningStartedAt.Remove(id);
                 Finished.Enqueue(id);
                 while (Finished.Count > 512)
                 {
@@ -215,6 +263,7 @@ namespace SolidworksExecution.Controllers
                         tool = request.Tool,
                         server_instance = ServerInstanceId,
                     };
+                    RunningStartedAt[request.OperationId] = DateTimeOffset.UtcNow;
                 }
             }
             ExecutionResponse response;
