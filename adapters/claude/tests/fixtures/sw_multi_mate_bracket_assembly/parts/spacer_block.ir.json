@@ -1,0 +1,38 @@
+{
+  "schema_version": "crosscad-ir/1.2",
+  "units": "meters",
+  "source_cad": "solidworks",
+  "extrude_direction_basis": "sketch_frame",
+  "nodes": [
+    {
+      "id": "sk_spacer",
+      "type": "sketch",
+      "ref": { "datum": "front", "offset": 0.0 },
+      "frame": {
+        "origin": [0.0, 0.0, 0.0],
+        "xdir": [1.0, 0.0, 0.0],
+        "ydir": [0.0, 1.0, 0.0]
+      },
+      "profile": [
+        { "kind": "rectangle", "cx": 0.0, "cy": 0.0, "width": 0.04, "height": 0.03 }
+      ]
+    },
+    {
+      "id": "pad_spacer",
+      "type": "extrude",
+      "sketch": "sk_spacer",
+      "operation": "boss",
+      "end": "blind",
+      "reversed": false,
+      "depth": 0.02
+    },
+    {
+      "id": "bore_spacer",
+      "type": "hole",
+      "diameter": 0.012,
+      "through": true,
+      "on": { "datum": "front", "offset": 0.02 },
+      "center": [0.0, 0.0]
+    }
+  ]
+}

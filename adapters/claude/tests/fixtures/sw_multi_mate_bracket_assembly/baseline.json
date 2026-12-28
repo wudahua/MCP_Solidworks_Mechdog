@@ -1,0 +1,23 @@
+{
+  "source_cad": "solidworks",
+  "units": "meters",
+  "volume_m3": 0.0001162823014,
+  "surface_area_m2": 0.02594566359,
+  "center_of_mass_m": [
+    0.0018784009,
+    0.0,
+    0.0136935784
+  ],
+  "tight_bbox_m": {
+    "min": [
+      -0.05,
+      -0.03,
+      0.0
+    ],
+    "max": [
+      0.05,
+      0.03,
+      0.045
+    ]
+  }
+}

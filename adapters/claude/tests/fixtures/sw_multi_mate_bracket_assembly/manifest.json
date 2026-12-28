@@ -1,0 +1,34 @@
+{
+  "package_version": "crosscad-package/1",
+  "package_schema": "crosscad-package/1",
+  "kind": "assembly",
+  "schema_version": "crosscad-ir/1.2",
+  "source_cad": "solidworks",
+  "entry": "assemblies/multi_mate_bracket.ir.json",
+  "entry_sha256": "9f095accf48d293e00eedca8ab315c550c3dc3be87f48e5682c9c1d2a0977902",
+  "assemblies": [
+    {
+      "path": "assemblies/multi_mate_bracket.ir.json",
+      "sha256": "9f095accf48d293e00eedca8ab315c550c3dc3be87f48e5682c9c1d2a0977902"
+    }
+  ],
+  "parts": [
+    {
+      "path": "parts/base_plate.ir.json",
+      "sha256": "200b0d99961bd2ed7d236201d99db89bab0f31d0ab8eaba48b402fd8e56152b1"
+    },
+    {
+      "path": "parts/spacer_block.ir.json",
+      "sha256": "00cd0402eadc487c01e973ff6660a839e8091c697157c990f172fd79fc2ddfb2"
+    },
+    {
+      "path": "parts/stop_block.ir.json",
+      "sha256": "714663e3f3cae24e3a625fda85b6954b719fb7c83fb0b1d7da6b8db9edb37c0c"
+    }
+  ],
+  "baseline_file": "baseline.json",
+  "baseline_sha256": "eff464f78774913274914c36efb249dd8e6fd122b15b2ad0d7f082215261c032",
+  "component_count": 3,
+  "mate_count": 7,
+  "gaps": []
+}

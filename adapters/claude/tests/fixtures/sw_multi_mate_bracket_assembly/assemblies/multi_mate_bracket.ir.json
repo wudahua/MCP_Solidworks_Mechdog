@@ -1,0 +1,94 @@
+{
+  "schema_version": "crosscad-ir/1.2",
+  "document_type": "assembly",
+  "units": "meters",
+  "source_cad": "solidworks",
+  "extrude_direction_basis": "sketch_frame",
+  "nodes": [
+    {
+      "id": "base_1",
+      "type": "component",
+      "source": { "path": "parts/base_plate.ir.json" },
+      "transform": [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+      "rotation_order": "row_major"
+    },
+    {
+      "id": "spacer_1",
+      "type": "component",
+      "source": { "path": "parts/spacer_block.ir.json" },
+      "transform": [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.025, 1.0],
+      "rotation_order": "row_major"
+    },
+    {
+      "id": "stop_1",
+      "type": "component",
+      "source": { "path": "parts/stop_block.ir.json" },
+      "transform": [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.035, 0.0, 0.015, 1.0],
+      "rotation_order": "row_major"
+    },
+    {
+      "id": "mate_lock_1",
+      "type": "mate",
+      "mate_type": "lock",
+      "sides": [{ "component": "base_1", "kind": "component" }]
+    },
+    {
+      "id": "mate_concentric_2",
+      "type": "mate",
+      "mate_type": "concentric",
+      "sides": [
+        { "component": "base_1", "kind": "axis", "anchor": { "near": [0.0, 0.0, 0.0075], "kind": "cylinder" } },
+        { "component": "spacer_1", "kind": "axis", "anchor": { "near": [0.0, 0.0, 0.01], "kind": "cylinder" } }
+      ]
+    },
+    {
+      "id": "mate_distance_3",
+      "type": "mate",
+      "mate_type": "distance",
+      "value": 0.01,
+      "alignment": "anti_aligned",
+      "sides": [
+        { "component": "base_1", "kind": "face", "anchor": { "near": [0.0, 0.02, 0.015], "kind": "plane" } },
+        { "component": "spacer_1", "kind": "face", "anchor": { "near": [0.0, 0.01, 0.0], "kind": "plane", "origin_anchor_verified": true } }
+      ]
+    },
+    {
+      "id": "mate_parallel_4",
+      "type": "mate",
+      "mate_type": "parallel",
+      "alignment": "aligned",
+      "sides": [
+        { "component": "base_1", "kind": "face", "anchor": { "near": [0.05, 0.0, 0.0075], "kind": "plane" } },
+        { "component": "spacer_1", "kind": "face", "anchor": { "near": [0.02, 0.0, 0.01], "kind": "plane" } }
+      ]
+    },
+    {
+      "id": "mate_coincident_5",
+      "type": "mate",
+      "mate_type": "coincident",
+      "alignment": "anti_aligned",
+      "sides": [
+        { "component": "base_1", "kind": "face", "anchor": { "near": [0.035, 0.02, 0.015], "kind": "plane" } },
+        { "component": "stop_1", "kind": "face", "anchor": { "near": [0.0, 0.008, 0.0], "kind": "plane", "origin_anchor_verified": true } }
+      ]
+    },
+    {
+      "id": "mate_concentric_6",
+      "type": "mate",
+      "mate_type": "concentric",
+      "sides": [
+        { "component": "base_1", "kind": "axis", "anchor": { "near": [0.035, 0.0, 0.0075], "kind": "cylinder" } },
+        { "component": "stop_1", "kind": "axis", "anchor": { "near": [0.0, 0.0, 0.01], "kind": "cylinder" } }
+      ]
+    },
+    {
+      "id": "mate_perpendicular_7",
+      "type": "mate",
+      "mate_type": "perpendicular",
+      "sides": [
+        { "component": "base_1", "kind": "face", "anchor": { "near": [0.0, 0.03, 0.0075], "kind": "plane" } },
+        { "component": "stop_1", "kind": "face", "anchor": { "near": [0.01, 0.0, 0.01], "kind": "plane" } }
+      ]
+    }
+  ]
+}

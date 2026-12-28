@@ -706,6 +706,440 @@ def run_timeout_and_resume_verification(out_dir: Path) -> dict[str, Any]:
     return report
 
 
+def _lf_sha256(path: Path) -> str:
+    """Compute cross-platform LF-normalized SHA-256 matching crosscad_ir.evidence.sha256_file."""
+    raw = path.read_bytes()
+    if path.suffix.lower() in (".json", ".md", ".txt", ".yml", ".yaml", ".toml"):
+        raw = raw.replace(b"\r\n", b"\n")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _parse_transform(
+    xform: list[float] | tuple[float, ...] | None,
+    rotation_order: str = "row_major",
+) -> tuple[list[list[float]], list[float]]:
+    """Parse 12/13/16-element transform into (R_3x3, [tx, ty, tz]).
+
+    SolidWorks returns 13 elements: [r00,r01,r02, r10,r11,r12, r20,r21,r22, tx,ty,tz, scale].
+    """
+    if not xform:
+        return [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], [0.0, 0.0, 0.0]
+    vals = [float(v) for v in xform]
+    if len(vals) == 16:
+        r = [
+            [vals[0], vals[1], vals[2]],
+            [vals[4], vals[5], vals[6]],
+            [vals[8], vals[9], vals[10]],
+        ]
+        t = [vals[3], vals[7], vals[11]]
+        if rotation_order == "column_major":
+            r = [[r[j][i] for j in range(3)] for i in range(3)]
+            t = [vals[12], vals[13], vals[14]]
+        return r, t
+    if len(vals) in (12, 13):
+        r = [
+            [vals[0], vals[1], vals[2]],
+            [vals[3], vals[4], vals[5]],
+            [vals[6], vals[7], vals[8]],
+        ]
+        if rotation_order == "column_major":
+            r = [[r[j][i] for j in range(3)] for i in range(3)]
+        t = [vals[9], vals[10], vals[11]]
+        return r, t
+    raise ValueError(f"Unsupported transform length {len(vals)} (expected 12, 13, or 16)")
+
+
+def _rotation_error_deg(r_exp: list[list[float]], r_meas: list[list[float]]) -> float:
+    """Compute geodesic angle (degrees) between two 3x3 rotation matrices."""
+    trace = 0.0
+    for i in range(3):
+        for k in range(3):
+            trace += r_exp[k][i] * r_meas[k][i]
+    cos_theta = max(-1.0, min(1.0, (trace - 1.0) * 0.5))
+    return math.degrees(math.acos(cos_theta))
+
+
+def compute_component_pose_errors(
+    ir_graph: dict[str, Any],
+    components_payload: dict[str, Any] | None,
+    node_features: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Compare expected IR component transforms against measured runtime component poses."""
+    nodes = [n for n in (ir_graph.get("nodes") or []) if isinstance(n, dict)]
+    comp_nodes = [n for n in nodes if n.get("type") == "component"]
+    grounded_ids: set[str] = set()
+    for n in comp_nodes:
+        if n.get("fixed") is True and n.get("id"):
+            grounded_ids.add(str(n["id"]))
+    for n in nodes:
+        if n.get("type") == "mate" and n.get("mate_type") == "lock":
+            sides = n.get("sides") or []
+            if len(sides) == 1 and isinstance(sides[0], dict) and sides[0].get("component"):
+                grounded_ids.add(str(sides[0]["component"]))
+
+    runtime_comps = list((components_payload or {}).get("components") or [])
+    rt_by_name = {str(c.get("name")): c for c in runtime_comps if isinstance(c, dict) and c.get("name")}
+    rt_rot_order = str((components_payload or {}).get("rotation_order") or "row_major")
+    nf = node_features or {}
+
+    entries: list[dict[str, Any]] = []
+    max_trans = 0.0
+    max_rot = 0.0
+    matched = 0
+    for idx, cnode in enumerate(comp_nodes):
+        nid = str(cnode.get("id") or f"component_{idx}")
+        exp_order = str(cnode.get("rotation_order") or "row_major")
+        r_exp, t_exp = _parse_transform(cnode.get("transform"), exp_order)
+        fixed_exp = nid in grounded_ids
+
+        rt_name = nf.get(nid)
+        rt_comp = rt_by_name.get(str(rt_name)) if rt_name else None
+        if rt_comp is None and idx < len(runtime_comps):
+            rt_comp = runtime_comps[idx]
+            rt_name = str(rt_comp.get("name") or "")
+
+        if rt_comp is None:
+            entries.append(
+                {
+                    "node_id": nid,
+                    "runtime_name": rt_name,
+                    "matched": False,
+                    "translation_error_m": None,
+                    "rotation_error_deg": None,
+                    "fixed_expected": fixed_exp,
+                    "fixed_actual": None,
+                    "suppression_state": None,
+                }
+            )
+            continue
+
+        matched += 1
+        r_meas, t_meas = _parse_transform(rt_comp.get("transform"), rt_rot_order)
+        t_err = math.sqrt(sum((t_meas[i] - t_exp[i]) ** 2 for i in range(3)))
+        r_err = _rotation_error_deg(r_exp, r_meas)
+        if t_err < 1e-18:
+            t_err = 0.0
+        if r_err < 1e-15:
+            r_err = 0.0
+        max_trans = max(max_trans, t_err)
+        max_rot = max(max_rot, r_err)
+        entries.append(
+            {
+                "node_id": nid,
+                "runtime_name": str(rt_comp.get("name") or rt_name or ""),
+                "matched": True,
+                "translation_error_m": t_err,
+                "rotation_error_deg": r_err,
+                "fixed_expected": fixed_exp,
+                "fixed_actual": bool(rt_comp.get("fixed")) if rt_comp.get("fixed") is not None else None,
+                "suppression_state": rt_comp.get("suppression_state"),
+            }
+        )
+
+    return {
+        "entries": entries,
+        "max_translation_error_m": max_trans if matched else None,
+        "max_rotation_error_deg": max_rot if matched else None,
+        "matched_count": matched,
+        "expected_count": len(comp_nodes),
+    }
+
+
+def compute_constraint_summary(
+    ir_graph: dict[str, Any],
+    node_log: list[dict[str, Any]],
+    mates_payload: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Summarize IR mate nodes, solved/failed/gap outcomes, and optional live mate readback."""
+    mate_nodes = [
+        n for n in (ir_graph.get("nodes") or [])
+        if isinstance(n, dict) and n.get("type") == "mate"
+    ]
+    log_by_id = {
+        str(rec.get("id")): rec for rec in (node_log or [])
+        if isinstance(rec, dict) and rec.get("id")
+    }
+    by_type: dict[str, int] = {}
+    solved = 0
+    failed = 0
+    gaps: list[dict[str, Any]] = []
+    for mn in mate_nodes:
+        mid = str(mn.get("id") or "")
+        mtype = str(mn.get("mate_type") or "unknown")
+        by_type[mtype] = by_type.get(mtype, 0) + 1
+        rec = log_by_id.get(mid) or {}
+        st = str(rec.get("status") or "").upper()
+        if st in ("COMPLETED", "COMPLETED_RECONCILED"):
+            solved += 1
+        elif st in ("SKIPPED", "GAP", "UNSUPPORTED"):
+            gaps.append({"id": mid, "mate_type": mtype, "reason": rec.get("note") or rec.get("error") or st})
+        elif st:
+            failed += 1
+            gaps.append({"id": mid, "mate_type": mtype, "reason": rec.get("error") or st})
+        else:
+            gaps.append({"id": mid, "mate_type": mtype, "reason": "not_executed"})
+
+    summary: dict[str, Any] = {
+        "target_total": len(mate_nodes),
+        "solved": solved,
+        "failed": failed,
+        "gaps": gaps,
+        "by_type": by_type,
+    }
+    if isinstance(mates_payload, dict):
+        live_mates = mates_payload.get("mates")
+        if isinstance(live_mates, list):
+            summary["live_mate_count"] = len(live_mates)
+            summary["live_errors"] = [
+                {
+                    "name": m.get("name"),
+                    "mate_type": m.get("mate_type") or m.get("type"),
+                    "error": m.get("error") or m.get("status"),
+                }
+                for m in live_mates
+                if isinstance(m, dict) and (m.get("suppressed") or m.get("error"))
+            ]
+    return summary
+
+
+def compute_part_sha256_map(
+    pkg_dir: Path,
+    manifest: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Compute LF-normalized SHA-256 map for package parts and verify against manifest entries."""
+    sha_map: dict[str, str] = {}
+    mismatches: list[dict[str, Any]] = []
+    part_entries: list[dict[str, Any]] = []
+    if isinstance(manifest, dict) and isinstance(manifest.get("parts"), list):
+        part_entries = [p for p in manifest["parts"] if isinstance(p, dict) and (p.get("path") or p.get("ir_path"))]
+    else:
+        parts_dir = pkg_dir / "parts"
+        if parts_dir.is_dir():
+            for fp in sorted(parts_dir.rglob("*.ir.json")):
+                part_entries.append({"path": fp.relative_to(pkg_dir).as_posix()})
+
+    for rec in part_entries:
+        rel = str(rec.get("path") or rec.get("ir_path")).replace("\\", "/")
+        fp = pkg_dir / rel
+        if not fp.is_file():
+            mismatches.append({"path": rel, "error": "missing"})
+            continue
+        actual = _lf_sha256(fp)
+        sha_map[rel] = actual
+        exp = rec.get("sha256") or rec.get("ir_sha256")
+        if exp and str(exp).lower() != actual.lower():
+            mismatches.append({"path": rel, "expected": str(exp), "actual": actual})
+
+    return {
+        "part_sha256_map": sha_map,
+        "verified": len(mismatches) == 0,
+        "mismatches": mismatches,
+    }
+
+
+def build_assembly_metrics(
+    pkg_dir: Path | None,
+    ir_graph: dict[str, Any],
+    node_log: list[dict[str, Any]],
+    components_payload: dict[str, Any] | None,
+    *,
+    node_features: dict[str, str] | None = None,
+    manifest: dict[str, Any] | None = None,
+    mates_payload: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build CrossCAD-IR v4.0 §4.1 assembly_metrics payload for crosscad-evidence/1."""
+    pose = compute_component_pose_errors(ir_graph, components_payload, node_features=node_features)
+    csum = compute_constraint_summary(ir_graph, node_log, mates_payload=mates_payload)
+    if pkg_dir is not None and pkg_dir.is_dir():
+        psha = compute_part_sha256_map(pkg_dir, manifest=manifest)
+    else:
+        psha = {"part_sha256_map": {}, "verified": True, "mismatches": []}
+    return {
+        "component_pose_errors": pose["entries"],
+        "max_translation_error_m": pose["max_translation_error_m"],
+        "max_rotation_error_deg": pose["max_rotation_error_deg"],
+        "constraint_summary": csum,
+        "part_sha256_map": psha["part_sha256_map"],
+        "part_sha256_verified": psha["verified"],
+        "part_sha256_mismatches": psha["mismatches"],
+    }
+
+
+def evaluate_crosscad_package(
+    port,
+    pkg_dir: Path,
+    out_dir: Path,
+    *,
+    final_reload: bool = True,
+    capture_screenshots: bool = False,
+) -> dict[str, Any]:
+    """Build, optionally save/reload, and evaluate a crosscad-package/1 directory."""
+    import server as mcp_server
+    from pycompiler import compile_and_run
+
+    pkg_dir = pkg_dir.resolve()
+    out_dir = out_dir.resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    manifest_path = pkg_dir / "manifest.json"
+    if not manifest_path.is_file():
+        raise FileNotFoundError(f"manifest.json not found under {pkg_dir}")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
+    entry_rel = manifest.get("entry") or manifest.get("root") or manifest.get("ir_file")
+    if not entry_rel:
+        raise ValueError(f"manifest.json missing entry/root/ir_file: {manifest_path}")
+    entry_path = pkg_dir / str(entry_rel)
+    entry_ir = json.loads(entry_path.read_text(encoding="utf-8-sig"))
+    is_asm = (
+        str(manifest.get("kind") or "").lower() == "assembly"
+        or str(entry_ir.get("document_type") or "").lower() == "assembly"
+    )
+    bl_rel = manifest.get("baseline_file") or "baseline.json"
+    bl_path = pkg_dir / str(bl_rel)
+    baseline = json.loads(bl_path.read_text(encoding="utf-8-sig")) if bl_path.is_file() else None
+
+    _close_all_clean_docs(port)
+    t0 = time.monotonic()
+    node_log: list[dict[str, Any]] = []
+    node_features: dict[str, str] = {}
+    if is_asm:
+        graph_obj, doc_reg, _meta, pkg_err = mcp_server._unpack_crosscad_package_manifest(
+            manifest, str(manifest_path)
+        )
+        if pkg_err:
+            raise RuntimeError(f"package unpack failed: {pkg_err}")
+        port.execute("open_new_assembly", {"close_previous": True}, port.get_state())
+        res = compile_and_run(port, graph_obj, doc_registry=doc_reg)
+        node_log = list(res.node_log or [])
+        node_features = {
+            str(r.get("id")): str(r.get("feature_name"))
+            for r in node_log
+            if isinstance(r, dict) and r.get("id") and r.get("feature_name")
+        }
+        build_status = res.status
+        build_err = res.error
+        nodes_completed = res.nodes_completed
+        nodes_total = res.nodes_total
+    else:
+        port.execute("open_new_part", {"close_previous": True}, port.get_state())
+        res = compile_and_run(port, entry_ir)
+        node_log = list(res.node_log or [])
+        node_features = {
+            str(r.get("id")): str(r.get("feature_name"))
+            for r in node_log
+            if isinstance(r, dict) and r.get("id") and r.get("feature_name")
+        }
+        build_status = res.status
+        build_err = res.error
+        nodes_completed = res.nodes_completed
+        nodes_total = res.nodes_total
+    elapsed = round(time.monotonic() - t0, 3)
+
+    if build_status != "COMPLETED":
+        _close_all_clean_docs(port)
+        out = {
+            "package": pkg_dir.name,
+            "kind": "assembly" if is_asm else "part",
+            "status": "FAILED",
+            "error": build_err,
+            "nodes_completed": nodes_completed,
+            "nodes_total": nodes_total,
+            "wall_elapsed_s": elapsed,
+            "verify_mode": "final_reload" if final_reload else "memory",
+        }
+        (out_dir / "package_evaluation.json").write_text(
+            json.dumps(out, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+        return out
+
+    ext = ".SLDASM" if is_asm else ".SLDPRT"
+    saved_path = out_dir / f"{pkg_dir.name}{ext}"
+    saved = port.execute("save_document", {"file_path": str(saved_path)}, port.get_state())
+    if saved.get("status") != "COMPLETED":
+        raise RuntimeError(f"save_document failed: {saved.get('error')}")
+    if final_reload:
+        _close_all_clean_docs(port)
+        op = port.execute("open_document", {"file_path": str(saved_path)}, port.get_state())
+        if op.get("status") != "COMPLETED":
+            raise RuntimeError(f"reopen failed: {op.get('error')}")
+
+    mass_resp = port.execute(
+        "analyze_model",
+        {"analysis_type": "mass_properties", "density": 1000.0, "inertia_convention": "physics_iso"},
+        port.get_state(),
+    )
+    if mass_resp.get("status") != "COMPLETED":
+        raise RuntimeError(f"mass_properties failed: {mass_resp.get('error')}")
+    mass_obj = parse_mass_properties_features((mass_resp.get("cadState") or {}).get("features") or [])
+
+    comp_obj: dict[str, Any] | None = None
+    mates_obj: dict[str, Any] | None = None
+    if is_asm:
+        geom_resp = port.execute(
+            "analyze_assembly",
+            {"analysis_type": "geometry", "bbox_mode": "tight", "precision": 9},
+            port.get_state(),
+        )
+        comp_resp = port.execute("analyze_assembly", {"analysis_type": "components"}, port.get_state())
+        if comp_resp.get("status") == "COMPLETED":
+            comp_obj = parse_mass_properties_features((comp_resp.get("cadState") or {}).get("features") or [])
+        mates_resp = port.execute("analyze_assembly", {"analysis_type": "mates"}, port.get_state())
+        if mates_resp.get("status") == "COMPLETED":
+            mates_obj = parse_mass_properties_features((mates_resp.get("cadState") or {}).get("features") or [])
+    else:
+        geom_resp = port.execute(
+            "analyze_model",
+            {"analysis_type": "geometry", "bbox_mode": "tight", "precision": 9},
+            port.get_state(),
+        )
+    if geom_resp.get("status") != "COMPLETED":
+        raise RuntimeError(f"geometry failed: {geom_resp.get('error')}")
+    geom_obj = parse_mass_properties_features((geom_resp.get("cadState") or {}).get("features") or [])
+
+    shots = None
+    if capture_screenshots:
+        shots = _save_quad_screenshot(port, out_dir / "screenshots" / f"{pkg_dir.name}_quad.png", views="quad")
+
+    _close_all_clean_docs(port)
+
+    metrics = (
+        evaluate_model_metrics(baseline, mass_obj, geom_obj, is_assembly=is_asm)
+        if isinstance(baseline, dict) and "volume_m3" in baseline
+        else {"tier": "unknown"}
+    )
+    asm_metrics = (
+        build_assembly_metrics(
+            pkg_dir,
+            entry_ir,
+            node_log,
+            comp_obj,
+            node_features=node_features,
+            manifest=manifest,
+            mates_payload=mates_obj,
+        )
+        if is_asm
+        else None
+    )
+    out: dict[str, Any] = {
+        "package": pkg_dir.name,
+        "kind": "assembly" if is_asm else "part",
+        "status": "COMPLETED",
+        "verify_mode": "final_reload" if final_reload else "memory",
+        "fixture": str(entry_rel).replace("\\", "/"),
+        "fixture_sha256": _lf_sha256(entry_path),
+        "baseline_sha256": _lf_sha256(bl_path) if bl_path.is_file() else None,
+        "nodes_completed": nodes_completed,
+        "nodes_total": nodes_total,
+        "wall_elapsed_s": elapsed,
+        "metrics": metrics,
+        "assembly_metrics": asm_metrics,
+        "screenshots": shots,
+    }
+    (out_dir / "package_evaluation.json").write_text(
+        json.dumps(out, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    return out
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--ir-root", default=str(DEFAULT_IR_ROOT))
@@ -714,7 +1148,33 @@ def main() -> int:
     parser.add_argument("--skip-timeout-resume", action="store_true")
     parser.add_argument("--only-timeout-resume", action="store_true")
     parser.add_argument("--evaluate-saved", action="store_true")
+    parser.add_argument("--package", default=None, help="Path to a crosscad-package/1 directory to evaluate")
+    parser.add_argument("--no-reload", action="store_true", help="Skip save/close/reopen when using --package")
+    parser.add_argument("--screenshots", action="store_true", help="Capture quad screenshots when using --package")
     args = parser.parse_args()
+
+    if args.package:
+        from ir_execution_port import AdapterExecutionPort
+        port = AdapterExecutionPort()
+        pkg_dir = Path(args.package)
+        out_dir = Path(args.out_dir) if args.out_dir != str(DEFAULT_OUT_DIR) else Path(tempfile.mkdtemp(prefix="crosscad_pkg_eval_"))
+        rep = evaluate_crosscad_package(
+            port,
+            pkg_dir,
+            out_dir,
+            final_reload=not args.no_reload,
+            capture_screenshots=args.screenshots,
+        )
+        print(json.dumps(rep, ensure_ascii=False, indent=2), flush=True)
+        tier_ok = (rep.get("metrics") or {}).get("tier") == "core_strict"
+        asm_m = rep.get("assembly_metrics")
+        asm_ok = True
+        if isinstance(asm_m, dict):
+            asm_ok = (
+                bool(asm_m.get("part_sha256_verified"))
+                and int((asm_m.get("constraint_summary") or {}).get("failed", 0)) == 0
+            )
+        return 0 if rep.get("status") == "COMPLETED" and tier_ok and asm_ok else 1
 
     ir_root = Path(args.ir_root)
     out_dir = Path(args.out_dir)
