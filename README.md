@@ -1,8 +1,8 @@
-# MCP_Solidworks_Mechdog 0.33.1
+# MCP_Solidworks_Mechdog 0.33.2
 
-![version](https://img.shields.io/badge/version-0.33.1-blue) ![license](https://img.shields.io/badge/license-AGPL--3.0-green) ![platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey) ![python](https://img.shields.io/badge/python-3.9%2B-blue) ![SolidWorks](https://img.shields.io/badge/SolidWorks-2024%20%2F%202025%20%2F%202026-orange) ![MCP](https://img.shields.io/badge/MCP-stdio-purple)
+![version](https://img.shields.io/badge/version-0.33.2-blue) ![license](https://img.shields.io/badge/license-AGPL--3.0-green) ![platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey) ![python](https://img.shields.io/badge/python-3.9%2B-blue) ![SolidWorks](https://img.shields.io/badge/SolidWorks-2024%20%2F%202025%20%2F%202026-orange) ![MCP](https://img.shields.io/badge/MCP-stdio-purple)
 
-当前正式版 **`v0.33.1`**（2026-12-28，公开工具 **85** / `search` 发现模式置顶 **5** 工具，14 个资源 + 2 个模板，离线门禁 **57/57 PASS**，SW2024 SP4 实机冒烟 **24/24 PASS**，预编译执行层严格 10 文件白名单）。本版固化 **CrossCAD-IR PR #25 三套 CATIA V5 交接包（含首套三方纯 Layer 1 装配）实机 3/3 `PASS_CORE_STRICT` 互通修复**（`CrossCAD-IR` [PR #26](https://github.com/wudahua/CrossCAD-IR/pull/26) 已 squash 合入 `de7f788`，`catia -> solidworks` 升至 **7/7**）与 **v1.0 运维/契约冻结手册**：**① 椭圆→圆放样对齐连接器防扭曲**（`EXTSKETCHSEGMENT` + `Select4`）；**② CrossCAD `rib` 规范化**（`symmetric -> two_sided`、默认 `is_norm_to_sketch=true`）；**③ 纯 Layer 1 装配 `manifest.json` `"entry"` 解包、单侧 `lock` 自动接地与 `cylinder` 双阶段轴心锚点**；**④ 新增 [生产运维手册](docs/OPERATIONS_HANDBOOK.md) 与 [v1.0 契约冻结清单](docs/CONTRACT_FREEZE_v1.0.md)**。详见 [STEP 工业基准报告](docs/STEP_REVERSE_BENCHMARK_v0330.md) · [实机冒烟基线](docs/LIVE_SMOKE_BASELINE.md) · [GitHub Release](https://github.com/wudahua/MCP_Solidworks_Mechdog/releases/tag/v0.33.1)
+当前正式版 **`v0.33.2`**（2026-12-28，公开工具 **85** / `search` 发现模式置顶 **5** 工具，14 个资源 + 2 个模板，离线门禁 **60/60 PASS**，SW2024 SP4 实机冒烟 **24/24 PASS**，预编译执行层严格 10 文件白名单）。本版锁定 **`crosscad-ir@v1.2.1`** 并收口二期前置与两份 2026-12-28 一线实机反馈修复：**① `search` 默认发现模式多模态直通修复**（`capture_view(return_image=True)` 单图与 `quad` 四视图无崩溃直传）；**② 世界坐标平面方程常数 `d` 重算**（`analyze_assembly(faces, space="world")` 零误差对齐）；**③ 装配体单文件 STL 导出与磁盘强校验**（自动保存/恢复 `swSTLComponentsIntoOneFile` 与 `swSTLDontTranslateToPositive`，修复 `DocumentType` / `Features` 并返回 `result_geometry` 回执）；**④ `NO_SOLID_BODIES`、`BaseFlange.OverrideKFactor` 与 `LONG_OP_TOOLS` 300s 超时**；**⑤ P2-A `assembly_metrics` + `--package` 评估与 6 类配合装配交接包（`CrossCAD-IR` PR #29/#34 已合入，SW 侧 **22/22 `PASS_CORE_STRICT`**）及 P2-B Profile 1.3 实机真值表**。详见 [P2-B 标定文档](docs/P2B_PROFILE13_SW_CALIBRATION.md) · [实机冒烟基线](docs/LIVE_SMOKE_BASELINE.md) · [GitHub Release](https://github.com/wudahua/MCP_Solidworks_Mechdog/releases/tag/v0.33.2)
 
 > 让 AI 客户端通过 MCP，直接在 SolidWorks 里创建与逆向重建**原生可编辑的参数化特征树**——不是死网格，也不是脚本录屏模拟。
 
@@ -35,9 +35,9 @@
 | **工程图、图纸分析与导出** | DXF/DWG 图纸分析（带 `UP/DOWN` 折弯标注钣金展开图直接构建）、工程图视图与标注、STEP/IGES/STL/PDF/DWG/DXF 批量导出：`analyze_drawing`、`export_document`、`batch_export` |
 
 <details>
-<summary>查看详细能力边界矩阵（v0.33.1 稳定基线，点击展开）</summary>
+<summary>查看详细能力边界矩阵（v0.33.2 稳定基线，点击展开）</summary>
 
-| 能力域 | `v0.33.1` 已验证覆盖（SW2024 SP4 / SW2025 SP5 / SW2026 SP0） | 明确边界 / `v1.0.0` 路线图 |
+| 能力域 | `v0.33.2` 已验证覆盖（SW2024 SP4 / SW2025 SP5 / SW2026 SP0） | 明确边界 / `v1.0.0` 路线图 |
 |---|---|---|
 | **实体特征与 STEP 逆向** | 拉伸/切除（全 8 种终止条件 + 原生 `from_offset` + `region_anchors` + 薄壁）、旋转（`boss`/`cut` + 外部基准轴 + 多构造线自动轴回读）、扫描（含 **扭转扫描** `twist_ctrl`/`twist_angle`/`twist_turns`）/放样（对齐 `EXTSKETCHSEGMENT`/`Select4` 连接器防扭曲）、筋（含 `symmetric -> two_sided` 与 `is_norm_to_sketch` 规范化）、异型孔（2D/3D `point+axis`）、常半径/圆锥/完整/变半径圆角（`fillet_policy="verified"` 覆盖证明）、倒角、抽壳、阵列、镜像、分割、组合、移动/复制实体、**`step_to_sldprt` 工业级 L5 反特征识别**（`s01`–`s12` **12/12 100% `PASS_STRICT_EXTENDED`**，含法兰孔圆、45° 锪孔、六角盲腔、薄壁壳与多体回转件） | 复杂装配内修饰圆角/倒角局部无解析面时诚实降级保留核心原生树 |
 | **参数化草图** | 2D/3D 草图（直线/圆/圆弧/3点弧/矩形/椭圆/样条/直槽/弧槽/点 + **B-Spline 控制点/阶数/节点向量精确写入** + **任意固定倾斜基准面 `sketch.ref.plane`**）；跨基准面 `add_dimension` / 原点锚定 `FullyDefineSketch`；多环草图重叠静态预检；`submit_feature_graph(sketch_mode="frozen"|"auto_dimension"|"fully_defined")` | — |
@@ -235,6 +235,7 @@ WorkBuddy / Claude / Cursor / Codex (MCP stdio)
 
 ## 近期版本演进
 
+- **`v0.33.2`（2026-12-28）**：**修复两份 2026-12-28 一线反馈报告全部问题 + `crosscad-ir@v1.2.1` 升锁 + P2-A/P2-B 前置收口**——修复默认 `search` 模式下 `capture_view(return_image=True)` 单图/四视图 `TextContent`/`ImageContent` 崩溃并清除 `60-tool` 硬编码；修复 `analyze_assembly(faces, space="world")` 平面方程常数 `d` 未更新（`max |n·p-d| = 0.000e+00`）与 `surface_normal_raw` 旋转；修复装配体 STL 导出拆分假成功与 `DocumentType`/`Features` 失真（自动启停 `swSTLComponentsIntoOneFile`/`swSTLDontTranslateToPositive`，强校验磁盘存在性与非零字节，回执写入 `result_geometry`）；新增 `NO_SOLID_BODIES`、`BaseFlange.OverrideKFactor` 与 `LONG_OP_TOOLS` 300s 超时；并入 P2-A `assembly_metrics`/`--package` 评估器、`sw_multi_mate_bracket_assembly`（`CrossCAD-IR` PR #29/#34 已合入）与 P2-B Profile 1.3 实机真值表（[P2B_PROFILE13_SW_CALIBRATION.md](docs/P2B_PROFILE13_SW_CALIBRATION.md)），离线门禁扩至 **60/60 PASS**。
 - **`v0.33.1`（2026-12-28）**：**CrossCAD-IR PR #25 全部 3 套 CATIA V5 交接包（含首套三方纯 Layer 1 装配 `catia_block_pin_assembly`）实机复核 3/3 `PASS_CORE_STRICT`**（[PR #26](https://github.com/wudahua/CrossCAD-IR/pull/26) 已 squash 合入 `de7f788`，`catia -> solidworks` **7/7**）；修复椭圆→圆放样对齐连接器（`EXTSKETCHSEGMENT` + `Select4`）、CrossCAD `rib` 规范化、装配 `manifest.json` `"entry"` 解包 / 单侧 `lock` 自动接地 / `cylinder` 轴心点 Pass 2；新增 [生产运维手册](docs/OPERATIONS_HANDBOOK.md) 与 [v1.0 契约冻结清单](docs/CONTRACT_FREEZE_v1.0.md)，离线门禁扩至 **57/57**，SW2024 SP4 实机冒烟 **24/24 PASS**。
 - **`v0.33.0`（2026-12-28）**：`s01`–`s12` 全部 12 类工业参数化 STEP 基准件达成 **12/12（100%）L5 `PASS_STRICT_EXTENDED`**（薄壁盒 `mid_plane` 修复、法兰孔圆/45° 锪孔/多体回转路由与修饰特征诚实降级）；`evaluate_crosscad_rebuild.py` 免预处理直读 `CrossCAD-IR` 标准 `baseline.json`。
 - **`v0.32.0`（2026-12-28）**：全量吸收 PR #3 三批共 10 个提交——512 槽 `RUNNING`-safe 操作回执池与 `checkpoint v2`、`ir_frame` 精确回放（新增 **`T24`**）、`fillet_policy="verified"` 覆盖证明、紧包围盒与主惯量标准化、IR 补丁账本与依赖安全切片，SW2024 SP4 实机冒烟扩至 **24/24 PASS**。

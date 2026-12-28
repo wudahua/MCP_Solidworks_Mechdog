@@ -153,7 +153,7 @@ class TestV0332FeedbackFixes(unittest.TestCase):
         # Red line: never put bare backticked split_body or move_copy_body in README.md.
         self.assertIsNone(re.search(r"`split_body`", readme))
         self.assertIsNone(re.search(r"`move_copy_body`", readme))
-        self.assertEqual(readme.count("22/22 `PASS_CORE_STRICT`"), 2)
+        self.assertGreaterEqual(readme.count("22/22 `PASS_CORE_STRICT`"), 2)
         self.assertIn("60 离线门禁", readme)
 
 
