@@ -2020,6 +2020,12 @@ def export_document(format: Literal["STEP", "IGES", "STL", "PDF", "DWG", "DXF"],
     file_path: full output path including filename and extension (e.g. 'C:/output/part.step').
     Note: DWG and DXF require an active drawing document (use create_drawing first).
     PDF uses SolidWorks PDF export options. STEP/IGES/STL work with part or assembly documents.
+    For assembly STL export, swSTLComponentsIntoOneFile and swSTLDontTranslateToPositive are
+    temporarily enabled (and restored afterwards) so a single combined STL is written in assembly
+    coordinates. The target file is verified on disk (exists and non-zero size) before returning
+    COMPLETED; otherwise fails with EXPORT_TARGET_MISSING or EXPORT_EMPTY_FILE. Receipt details are
+    returned in result_geometry ({exported_file, format, file_size_bytes, verified_on_disk});
+    CadState.DocumentType accurately reports PART/ASSEMBLY/DRAWING and CadState.Features is empty.
     IGES must use a .igs extension (.iges is auto-corrected to .igs)."""
     # export does NOT change CAD state; the execution layer returns the same state_version.
     return _call("export_document", {"format": format, "file_path": file_path})
@@ -2033,8 +2039,10 @@ def batch_export(file_path_base: str, formats_json: str) -> str:
     """Export the active document to multiple formats in one call.
     file_path_base: output path without extension (e.g. 'C:/output/mypart').
     formats_json: JSON array of format strings (e.g. '[\"STEP\",\"STL\",\"PDF\"]').
-    Each format is exported as file_path_base.<ext>. DWG/DXF skipped if active doc is not a drawing.
-    Partial success is reported in the response Features list."""
+    Each format is exported as file_path_base.<ext> with on-disk verification (and single-file
+    STL mode for assemblies). DWG/DXF skipped if active doc is not a drawing. Partial success and
+    exported paths are reported in result_geometry ({exported_files, failed, verified_on_disk});
+    CadState.DocumentType accurately reports PART/ASSEMBLY/DRAWING and CadState.Features is empty."""
     return _call("batch_export", {"file_path_base": file_path_base, "formats_json": formats_json})
 
 
@@ -3351,7 +3359,9 @@ def edit_feature(
           sheet/solid bodies are immediately visible without an extra analyze_model call.
     action='rename':     renames the feature; requires new_name.
     new_name: required only for action='rename' (ignored otherwise).
-    delete_absorbed: action='delete' only (default False) — also delete absorbed child sketches.
+    delete_absorbed: action='delete' only (default False — intentionally conservative vs
+        delete_feature's default True so absorbed child sketches are preserved for reuse unless
+        explicitly requested).
     delete_children: action='delete' only (default False) — also delete dependent downstream features.
     Bumps state_version. WARNING: suppress and delete CHANGE the model topology, so any coordinate /
     edge / face selection captured earlier may no longer resolve — re-run analyze_model
@@ -3371,7 +3381,8 @@ def delete_feature(
 ) -> str:
     """Delete a single named feature from the active document without discarding the whole model.
     feature_name: exact feature-tree name from analyze_model(features).
-    delete_absorbed: also delete absorbed child sketches (default True).
+    delete_absorbed: also delete absorbed child sketches for complete cleanup (default True;
+        contrasts intentionally with edit_feature(action='delete') which defaults to False).
     delete_children: also delete dependent downstream features (default False)."""
     return _call(
         "delete_feature",

@@ -138,6 +138,81 @@ class DiscoveryModeTests(unittest.TestCase):
                 )
             )
 
+    def test_search_mode_multimodal_capture_view_passthrough(self):
+        import base64
+        import tempfile
+        from unittest import mock
+        from mcp import types as mcp_types
+
+        self._catalog = discovery.apply_discovery_mode(
+            server.mcp, mode="search", normalize_fn=server._normalize_tool_surface
+        )
+        fake_png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+        fake_png_bytes = base64.b64decode(fake_png_b64)
+
+        with tempfile.TemporaryDirectory() as td:
+            single_path = os.path.join(td, "single.png")
+            with open(single_path, "wb") as fh:
+                fh.write(fake_png_bytes)
+
+            with mock.patch.object(server, "_call", return_value="COMPLETED | view=isometric"):
+                out = asyncio.run(
+                    server.mcp.call_tool(
+                        "mechdog_call_tool",
+                        {
+                            "tool_name": "capture_view",
+                            "arguments_json": json.dumps({"file_path": single_path, "return_image": True}),
+                        },
+                    )
+                )
+            content = out.content if hasattr(out, "content") else out
+            if isinstance(content, tuple):
+                content = content[0]
+            self.assertEqual(len(content), 2)
+            self.assertIsInstance(content[0], mcp_types.TextContent)
+            self.assertIn("COMPLETED", content[0].text)
+            self.assertIsInstance(content[1], mcp_types.ImageContent)
+            self.assertEqual(content[1].mime_type, "image/png")
+            self.assertEqual(content[1].data, fake_png_b64)
+
+            quad_base = os.path.join(td, "quad.png")
+            for vname in ("isometric", "front", "top", "right"):
+                with open(os.path.join(td, f"quad_{vname}.png"), "wb") as fh:
+                    fh.write(fake_png_bytes)
+
+            with mock.patch.object(server, "_call", return_value="COMPLETED | view=ok"):
+                out_q = asyncio.run(
+                    server.mcp.call_tool(
+                        "mechdog_call_tool",
+                        {
+                            "tool_name": "capture_view",
+                            "arguments_json": json.dumps(
+                                {"file_path": quad_base, "views": "quad", "return_image": True}
+                            ),
+                        },
+                    )
+                )
+            content_q = out_q.content if hasattr(out_q, "content") else out_q
+            if isinstance(content_q, tuple):
+                content_q = content_q[0]
+            self.assertEqual(len(content_q), 5)
+            self.assertIsInstance(content_q[0], mcp_types.TextContent)
+            for img in content_q[1:]:
+                self.assertIsInstance(img, mcp_types.ImageContent)
+                self.assertEqual(img.data, fake_png_b64)
+
+    def test_no_stale_60_tool_limit_or_text(self):
+        with open(os.path.join(_ADAPTER_DIR, "discovery.py"), encoding="utf-8") as fh:
+            src = fh.read()
+        self.assertNotIn("60-tool", src)
+        self.assertNotIn("min(limit, 60)", src)
+        self._catalog = discovery.apply_discovery_mode(
+            server.mcp, mode="search", normalize_fn=server._normalize_tool_surface
+        )
+        res = self._catalog.search(query="", limit=100)
+        self.assertGreater(len(res), 60)
+        self.assertEqual(len(res), len(self._catalog.names()))
+
 
 if __name__ == "__main__":
     unittest.main()

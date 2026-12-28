@@ -615,6 +615,8 @@ namespace SolidworksExecution.Services
 
         // v0.9.17: Transform component-local face/edge JSON points & vectors into assembly world space
         // using the component's row-major 13-number transform (R[0..8], t[9..11]).
+        // v0.33.2: Keep unrounded transformed point/normal and recompute planar equation constant d_w
+        // (and transform surface_normal_raw) so |n·point - d| remains exact in world coordinates.
         private static void TransformEntityArrayToWorld(JArray items, JArray tf)
         {
             if (items == null || tf == null || tf.Count < 12) return;
@@ -622,29 +624,43 @@ namespace SolidworksExecution.Services
             for (int i = 0; i < 9; i++) r[i] = tf[i].Value<double>();
             double tx = tf[9].Value<double>(), ty = tf[10].Value<double>(), tz = tf[11].Value<double>();
 
-            Action<JObject, string, bool> xformVec = (obj, key, translate) =>
+            Func<JObject, string, bool, double[]> xformVec = (obj, key, translate) =>
             {
                 var arr = obj[key] as JArray;
-                if (arr == null || arr.Count < 3) return;
+                if (arr == null || arr.Count < 3) return null;
                 double x = arr[0].Value<double>(), y = arr[1].Value<double>(), z = arr[2].Value<double>();
                 double nx = r[0] * x + r[1] * y + r[2] * z + (translate ? tx : 0.0);
                 double ny = r[3] * x + r[4] * y + r[5] * z + (translate ? ty : 0.0);
                 double nz = r[6] * x + r[7] * y + r[8] * z + (translate ? tz : 0.0);
                 obj[key] = new JArray { R6(nx), R6(ny), R6(nz) };
+                return new[] { nx, ny, nz };
             };
 
             foreach (var tok in items)
             {
                 var o = tok as JObject;
                 if (o == null) continue;
-                xformVec(o, "point", true);
+                var pw = xformVec(o, "point", true);
                 xformVec(o, "origin", true);
                 xformVec(o, "center", true);
                 xformVec(o, "start", true);
                 xformVec(o, "end", true);
                 xformVec(o, "mid", true);
-                xformVec(o, "normal", false);
+                var nw = xformVec(o, "normal", false);
                 xformVec(o, "axis", false);
+                xformVec(o, "surface_normal_raw", false);
+                if (o["d"] != null)
+                {
+                    if (nw != null && pw != null)
+                    {
+                        o["d"] = R6(nw[0] * pw[0] + nw[1] * pw[1] + nw[2] * pw[2]);
+                    }
+                    else if (nw != null)
+                    {
+                        double dLocal = o["d"].Value<double>();
+                        o["d"] = R6(dLocal + (nw[0] * tx + nw[1] * ty + nw[2] * tz));
+                    }
+                }
             }
         }
 

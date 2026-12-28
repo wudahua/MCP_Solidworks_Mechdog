@@ -1402,6 +1402,127 @@ namespace SolidworksExecution.Services
             }
         }
 
+        private bool TryExportSingleFormat(
+            IModelDoc2 modelDoc,
+            string format,
+            ref string filePath,
+            out long fileSizeBytes,
+            out string errCode,
+            out string errMsg)
+        {
+            fileSizeBytes = 0;
+            errCode = null;
+            errMsg = null;
+
+            filePath = NormalizeLongPath(filePath);
+
+            // SolidWorks infers the format from the extension; its IGES translator only recognizes
+            // .igs (not .iges → SaveAs error 256 swFileSaveAsNotSupported).
+            if (format == "IGES" && !filePath.ToLowerInvariant().EndsWith(".igs"))
+                filePath = System.IO.Path.ChangeExtension(filePath, "igs");
+
+            string dir = System.IO.Path.GetDirectoryName(filePath);
+            if (!string.IsNullOrEmpty(dir) && !System.IO.Directory.Exists(dir))
+                System.IO.Directory.CreateDirectory(dir);
+
+            bool restoreStlPrefs = false;
+            bool prevOneFile = false;
+            bool prevDontTranslate = false;
+            if (format == "STL" && modelDoc is IAssemblyDoc)
+            {
+                prevOneFile = _solidWorks.GetUserPreferenceToggle(
+                    (int)swUserPreferenceToggle_e.swSTLComponentsIntoOneFile);
+                prevDontTranslate = _solidWorks.GetUserPreferenceToggle(
+                    (int)swUserPreferenceToggle_e.swSTLDontTranslateToPositive);
+                _solidWorks.SetUserPreferenceToggle(
+                    (int)swUserPreferenceToggle_e.swSTLComponentsIntoOneFile, true);
+                _solidWorks.SetUserPreferenceToggle(
+                    (int)swUserPreferenceToggle_e.swSTLDontTranslateToPositive, true);
+                restoreStlPrefs = true;
+            }
+
+            int exportErrors = 0;
+            int exportWarnings = 0;
+            bool success;
+            try
+            {
+                if (format == "PDF")
+                {
+                    var exportData = _solidWorks.GetExportFileData(
+                        (int)swExportDataFileType_e.swExportPdfData) as ExportPdfData;
+                    success = modelDoc.Extension.SaveAs3(filePath,
+                        (int)swSaveAsVersion_e.swSaveAsCurrentVersion,
+                        (int)swSaveAsOptions_e.swSaveAsOptions_Silent,
+                        exportData, null,
+                        ref exportErrors, ref exportWarnings);
+                }
+                else
+                {
+                    success = modelDoc.Extension.SaveAs3(filePath,
+                        (int)swSaveAsVersion_e.swSaveAsCurrentVersion,
+                        (int)swSaveAsOptions_e.swSaveAsOptions_Silent,
+                        null, null,
+                        ref exportErrors, ref exportWarnings);
+                }
+            }
+            finally
+            {
+                if (restoreStlPrefs)
+                {
+                    try
+                    {
+                        _solidWorks.SetUserPreferenceToggle(
+                            (int)swUserPreferenceToggle_e.swSTLComponentsIntoOneFile, prevOneFile);
+                        _solidWorks.SetUserPreferenceToggle(
+                            (int)swUserPreferenceToggle_e.swSTLDontTranslateToPositive, prevDontTranslate);
+                    }
+                    catch { }
+                }
+            }
+
+            if (!success)
+            {
+                errCode = "EXPORT_FAILED";
+                errMsg = $"SaveAs3 failed for format '{format}'. Errors: {exportErrors}, Warnings: {exportWarnings}. Ensure the output path is writable and the format matches the document type.";
+                return false;
+            }
+
+            if (!System.IO.File.Exists(filePath))
+            {
+                string splitDetail = "";
+                try
+                {
+                    if (!string.IsNullOrEmpty(dir) && System.IO.Directory.Exists(dir))
+                    {
+                        string stem = System.IO.Path.GetFileNameWithoutExtension(filePath);
+                        string ext = System.IO.Path.GetExtension(filePath);
+                        string[] siblings = System.IO.Directory.GetFiles(dir, stem + "*" + ext);
+                        if (siblings.Length > 0)
+                        {
+                            var sample = new List<string>();
+                            for (int i = 0; i < Math.Min(siblings.Length, 10); i++)
+                                sample.Add(System.IO.Path.GetFileName(siblings[i]));
+                            splitDetail = $" Detected {siblings.Length} sibling file(s): [{string.Join(", ", sample)}].";
+                        }
+                    }
+                }
+                catch { }
+                errCode = "EXPORT_TARGET_MISSING";
+                errMsg = $"SaveAs3 returned success for format '{format}' (warnings={exportWarnings}) but target file does not exist: {filePath}.{splitDetail}";
+                return false;
+            }
+
+            fileSizeBytes = new System.IO.FileInfo(filePath).Length;
+            if (fileSizeBytes <= 0)
+            {
+                errCode = "EXPORT_EMPTY_FILE";
+                errMsg = $"Exported file for format '{format}' is empty (0 bytes): {filePath}.";
+                return false;
+            }
+
+            return true;
+        }
+
         public ExecutionResponse ExportDocument(ToolRequest request)
         {
             if (_guard.IsDuplicate(request.OperationId))
@@ -1440,43 +1561,10 @@ namespace SolidworksExecution.Services
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "WRONG_DOCUMENT_TYPE", $"Export format '{format}' requires an active drawing document (not a part). Call create_drawing first.");
 
-                // SolidWorks infers the format from the extension; its IGES translator only recognizes
-                // .igs (not .iges → SaveAs error 256). Correct it so an explicit .iges path still works.
-                if (format == "IGES" && !filePath.ToLowerInvariant().EndsWith(".igs"))
-                    filePath = System.IO.Path.ChangeExtension(filePath, "igs");
-
-                // Ensure output directory exists
-                string dir = System.IO.Path.GetDirectoryName(filePath);
-                if (!string.IsNullOrEmpty(dir) && !System.IO.Directory.Exists(dir))
-                    System.IO.Directory.CreateDirectory(dir);
-
-                int exportErrors = 0;
-                int exportWarnings = 0;
-                bool success;
-
-                if (format == "PDF")
-                {
-                    // PDF requires ExportPdfData options object
-                    var exportData = _solidWorks.GetExportFileData(
-                        (int)swExportDataFileType_e.swExportPdfData) as ExportPdfData;
-                    success = modelDoc.Extension.SaveAs3(filePath,
-                        (int)swSaveAsVersion_e.swSaveAsCurrentVersion,
-                        (int)swSaveAsOptions_e.swSaveAsOptions_Silent,
-                        exportData, null,
-                        ref exportErrors, ref exportWarnings);
-                }
-                else
-                {
-                    success = modelDoc.Extension.SaveAs3(filePath,
-                        (int)swSaveAsVersion_e.swSaveAsCurrentVersion,
-                        (int)swSaveAsOptions_e.swSaveAsOptions_Silent,
-                        null, null,
-                        ref exportErrors, ref exportWarnings);
-                }
-
-                if (!success)
-                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                        "EXPORT_FAILED", $"SaveAs3 failed for format '{format}'. Errors: {exportErrors}, Warnings: {exportWarnings}. Ensure the output path is writable and the format matches the document type.");
+                long fileSizeBytes;
+                string errCode, errMsg;
+                if (!TryExportSingleFormat(modelDoc, format, ref filePath, out fileSizeBytes, out errCode, out errMsg))
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(), errCode, errMsg, stage: "export_document");
 
                 // Geometry is unchanged, but the operation guard still advances its version when
                 // registering completion. Return the advanced value to keep client and server aligned.
@@ -1491,10 +1579,17 @@ namespace SolidworksExecution.Services
                     {
                         StateVersion = completedStateVersion,
                         ActiveDocument = modelDoc.GetTitle(),
-                        DocumentType = isDrawing ? "DRAWING" : "PART",
+                        DocumentType = DocumentTypeName(modelDoc),
                         ActiveSketch = null,
-                        Features = new List<string> { filePath },
+                        Features = new List<string>(),
                         Dimensions = new List<string>()
+                    },
+                    ResultGeometry = new Dictionary<string, object>
+                    {
+                        ["exported_file"] = filePath,
+                        ["format"] = format,
+                        ["file_size_bytes"] = fileSizeBytes,
+                        ["verified_on_disk"] = true
                     },
                     Error = null
                 };
@@ -1551,12 +1646,10 @@ namespace SolidworksExecution.Services
                         "NO_ACTIVE_DOCUMENT", "No active document found in SolidWorks.");
 
                 bool isDrawing = modelDoc is IDrawingDoc;
-
-                string dir = System.IO.Path.GetDirectoryName(filePathBase);
-                if (!string.IsNullOrEmpty(dir) && !System.IO.Directory.Exists(dir))
-                    System.IO.Directory.CreateDirectory(dir);
+                string normBase = NormalizeLongPath(filePathBase);
 
                 var exported = new List<string>();
+                var exportedDetails = new List<Dictionary<string, object>>();
                 var failed = new List<string>();
 
                 foreach (var fToken in formatArray)
@@ -1570,34 +1663,26 @@ namespace SolidworksExecution.Services
                         continue;
                     }
 
-                    // SolidWorks infers the format from the extension; its IGES translator only
-                    // recognizes .igs (not .iges → SaveAs error 256 swFileSaveAsNotSupported).
                     string ext = fmt == "IGES" ? "igs" : fmt.ToLowerInvariant();
-                    string outPath = filePathBase + "." + ext;
+                    string outPath = normBase + "." + ext;
 
-                    int exportErrors = 0;
-                    int exportWarnings = 0;
-                    bool success;
-
-                    if (fmt == "PDF")
+                    long fileSizeBytes;
+                    string errCode, errMsg;
+                    if (TryExportSingleFormat(modelDoc, fmt, ref outPath, out fileSizeBytes, out errCode, out errMsg))
                     {
-                        var exportData = _solidWorks.GetExportFileData(
-                            (int)swExportDataFileType_e.swExportPdfData) as ExportPdfData;
-                        success = modelDoc.Extension.SaveAs3(outPath,
-                            (int)swSaveAsVersion_e.swSaveAsCurrentVersion,
-                            (int)swSaveAsOptions_e.swSaveAsOptions_Silent,
-                            exportData, null, ref exportErrors, ref exportWarnings);
+                        exported.Add(outPath);
+                        exportedDetails.Add(new Dictionary<string, object>
+                        {
+                            ["format"] = fmt,
+                            ["exported_file"] = outPath,
+                            ["file_size_bytes"] = fileSizeBytes,
+                            ["verified_on_disk"] = true
+                        });
                     }
                     else
                     {
-                        success = modelDoc.Extension.SaveAs3(outPath,
-                            (int)swSaveAsVersion_e.swSaveAsCurrentVersion,
-                            (int)swSaveAsOptions_e.swSaveAsOptions_Silent,
-                            null, null, ref exportErrors, ref exportWarnings);
+                        failed.Add($"{fmt}:{errCode}");
                     }
-
-                    if (success) exported.Add(outPath);
-                    else failed.Add($"{fmt}:errors={exportErrors}");
                 }
 
                 if (exported.Count == 0)
@@ -1615,10 +1700,17 @@ namespace SolidworksExecution.Services
                     {
                         StateVersion = completedStateVersion,
                         ActiveDocument = modelDoc.GetTitle(),
-                        DocumentType = isDrawing ? "DRAWING" : "PART",
+                        DocumentType = DocumentTypeName(modelDoc),
                         ActiveSketch = null,
-                        Features = exported,
+                        Features = new List<string>(),
                         Dimensions = failed.Count > 0 ? new List<string> { $"partial_failures: {string.Join(", ", failed)}" } : new List<string>()
+                    },
+                    ResultGeometry = new Dictionary<string, object>
+                    {
+                        ["exported_files"] = exported,
+                        ["exports"] = exportedDetails,
+                        ["failed"] = failed,
+                        ["verified_on_disk"] = true
                     },
                     Error = null
                 };

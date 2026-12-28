@@ -486,7 +486,7 @@
     "output": "{ status, comAttached, swLaunched, activeDocument, swVersion, stateVersion } (or comAttached=false + launchError/ensureError on failure; ensureError also carries solidworksProcessCount when the attach failed while a process was running)"
   },
   "export_document": {
-    "description": "Exports the active SolidWorks document to a file without closing it. DWG/DXF require an active drawing document. PDF uses SolidWorks PDF export options. state_version is NOT incremented (no CAD state change).",
+    "description": "Exports the active SolidWorks document to a file without closing it. For assembly STL exports, temporarily sets swSTLComponentsIntoOneFile and swSTLDontTranslateToPositive so a single combined STL is written in assembly coordinates, then restores both toggles. Verifies target file existence and non-zero size before returning COMPLETED (otherwise EXPORT_TARGET_MISSING / EXPORT_EMPTY_FILE). DWG/DXF require an active drawing document. PDF uses SolidWorks PDF export options. state_version is NOT incremented (no CAD state change).",
     "input": {
       "operation_id": "string (required, unique idempotency key)",
       "state_version": "integer (required, must match current execution state)",
@@ -495,10 +495,10 @@
         "file_path": "string (required — full output path including filename and extension)"
       }
     },
-    "output": "→ see execution-response.json"
+    "output": "→ see execution-response.json (CadState.DocumentType reflects PART/ASSEMBLY/DRAWING; CadState.Features is empty; result_geometry carries { exported_file, format, file_size_bytes, verified_on_disk })"
   },
   "batch_export": {
-    "description": "Exports the active document to multiple formats in one call. Each format saved as file_path_base.<ext>. DWG/DXF skipped if active doc is not a drawing. Partial success reported in response Features list. state_version is NOT incremented.",
+    "description": "Exports the active document to multiple formats in one call. Each format saved as file_path_base.<ext> with on-disk verification (and single-file STL mode for assemblies). DWG/DXF skipped if active doc is not a drawing. Partial success reported in result_geometry. state_version is NOT incremented.",
     "input": {
       "operation_id": "string (required, unique idempotency key)",
       "state_version": "integer (required, must match current execution state)",
@@ -507,7 +507,7 @@
         "formats_json": "string (required — JSON array of format strings, e.g. '[\"STEP\",\"STL\",\"PDF\"]')"
       }
     },
-    "output": "→ see execution-response.json"
+    "output": "→ see execution-response.json (CadState.DocumentType reflects PART/ASSEMBLY/DRAWING; CadState.Features is empty; result_geometry carries { exported_files, failed, verified_on_disk })"
   },
   "close_document": {
     "description": "Closes a SolidWorks document (active by default, or the specific open document named by `document`), optionally saving before closing.",
@@ -749,7 +749,7 @@
         "feature_name": "string (required — exact feature-tree name, e.g. 'Boss-Extrude1')",
         "action": "string (required: 'suppress', 'unsuppress', 'delete', or 'rename')",
         "new_name": "string (required only for action='rename' — the new feature name)",
-        "delete_absorbed": "boolean (optional, action='delete' only, default false — also delete absorbed child sketches)",
+        "delete_absorbed": "boolean (optional, action='delete' only, default false — intentionally conservative vs delete_feature's default true so absorbed child sketches are preserved for reuse unless explicitly requested)",
         "delete_children": "boolean (optional, action='delete' only, default false — also delete dependent downstream features)"
       }
     },
@@ -762,7 +762,7 @@
       "state_version": "integer (required, must match current execution state)",
       "params": {
         "feature_name": "string (required — exact feature-tree name)",
-        "delete_absorbed": "boolean (optional, default true — delete absorbed child sketches)",
+        "delete_absorbed": "boolean (optional, default true — delete absorbed child sketches for complete cleanup; contrasts intentionally with edit_feature(action='delete') which defaults to false)",
         "delete_children": "boolean (optional, default false — delete dependent downstream features)"
       }
     },

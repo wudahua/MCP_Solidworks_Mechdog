@@ -1,7 +1,7 @@
 """Optional MCP search-discovery surface for MCP_Solidworks_Mechdog (v0.1.6+).
 
 Controlled by `MECHDOG_MCP_DISCOVERY`:
-  - `full`   (default): expose all 60 tools directly (100% backwards compatible).
+  - `full`   (default): expose all catalog tools directly (100% backwards compatible).
   - `search` (Option B — IR mainline pinned, 5 tools):
       Keep `ensure_ready` and `submit_feature_graph` pinned on the top-level
       `tools/list` surface alongside 3 meta-tools:
@@ -9,7 +9,7 @@ Controlled by `MECHDOG_MCP_DISCOVERY`:
         * `mechdog_describe_tool(tool_name)`
         * `mechdog_call_tool(tool_name, arguments_json="{}")`
 
-All 60 normalized tools remain in an immutable internal catalog. Invoking any
+All normalized catalog tools remain in an immutable internal catalog. Invoking any
 tool through `mechdog_call_tool` enforces `additionalProperties=False`, full
 Pydantic `Literal`/`Field` validation, `structured_output=False`, and `ToolError`
 propagation identical to `full` mode.
@@ -23,8 +23,33 @@ import re
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal, Optional
 
+from mcp import types as mcp_types
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
+
+_MCP_CONTENT_BLOCK_TYPES = tuple(
+    t
+    for t in (
+        getattr(mcp_types, "TextContent", None),
+        getattr(mcp_types, "ImageContent", None),
+        getattr(mcp_types, "AudioContent", None),
+        getattr(mcp_types, "EmbeddedResource", None),
+        getattr(mcp_types, "ResourceLink", None),
+    )
+    if t is not None
+)
+
+
+def _is_mcp_content_result(value: Any) -> bool:
+    """Return True for MCP CallToolResult or content-block values that must pass through verbatim."""
+    call_result_cls = getattr(mcp_types, "CallToolResult", None)
+    if call_result_cls is not None and isinstance(value, call_result_cls):
+        return True
+    if _MCP_CONTENT_BLOCK_TYPES and isinstance(value, _MCP_CONTENT_BLOCK_TYPES):
+        return True
+    if isinstance(value, (list, tuple)) and len(value) > 0 and _MCP_CONTENT_BLOCK_TYPES:
+        return all(isinstance(item, _MCP_CONTENT_BLOCK_TYPES) for item in value)
+    return False
 
 DISCOVERY_ENV_VAR = "MECHDOG_MCP_DISCOVERY"
 PINNED_TOOLS = ("ensure_ready", "submit_feature_graph")
@@ -277,7 +302,7 @@ class ToolCatalog:
 
         scored.sort(key=lambda item: (-item[0], item[1]))
         out: list[dict[str, Any]] = []
-        for _score, _name, entry in scored[: max(1, min(limit, 60))]:
+        for _score, _name, entry in scored[: max(1, min(limit, max(len(self._entries), 1)))]:
             out.append(
                 {
                     "name": entry.name,
@@ -336,7 +361,7 @@ def apply_discovery_mode(
         ] = None,
         limit: Annotated[int, Field(ge=1, le=100)] = 10,
     ) -> str:
-        """Search the full 60-tool Mechdog catalog by keyword or category (supports EN/ZH terms).
+        """Search the full Mechdog tool catalog by keyword or category (supports EN/ZH terms).
 
         Use this in `search` discovery mode before calling `mechdog_describe_tool` and
         `mechdog_call_tool`. Note that `ensure_ready` and `submit_feature_graph` are already
@@ -356,7 +381,7 @@ def apply_discovery_mode(
 
     @mcp_server.tool(structured_output=False)
     def mechdog_describe_tool(tool_name: str) -> str:
-        """Return the full docstring and JSON input schema for any tool in the 60-tool catalog."""
+        """Return the full docstring and JSON input schema for any tool in the Mechdog catalog."""
         entry = catalog.get(tool_name)
         if entry is None:
             raise ToolError(
@@ -376,12 +401,15 @@ def apply_discovery_mode(
     async def mechdog_call_tool(
         tool_name: str,
         arguments_json: str = "{}",
-    ) -> str:
-        """Invoke any tool from the 60-tool Mechdog catalog with full schema validation.
+    ) -> Any:
+        """Invoke any tool from the Mechdog catalog with full schema validation.
 
         arguments_json: JSON object string mapping parameter names to values (use "{}" for
             no-argument tools). Unknown parameters and Pydantic constraint violations are
-            rejected with ToolError before reaching SolidWorks."""
+            rejected with ToolError before reaching SolidWorks.
+
+        Multimodal MCP results (e.g. capture_view(return_image=True)) are passed through
+        verbatim instead of being JSON-serialized."""
         entry = catalog.get(tool_name)
         if entry is None:
             raise ToolError(
@@ -414,7 +442,9 @@ def apply_discovery_mode(
             )
 
         result = await entry.tool_obj.run(args_dict, context=None, convert_result=False)
-        return result if isinstance(result, str) else json.dumps(result, ensure_ascii=False)
+        if isinstance(result, str) or _is_mcp_content_result(result):
+            return result
+        return json.dumps(result, ensure_ascii=False)
 
     if normalize_fn is not None:
         normalize_fn()
@@ -423,7 +453,7 @@ def apply_discovery_mode(
 
 
 def restore_full_surface(mcp_server: Any, catalog: ToolCatalog) -> None:
-    """Restore all 60 tools and remove the 3 meta-tools (used by unit tests)."""
+    """Restore all catalog tools and remove the 3 meta-tools (used by unit tests)."""
     tm = mcp_server._tool_manager
     for meta in META_TOOLS:
         if tm.get_tool(meta) is not None:

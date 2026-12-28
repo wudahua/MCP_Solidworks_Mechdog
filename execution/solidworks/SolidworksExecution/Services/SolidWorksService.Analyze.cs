@@ -197,6 +197,30 @@ namespace SolidworksExecution.Services
                                 $"Cannot read mass_properties while sketch '{sketchName}' is open for editing (solid_bodies={solidBodies}). Call exit_sketch first, then retry analyze_model(mass_properties).",
                                 stage: "mass_properties");
                         }
+                        if (modelDoc is IPartDoc partDocCount)
+                        {
+                            int solidBodies = 0;
+                            int sheetBodies = 0;
+                            try
+                            {
+                                object[] sb = partDocCount.GetBodies2((int)swBodyType_e.swSolidBody, true) as object[];
+                                solidBodies = sb != null ? sb.Length : 0;
+                            }
+                            catch { }
+                            try
+                            {
+                                object[] shb = partDocCount.GetBodies2((int)swBodyType_e.swSheetBody, true) as object[];
+                                sheetBodies = shb != null ? shb.Length : 0;
+                            }
+                            catch { }
+                            if (solidBodies == 0)
+                            {
+                                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                    "NO_SOLID_BODIES",
+                                    $"Document has 0 solid bodies (surface_bodies={sheetBodies}); mass_properties requires at least one solid body. Use analyze_model(analysis_type='geometry') for empty or surface-only parts.",
+                                    stage: "mass_properties");
+                            }
+                        }
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                             "ANALYSIS_FAILED",
                             "GetMassProperties2 returned null or insufficient data. Ensure the document has at least one solid body.",
@@ -1073,7 +1097,7 @@ namespace SolidworksExecution.Services
             else if (type == "SM3dBend")
                 TryReadSketchedBend(feat, modelDoc, fj);
             else if (type == "SMBaseFlange")
-                TryReadBaseFlange(feat, fj);
+                TryReadBaseFlange(feat, modelDoc, fj);
             else if (type == "EdgeFlange")
                 TryReadEdgeFlange(feat, modelDoc, fj);
             else if (type == "MirrorPattern" || type == "MirrorSolid")
@@ -3974,7 +3998,7 @@ namespace SolidworksExecution.Services
         // carry OPPOSITE intrinsic sheet orientations (ReverseThickness vs ReverseDirection routes),
         // and downstream bend directions are defined relative to that orientation (the 4-1 Bend1
         // mirror-fold lesson).
-        private void TryReadBaseFlange(IFeature feat, JObject fj)
+        private void TryReadBaseFlange(IFeature feat, IModelDoc2 modelDoc, JObject fj)
         {
             try
             {
@@ -3983,7 +4007,50 @@ namespace SolidworksExecution.Services
                 var bj = new JObject();
                 bj["thickness"] = R6(def.Thickness);
                 bj["bend_radius"] = R6(def.BendRadius);
-                if (!def.UseGaugeTable) bj["k_factor"] = R6(def.KFactor);
+                bool useGaugeTable = def.UseGaugeTable;
+                bool overrideKFactor = def.OverrideKFactor;
+                if (useGaugeTable) bj["use_gauge_table"] = true;
+                bj["override_k_factor"] = overrideKFactor;
+                if (!useGaugeTable)
+                {
+                    if (overrideKFactor)
+                    {
+                        bj["k_factor"] = R6(def.KFactor);
+                        bj["k_factor_source"] = "base_flange_override";
+                    }
+                    else
+                    {
+                        double? partKFactor = null;
+                        try
+                        {
+                            IFeature scan = modelDoc?.FirstFeature() as IFeature;
+                            while (scan != null)
+                            {
+                                if (string.Equals(scan.GetTypeName2(), "SheetMetal", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    var smDef = scan.GetDefinition() as ISheetMetalFeatureData;
+                                    if (smDef != null)
+                                    {
+                                        partKFactor = smDef.KFactor;
+                                        break;
+                                    }
+                                }
+                                scan = scan.GetNextFeature() as IFeature;
+                            }
+                        }
+                        catch { }
+                        if (partKFactor.HasValue)
+                        {
+                            bj["k_factor"] = R6(partKFactor.Value);
+                            bj["k_factor_source"] = "sheet_metal_default";
+                        }
+                        else
+                        {
+                            bj["k_factor"] = R6(def.KFactor);
+                            bj["k_factor_source"] = "base_flange_fallback";
+                        }
+                    }
+                }
                 if (def.ReverseThickness) bj["reverse_thickness"] = true;
                 if (def.ReverseDirection) bj["reverse_direction"] = true;
                 if (def.SymmetricThickness) bj["symmetric_thickness"] = true;

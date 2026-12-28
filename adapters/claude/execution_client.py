@@ -285,11 +285,21 @@ def call_tool(tool_name: str, operation_id: str, state_version: int, params: dic
 
     _log(f"-> {tool_name} op={operation_id} sv={state_version}")
 
-    effective_timeout = (
-        MATE_HTTP_TIMEOUT
-        if tool_name in ("add_mate", "add_mates", "insert_components", "rebuild_model", "surface_feature", "surface_finish_feature")
-        else HTTP_TIMEOUT
+    LONG_OP_TOOLS = (
+        "add_mate",
+        "add_mates",
+        "insert_components",
+        "rebuild_model",
+        "surface_feature",
+        "surface_finish_feature",
+        "export_document",
+        "batch_export",
+        "open_document",
+        "save_document",
+        "close_document",
+        "analyze_assembly",
     )
+    effective_timeout = MATE_HTTP_TIMEOUT if tool_name in LONG_OP_TOOLS else HTTP_TIMEOUT
 
     def _do():
         with _http_client(timeout=effective_timeout) as client:

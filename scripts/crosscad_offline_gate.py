@@ -251,6 +251,10 @@ COMMANDS: list[tuple[str, list[str]]] = [
         "p2b_profile13_calibration_v0340",
         [str(ROOT / "adapters/claude/tests/test_v0340_p2b_profile13_calibration.py")],
     ),
+    (
+        "feedback_fixes_v0332",
+        [str(ROOT / "adapters/claude/tests/test_v0332_feedback_fixes.py")],
+    ),
 ]
 
 
