@@ -24,12 +24,25 @@ def audit_native_tree(server_mod: Any, document: str = "") -> Dict[str, Any]:
     native_count = 0
     imported_count = 0
     first_extrude_dim: Optional[Dict[str, Any]] = None
+    first_sketch_dim: Optional[Dict[str, Any]] = None
     for f in feats:
         ftype = str(f.get("type") or "")
         fname = str(f.get("name") or "")
         if "Imported" in ftype or "SavedExtBody" in ftype:
             imported_count += 1
-        elif ftype not in ("ProfileFeature", "3DProfileFeature", "RefPlane", "RefAxis", "RefPoint"):
+        elif ftype == "ProfileFeature":
+            if first_sketch_dim is None:
+                for d in f.get("dimensions") or []:
+                    val = d.get("value_si")
+                    dname = d.get("name")
+                    if not (isinstance(val, (int, float)) and 1e-4 < float(val) < 1.0 and dname):
+                        continue
+                    fv = float(val)
+                    if abs(fv - 6.283185307179586) < 0.05 or abs(fv - 3.141592653589793) < 0.05 or abs(fv - 1.5707963267948966) < 0.02:
+                        continue
+                    first_sketch_dim = {"feature": fname, "dim_name": dname, "value_si": fv}
+                    break
+        elif ftype not in ("3DProfileFeature", "RefPlane", "RefAxis", "RefPoint"):
             native_count += 1
             if first_extrude_dim is None:
                 dims = f.get("dimensions") or []
@@ -39,6 +52,13 @@ def audit_native_tree(server_mod: Any, document: str = "") -> Dict[str, Any]:
                     if isinstance(val, (int, float)) and val > 1e-4 and dname:
                         first_extrude_dim = {"feature": fname, "dim_name": dname, "value_si": float(val)}
                         break
+    if (
+        native_count > 1
+        and first_extrude_dim is not None
+        and abs(float(first_extrude_dim["value_si"]) - 6.283185307179586) < 0.05
+        and first_sketch_dim is not None
+    ):
+        first_extrude_dim = first_sketch_dim
     return {
         "native_feature_count": native_count,
         "imported_body_count": imported_count,

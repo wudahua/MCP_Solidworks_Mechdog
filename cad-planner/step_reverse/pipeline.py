@@ -6,7 +6,7 @@ import json
 import os
 import re
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 from .corpus import sha256_file
 from .quiddity_adapter import (
@@ -101,23 +101,51 @@ def run_step_to_sldprt(
             limitations=fused.get("warnings") or ["no_ir_draft_generated"],
         )
 
-    try:
-        build_out = server_mod.submit_feature_graph(
-            graph=json.dumps(ir_draft),
-            fresh_document=True,
-            close_previous=True,
-            discard_on_failure=True,
-            sketch_mode=sketch_mode,
-        )
-    except Exception as ex:
+    extra_limitations = list(fused.get("warnings") or [])
+
+    def _is_cosmetic_failure(msg: str) -> bool:
+        m = str(msg or "")
+        return any(tok in m for tok in ("(fillet)", "(chamfer)", "node qf", "node qch"))
+
+    def _try_build(draft: Dict[str, Any]) -> Tuple[Optional[str], Optional[str]]:
+        try:
+            out = server_mod.submit_feature_graph(
+                graph=json.dumps(draft),
+                fresh_document=True,
+                close_previous=True,
+                discard_on_failure=True,
+                sketch_mode=sketch_mode,
+            )
+            if isinstance(out, str) and out.lstrip().startswith("FAILED"):
+                return None, out
+            return out, None
+        except Exception as ex:
+            return None, str(ex)
+
+    build_out, build_err = _try_build(ir_draft)
+    if build_err is not None and _is_cosmetic_failure(build_err):
+        core_nodes = [n for n in (ir_draft.get("nodes") or []) if n.get("type") not in ("fillet", "chamfer")]
+        if core_nodes and len(core_nodes) < len(ir_draft.get("nodes") or []):
+            core_draft = dict(ir_draft)
+            core_draft["nodes"] = core_nodes
+            retry_out, retry_err = _try_build(core_draft)
+            if retry_err is None:
+                build_out = retry_out
+                ir_draft = core_draft
+                extra_limitations.append(f"cosmetic_modifiers_skipped: {build_err[:240]}")
+                build_err = None
+            else:
+                build_err = retry_err
+
+    if build_err is not None:
         return build_step_reverse_report(
             source_step=step_path,
             source_sha256=src_sha,
             engine=fused["route"],
             sw_version=sw_version,
             mcp_version=eff_mcp_ver,
-            geometry={"verdict": "FAIL", "error": str(ex)},
-            limitations=[f"build_failed: {ex}"],
+            geometry={"verdict": "FAIL", "error": build_err},
+            limitations=extra_limitations + [f"build_failed: {build_err}"],
         )
 
     if out_sldprt:
@@ -184,7 +212,7 @@ def run_step_to_sldprt(
         editability=gate_e,
         reload=gate_f,
         face_accounting=fa,
-        limitations=fused.get("warnings") or [],
+        limitations=extra_limitations,
     )
     report["elapsed_s"] = round(time.monotonic() - t0, 2)
     report["node_count"] = fused.get("node_count", 0)

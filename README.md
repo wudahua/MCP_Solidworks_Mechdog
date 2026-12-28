@@ -1,8 +1,8 @@
-# MCP_Solidworks_Mechdog 0.32.0
+# MCP_Solidworks_Mechdog 0.33.0
 
-![version](https://img.shields.io/badge/version-0.32.0-blue) ![license](https://img.shields.io/badge/license-AGPL--3.0-green) ![platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey) ![python](https://img.shields.io/badge/python-3.9%2B-blue) ![SolidWorks](https://img.shields.io/badge/SolidWorks-2024%20%2F%202025%20%2F%202026-orange) ![MCP](https://img.shields.io/badge/MCP-stdio-purple)
+![version](https://img.shields.io/badge/version-0.33.0-blue) ![license](https://img.shields.io/badge/license-AGPL--3.0-green) ![platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey) ![python](https://img.shields.io/badge/python-3.9%2B-blue) ![SolidWorks](https://img.shields.io/badge/SolidWorks-2024%20%2F%202025%20%2F%202026-orange) ![MCP](https://img.shields.io/badge/MCP-stdio-purple)
 
-当前正式版 **`v0.32.0`**（2026-12-28，公开工具 **85** / `search` 发现模式置顶 **5** 工具，14 个资源 + 2 个模板，离线门禁 **55/55 PASS**，实机冒烟 **24/24 PASS**，预编译执行层严格 10 文件白名单）。本版完整吸收社区 **PR #3**（`@118119019`）全部 3 批工业级可靠性与 CrossCAD 重建能力：**① 操作回执与断线自愈**（512 条 `RUNNING` 安全淘汰池、超时/409 对账重放、checkpoint v2 节点与子操作续跑）；**② `ir_frame` 精确回放、圆角覆盖证明与面/特征解析升级**（`fillet_policy="verified"`、平滑边夹紧与无传播回退、裁剪短边匹配、法向/包围盒/圆锥面评分、`Task 03` 拉伸冲突与重叠环诊断）；**③ 紧包围盒与主惯量标准化、IR 补丁账本、跨包切片与验收评估器**（`bbox_mode`、`inertia_convention`、`apply_ir_patch`、冻结草图约束旁路、`ReadEdges`/`ReadFaces` 分页提示、`scripts/evaluate_crosscad_rebuild.py`），并保留 **`v0.31.1`** 全部 `.mechdog/` 统一目录、`CrossCAD-IR v1.2` SW-02/03 契约与 PR #4 消费端增量能力。[实机冒烟基线](docs/LIVE_SMOKE_BASELINE.md) · [GitHub Release](https://github.com/wudahua/MCP_Solidworks_Mechdog/releases/tag/v0.32.0)
+当前正式版 **`v0.33.0`**（2026-12-28，公开工具 **85** / `search` 发现模式置顶 **5** 工具，14 个资源 + 2 个模板，离线门禁 **56/56 PASS**，实机冒烟 **24/24 PASS**，预编译执行层严格 10 文件白名单）。本版聚焦 **工业级 STEP 逆向 L5 突破与 `evaluate_crosscad_rebuild.py` 原生兼容性**：**① `s01`–`s12` 全部 12 类工业参数化 STEP 基准件达成 12/12（100%）L5 `PASS_STRICT_EXTENDED`**（修复 `prismatic_pockets` `mid_plane` 中点切除根除薄壁盒 94.94% 实心假重建、打通 `turned_steps` + 孔圆法兰复合路由、多体 `turned_bodies` 循环 `merge_result=False`、同轴圆锥面 45° 锪孔倒角自动合成，以及修饰圆角/倒角 `REFERENCE_UNRESOLVED` 诚实降级保留核心原生树）；**② `verifier.audit_native_tree` 多特征复合件优先选用草图线性驱动尺寸而非 360° 旋转角**；**③ `scripts/evaluate_crosscad_rebuild.py` 免预处理直读 `CrossCAD-IR` 标准 `baseline.json`（`center_of_mass_m` 与 `density=1000` 自动缩放），实机 4/4 `core_strict` + 5/5 超时/断点/重连/切片容错全 PASS**。详见 [STEP 工业基准报告](docs/STEP_REVERSE_BENCHMARK_v0330.md) · [实机冒烟基线](docs/LIVE_SMOKE_BASELINE.md) · [GitHub Release](https://github.com/wudahua/MCP_Solidworks_Mechdog/releases/tag/v0.33.0)
 
 > 让 AI 客户端通过 MCP，直接在 SolidWorks 里创建与逆向重建**原生可编辑的参数化特征树**——不是死网格，也不是脚本录屏模拟。
 
@@ -190,10 +190,10 @@ WorkBuddy / Claude / Cursor / Codex (MCP stdio)
 只有 C# 执行层接触 SolidWorks COM；离线回归命令（已接入 `.github/workflows/ci.yml` 自动运行）：
 
 ```powershell
-# 一键全量离线门禁（55/55 PASS，含 AST 未定义全局名扫描与工作树零污染校验）
+# 一键全量离线门禁（56/56 PASS，含 AST 未定义全局名扫描与工作树零污染校验）
 & .\.venv\Scripts\python.exe .\scripts\crosscad_offline_gate.py
 
-# 全部适配器单元与契约测试（622+ 项）
+# 全部适配器单元与契约测试（630+ 项）
 & .\.venv\Scripts\python.exe -m unittest discover -s .\adapters\claude\tests -p "test_*.py"
 
 # 85 工具 / 14 资源 / 2 模板 / VERSION 同步门禁

@@ -235,6 +235,10 @@ COMMANDS: list[tuple[str, list[str]]] = [
         "creo_ir_remaining_tasks_03_04_05_10",
         [str(ROOT / "adapters/claude/tests/test_sw_remaining_tasks_03_04_05_10.py")],
     ),
+    (
+        "step_industrial_fixes_v0330",
+        [str(ROOT / "adapters/claude/tests/test_v0330_step_industrial_fixes.py")],
+    ),
 ]
 
 

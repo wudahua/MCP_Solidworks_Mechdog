@@ -308,7 +308,7 @@ def evaluate_model_metrics(
     """Compare measured SolidWorks mass_properties + tight geometry against Creo baseline."""
     b_vol = float(baseline["volume_m3"])
     b_area = float(baseline["surface_area_m2"])
-    b_cg = [float(x) for x in (baseline.get("cg_m") or baseline["cg"])]
+    b_cg = [float(x) for x in (baseline.get("cg_m") or baseline.get("center_of_mass_m") or baseline["cg"])]
     b_min, b_max = _extract_bbox(baseline)
 
     meas = _extract_mass_values(mass_obj)
@@ -329,6 +329,13 @@ def evaluate_model_metrics(
         b_axes = None
         if isinstance(b_inertia, dict):
             b_pm_eig, b_axes = compute_eigen_3x3(_inertia_dict_to_tensor(b_inertia))
+            if not baseline.get("principal_moments_m5"):
+                b_density = float(
+                    baseline.get("density_kg_m3")
+                    or (1000.0 if baseline.get("source_cad") else 1.0)
+                )
+                if b_density > 0 and b_density != 1.0:
+                    b_pm_eig = [v / b_density for v in b_pm_eig]
             if b_pm_sorted is None:
                 b_pm_sorted = b_pm_eig
         else:

@@ -59,6 +59,7 @@ def _build_turned_revolve_nodes(
     turned_body: Dict[str, Any],
     turned_steps: List[Dict[str, Any]],
     node_prefix: str = "q",
+    merge_result: bool = True,
 ) -> Tuple[List[Dict[str, Any]], List[str]]:
     """Synthesize a closed 2D sketch + revolve IR pair from a quiddity turned_body + turned_steps.
 
@@ -69,6 +70,7 @@ def _build_turned_revolve_nodes(
     if axis_label not in ("x", "y", "z"):
         return [], [f"unsupported turned_body axis: {turned_body.get('axis')!r}"]
 
+    ax_i = ("x", "y", "z").index(axis_label)
     axis_pt = turned_body.get("axis_point") or [0.0, 0.0, 0.0]
     body_key = turned_body.get("body_key")
     # Match turned_steps belonging to this body (or all matching axis if single body)
@@ -77,7 +79,7 @@ def _build_turned_revolve_nodes(
         if _normalize_axis_label(s.get("axis")) == axis_label
         and (body_key is None or (s.get("profile") or {}).get("body_key") == body_key)
     ]
-    if not steps:
+    if not steps and body_key is None:
         steps = [s for s in turned_steps if _normalize_axis_label(s.get("axis")) == axis_label]
     if not steps:
         # Fallback: single cylinder from od + length centered at axis_point
@@ -85,12 +87,21 @@ def _build_turned_revolve_nodes(
         length = float(turned_body.get("length") or 0.0)
         if od <= 0 or length <= 0:
             return [], ["turned_body has neither turned_steps nor positive od/length"]
-        ax_i = ("x", "y", "z").index(axis_label)
         c = float(axis_pt[ax_i])
         steps = [{"lo": c - length / 2.0, "hi": c + length / 2.0, "diameter": od}]
 
+    # Shift step axial coordinates by step/profile origin when quiddity reports local bounds
+    shifted_steps: List[Dict[str, Any]] = []
+    for s in steps:
+        s_copy = dict(s)
+        step_orig = s.get("origin") or ((s.get("profile") or {}).get("axis_origin"))
+        shift = float(step_orig[ax_i]) if (isinstance(step_orig, list) and len(step_orig) >= 3) else 0.0
+        s_copy["lo"] = float(s["lo"]) + shift
+        s_copy["hi"] = float(s["hi"]) + shift
+        shifted_steps.append(s_copy)
+
     # Sort outer steps by axial coordinate ascending
-    steps_sorted = sorted(steps, key=lambda s: (float(s["lo"]), float(s["hi"])))
+    steps_sorted = sorted(shifted_steps, key=lambda s: (float(s["lo"]), float(s["hi"])))
     lo_all = min(float(s["lo"]) for s in steps_sorted)
     hi_all = max(float(s["hi"]) for s in steps_sorted)
 
@@ -139,6 +150,7 @@ def _build_turned_revolve_nodes(
     if axis_label == "y":
         datum = "front"
         offset_m = _mm_to_m(ax_z)
+        sk_frame = {"origin": [0.0, 0.0, offset_m], "xdir": [1.0, 0.0, 0.0], "ydir": [0.0, 1.0, 0.0]}
         u_off = ax_x
 
         def to_uv(a_mm: float, r_mm: float) -> Tuple[float, float]:
@@ -155,6 +167,7 @@ def _build_turned_revolve_nodes(
     elif axis_label == "x":
         datum = "front"
         offset_m = _mm_to_m(ax_z)
+        sk_frame = {"origin": [0.0, 0.0, offset_m], "xdir": [1.0, 0.0, 0.0], "ydir": [0.0, 1.0, 0.0]}
         v_off = ax_y
 
         def to_uv(a_mm: float, r_mm: float) -> Tuple[float, float]:
@@ -171,6 +184,7 @@ def _build_turned_revolve_nodes(
     else:  # axis == "z" -> Top plane (u=x, v=-z)
         datum = "top"
         offset_m = _mm_to_m(ax_y)
+        sk_frame = {"origin": [0.0, offset_m, 0.0], "xdir": [1.0, 0.0, 0.0], "ydir": [0.0, 0.0, -1.0]}
         u_off = ax_x
 
         def to_uv(a_mm: float, r_mm: float) -> Tuple[float, float]:
@@ -202,26 +216,30 @@ def _build_turned_revolve_nodes(
 
     sk_id = f"{node_prefix}_sk_rev"
     rev_id = f"{node_prefix}_rev"
+    rev_node: Dict[str, Any] = {
+        "id": rev_id,
+        "type": "revolve",
+        "sketch": sk_id,
+        "operation": "boss",
+        "angle": round(2.0 * math.pi, 12),
+        "axis": {
+            "x1": axis_seg["x1"],
+            "y1": axis_seg["y1"],
+            "x2": axis_seg["x2"],
+            "y2": axis_seg["y2"],
+        },
+    }
+    if not merge_result:
+        rev_node["merge_result"] = False
     nodes = [
         {
             "id": sk_id,
             "type": "sketch",
             "ref": sk_ref,
+            "frame": sk_frame,
             "profile": profile,
         },
-        {
-            "id": rev_id,
-            "type": "revolve",
-            "sketch": sk_id,
-            "operation": "boss",
-            "angle": round(2.0 * math.pi, 12),
-            "axis": {
-                "x1": axis_seg["x1"],
-                "y1": axis_seg["y1"],
-                "x2": axis_seg["x2"],
-                "y2": axis_seg["y2"],
-            },
-        },
+        rev_node,
     ]
     return nodes, warnings
 
@@ -375,6 +393,273 @@ def _extract_outer_bbox_mm(rec: Dict[str, Any]) -> Optional[List[float]]:
     if all(v is not None for v in mins) and all(v is not None for v in maxs):
         return [float(mins[0]), float(mins[1]), float(mins[2]), float(maxs[0]), float(maxs[1]), float(maxs[2])]
     return None
+
+
+def _is_hole_covered_by_bores(h: Dict[str, Any], turned_bodies: List[Dict[str, Any]]) -> bool:
+    """Return True if circular hole `h` is already embedded as a uniform bore of a turned_body."""
+    h_ax = _normalize_axis_label(h.get("axis"))
+    h_loc = h.get("location")
+    h_d = float(h.get("diameter") or 0.0)
+    if h_ax not in ("x", "y", "z") or not (isinstance(h_loc, list) and len(h_loc) >= 3) or h_d <= 0:
+        return False
+    ax_i = ("x", "y", "z").index(h_ax)
+    for tb in turned_bodies:
+        if _normalize_axis_label(tb.get("axis")) != h_ax:
+            continue
+        tb_pt = tb.get("axis_point")
+        if not (isinstance(tb_pt, list) and len(tb_pt) >= 3):
+            continue
+        trans_d2 = sum(
+            (float(h_loc[j]) - float(tb_pt[j])) ** 2
+            for j in range(3) if j != ax_i
+        )
+        if trans_d2 > 0.25:  # > 0.5 mm transverse offset
+            continue
+        for bore in tb.get("bores") or []:
+            if abs(float(bore.get("diameter") or 0.0) - h_d) <= 0.5:
+                return True
+    return False
+
+
+def _detect_coaxial_countersinks(
+    rec: Dict[str, Any],
+    h: Dict[str, Any],
+    bbox_mm: Optional[List[float]] = None,
+) -> List[Dict[str, Any]]:
+    """Detect coaxial conical countersink rims from fingerprints.faces for a circular hole."""
+    ax_vec = h.get("axis")
+    loc = h.get("location")
+    diam = float(h.get("diameter") or 0.0)
+    if not (isinstance(ax_vec, list) and len(ax_vec) >= 3 and isinstance(loc, list) and len(loc) >= 3 and diam > 0):
+        return []
+    ax_label = _normalize_axis_label(ax_vec)
+    if ax_label not in ("x", "y", "z"):
+        return []
+    ax_i = ("x", "y", "z").index(ax_label)
+    h_ax_n = math.sqrt(sum(float(c) * float(c) for c in ax_vec)) or 1.0
+    h_dir = [float(c) / h_ax_n for c in ax_vec]
+    h_loc = [float(loc[0]), float(loc[1]), float(loc[2])]
+
+    faces = ((rec.get("fingerprints") or {}).get("faces")) or []
+    seen_cones = set()
+    out: List[Dict[str, Any]] = []
+    for f in faces:
+        if f.get("surface") != "cone":
+            continue
+        f_ax = f.get("axis")
+        sup = f.get("support")
+        cen = f.get("centroid")
+        params = f.get("parameters") or {}
+        semi_deg = float(params.get("semi_angle") or 0.0)
+        if not (5.0 < semi_deg < 85.0):
+            continue
+        if not (isinstance(f_ax, list) and len(f_ax) >= 3 and isinstance(sup, list) and len(sup) >= 3):
+            continue
+        f_n = math.sqrt(sum(float(c) * float(c) for c in f_ax)) or 1.0
+        dot = abs(sum(h_dir[j] * (float(f_ax[j]) / f_n) for j in range(3)))
+        if dot < 0.99:
+            continue
+        trans_d2 = sum((float(sup[j]) - h_loc[j]) ** 2 for j in range(3) if j != ax_i)
+        if trans_d2 > 0.09:  # > 0.3 mm coaxial tolerance
+            continue
+        c_ax_val = float(cen[ax_i]) if (isinstance(cen, list) and len(cen) >= 3) else float(sup[ax_i])
+        dedup_key = (round(c_ax_val, 2), round(semi_deg, 2))
+        if dedup_key in seen_cones:
+            continue
+        seen_cones.add(dedup_key)
+
+        leg_mm = 0.0
+        z_face = None
+        if bbox_mm and len(bbox_mm) >= 6:
+            lo_b, hi_b = float(bbox_mm[ax_i]), float(bbox_mm[ax_i + 3])
+            cand = hi_b if c_ax_val >= h_loc[ax_i] else lo_b
+            d_cand = abs(cand - h_loc[ax_i])
+            if 0.05 < d_cand < 2.5 * diam:
+                z_face = cand
+                leg_mm = d_cand
+        if z_face is None:
+            continue
+        # Verify rim point directly on the circular hole entry rim for dist ~ 0.0 m
+        rim_mm = list(h_loc)
+        rim_mm[ax_i] = z_face
+        rad_idx = 0 if ax_i != 0 else 1
+        rim_mm[rad_idx] = rim_mm[rad_idx] + diam / 2.0
+        out.append({
+            "rim_pt_m": _pt_mm_to_m(rim_mm),
+            "leg_mm": leg_mm,
+            "chamfer_angle_deg": 90.0 - semi_deg,
+            "hole_diam_mm": diam,
+        })
+    return out
+
+
+def _build_hole_cut_nodes(
+    rec: Dict[str, Any],
+    start_seq: int,
+    chamfer_nodes: List[Dict[str, Any]],
+    *,
+    bbox_mm: Optional[List[float]] = None,
+    skip_turned_bodies: Optional[List[Dict[str, Any]]] = None,
+) -> Tuple[List[Dict[str, Any]], int, List[str]]:
+    """Synthesize circular hole cuts (+ cbore / csink) from quiddity recognition dict."""
+    _DATUM_FRAMES = {
+        "front": ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+        "top":   ([1.0, 0.0, 0.0], [0.0, 0.0, -1.0]),
+        "right": ([0.0, 0.0, -1.0], [0.0, 1.0, 0.0]),
+    }
+    nodes: List[Dict[str, Any]] = []
+    warnings: List[str] = []
+    seq = start_seq
+    seen_holes = set()
+    eff_bbox = bbox_mm if bbox_mm is not None else _extract_outer_bbox_mm(rec)
+    for h in rec.get("holes") or []:
+        if skip_turned_bodies and _is_hole_covered_by_bores(h, skip_turned_bodies):
+            continue
+        ax_vec = h.get("axis")
+        loc = h.get("location")
+        diam = float(h.get("diameter") or 0.0)
+        depth = float(h.get("depth") or 0.0)
+        if not (isinstance(ax_vec, list) and len(ax_vec) >= 3 and isinstance(loc, list) and len(loc) >= 3 and diam > 0):
+            continue
+        ax_label = _normalize_axis_label(ax_vec)
+        lx, ly, lz = float(loc[0]), float(loc[1]), float(loc[2])
+        is_through = str(h.get("bottom") or "").lower() == "through"
+        if ax_label == "z":
+            datum = "front"
+            u_m, v_m = _mm_to_m(lx), _mm_to_m(ly)
+            off_m = _mm_to_m(lz)
+            ax_sign = 1.0 if float(ax_vec[2]) >= 0 else -1.0
+        elif ax_label == "y":
+            datum = "top"
+            u_m, v_m = _mm_to_m(lx), _mm_to_m(-lz)
+            off_m = _mm_to_m(ly)
+            ax_sign = 1.0 if float(ax_vec[1]) >= 0 else -1.0
+        elif ax_label == "x":
+            datum = "right"
+            u_m, v_m = _mm_to_m(-lz), _mm_to_m(ly)
+            off_m = _mm_to_m(lx)
+            ax_sign = 1.0 if float(ax_vec[0]) >= 0 else -1.0
+        else:
+            warnings.append(f"skipping non-axis-aligned hole axis={ax_vec}")
+            continue
+
+        diam_m = _mm_to_m(diam)
+        dedup_key = (
+            datum,
+            round(u_m, 4),
+            round(v_m, 4),
+            round(diam_m, 4),
+            is_through,
+            0.0 if is_through else round(off_m, 4),
+        )
+        if dedup_key in seen_holes:
+            continue
+        seen_holes.add(dedup_key)
+
+        sk_ref: Dict[str, Any] = {"datum": datum, "prefer_plane": True}
+        origin_3d = [0.0, 0.0, 0.0]
+        if is_through:
+            pass
+        elif abs(off_m) > 1e-7:
+            sk_ref["offset"] = off_m
+            if datum == "front":
+                origin_3d = [0.0, 0.0, off_m]
+            elif datum == "top":
+                origin_3d = [0.0, off_m, 0.0]
+            elif datum == "right":
+                origin_3d = [off_m, 0.0, 0.0]
+        xdir, ydir = _DATUM_FRAMES[datum]
+        nodes.append({
+            "id": f"qsk{seq}", "type": "sketch",
+            "ref": sk_ref,
+            "frame": {"origin": origin_3d, "xdir": xdir, "ydir": ydir},
+            "profile": [{"kind": "circle", "cx": u_m, "cy": v_m, "diameter": diam_m}],
+        })
+        h_cut: Dict[str, Any] = {
+            "id": f"qc{seq}", "type": "extrude", "sketch": f"qsk{seq}",
+            "operation": "cut",
+            "end": "through_all_both" if is_through else "blind",
+        }
+        if not is_through:
+            h_cut["depth"] = _mm_to_m(depth)
+            if ax_sign < 0:
+                h_cut["reversed"] = True
+        nodes.append(h_cut)
+        seq += 1
+
+        # Counterbore (cbore) stepped cut support
+        cbore = h.get("cbore")
+        if isinstance(cbore, dict):
+            cb_d = float(cbore.get("diameter") or 0.0)
+            cb_h = float(cbore.get("depth") or 0.0)
+            if cb_d > diam and cb_h > 0:
+                cb_ref: Dict[str, Any] = {"datum": datum, "prefer_plane": True}
+                cb_orig = [0.0, 0.0, 0.0]
+                if abs(off_m) > 1e-7:
+                    cb_ref["offset"] = off_m
+                    if datum == "front":
+                        cb_orig = [0.0, 0.0, off_m]
+                    elif datum == "top":
+                        cb_orig = [0.0, off_m, 0.0]
+                    elif datum == "right":
+                        cb_orig = [off_m, 0.0, 0.0]
+                nodes.append({
+                    "id": f"qsk{seq}", "type": "sketch",
+                    "ref": cb_ref,
+                    "frame": {"origin": cb_orig, "xdir": xdir, "ydir": ydir},
+                    "profile": [{"kind": "circle", "cx": u_m, "cy": v_m, "diameter": _mm_to_m(cb_d)}],
+                })
+                cb_cut: Dict[str, Any] = {
+                    "id": f"qc{seq}", "type": "extrude", "sketch": f"qsk{seq}",
+                    "operation": "cut",
+                    "end": "blind",
+                    "depth": _mm_to_m(cb_h),
+                }
+                if ax_sign < 0:
+                    cb_cut["reversed"] = True
+                nodes.append(cb_cut)
+                seq += 1
+
+        # Countersink (csink) chamfer modifier on hole entry rim
+        csink = h.get("csink")
+        if isinstance(csink, dict):
+            cs_d = float(csink.get("diameter") or 0.0)
+            cs_ang = float(csink.get("angle") or 90.0)
+            leg_mm = (cs_d - diam) / 2.0 if cs_d > diam else float(csink.get("depth") or 0.0)
+            if leg_mm > 1e-3:
+                rim_pt = [_mm_to_m(lx), _mm_to_m(ly), _mm_to_m(lz)]
+                chamfer_nodes.append({
+                    "id": f"qch_cs{seq}",
+                    "type": "chamfer",
+                    "chamfer_type": "distance_angle",
+                    "distance": _mm_to_m(leg_mm),
+                    "angle": round(math.radians(cs_ang / 2.0), 9),
+                    "edges": [{
+                        "near": rim_pt,
+                        "kind": "circle",
+                        "radius": _mm_to_m(diam / 2.0),
+                        "snap_tol": round(max(_mm_to_m(diam * 0.6), 0.002), 6),
+                        "hint": f"quiddity csink D={cs_d:.3g}mm x {cs_ang:.3g}deg",
+                    }],
+                })
+        else:
+            # v0.33.0: Fallback coaxial conical countersink detection from fingerprints.faces
+            for cs_i, cs_info in enumerate(_detect_coaxial_countersinks(rec, h, eff_bbox)):
+                chamfer_nodes.append({
+                    "id": f"qch_cs{seq}_{cs_i + 1}",
+                    "type": "chamfer",
+                    "chamfer_type": "distance_angle",
+                    "distance": _mm_to_m(cs_info["leg_mm"]),
+                    "angle": round(math.radians(cs_info["chamfer_angle_deg"]), 9),
+                    "edges": [{
+                        "near": cs_info["rim_pt_m"],
+                        "kind": "circle",
+                        "radius": _mm_to_m(diam / 2.0),
+                        "snap_tol": round(max(_mm_to_m(diam * 0.65), 0.002), 6),
+                        "hint": f"quiddity cone csink leg={cs_info['leg_mm']:.3g}mm x {cs_info['chamfer_angle_deg']:.3g}deg",
+                    }],
+                })
+    return nodes, seq, warnings
 
 
 def _build_prismatic_ir_nodes(
@@ -609,147 +894,16 @@ def _build_prismatic_ir_nodes(
         nodes.append(cut_node)
         seq += 1
 
-    # 4. Circular holes (axial Z or transverse X/Y)
-    # v0.21.0 (P1-2): Emit explicit canonical sketch `frame` matching the datum plane so 2D (u, v)
-    # coordinates never drift on top/right planes, and deduplicate identical holes so duplicate
-    # through_all_both cuts never fail on empty space.
-    _DATUM_FRAMES = {
-        "front": ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
-        "top":   ([1.0, 0.0, 0.0], [0.0, 0.0, -1.0]),
-        "right": ([0.0, 0.0, -1.0], [0.0, 1.0, 0.0]),
-    }
-    seen_holes = set()
-    for h in rec.get("holes") or []:
-        ax_vec = h.get("axis")
-        loc = h.get("location")
-        diam = float(h.get("diameter") or 0.0)
-        depth = float(h.get("depth") or 0.0)
-        if not (isinstance(ax_vec, list) and len(ax_vec) >= 3 and isinstance(loc, list) and len(loc) >= 3 and diam > 0):
-            continue
-        ax_label = _normalize_axis_label(ax_vec)
-        lx, ly, lz = float(loc[0]), float(loc[1]), float(loc[2])
-        is_through = str(h.get("bottom") or "").lower() == "through"
-        if ax_label == "z":
-            datum = "front"
-            u_m, v_m = _mm_to_m(lx), _mm_to_m(ly)
-            off_m = _mm_to_m(lz)
-            ax_sign = 1.0 if float(ax_vec[2]) >= 0 else -1.0
-        elif ax_label == "y":
-            datum = "top"
-            u_m, v_m = _mm_to_m(lx), _mm_to_m(-lz)
-            off_m = _mm_to_m(ly)
-            ax_sign = 1.0 if float(ax_vec[1]) >= 0 else -1.0
-        elif ax_label == "x":
-            datum = "right"
-            u_m, v_m = _mm_to_m(-lz), _mm_to_m(ly)
-            off_m = _mm_to_m(lx)
-            ax_sign = 1.0 if float(ax_vec[0]) >= 0 else -1.0
-        else:
-            warnings.append(f"skipping non-axis-aligned hole axis={ax_vec}")
-            continue
+    # 4. Circular holes (axial Z or transverse X/Y) via shared helper
+    hole_chamfers: List[Dict[str, Any]] = []
+    hole_nodes, seq, hole_warns = _build_hole_cut_nodes(rec, seq, hole_chamfers, bbox_mm=bbox)
+    nodes.extend(hole_nodes)
+    warnings.extend(hole_warns)
+    chamfer_nodes = list(chamfer_nodes) + hole_chamfers
 
-        diam_m = _mm_to_m(diam)
-        dedup_key = (
-            datum,
-            round(u_m, 4),
-            round(v_m, 4),
-            round(diam_m, 4),
-            is_through,
-            0.0 if is_through else round(off_m, 4),
-        )
-        if dedup_key in seen_holes:
-            continue
-        seen_holes.add(dedup_key)
-
-        sk_ref: Dict[str, Any] = {"datum": datum, "prefer_plane": True}
-        origin_3d = [0.0, 0.0, 0.0]
-        if is_through:
-            # Place through-hole sketch cleanly on the canonical datum plane (offset 0)
-            pass
-        elif abs(off_m) > 1e-7:
-            sk_ref["offset"] = off_m
-            if datum == "front":
-                origin_3d = [0.0, 0.0, off_m]
-            elif datum == "top":
-                origin_3d = [0.0, off_m, 0.0]
-            elif datum == "right":
-                origin_3d = [off_m, 0.0, 0.0]
-        xdir, ydir = _DATUM_FRAMES[datum]
-        nodes.append({
-            "id": f"qsk{seq}", "type": "sketch",
-            "ref": sk_ref,
-            "frame": {"origin": origin_3d, "xdir": xdir, "ydir": ydir},
-            "profile": [{"kind": "circle", "cx": u_m, "cy": v_m, "diameter": diam_m}],
-        })
-        h_cut: Dict[str, Any] = {
-            "id": f"qc{seq}", "type": "extrude", "sketch": f"qsk{seq}",
-            "operation": "cut",
-            "end": "through_all_both" if is_through else "blind",
-        }
-        if not is_through:
-            h_cut["depth"] = _mm_to_m(depth)
-            if ax_sign < 0:
-                h_cut["reversed"] = True
-        nodes.append(h_cut)
-        seq += 1
-
-        # v0.22.0 (Phase 4): Counterbore (cbore) stepped cut support
-        cbore = h.get("cbore")
-        if isinstance(cbore, dict):
-            cb_d = float(cbore.get("diameter") or 0.0)
-            cb_h = float(cbore.get("depth") or 0.0)
-            if cb_d > diam and cb_h > 0:
-                cb_ref: Dict[str, Any] = {"datum": datum, "prefer_plane": True}
-                cb_orig = [0.0, 0.0, 0.0]
-                if abs(off_m) > 1e-7:
-                    cb_ref["offset"] = off_m
-                    if datum == "front":
-                        cb_orig = [0.0, 0.0, off_m]
-                    elif datum == "top":
-                        cb_orig = [0.0, off_m, 0.0]
-                    elif datum == "right":
-                        cb_orig = [off_m, 0.0, 0.0]
-                nodes.append({
-                    "id": f"qsk{seq}", "type": "sketch",
-                    "ref": cb_ref,
-                    "frame": {"origin": cb_orig, "xdir": xdir, "ydir": ydir},
-                    "profile": [{"kind": "circle", "cx": u_m, "cy": v_m, "diameter": _mm_to_m(cb_d)}],
-                })
-                cb_cut: Dict[str, Any] = {
-                    "id": f"qc{seq}", "type": "extrude", "sketch": f"qsk{seq}",
-                    "operation": "cut",
-                    "end": "blind",
-                    "depth": _mm_to_m(cb_h),
-                }
-                if ax_sign < 0:
-                    cb_cut["reversed"] = True
-                nodes.append(cb_cut)
-                seq += 1
-
-        # v0.22.0 (Phase 4): Countersink (csink) chamfer modifier on hole entry rim
-        csink = h.get("csink")
-        if isinstance(csink, dict):
-            cs_d = float(csink.get("diameter") or 0.0)
-            cs_ang = float(csink.get("angle") or 90.0)
-            leg_mm = (cs_d - diam) / 2.0 if cs_d > diam else float(csink.get("depth") or 0.0)
-            if leg_mm > 1e-3:
-                rim_pt = [_mm_to_m(lx), _mm_to_m(ly), _mm_to_m(lz)]
-                chamfer_nodes.append({
-                    "id": f"qch_cs{seq}",
-                    "type": "chamfer",
-                    "chamfer_type": "distance_angle",
-                    "distance": _mm_to_m(leg_mm),
-                    "angle": round(math.radians(cs_ang / 2.0), 9),
-                    "edges": [{
-                        "near": rim_pt,
-                        "kind": "circle",
-                        "radius": _mm_to_m(diam / 2.0),
-                        "snap_tol": round(max(_mm_to_m(diam * 0.6), 0.002), 6),
-                        "hint": f"quiddity csink D={cs_d:.3g}mm x {cs_ang:.3g}deg",
-                    }],
-                })
-
-    # 4b. v0.22.0 (Phase 4): Polygonal prismatic_pockets (e.g. hex sockets)
+    # 4b. v0.22.0 / v0.33.0: Polygonal prismatic_pockets (e.g. hex sockets, thin-wall cavities)
+    # Note: quiddity's `pp["at"]` is the pocket axial midpoint, NOT the entry face!
+    # Always cut symmetrically with end="mid_plane" and depth=p_depth centered at pp["at"][2].
     for pp in rec.get("prismatic_pockets") or []:
         ax_label = _normalize_axis_label(pp.get("axis"))
         sec = pp.get("section") or []
@@ -757,8 +911,7 @@ def _build_prismatic_ir_nodes(
         at = pp.get("at") or [0.0, 0.0, 0.0]
         if ax_label != "z" or len(sec) < 3 or p_depth <= 0:
             continue
-        open_sign = float(pp.get("open_sign") or 1.0)
-        z_entry = float(at[2])
+        z_mid = float(at[2])
         prof_lines: List[Dict[str, Any]] = []
         for idx_p in range(len(sec)):
             p1 = sec[idx_p]
@@ -771,23 +924,21 @@ def _build_prismatic_ir_nodes(
                 })
         if len(prof_lines) >= 3:
             pp_ref: Dict[str, Any] = {"datum": "front", "prefer_plane": True}
-            z_entry_m = _mm_to_m(z_entry)
-            if abs(z_entry_m) > 1e-7:
-                pp_ref["offset"] = z_entry_m
+            z_mid_m = _mm_to_m(z_mid)
+            if abs(z_mid_m) > 1e-7:
+                pp_ref["offset"] = z_mid_m
             nodes.append({
                 "id": f"qsk{seq}", "type": "sketch",
                 "ref": pp_ref,
-                "frame": {"origin": [0.0, 0.0, z_entry_m], "xdir": [1.0, 0.0, 0.0], "ydir": [0.0, 1.0, 0.0]},
+                "frame": {"origin": [0.0, 0.0, z_mid_m], "xdir": [1.0, 0.0, 0.0], "ydir": [0.0, 1.0, 0.0]},
                 "profile": prof_lines,
             })
             pp_cut: Dict[str, Any] = {
                 "id": f"qc{seq}", "type": "extrude", "sketch": f"qsk{seq}",
                 "operation": "cut",
-                "end": "blind",
+                "end": "mid_plane",
                 "depth": _mm_to_m(p_depth),
             }
-            if open_sign > 0:
-                pp_cut["reversed"] = True
             nodes.append(pp_cut)
             seq += 1
 
@@ -929,11 +1080,17 @@ def analyze_step_with_quiddity(step_path: str) -> Dict[str, Any]:
         ).to_dict())
         obs_i += 1
 
+    fillet_nodes, chamfer_nodes = _extract_fillet_chamfer_nodes(rec)
     revolve_nodes: List[Dict[str, Any]] = []
     if len(turned_bodies) == 1:
         revolve_nodes, rev_warns = _build_turned_revolve_nodes(turned_bodies[0], turned_steps)
         warnings.extend(rev_warns)
         if revolve_nodes:
+            sec_h_nodes, _, sec_h_warns = _build_hole_cut_nodes(
+                rec, 2, chamfer_nodes, skip_turned_bodies=turned_bodies
+            )
+            revolve_nodes.extend(sec_h_nodes)
+            warnings.extend(sec_h_warns)
             hypotheses.append(Hypothesis(
                 id="q_hyp_revolve",
                 kind="revolve",
@@ -942,9 +1099,50 @@ def analyze_step_with_quiddity(step_path: str) -> Dict[str, Any]:
                 status="candidate",
             ).to_dict())
     elif len(turned_bodies) > 1:
-        warnings.append(f"multiple turned_bodies ({len(turned_bodies)}) detected; only single-body revolve auto-synthesized")
+        # v0.33.0: Multi-body turned STEP synthesis (first body merges normally, subsequent bodies merge_result=False)
+        for tb_idx, tb in enumerate(turned_bodies):
+            tb_nodes, tb_warns = _build_turned_revolve_nodes(
+                tb, turned_steps,
+                node_prefix=f"q{tb_idx + 1}",
+                merge_result=(tb_idx == 0),
+            )
+            revolve_nodes.extend(tb_nodes)
+            warnings.extend(tb_warns)
+        if revolve_nodes:
+            sec_h_nodes, _, sec_h_warns = _build_hole_cut_nodes(
+                rec, len(turned_bodies) + 1, chamfer_nodes, skip_turned_bodies=turned_bodies
+            )
+            revolve_nodes.extend(sec_h_nodes)
+            warnings.extend(sec_h_warns)
+            hypotheses.append(Hypothesis(
+                id="q_hyp_revolve_multi",
+                kind="revolve",
+                parameters={"body_count": len(turned_bodies)},
+                evidence=[f"q_obs_{i + 1}" for i in range(len(turned_bodies))],
+                status="candidate",
+            ).to_dict())
+    elif turned_steps and _extract_outer_bbox_mm(rec) is None:
+        # v0.33.0: Turned flange/stepped shaft with non-axisymmetric holes (e.g. bolt-circle flange)
+        step_axes = {_normalize_axis_label(s.get("axis")) for s in turned_steps}
+        if len(step_axes) == 1:
+            ax = next(iter(step_axes))
+            if ax in ("x", "y", "z"):
+                orig0 = turned_steps[0].get("origin") or ((turned_steps[0].get("profile") or {}).get("axis_origin")) or [0.0, 0.0, 0.0]
+                syn_tb = {"axis": ax, "axis_point": list(orig0), "bores": []}
+                revolve_nodes, rev_warns = _build_turned_revolve_nodes(syn_tb, turned_steps)
+                warnings.extend(rev_warns)
+                if revolve_nodes:
+                    sec_h_nodes, _, sec_h_warns = _build_hole_cut_nodes(rec, 2, chamfer_nodes)
+                    revolve_nodes.extend(sec_h_nodes)
+                    warnings.extend(sec_h_warns)
+                    hypotheses.append(Hypothesis(
+                        id="q_hyp_revolve_steps",
+                        kind="revolve",
+                        parameters={"axis": ax, "steps": len(turned_steps), "secondary_holes": len(sec_h_nodes) // 2},
+                        evidence=[],
+                        status="candidate",
+                    ).to_dict())
 
-    fillet_nodes, chamfer_nodes = _extract_fillet_chamfer_nodes(rec)
     for fn in fillet_nodes:
         hypotheses.append(Hypothesis(
             id=f"q_hyp_{fn['id']}",
