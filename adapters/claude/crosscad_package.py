@@ -64,6 +64,11 @@ NODE_TIERS: dict[str, str] = {
     "surface_loft": "Ext",
     "surface_revolve": "Ext",
     "surface_sweep": "Ext",
+    "surface_offset": "Ext",
+    "surface_fill": "Ext",
+    "surface_cut": "Core",
+    "var_fillet": "Ext",
+    "draft": "Core",
     "trim_surface": "Ext",
     "hem": "GAP-v1",
 }

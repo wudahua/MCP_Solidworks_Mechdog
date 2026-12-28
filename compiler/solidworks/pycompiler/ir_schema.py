@@ -684,6 +684,36 @@ def validate(graph, *, require_sketch_frame=False, doc_registry=None):
             elif _rt == "surface_offset":
                 if _rn.get("closed") is True:
                     errors.append("%s: Profile 1.3 surface_offset forbids 'closed': true (must be open sheet body, closed=false)." % _rlbl)
+            elif _rt == "revolve":
+                if _rn.get("operation") not in ("boss", "cut"):
+                    errors.append(
+                        "%s: CROSSCAD_PROFILE_INVALID — Profile 1.3 revolve requires explicit 'operation' in ('boss', 'cut') (got %r)."
+                        % (_rlbl, _rn.get("operation"))
+                    )
+            elif _rt in ("fillet", "chamfer"):
+                for _fk in ("face_index", "edge_index", "edge_indices", "edge_conditions", "select_all_edges"):
+                    if _rn.get(_fk) is not None:
+                        errors.append(
+                            "%s: TOPOLOGY_INDEX_IN_EXCHANGE — Profile 1.3 %s forbids topology key '%s' (use geometric anchors only)."
+                            % (_rlbl, _rt, _fk)
+                        )
+            elif _rt == "surface_revolve":
+                _ax = _rn.get("axis")
+                if not isinstance(_ax, dict) or not all(_is_number(_ax.get(k)) for k in ("x1", "y1", "x2", "y2")):
+                    errors.append(
+                        "%s: CROSSCAD_PROFILE_INVALID — Profile 1.3 surface_revolve requires explicit 2D 'axis' {x1, y1, x2, y2}."
+                        % _rlbl
+                    )
+                elif not all(math.isfinite(float(_ax[k])) for k in ("x1", "y1", "x2", "y2")):
+                    errors.append(
+                        "%s: CROSSCAD_PROFILE_INVALID — Profile 1.3 surface_revolve 'axis' coordinates must be finite numbers."
+                        % _rlbl
+                    )
+                elif math.hypot(float(_ax["x2"]) - float(_ax["x1"]), float(_ax["y2"]) - float(_ax["y1"])) <= 1e-12:
+                    errors.append(
+                        "%s: CROSSCAD_PROFILE_INVALID — Profile 1.3 surface_revolve 'axis' start and end coincide."
+                        % _rlbl
+                    )
 
     graph = normalize_crosscad_ir(graph)
     is_crosscad = isinstance(raw_sv, str) and raw_sv.startswith("crosscad-ir/")
@@ -1983,6 +2013,8 @@ def validate(graph, *, require_sketch_frame=False, doc_registry=None):
             if ax is not None:
                 if not isinstance(ax, dict) or not all(_is_number(ax.get(k)) for k in ("x1", "y1", "x2", "y2")):
                     errors.append("%s: 'axis' must be {x1, y1, x2, y2} numbers (sketch 2D meters)." % label)
+                elif math.hypot(float(ax["x2"]) - float(ax["x1"]), float(ax["y2"]) - float(ax["y1"])) <= 1e-12:
+                    errors.append("%s: CROSSCAD_PROFILE_INVALID — surface_revolve 'axis' start and end coincide." % label)
             if node.get("reversed") is not None and not isinstance(node.get("reversed"), bool):
                 errors.append("%s: 'reversed' must be a boolean." % label)
 

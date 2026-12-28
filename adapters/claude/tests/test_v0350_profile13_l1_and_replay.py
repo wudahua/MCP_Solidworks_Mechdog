@@ -235,6 +235,152 @@ class TestV0350Profile13L1AndReplay(unittest.TestCase):
         bad["nodes"][2]["closed"] = True
         self.assertTrue(ir_schema.validate(bad))
 
+    def test_pr49_revolve_requires_explicit_operation_in_v13_and_exporter_fills_default(self) -> None:
+        import crosscad_export
+
+        g = {
+            "schema_version": "crosscad-ir/1.3",
+            "profile_version": "1.3.0",
+            "units": "meters",
+            "extrude_direction_basis": "sketch_frame",
+            "nodes": [
+                {
+                    "id": "sk1",
+                    "type": "sketch",
+                    "ref": {"datum": "front", "offset": 0.0},
+                    "frame": {"origin": [0, 0, 0], "xdir": [1, 0, 0], "ydir": [0, 1, 0]},
+                    "profile": [{"kind": "rectangle", "cx": 0.02, "cy": 0.0, "width": 0.01, "height": 0.02}],
+                },
+                {
+                    "id": "rev1",
+                    "type": "revolve",
+                    "sketch": "sk1",
+                    "axis": {"x1": 0.0, "y1": 0.0, "x2": 0.0, "y2": 0.04},
+                },
+            ],
+        }
+        errs = ir_schema.validate(g)
+        self.assertTrue(any("CROSSCAD_PROFILE_INVALID" in e for e in errs), msg=errs)
+
+        g_ok = json.loads(json.dumps(g))
+        g_ok["nodes"][1]["operation"] = "boss"
+        self.assertEqual(ir_schema.validate(g_ok), [])
+
+        exp = crosscad_export.tighten_ir_to_profile(g, profile="1.3")
+        self.assertTrue(exp["ok"], msg=exp)
+        self.assertEqual(exp["ir"]["nodes"][1]["operation"], "boss")
+
+    def test_pr49_fillet_chamfer_forbid_topology_keys_in_v13(self) -> None:
+        for ntype, bad_key, bad_val in (
+            ("fillet", "edge_indices", [0]),
+            ("fillet", "select_all_edges", True),
+            ("chamfer", "edge_conditions", {"near": [0.01, 0.01, 0.01]}),
+        ):
+            with self.subTest(ntype=ntype, bad_key=bad_key):
+                g_bad = {
+                    "schema_version": "crosscad-ir/1.3",
+                    "profile_version": "1.3.0",
+                    "units": "meters",
+                    "extrude_direction_basis": "sketch_frame",
+                    "nodes": [
+                        {"id": "b1", "type": "box", "width": 0.04, "depth": 0.04, "height": 0.02},
+                        {
+                            "id": "f1",
+                            "type": ntype,
+                            ("radius" if ntype == "fillet" else "distance"): 0.002,
+                            bad_key: bad_val,
+                        },
+                    ],
+                }
+                errs = ir_schema.validate(g_bad)
+                self.assertTrue(any("TOPOLOGY_INDEX_IN_EXCHANGE" in e for e in errs), msg=errs)
+
+    def test_pr49_surface_revolve_axis_version_gated_and_non_degenerate(self) -> None:
+        import crosscad_export
+
+        base = {
+            "schema_version": "crosscad-ir/1.1",
+            "units": "meters",
+            "nodes": [
+                {
+                    "id": "sk1",
+                    "type": "sketch",
+                    "ref": {"datum": "front", "offset": 0.0},
+                    "frame": {"origin": [0, 0, 0], "xdir": [1, 0, 0], "ydir": [0, 1, 0]},
+                    "profile": [{"kind": "line", "x1": 0.02, "y1": 0.0, "x2": 0.02, "y2": 0.04}],
+                },
+                {
+                    "id": "sr1",
+                    "type": "surface_revolve",
+                    "sketch": "sk1",
+                },
+            ],
+        }
+        # Legacy 1.1 omitting axis remains valid
+        self.assertEqual(ir_schema.validate(base), [])
+
+        # Legacy 1.1 with degenerate axis fails
+        bad_11_degen = json.loads(json.dumps(base))
+        bad_11_degen["nodes"][1]["axis"] = {"x1": 0.0, "y1": 0.0, "x2": 0.0, "y2": 0.0}
+        errs_11 = ir_schema.validate(bad_11_degen)
+        self.assertTrue(any("CROSSCAD_PROFILE_INVALID" in e for e in errs_11), msg=errs_11)
+
+        # 1.3 omitting axis fails validator and exporter
+        g13_no_axis = json.loads(json.dumps(base))
+        g13_no_axis["schema_version"] = "crosscad-ir/1.3"
+        g13_no_axis["extrude_direction_basis"] = "sketch_frame"
+        errs_no = ir_schema.validate(g13_no_axis)
+        self.assertTrue(any("CROSSCAD_PROFILE_INVALID" in e for e in errs_no), msg=errs_no)
+        exp_no = crosscad_export.tighten_ir_to_profile(g13_no_axis, profile="1.3")
+        self.assertFalse(exp_no["ok"])
+        self.assertTrue(any(gap["code"] == "CROSSCAD_PROFILE_INVALID" for gap in exp_no["gaps"]), msg=exp_no)
+
+        # 1.3 with degenerate axis fails validator and exporter
+        g13_degen = json.loads(json.dumps(g13_no_axis))
+        g13_degen["nodes"][1]["axis"] = {"x1": 0.0, "y1": 0.0, "x2": 0.0, "y2": 0.0}
+        errs_degen = ir_schema.validate(g13_degen)
+        self.assertTrue(any("CROSSCAD_PROFILE_INVALID" in e for e in errs_degen), msg=errs_degen)
+        exp_degen = crosscad_export.tighten_ir_to_profile(g13_degen, profile="1.3")
+        self.assertFalse(exp_degen["ok"])
+        self.assertTrue(any(gap["code"] == "CROSSCAD_PROFILE_INVALID" for gap in exp_degen["gaps"]), msg=exp_degen)
+
+        # 1.3 with valid non-degenerate axis passes both validator and exporter
+        g13_ok = json.loads(json.dumps(g13_no_axis))
+        g13_ok["nodes"][1]["axis"] = {"x1": 0.0, "y1": 0.0, "x2": 0.0, "y2": 0.04}
+        self.assertEqual(ir_schema.validate(g13_ok), [])
+        exp_ok = crosscad_export.tighten_ir_to_profile(g13_ok, profile="1.3")
+        self.assertTrue(exp_ok["ok"], msg=exp_ok)
+
+    def test_pr49_surface_offset_export_v13(self) -> None:
+        import crosscad_export
+
+        g = {
+            "schema_version": "crosscad-ir/1.3",
+            "profile_version": "1.3.0",
+            "units": "meters",
+            "extrude_direction_basis": "sketch_frame",
+            "nodes": [
+                {
+                    "id": "sk1",
+                    "type": "sketch",
+                    "ref": {"datum": "front", "offset": 0.0},
+                    "frame": {"origin": [0, 0, 0], "xdir": [1, 0, 0], "ydir": [0, 1, 0]},
+                    "profile": [{"kind": "rectangle", "cx": 0, "cy": 0, "width": 0.04, "height": 0.04}],
+                },
+                {"id": "sp1", "type": "surface_planar", "sketch": "sk1"},
+                {"id": "so1", "type": "surface_offset", "surface": "sp1", "distance": 0.005},
+            ],
+        }
+        exp_ok = crosscad_export.tighten_ir_to_profile(g, profile="1.3")
+        self.assertTrue(exp_ok["ok"], msg=exp_ok)
+        self.assertIs(exp_ok["ir"]["nodes"][2]["closed"], False)
+
+        g_bad = json.loads(json.dumps(g))
+        g_bad["nodes"][2]["closed"] = True
+        exp_bad = crosscad_export.tighten_ir_to_profile(g_bad, profile="1.3")
+        self.assertFalse(exp_bad["ok"])
+        self.assertTrue(any(gap["code"] == "CROSSCAD_PROFILE_INVALID" for gap in exp_bad["gaps"]), msg=exp_bad)
+
 
 if __name__ == "__main__":
     unittest.main()

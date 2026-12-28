@@ -47,6 +47,9 @@ _FALLBACK_PROFILES["1.1"] = _FALLBACK_PROFILES["1.0"] | {
 _FALLBACK_PROFILES["1.2"] = _FALLBACK_PROFILES["1.1"] | {
     "surface_cut", "var_fillet",
 }
+_FALLBACK_PROFILES["1.3"] = _FALLBACK_PROFILES["1.2"] | {
+    "draft",
+}
 
 _CANONICAL_FRAMES: dict[str, tuple[list[float], list[float], list[float]]] = {
     # (xdir, ydir, normal_axis)
@@ -233,7 +236,7 @@ def tighten_ir_to_profile(
     allow_partial: bool = False,
 ) -> dict[str, Any]:
     """Tighten a SolidWorks Layer 0 Feature Graph IR to a validated CrossCAD-IR Layer 1 graph."""
-    if profile not in ("1.0", "1.1", "1.2"):
+    if profile not in ("1.0", "1.1", "1.2", "1.3"):
         raise ValueError(f"Unsupported target CrossCAD-IR profile: {profile!r}")
     if not isinstance(graph, dict) or not isinstance(graph.get("nodes"), list):
         return {
@@ -331,6 +334,11 @@ def tighten_ir_to_profile(
             if "reverse" in node and "reverse_direction" not in node:
                 node["reverse_direction"] = bool(node["reverse"])
 
+        # 5b2) revolve: always emit explicit operation (Profile 1.3 PR #49 errata)
+        elif ntype == "revolve":
+            if "operation" not in node or node.get("operation") is None:
+                node["operation"] = "boss"
+
         # 5c) Preserve SW Layer 0 box default (+Y top) explicitly so Layer 1 default (+Z front) never rotates it
         elif ntype == "box":
             ref = node.get("ref")
@@ -339,15 +347,15 @@ def tighten_ir_to_profile(
             elif isinstance(ref, dict) and ref.get("datum") is None and ref.get("face") is None and ref.get("plane") is None:
                 ref["datum"] = "top"
 
-        # 5d) surface_cut (v1.2): SW flip -> calibrated side ('positive'|'negative')
-        elif ntype == "surface_cut" and profile == "1.2":
+        # 5d) surface_cut (v1.2/v1.3): SW flip -> calibrated side ('positive'|'negative')
+        elif ntype == "surface_cut" and profile in ("1.2", "1.3"):
             if node.get("side") is None:
                 node["side"] = "positive" if bool(node.get("flip", False)) else "negative"
             node.pop("flip", None)
             node.pop("flip_side", None)
 
-        # 5e) var_fillet (v1.2 Option A): 2-element radii -> control_points; >2 -> GAP
-        elif ntype == "var_fillet" and profile == "1.2":
+        # 5e) var_fillet (v1.2/v1.3 Option A): 2-element radii -> control_points; >2 -> GAP
+        elif ntype == "var_fillet" and profile in ("1.2", "1.3"):
             if isinstance(node.get("radii"), list):
                 radii = node["radii"]
                 if len(radii) == 2 and all(isinstance(r, (int, float)) and float(r) > 0 for r in radii):
@@ -362,6 +370,37 @@ def tighten_ir_to_profile(
                         "node_id": nid,
                         "message": "var_fillet with >2 radii lacks explicit control_point ratios for Layer 1 v1.2.",
                     })
+
+        # 5e2) surface_revolve (v1.3 PR #49 errata): require explicit non-degenerate 2D axis
+        elif ntype == "surface_revolve" and profile == "1.3":
+            ax = node.get("axis")
+            ax_ok = (
+                isinstance(ax, dict)
+                and all(
+                    isinstance(ax.get(k), (int, float))
+                    and not isinstance(ax.get(k), bool)
+                    and math.isfinite(float(ax[k]))
+                    for k in ("x1", "y1", "x2", "y2")
+                )
+                and math.hypot(float(ax["x2"]) - float(ax["x1"]), float(ax["y2"]) - float(ax["y1"])) > 1e-12
+            )
+            if not ax_ok:
+                gaps.append({
+                    "code": "CROSSCAD_PROFILE_INVALID",
+                    "node_id": nid,
+                    "message": "Profile 1.3 surface_revolve requires explicit non-degenerate 2D axis {x1, y1, x2, y2}.",
+                })
+
+        # 5e3) surface_offset (v1.3): must be open sheet body (closed=false)
+        elif ntype == "surface_offset" and profile == "1.3":
+            if node.get("closed") is True:
+                gaps.append({
+                    "code": "CROSSCAD_PROFILE_INVALID",
+                    "node_id": nid,
+                    "message": "Profile 1.3 surface_offset requires open sheet body (closed=false).",
+                })
+            else:
+                node.setdefault("closed", False)
 
         # 5f) extrude: convert SW canonical_datum zero-offset flipped frames -> sketch_frame
         elif ntype == "extrude" and input_basis != "sketch_frame":
@@ -435,7 +474,7 @@ def tighten_ir_to_profile(
     for node in kept_nodes:
         if isinstance(node.get("extensions"), dict):
             used_ns.update(k for k in node["extensions"].keys() if isinstance(k, str) and k)
-    if used_ns or profile == "1.2":
+    if used_ns or profile in ("1.2", "1.3"):
         out_graph["extensions_used"] = sorted(used_ns)
         out_graph["extensions_required"] = []
 
@@ -451,20 +490,66 @@ def tighten_ir_to_profile(
         }
 
     # 7) Self-check via crosscad_ir.validate() when installed
-    try:
-        import crosscad_ir
-        rep = crosscad_ir.validate(out_graph, profile=profile)
-        if not rep.ok:
+    def _validate_local_v13() -> dict[str, Any] | None:
+        import os
+        import sys
+
+        _comp_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "compiler", "solidworks"))
+        if _comp_dir not in sys.path:
+            sys.path.insert(0, _comp_dir)
+        from pycompiler import ir_schema as _ir_schema
+
+        errs = _ir_schema.validate(out_graph)
+        if errs:
             return {
                 "ok": False,
                 "profile": profile,
                 "ir": None,
-                "gaps": list(rep.gaps),
-                "errors": list(rep.errors),
-                "warnings": warnings + [w.get("message", str(w)) if isinstance(w, dict) else str(w) for w in rep.warnings],
+                "gaps": [],
+                "errors": [{"message": e} for e in errs],
+                "warnings": warnings,
                 "omitted_nodes": omitted_nodes,
             }
-        warnings.extend(w.get("message", str(w)) if isinstance(w, dict) else str(w) for w in rep.warnings)
+        warnings.append("installed crosscad_ir lacks profile 1.3; validated with local ir_schema.")
+        return None
+
+    try:
+        import crosscad_ir
+        try:
+            rep = crosscad_ir.validate(out_graph, profile=profile)
+        except (FileNotFoundError, KeyError, ValueError):
+            if profile != "1.3":
+                raise
+            local_fail = _validate_local_v13()
+            if local_fail is not None:
+                return local_fail
+        else:
+            if not rep.ok:
+                only_unsupported_sv = (
+                    profile == "1.3"
+                    and bool(rep.errors)
+                    and all(
+                        (e.get("code") if isinstance(e, dict) else getattr(e, "code", None))
+                        == "UNSUPPORTED_SCHEMA_VERSION"
+                        for e in rep.errors
+                    )
+                )
+                if only_unsupported_sv:
+                    local_fail = _validate_local_v13()
+                    if local_fail is not None:
+                        return local_fail
+                else:
+                    return {
+                        "ok": False,
+                        "profile": profile,
+                        "ir": None,
+                        "gaps": list(rep.gaps),
+                        "errors": list(rep.errors),
+                        "warnings": warnings + [w.get("message", str(w)) if isinstance(w, dict) else str(w) for w in rep.warnings],
+                        "omitted_nodes": omitted_nodes,
+                    }
+            else:
+                warnings.extend(w.get("message", str(w)) if isinstance(w, dict) else str(w) for w in rep.warnings)
     except ImportError:
         warnings.append("crosscad_ir package not installed; skipped Layer 1 self-check.")
 
