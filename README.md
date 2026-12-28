@@ -1,8 +1,8 @@
-# MCP_Solidworks_Mechdog 0.31.1
+# MCP_Solidworks_Mechdog 0.32.0
 
-![version](https://img.shields.io/badge/version-0.31.1-blue) ![license](https://img.shields.io/badge/license-AGPL--3.0-green) ![platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey) ![python](https://img.shields.io/badge/python-3.9%2B-blue) ![SolidWorks](https://img.shields.io/badge/SolidWorks-2024%20%2F%202025%20%2F%202026-orange) ![MCP](https://img.shields.io/badge/MCP-stdio-purple)
+![version](https://img.shields.io/badge/version-0.32.0-blue) ![license](https://img.shields.io/badge/license-AGPL--3.0-green) ![platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey) ![python](https://img.shields.io/badge/python-3.9%2B-blue) ![SolidWorks](https://img.shields.io/badge/SolidWorks-2024%20%2F%202025%20%2F%202026-orange) ![MCP](https://img.shields.io/badge/MCP-stdio-purple)
 
-当前正式版 **`v0.31.1`**（2026-12-28，公开工具 **84** / `search` 发现模式置顶 **5** 工具，14 个资源 + 2 个模板，离线门禁 **47/47 PASS**，实机冒烟 **23/23 PASS**，预编译执行层严格 10 文件白名单）。本版汇聚 **PR #4 的 4 项跨 CAD 消费端增量能力** 与 **`.mechdog` 缓存目录统一**：**① `creo-analysis/1` 单文件信封与 `crosscad-package/1` manifest 只读解包及 `source.doc_key` 闭包**（含 `payload_sha256`、CRLF 兼容哈希、路径穿越防护与 DFS 环检测）；**② Layer 1 冻结草图约束与尺寸旁路**（`FROZEN_SKETCH_CONSTRAINTS_BYPASSED` 告警，避免旋转草图架被误求解）；**③ `region_anchors` 旋转帧变换 + `point_2d` / `excluded_regions` + C# 面边界 `ICurve.CircleParams` / `Evaluate2` 采样兜底**；**④ C# `var_fillet` 多中间控制点（`IVariableFilletFeatureData2`）与曲边 `ICurve.GetClosestPointOn` 投影（单边字典序规范化，零双重翻转）**；**⑤ 统一分析工件默认目录为 `.mechdog/`**（去除上游 `.solidpilot/` 残余命名，同时保留对历史 `.solidpilot/` 的只读回退兼容）。[实机冒烟基线](docs/LIVE_SMOKE_BASELINE.md) · [GitHub Release](https://github.com/wudahua/MCP_Solidworks_Mechdog/releases/tag/v0.31.1)
+当前正式版 **`v0.32.0`**（2026-12-28，公开工具 **85** / `search` 发现模式置顶 **5** 工具，14 个资源 + 2 个模板，离线门禁 **55/55 PASS**，实机冒烟 **24/24 PASS**，预编译执行层严格 10 文件白名单）。本版完整吸收社区 **PR #3**（`@118119019`）全部 3 批工业级可靠性与 CrossCAD 重建能力：**① 操作回执与断线自愈**（512 条 `RUNNING` 安全淘汰池、超时/409 对账重放、checkpoint v2 节点与子操作续跑）；**② `ir_frame` 精确回放、圆角覆盖证明与面/特征解析升级**（`fillet_policy="verified"`、平滑边夹紧与无传播回退、裁剪短边匹配、法向/包围盒/圆锥面评分、`Task 03` 拉伸冲突与重叠环诊断）；**③ 紧包围盒与主惯量标准化、IR 补丁账本、跨包切片与验收评估器**（`bbox_mode`、`inertia_convention`、`apply_ir_patch`、冻结草图约束旁路、`ReadEdges`/`ReadFaces` 分页提示、`scripts/evaluate_crosscad_rebuild.py`），并保留 **`v0.31.1`** 全部 `.mechdog/` 统一目录、`CrossCAD-IR v1.2` SW-02/03 契约与 PR #4 消费端增量能力。[实机冒烟基线](docs/LIVE_SMOKE_BASELINE.md) · [GitHub Release](https://github.com/wudahua/MCP_Solidworks_Mechdog/releases/tag/v0.32.0)
 
 > 让 AI 客户端通过 MCP，直接在 SolidWorks 里创建与逆向重建**原生可编辑的参数化特征树**——不是死网格，也不是脚本录屏模拟。
 
@@ -181,7 +181,7 @@ if (-not $msbuild) { throw "MSBuild not found; install Visual Studio 2022 Build 
 
 ```text
 WorkBuddy / Claude / Cursor / Codex (MCP stdio)
-  → Python MCP Adapter (adapters/claude/server.py · 84 tools / search 5 tools)
+  → Python MCP Adapter (adapters/claude/server.py · 85 tools / search 5 tools)
   → Feature Graph IR + deterministic pycompiler (零二次 LLM 推理)
   → C# .NET 4.8 REST Execution Service (localhost:5001)
   → Single STA Thread → SolidWorks COM (动态 Interop 解析)
@@ -190,17 +190,17 @@ WorkBuddy / Claude / Cursor / Codex (MCP stdio)
 只有 C# 执行层接触 SolidWorks COM；离线回归命令（已接入 `.github/workflows/ci.yml` 自动运行）：
 
 ```powershell
-# 一键全量离线门禁（47/47 PASS，含 AST 未定义全局名扫描与工作树零污染校验）
+# 一键全量离线门禁（55/55 PASS，含 AST 未定义全局名扫描与工作树零污染校验）
 & .\.venv\Scripts\python.exe .\scripts\crosscad_offline_gate.py
 
-# 全部适配器单元与契约测试（567+ 项）
+# 全部适配器单元与契约测试（622+ 项）
 & .\.venv\Scripts\python.exe -m unittest discover -s .\adapters\claude\tests -p "test_*.py"
 
-# 84 工具 / 14 资源 / 2 模板 / VERSION 同步门禁
+# 85 工具 / 14 资源 / 2 模板 / VERSION 同步门禁
 & .\.venv\Scripts\python.exe .\adapters\claude\tests\test_schema_contract.py
 ```
 
-> 离线测试通过不代表 SolidWorks COM 行为已验证；真实几何与配合回归需在目标 SolidWorks 版本上运行 `scripts/live_smoke_suite.py`（23 项实机冒烟基线见 [docs/LIVE_SMOKE_BASELINE.md](docs/LIVE_SMOKE_BASELINE.md)）。
+> 离线测试通过不代表 SolidWorks COM 行为已验证；真实几何与配合回归需在目标 SolidWorks 版本上运行 `scripts/live_smoke_suite.py`（24 项实机冒烟基线见 [docs/LIVE_SMOKE_BASELINE.md](docs/LIVE_SMOKE_BASELINE.md)）。
 
 ---
 
