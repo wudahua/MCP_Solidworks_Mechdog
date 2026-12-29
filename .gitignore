@@ -1,9 +1,10 @@
 .claude/
 
-# Dev ledgers (logs/sessions/AGENTS/KNOWN-LIMITATIONS/recipe.md full edition) stay PRIVATE —
+# Dev ledgers (logs/sessions/KNOWN-LIMITATIONS/recipe.md full edition) stay PRIVATE —
 # the project's competitive knowledge base. Public docs are explicitly un-ignored below.
 *.md
 !README.md
+!AGENTS.md
 !CONTRIBUTING.md
 !CLA.md
 !PROVENANCE.md

@@ -25,7 +25,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt pytest
 
-      - name: Run full offline gate (63 checks)
+      - name: Run full offline gate (64 checks)
         run: python scripts/crosscad_offline_gate.py --json-out $env:RUNNER_TEMP\offline_gate_report.json
 
       - name: Checkout CrossCAD-IR fixtures
@@ -35,7 +35,7 @@ jobs:
           ref: main
           path: _crosscad_ir_repo
 
-      - name: Run CrossCAD-IR L1 conformance (SW adapter, 38/38)
+      - name: Run CrossCAD-IR L1 conformance (SW adapter, 48/48)
         run: |
           $env:PYTHONPATH = "${{ github.workspace }}"
           Push-Location _crosscad_ir_repo
