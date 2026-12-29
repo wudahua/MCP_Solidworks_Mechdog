@@ -845,6 +845,7 @@ namespace SolidworksExecution.Services
             int[] types = preferredType.HasValue
                 ? new[] { preferredType.Value, preferredType.Value == (int)swBodyType_e.swSheetBody ? (int)swBodyType_e.swSolidBody : (int)swBodyType_e.swSheetBody }
                 : new[] { (int)swBodyType_e.swSheetBody, (int)swBodyType_e.swSolidBody };
+            // Pass 1: exact live body name match.
             foreach (int bt in types)
             {
                 var bodies = partDoc.GetBodies2(bt, true) as object[];
@@ -855,6 +856,45 @@ namespace SolidworksExecution.Services
                     if (b != null && string.Equals(b.Name, bodyName, StringComparison.OrdinalIgnoreCase))
                         return b;
                 }
+            }
+            // Pass 2: feature-history lineage fallback (e.g. a cut on thickened body '加厚1' renames the body to '切除-拉伸1').
+            // Fail-closed: only return if strictly 1 body owns a matching feature name.
+            foreach (int bt in types)
+            {
+                var bodies = partDoc.GetBodies2(bt, true) as object[];
+                if (bodies == null) continue;
+                IBody2 matched = null;
+                int matchCount = 0;
+                foreach (var obj in bodies)
+                {
+                    var b = obj as IBody2;
+                    if (b == null) continue;
+                    bool ownsFeature = false;
+                    try
+                    {
+                        var feats = b.GetFeatures() as object[];
+                        if (feats != null)
+                        {
+                            foreach (var fo in feats)
+                            {
+                                var f = fo as IFeature;
+                                if (f != null && string.Equals(f.Name, bodyName, StringComparison.OrdinalIgnoreCase))
+                                {
+                                    ownsFeature = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    catch { }
+                    if (ownsFeature)
+                    {
+                        matched = b;
+                        matchCount++;
+                    }
+                }
+                if (matchCount == 1 && matched != null)
+                    return matched;
             }
             return null;
         }

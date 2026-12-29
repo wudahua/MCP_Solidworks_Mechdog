@@ -1723,7 +1723,9 @@ namespace SolidworksExecution.Services
 
                     bool isSheetMetal = (flatPat != null);
                     bool normalCut = isSheetMetal;
-                    bool dir = isSheetMetal ? reverse : !reverse;
+                    // When allowDirectionRecovery=false (explicit sketch_frame direction basis, SW-03),
+                    // honor the exact same cut sign convention (!reverse) on sheet-metal parts as on solid parts.
+                    bool dir = (isSheetMetal && allowDirectionRecovery) ? reverse : !reverse;
                     feature = thin
                         ? FeatureCutThinOnce(featureMgr, dir, singleDir, flipSideToCut, endCond, endCond2,
                             depthVal, depth2Val, draftEnable, draftOutward, draftRad,

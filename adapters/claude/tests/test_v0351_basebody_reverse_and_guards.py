@@ -268,6 +268,17 @@ class TestServerParamForwardingAndSurface(unittest.TestCase):
         self.assertIn("CollectErrorFeatures", ft)
         self.assertIn("CrossCAD-IR@v1.3.2", req)
 
+    def test_sheet_metal_cut_basis_and_body_lineage_fallback(self):
+        ft_path = os.path.join(_REPO_ROOT, "execution", "solidworks", "SolidworksExecution", "Services", "SolidWorksService.Features.cs")
+        sf_path = os.path.join(_REPO_ROOT, "execution", "solidworks", "SolidworksExecution", "Services", "SolidWorksService.Surface.cs")
+        with open(ft_path, encoding="utf-8") as fh:
+            ft = fh.read()
+        with open(sf_path, encoding="utf-8") as fh:
+            sf = fh.read()
+        self.assertIn("bool dir = (isSheetMetal && allowDirectionRecovery) ? reverse : !reverse;", ft)
+        self.assertIn("b.GetFeatures() as object[]", sf)
+        self.assertIn("if (matchCount == 1 && matched != null)", sf)
+
 
 if __name__ == "__main__":
     unittest.main()
