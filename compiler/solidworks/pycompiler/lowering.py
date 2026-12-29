@@ -79,7 +79,8 @@ def lower_box(node):
     ]
 
 
-def lower_sketch(node, face_index=None, auto_dimension_default=False, fully_define_default=False, disable_batch=False):
+def lower_sketch(node, face_index=None, auto_dimension_default=False, fully_define_default=False,
+                 disable_batch=False, attach_curve_name=None):
     """sketch -> support op(s) + create_sketch + one entity per profile primitive (leaves the
     sketch active). Support preference for offset != 0 (decided with the user, 2026-07-05):
       1. face_index given (the resolver found an EXISTING face on that plane) -> sketch ON the
@@ -91,10 +92,51 @@ def lower_sketch(node, face_index=None, auto_dimension_default=False, fully_defi
     create_sketch MEASURES on the rebuild.
     v0.9.14: Optional parametric authoring ops (constraints, dimensions, auto_dimension, fully_define)."""
     ref = node.get("ref") or {}
+    attach = ref.get("attach") if isinstance(ref, dict) else None
     fixed_plane = ref.get("plane") if isinstance(ref, dict) else None
     offset = _offset(node)
     ops = []
-    if isinstance(fixed_plane, dict):
+    if isinstance(attach, dict) and attach_curve_name:
+        # RFC-003 (Profile 1.4.0) P0-A5-2: associative ref point + ref plane attached to upstream curve.
+        aat = attach.get("at")
+        pct = 0.0 if aat == "start" else (1.0 if aat == "end" else float(aat))
+        ops.append(Op(
+            "add_reference_geometry",
+            {"type": "point", "curve_name": attach_curve_name, "percentage": pct},
+            "sketch attach: ref point along %s @ %g" % (attach_curve_name, pct),
+        ))
+        if attach.get("kind") == "curve_normal":
+            ops.append(Op(
+                "add_reference_geometry",
+                {"type": "plane", "mode": "curve_normal",
+                 "curve_name": attach_curve_name, "point_name": FROM_PREV_FEATURE},
+                "sketch attach: curve_normal plane on %s" % attach_curve_name,
+            ))
+        else:
+            # point_on_curve: parallel to initial frame orientation through ref point (+ optional normal_offset)
+            fr = node.get("frame") or {}
+            base_plane = "Front Plane"
+            if isinstance(fr.get("xdir"), list) and isinstance(fr.get("ydir"), list) and len(fr["xdir"]) >= 3 and len(fr["ydir"]) >= 3:
+                fx, fy = [float(v) for v in fr["xdir"][:3]], [float(v) for v in fr["ydir"][:3]]
+                fn = [fx[1] * fy[2] - fx[2] * fy[1], fx[2] * fy[0] - fx[0] * fy[2], fx[0] * fy[1] - fx[1] * fy[0]]
+                ax_m = max(range(3), key=lambda k: abs(fn[k]))
+                base_plane = ("Right Plane", "Top Plane", "Front Plane")[ax_m]
+            p_params = {
+                "type": "plane",
+                "mode": "parallel_through_point",
+                "ref_plane_name": base_plane,
+                "point_name": FROM_PREV_FEATURE,
+            }
+            noff = float(attach.get("normal_offset") or 0.0)
+            if abs(noff) > 1e-12:
+                p_params["offset"] = noff
+            ops.append(Op(
+                "add_reference_geometry", p_params,
+                "sketch attach: parallel_through_point plane (%s, off=%+g m)" % (base_plane, noff),
+            ))
+        ops.append(Op("create_sketch", {"plane": FROM_PREV_FEATURE, "on_face": False},
+                      "sketch on associative attach plane"))
+    elif isinstance(fixed_plane, dict):
         # v0.27.2 (N18): Route axis-aligned fixed planes through standard datum offset planes
         # (CreatePlaneFixed2 can mirror/flip YZ negative offsets in SW2026); keep CreatePlaneFixed2
         # for truly tilted non-axis-aligned planes.
@@ -202,13 +244,57 @@ def lower_sketch(node, face_index=None, auto_dimension_default=False, fully_defi
         if dim.get("label_offset_y") is not None:
             dparams["label_offset_y"] = float(dim["label_offset_y"])
         ops.append(Op("add_dimension", dparams, "dimension"))
+    # RFC-003 (Profile 1.4.0) P0-A5-1: explicit single driving radius for arc / arc_3point.
+    driving_arcs = []
+    for pidx, prim in enumerate(node.get("profile") or []):
+        if isinstance(prim, dict) and prim.get("kind") in ("arc", "arc_3point") and prim.get("driving_radius") is True:
+            driving_arcs.append((pidx, prim))
+    for pidx, prim in driving_arcs:
+        lock_center = prim.get("lock_center", True) is not False
+        lock_angles = prim.get("lock_angles", True) is not False
+        cx, cy = None, None
+        x1, y1 = float(prim["x1"]), float(prim["y1"])
+        x2, y2 = float(prim["x2"]), float(prim["y2"])
+        if prim["kind"] == "arc":
+            cx, cy = float(prim["cx"]), float(prim["cy"])
+        else:
+            xm, ym = float(prim["xm"]), float(prim["ym"])
+            d = 2.0 * (x1 * (ym - y2) + xm * (y2 - y1) + x2 * (y1 - ym))
+            if abs(d) > 1e-12:
+                s1, sm, s2 = x1 * x1 + y1 * y1, xm * xm + ym * ym, x2 * x2 + y2 * y2
+                cx = (s1 * (ym - y2) + sm * (y2 - y1) + s2 * (y1 - ym)) / d
+                cy = (s1 * (x2 - xm) + sm * (x1 - x2) + s2 * (xm - x1)) / d
+        if lock_center:
+            ops.append(Op("add_sketch_constraint",
+                          {"constraint_type": "fix_center", "entity_index1": pidx},
+                          "driving_radius: lock center of profile[%d]" % pidx))
+        if lock_angles and cx is not None and cy is not None:
+            for tag, ex, ey in (("start", x1, y1), ("end", x2, y2)):
+                ops.append(Op("add_sketch_entity",
+                              {"entity_type": "line", "x1": cx, "y1": cy, "x2": ex, "y2": ey, "construction": True},
+                              "driving_radius: %s polar ray" % tag))
+                ops.append(Op("add_sketch_constraint",
+                              {"constraint_type": "fix", "px1": 0.5 * (cx + ex), "py1": 0.5 * (cy + ey)},
+                              "driving_radius: lock %s polar angle" % tag))
+        r_val = prim.get("radius")
+        if r_val is None and cx is not None and cy is not None:
+            r_val = math.hypot(x1 - cx, y1 - cy)
+        dparams = {"entity_index": pidx, "label_offset_x": 0.008, "label_offset_y": 0.008}
+        if r_val is not None:
+            dparams["value"] = float(r_val)
+        ops.append(Op("add_dimension", dparams, "driving_radius: unique radius dim on profile[%d]" % pidx))
+
     do_fully_define = (
-        node.get("fully_define") is True
-        or (fully_define_default and node.get("fully_define") is not False)
+        not driving_arcs and (
+            node.get("fully_define") is True
+            or (fully_define_default and node.get("fully_define") is not False)
+        )
     )
     do_auto_dim = (
-        node.get("auto_dimension") is True
-        or (auto_dimension_default and node.get("auto_dimension") is not False)
+        not driving_arcs and (
+            node.get("auto_dimension") is True
+            or (auto_dimension_default and node.get("auto_dimension") is not False)
+        )
     )
     if do_fully_define:
         ops.append(Op("add_sketch_constraint", {"constraint_type": "fully_define"}, "fully define sketch"))
@@ -574,10 +660,15 @@ def lower_linear_pattern(node, feature_names=None):
 def lower_material(material):
     """graph-level material -> ONE set_part_material AFTER the last node (material is document
     state, not a tree feature; part graphs only — validation enforces it)."""
-    params = {"material_name": material["name"]}
+    params = {}
+    if material.get("name"):
+        params["material_name"] = material["name"]
     if material.get("library"):
         params["library"] = material["library"]
-    return [Op("set_part_material", params, "material '%s'" % material["name"])]
+    if material.get("density_kg_m3") is not None:
+        params["density_override"] = float(material["density_kg_m3"])
+    desc = material.get("name") or ("density=%g kg/m^3" % float(material["density_kg_m3"]))
+    return [Op("set_part_material", params, "material '%s'" % desc)]
 
 
 def lower_revolve(node):
@@ -1205,45 +1296,92 @@ def lower_hole_on_plane(node, face_index=None):
 
 
 def lower_hole_3d(node, face_index=None, principal_datum=None):
-    """v0.9.10: hole (Mode C 3D point + axis) -> either datum-plane circle + through_all_both cut
-    (for principal-axis through holes, works even on curved/filleted 3DSketch points like Excavator HoleWzd1/2)
-    or create_hole_wizard on the resolved planar face."""
-    px, py, pz = [float(v) for v in node["point"]]
+    """v0.9.10: hole (Mode C 3D point/points + axis) -> either datum-plane circle(s) + through_all_both cut
+    or create_hole_wizard on the resolved planar face. RFC-003 adds multi-point hole.points[] and
+    geometry-neutral hole.thread cosmetic thread annotation (dV=0, dA=0)."""
+    raw_pts = node.get("points") if isinstance(node.get("points"), list) and node.get("points") else [node["point"]]
+    pts = [[float(v) for v in pt] for pt in raw_pts]
+    px, py, pz = pts[0]
     diam = float(node["diameter"])
     through = node.get("through") is True
+    ops = []
     if through and principal_datum is not None and face_index is None:
-        # Project 3D point onto canonical SolidWorks datum sketch coordinates:
-        # front (Z): u=x, v=y; top (Y): u=x, v=-z; right (X): u=-z, v=y
-        if principal_datum == "front":
-            u, v = px, py
-        elif principal_datum == "top":
-            u, v = px, -pz
-        else:  # right
-            u, v = -pz, py
-        return [
-            Op("create_sketch", {"plane": _PLANE[principal_datum]},
-               "hole_3d: sketch on %s" % _PLANE[principal_datum]),
-            Op("add_sketch_entity", {"entity_type": "circle", "cx": round(u, 9), "cy": round(v, 9), "radius": diam / 2.0},
-               "hole_3d: circle d=%g at (%g,%g)" % (diam, u, v)),
-            Op("extrude_feature", {"feature_type": "cut", "through_all_both": True},
-               "hole_3d: through-all-both cut"),
-        ]
+        ops.append(Op("create_sketch", {"plane": _PLANE[principal_datum]},
+                      "hole_3d: sketch on %s" % _PLANE[principal_datum]))
+        for idx_p, (qx, qy, qz) in enumerate(pts):
+            # Project 3D point onto canonical SolidWorks datum sketch coordinates:
+            # front (Z): u=x, v=y; top (Y): u=x, v=-z; right (X): u=-z, v=y
+            if principal_datum == "front":
+                u, v = qx, qy
+            elif principal_datum == "top":
+                u, v = qx, -qz
+            else:  # right
+                u, v = -qz, qy
+            ops.append(Op("add_sketch_entity",
+                          {"entity_type": "circle", "cx": round(u, 9), "cy": round(v, 9), "radius": diam / 2.0},
+                          "hole_3d: circle[%d] d=%g at (%g,%g)" % (idx_p, diam, u, v)))
+        ops.append(Op("extrude_feature", {"feature_type": "cut", "through_all_both": True},
+                      "hole_3d: through-all-both cut"))
+    else:
+        params = {
+            "hole_type": "hole",
+            "size": "%g" % round(diam * 1000.0, 3),
+            "standard": "iso",
+            "through": through,
+            "diameter": diam,
+            "x": px,
+            "y": py,
+            "z": pz,
+        }
+        if len(pts) > 1:
+            params["points"] = pts
+        if not through:
+            params["depth"] = float(node["depth"])
+        if face_index is not None:
+            params["face_index"] = int(face_index)
+        ops.append(Op("create_hole_wizard", params,
+                      "hole_3d: create_hole_wizard d=%g (%d pt)" % (diam, len(pts))))
+    ht = node.get("thread")
+    if isinstance(ht, dict):
+        t_thr = ht.get("through_thread") is True
+        for qx, qy, qz in pts:
+            ct_params = {
+                "near": [qx, qy, qz],
+                "start_near": [qx, qy, qz],
+                "thread_diameter": float(ht["major_diameter"]),
+                "through": t_thr,
+                "designation": str(ht["designation"]),
+            }
+            if not t_thr:
+                ct_params["depth"] = float(ht["depth"])
+            ops.append(Op("create_cosmetic_thread", ct_params,
+                          "hole.thread: cosmetic %s" % ht["designation"]))
+    return ops
+
+
+def lower_cosmetic_thread(node, face_index=None, start_near=None):
+    """RFC-003 (Profile 1.4.0) P0-A2: cosmetic_thread -> create_cosmetic_thread (dV=0, dA=0)."""
+    placement = str(node.get("placement") or "external")
+    if placement == "external" and node.get("minor_diameter") is not None:
+        td = float(node["minor_diameter"])
+    else:
+        td = float(node["major_diameter"])
+    through = node.get("through") is True
     params = {
-        "hole_type": "hole",
-        "size": "%g" % round(diam * 1000.0, 3),
-        "standard": "iso",
+        "thread_diameter": td,
         "through": through,
-        "diameter": diam,
-        "x": px,
-        "y": py,
-        "z": pz,
+        "designation": str(node["designation"]),
     }
     if not through:
         params["depth"] = float(node["depth"])
     if face_index is not None:
         params["face_index"] = int(face_index)
-    return [Op("create_hole_wizard", params,
-               "hole_3d: create_hole_wizard d=%g at (%g,%g,%g)" % (diam, px, py, pz))]
+    elif isinstance(node.get("face"), dict) and node["face"].get("near") is not None:
+        params["near"] = [float(v) for v in node["face"]["near"]]
+    if start_near is not None:
+        params["start_near"] = [float(v) for v in start_near]
+    return [Op("create_cosmetic_thread", params,
+               "cosmetic_thread %s (%s)" % (node["designation"], placement))]
 
 
 def lower_fillet(node, edge_indices=None, resolved_conditions=None, full_round_face_sets=None, direct_edges=None,

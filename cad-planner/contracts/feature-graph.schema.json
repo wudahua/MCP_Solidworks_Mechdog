@@ -15,7 +15,7 @@
     "fillet_policy": "legacy | strict | verified. Controls tangent propagation clamping, smooth-fillet-rail exclusion, coverage absorption proof (ABSORBED / ALREADY_APPLIED), and null-kernel no-propagate fallback. Default for crosscad-ir/1.0 unless auto_generated is true.",
     "prefer_plane": "boolean. Use an offset datum plane instead of automatically snapping to a solid face.",
     "require_sketch_frame": "boolean (optional, default false — explicit equivalent of source_mode='reverse' for strict sketch-frame enforcement)",
-    "material": "object (optional, PART graphs only — {name: 'exact library material name, e.g. 1060 Alloy', library?: 'material database, default SolidWorks Materials'}. Material is DOCUMENT state, not a tree feature, so it lives at graph level, never as a node; the compiler applies it via ONE set_part_material call AFTER the last node. Rejected on assembly graphs.)",
+    "material": "object (optional, PART graphs only — {name?: 'exact library material name, e.g. 1060 Alloy', library?: 'material database, default SolidWorks Materials', density_kg_m3?: positive number in kg/m^3}. At least one of name or density_kg_m3 is required. Material is DOCUMENT state, not a tree feature, so it lives at graph level, never as a node; the compiler applies it via ONE set_part_material call AFTER the last node. Rejected on assembly graphs.)",
     "_params": "object (optional, additive, IGNORED by the compiler — the lifted parameter map {param_name: {node, field, value_si}} per recipe.md C3)"
   },
   "node_common": {
@@ -51,6 +51,7 @@
       "chamfer",
       "circular_pattern",
       "combine",
+      "cosmetic_thread",
       "curve_pattern",
       "delete_face",
       "edge_flange",
@@ -266,6 +267,7 @@
       "circular_pattern",
       "combine",
       "component_pattern",
+      "cosmetic_thread",
       "curve_pattern",
       "delete_face",
       "edge_flange",

@@ -2650,12 +2650,17 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
             # CrossCAD-IR Exchange Profile §8: explicit `profile` coordinates are authoritative in Layer 1.
             # In frozen replay mode, skip source constraints/dimensions (e.g. horizontal/vertical in a rotated
             # frame or radius dimensions misread as diameter by SW) so they cannot distort solved geometry.
+            _has_driving_arc = any(
+                isinstance(pr, dict) and pr.get("driving_radius") is True
+                for pr in (node.get("profile") or [])
+            )
             if (
                 is_crosscad_ir_schema(graph_schema_version)
                 and not auto_dimension_sketches
                 and not fully_define_sketches
                 and node.get("fully_define") is not True
                 and node.get("auto_dimension") is not True
+                and not _has_driving_arc
             ):
                 filtered = [o for o in ops_list if o.tool not in ("add_sketch_constraint", "add_dimension")]
                 skipped_cnt = len(ops_list) - len(filtered)
@@ -2669,6 +2674,22 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
             return ops_list
 
         ref = node.get("ref") or {}
+        attach_ref = ref.get("attach")
+        if isinstance(attach_ref, dict):
+            curve_id = attach_ref.get("curve")
+            curve_name = node_features.get(curve_id)
+            if not curve_name:
+                raise FeatureError(
+                    "sketch.ref.attach.curve '%s' has no recorded runtime name" % curve_id,
+                    code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"),
+                )
+            return lowering.lower_sketch(
+                node,
+                auto_dimension_default=auto_dimension_sketches,
+                fully_define_default=fully_define_sketches,
+                disable_batch=disable_sketch_batch,
+                attach_curve_name=curve_name,
+            )
         face_ref = ref.get("face")
         if face_ref is not None:
             # v0.5.5: NON-axis-aligned support (a bent flange's face) — the anchor resolves to a
@@ -2803,8 +2824,9 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
             rec["resolution"] = resolutions
         return lowering.lower_shell(node, resolved_remove_faces=resolved_rf)
     if ntype == "hole":
-        # v0.9.10: Mode C — 3D point + axis hole
-        if node.get("point") is not None:
+        # v0.9.10: Mode C — 3D point/points + axis hole (RFC-003 P1-A1 adds multi-point hole.points[])
+        if node.get("point") is not None or node.get("points") is not None:
+            pts_c = node.get("points") if node.get("points") is not None else [node["point"]]
             ax = [float(v) for v in node["axis"]]
             alen = math.sqrt(ax[0] * ax[0] + ax[1] * ax[1] + ax[2] * ax[2]) or 1.0
             ux, uy, uz = abs(ax[0]) / alen, abs(ax[1]) / alen, abs(ax[2]) / alen
@@ -2818,7 +2840,7 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
             if node.get("through") is True and pdatum is not None:
                 return lowering.lower_hole_3d(node, principal_datum=pdatum)
             fi, f_ev = resolve_face_by_anchor(
-                port, state_version, {"near": list(node["point"])}, node_id=node.get("id"))
+                port, state_version, {"near": list(pts_c[0])}, node_id=node.get("id"))
             if rec is not None:
                 rec["resolution"] = f_ev
             return lowering.lower_hole_3d(node, face_index=fi, principal_datum=pdatum)
@@ -4052,6 +4074,20 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
             if not fidx and len(node_features) >= 100:
                 return []
         return lowering.lower_draft(node, face_indices=fidx)
+    if ntype == "cosmetic_thread":
+        face_ref = node.get("face") or {}
+        fi = None
+        if isinstance(face_ref, dict) and isinstance(face_ref.get("face_index"), int):
+            fi = face_ref["face_index"]
+        else:
+            fi, f_ev = resolve_face_by_anchor(port, state_version, face_ref, node_id=node.get("id"))
+            if rec is not None:
+                rec["resolution"] = f_ev
+        snear = None
+        sface = node.get("start_face")
+        if isinstance(sface, dict) and isinstance(sface.get("near"), list) and len(sface["near"]) == 3:
+            snear = [float(v) for v in sface["near"]]
+        return lowering.lower_cosmetic_thread(node, face_index=fi, start_near=snear)
     if ntype == "scale":
         bnames = []
         for bid in (node.get("bodies") or []):

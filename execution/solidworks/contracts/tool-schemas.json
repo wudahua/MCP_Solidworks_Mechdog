@@ -627,7 +627,11 @@
         "pz": "number (point only — Z coordinate of vertex)",
         "origin_json": "string (plane only, optional, v0.13.0 — JSON '[x,y,z]' origin in meters for CreatePlaneFixed2 arbitrary plane)",
         "xdir_json": "string (plane only, optional, v0.13.0 — JSON '[x,y,z]' X-axis vector for CreatePlaneFixed2 arbitrary plane)",
-        "ydir_json": "string (plane only, optional, v0.13.0 — JSON '[x,y,z]' Y-axis vector for CreatePlaneFixed2 arbitrary plane)"
+        "ydir_json": "string (plane only, optional, v0.13.0 — JSON '[x,y,z]' Y-axis vector for CreatePlaneFixed2 arbitrary plane)",
+        "mode": "string (plane only, optional, RFC-003 P0-A5-2 — 'curve_normal' or 'parallel_through_point' for associative sketch.ref.attach planes)",
+        "curve_name": "string (point/plane optional, RFC-003 P0-A5-2 — upstream sketch/curve name for point-along-curve or curve_normal plane)",
+        "percentage": "number (point only, optional, RFC-003 P0-A5-2 — normalized curve parameter in [0.0, 1.0])",
+        "point_name": "string (plane only, optional, RFC-003 P0-A5-2 — reference datum point name for curve_normal / parallel_through_point)"
       }
     },
     "output": "→ see execution-response.json — created feature name in CadState.Features[0] (e.g. 'Plane1', 'Axis1')"
@@ -847,7 +851,8 @@
         "checkpoint_path": "string (optional — file path to atomically persist node-level compile checkpoints for crash/disconnect recovery)",
         "resume": "boolean (optional, default false — resume from checkpoint_path in the active document, skipping already-completed nodes after verifying graph hash)",
         "discard_on_failure": "boolean (optional, default false — when fresh_document=true and compilation fails, automatically close and discard the newly opened unsaved document to avoid partial geometry / naming pollution)",
-        "allow_unverified": "boolean (optional, default true — when false, fail-closed with UNVERIFIED_IR_BLOCKED if ir.verification.status != 'verified'; receipt always includes ir_verification_status)"
+        "allow_unverified": "boolean (optional, default true — when false, fail-closed with UNVERIFIED_IR_BLOCKED if ir.verification.status != 'verified'; receipt always includes ir_verification_status)",
+        "sync_material_density": "boolean (optional, default false — when true and ir.graph.material lacks density_kg_m3, injects positive density from artifact material/mass_properties/mass before rebuilding)"
       }
     },
     "output": "The compiler's per-node summary string: COMPLETED n/n nodes (+ artifact name, + source_stale flag when the source file changed since analysis) or FAILED with the feature-level error and how far it got (partial geometry may remain — CAD ops are not transactional)."
@@ -886,7 +891,8 @@
         "geometry_equiv_tol_pct": "number (optional, default 0.5 — percentage tolerance for unmatched_area_ratio / agg_area_diff in geometry_equivalent checks)",
         "check_feature_level": "boolean (optional, default false, v0.19.0 — inspect doc_b feature tree, emit feature_tree_summary, and fail BaseBody-only dumb solids with COMPLIANCE_FAIL(base_body_only))",
         "congruence_check": "string (optional, default 'none', v0.21.0 — 'none' or 'coincidence_transform' to run Parasolid IBody2.GetCoincidenceTransform2 across solid bodies and upgrade periodic-seam-vertex-only diffs to PASS_CONGRUENT)",
-        "ignore_zero_area_faces": "boolean (optional, default false — forces detail='faces' and upgrades FAIL to PASS_GEOMETRY_EQUIV_ZERO_AREA when ALL unmatched faces have |area| < 1e-10 m^2 and remaining volume/area/inertia criteria pass)"
+        "ignore_zero_area_faces": "boolean (optional, default false — forces detail='faces' and upgrades FAIL to PASS_GEOMETRY_EQUIV_ZERO_AREA when ALL unmatched faces have |area| < 1e-10 m^2 and remaining volume/area/inertia criteria pass)",
+        "density_normalized": "boolean (optional, default false — evaluates analyze_model(mass_properties) on both docs with density=1.0 and appends density_normalized=true so strict_extended compares pure geometry without density-mismatch false alarms)"
       }
     },
     "output": "One-line report: verified_criteria PASS/FAIL | topology A/B (EXACT|DIFFER) | volume A/B + dV% | area A/B + dA% | cg_distance. With detail='faces', a trailing faces: matched/MISSING/EXTRA breakdown."

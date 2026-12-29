@@ -2893,6 +2893,10 @@ def add_reference_geometry(
     origin_json: str = "",
     xdir_json: str = "",
     ydir_json: str = "",
+    mode: str = "",
+    curve_name: str = "",
+    percentage: float = -1.0,
+    point_name: str = "",
 ) -> str:
     """Create reference geometry (plane, axis, or point) in the active part.
     type='plane': offset plane from ref_plane_name by offset (meters), OR angled plane through
@@ -2923,6 +2927,14 @@ def add_reference_geometry(
         params["origin_json"] = origin_json
         params["xdir_json"] = xdir_json
         params["ydir_json"] = ydir_json
+    if mode:
+        params["mode"] = mode
+    if curve_name:
+        params["curve_name"] = curve_name
+    if percentage >= 0.0:
+        params["percentage"] = percentage
+    if point_name:
+        params["point_name"] = point_name
     return _call("add_reference_geometry", params)
 
 
@@ -4951,6 +4963,7 @@ def rebuild_from_ir(
     resume: bool = False,
     discard_on_failure: bool = False,
     allow_unverified: bool = True,
+    sync_material_density: bool = False,
 ) -> str:
     """Rebuild a part from its analysis artifact's Feature Graph IR — the verification half of
     the round-trip ("the LLM proposes, the round-trip decides", IR-ADR-006). Reads
@@ -5049,6 +5062,27 @@ def rebuild_from_ir(
             current = "sha256:" + hashlib.sha256(fh.read()).hexdigest()
         if current != recorded:
             source_stale = " | source_stale=true (file changed since analysis — regenerate the artifact)"
+
+    if sync_material_density and isinstance(graph, dict):
+        cur_mat = graph.get("material")
+        has_dens = isinstance(cur_mat, dict) and isinstance(cur_mat.get("density_kg_m3"), (int, float)) and float(cur_mat["density_kg_m3"]) > 0
+        if not has_dens:
+            cand_dens = None
+            for src_obj in (
+                artifact.get("material"),
+                artifact.get("mass_properties"),
+                artifact.get("mass"),
+            ):
+                if isinstance(src_obj, dict):
+                    val = src_obj.get("density_kg_m3") or src_obj.get("density")
+                    if isinstance(val, (int, float)) and not isinstance(val, bool) and float(val) > 0:
+                        cand_dens = float(val)
+                        break
+            if cand_dens is not None:
+                graph = dict(graph)
+                new_mat = dict(cur_mat) if isinstance(cur_mat, dict) else {}
+                new_mat["density_kg_m3"] = cand_dens
+                graph["material"] = new_mat
 
     text, ok, _sv = _run_graph(
         graph, fresh_document,
@@ -5262,6 +5296,7 @@ def compare_parts(
     check_feature_level: bool = False,
     congruence_check: Literal["none", "coincidence_transform"] = "none",
     ignore_zero_area_faces: bool = False,
+    density_normalized: bool = False,
 ) -> str:
     """Objectively diff two part documents — the round-trip verifier behind the artifact's
     `verified` label (and a general-purpose "are these the same part?" check).
@@ -5310,7 +5345,10 @@ def compare_parts(
     def _read(ref: dict, label: str, want_faces: bool, want_bodies: bool):
         identity = _read_compare_identity(ref, label)
         geo = _kv_dict(_analysis_items(_call_raw("analyze_model", {"analysis_type": "geometry", "name": ""})))
-        mass_resp = _call_raw("analyze_model", {"analysis_type": "mass_properties", "name": ""})
+        mp_params = {"analysis_type": "mass_properties", "name": ""}
+        if density_normalized:
+            mp_params["density"] = 1.0
+        mass_resp = _call_raw("analyze_model", mp_params)
         if mass_resp.get("status") == "COMPLETED":
             mass = _kv_dict(_analysis_items(mass_resp))
         elif geo.get("bodies") == 0:
@@ -5436,14 +5474,14 @@ def compare_parts(
         if prod_by_axis:
             parts = [f"d{k}={prod_by_axis[k]:.3e}({prod_by_axis[k] / 1e-4:.2f}x)" for k in ("Ixy", "Ixz", "Iyz") if k in prod_by_axis]
             prod_detail = f" [{' '.join(parts)}]"
-        dens_a = mass_a.get("density")
-        dens_b = mass_b.get("density")
+        dens_a = mass_a.get("document_density") if density_normalized and mass_a.get("document_density") is not None else mass_a.get("density")
+        dens_b = mass_b.get("document_density") if density_normalized and mass_b.get("document_density") is not None else mass_b.get("density")
         dens_str = ""
         norm_str = ""
         if isinstance(dens_a, (int, float)) and isinstance(dens_b, (int, float)) and dens_a > 0 and dens_b > 0:
             dens_str = f" density A={fmt(dens_a, '.6g')} B={fmt(dens_b, '.6g')}"
             ratio = float(dens_a) / float(dens_b)
-            if abs(ratio - 1.0) > 1e-4:
+            if not density_normalized and abs(ratio - 1.0) > 1e-4:
                 norm_pcts = [
                     abs(_delta_pct(mass_a[k], float(mass_b[k]) * ratio))
                     for k in ("Ixx", "Iyy", "Izz")
@@ -5451,6 +5489,8 @@ def compare_parts(
                 ]
                 norm_max = max(norm_pcts) if norm_pcts else None
                 norm_str = f" norm_max_diag={fmt(norm_max, '.4f')}% (density_ratio={ratio:.4f})"
+        if density_normalized:
+            norm_str += " density_normalized=true"
         tag = "[gated]" if verification_policy in ("strict_extended", "feature_level_strict") else "[informational]"
         line += (
             f"\ninertia: max_diag={fmt(max_diag, '.4f')}% "

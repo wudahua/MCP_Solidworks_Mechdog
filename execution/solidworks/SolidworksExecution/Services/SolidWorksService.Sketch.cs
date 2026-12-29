@@ -1727,6 +1727,8 @@ namespace SolidworksExecution.Services
                 double? py2 = p?.Value<double?>("py2");
                 string entityType1 = p?.Value<string>("entity_type1") ?? "SKETCHSEGMENT";
                 string entityType2 = p?.Value<string>("entity_type2") ?? "SKETCHSEGMENT";
+                string entityName1 = (p?.Value<string>("entity_name1") ?? "").Trim();
+                string entityName2 = (p?.Value<string>("entity_name2") ?? "").Trim();
 
                 string swConstraintId;
                 bool needsTwoEntities = false;
@@ -1735,7 +1737,9 @@ namespace SolidworksExecution.Services
                     case "horizontal":    swConstraintId = "sgHORIZONTAL";    break;
                     case "vertical":      swConstraintId = "sgVERTICAL";      break;
                     case "fix":           swConstraintId = "sgFIXED";         break;
+                    case "fix_center":    swConstraintId = "sgFIXED";         break;
                     case "coincident":    swConstraintId = "sgCOINCIDENT";    needsTwoEntities = true; break;
+                    case "pierce":        swConstraintId = "sgPIERCE";        needsTwoEntities = true; break;
                     case "parallel":      swConstraintId = "sgPARALLEL";      needsTwoEntities = true; break;
                     case "perpendicular": swConstraintId = "sgPERPENDICULAR"; needsTwoEntities = true; break;
                     case "tangent":       swConstraintId = "sgTANGENT";       needsTwoEntities = true; break;
@@ -1746,25 +1750,70 @@ namespace SolidworksExecution.Services
                     default:
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                             "UNSUPPORTED_CONSTRAINT_TYPE",
-                            $"constraint_type '{constraintType}' is not supported. Supported: horizontal, vertical, fix, coincident, parallel, perpendicular, tangent, equal, midpoint, concentric, collinear, fully_define, auto_dimension.");
+                            $"constraint_type '{constraintType}' is not supported. Supported: horizontal, vertical, fix, fix_center, coincident, pierce, parallel, perpendicular, tangent, equal, midpoint, concentric, collinear, fully_define, auto_dimension.");
                 }
 
-                if (entityIndex1 < 0 && (px1 == null || py1 == null))
+                if (ctNorm == "fix_center")
+                {
+                    int riC; double rdC, rmxC, rmyC; string ecC, emC;
+                    var sArc = ResolveSketchSegment(activeSketch, entityIndex1, px1, py1, out riC, out rdC, out rmxC, out rmyC, out ecC, out emC) as ISketchArc;
+                    var cPt = sArc?.GetCenterPoint2() as ISketchPoint;
+                    if (cPt == null)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "ENTITY_NOT_FOUND", $"fix_center requires an arc/circle segment (entity_index1={entityIndex1}).");
+                    modelDoc.ClearSelection2(true);
+                    if (!cPt.Select4(false, null))
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "SELECTION_FAILED", "Could not select arc center point.");
+                    modelDoc.SketchAddConstraints("sgFIXED");
+                    string cStatus = SketchConstrainedStatusName(activeSketch);
+                    var respC = new ExecutionResponse
+                    {
+                        OperationId = request.OperationId,
+                        Status = "COMPLETED",
+                        Verified = true,
+                        StateVersion = _guard.GetCurrentStateVersion() + 1,
+                        CadState = new CadState
+                        {
+                            StateVersion = _guard.GetCurrentStateVersion() + 1,
+                            ActiveDocument = modelDoc.GetTitle(),
+                            DocumentType = "PART",
+                            ActiveSketch = activeSketchName,
+                            Features = new List<string> { $"sketch_status={cStatus}" },
+                            Dimensions = new List<string>()
+                        },
+                        Error = null
+                    };
+                    _guard.RegisterCompleted(request.OperationId, respC);
+                    return respC;
+                }
+
+                bool hasRef1 = !string.IsNullOrEmpty(entityName1);
+                bool hasRef2 = !string.IsNullOrEmpty(entityName2);
+                if (!hasRef1 && entityIndex1 < 0 && (px1 == null || py1 == null))
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                        "MISSING_PARAMETER", "Either entity_index1 (>=0) or (px1, py1) is required.");
-                if (needsTwoEntities && entityIndex2 < 0 && (px2 == null || py2 == null))
+                        "MISSING_PARAMETER", "Either entity_index1 (>=0), entity_name1, or (px1, py1) is required.");
+                if (needsTwoEntities && !hasRef2 && entityIndex2 < 0 && (px2 == null || py2 == null))
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                        "MISSING_PARAMETER", $"constraint_type '{constraintType}' requires entity_index2 (>=0) or (px2, py2).");
+                        "MISSING_PARAMETER", $"constraint_type '{constraintType}' requires entity_index2 (>=0), entity_name2, or (px2, py2).");
 
                 modelDoc.ClearSelection2(true);
                 bool sel1;
-                if (entityIndex1 >= 0 || string.Equals(entityType1, "SKETCHSEGMENT", StringComparison.OrdinalIgnoreCase))
+                if (hasRef1)
+                {
+                    sel1 = modelDoc.Extension.SelectByID2(entityName1, entityType1, 0, 0, 0, false, 0, null, 0);
+                }
+                else if (entityIndex1 >= 0 || string.Equals(entityType1, "SKETCHSEGMENT", StringComparison.OrdinalIgnoreCase))
                 {
                     int ri; double rd, rmx, rmy; string ec, em;
                     var s1 = ResolveSketchSegment(activeSketch, entityIndex1, px1, py1, out ri, out rd, out rmx, out rmy, out ec, out em);
                     if (s1 == null)
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(), ec, em);
                     sel1 = s1.Select4(false, null);
+                }
+                else if (string.Equals(entityType1, "EXTSKETCHPOINT", StringComparison.OrdinalIgnoreCase))
+                {
+                    sel1 = modelDoc.Extension.SelectByID2("", "EXTSKETCHPOINT", 0, 0, 0, false, 0, null, 0);
                 }
                 else
                 {
@@ -1773,18 +1822,26 @@ namespace SolidworksExecution.Services
                 }
                 if (!sel1)
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                        "ENTITY_NOT_FOUND", $"Could not select first {entityType1} (entity_index1={entityIndex1}, px1={px1}, py1={py1}).");
+                        "ENTITY_NOT_FOUND", $"Could not select first {entityType1} (entity_index1={entityIndex1}, entity_name1='{entityName1}', px1={px1}, py1={py1}).");
 
                 if (needsTwoEntities)
                 {
                     bool sel2;
-                    if (entityIndex2 >= 0 || string.Equals(entityType2, "SKETCHSEGMENT", StringComparison.OrdinalIgnoreCase))
+                    if (hasRef2)
+                    {
+                        sel2 = modelDoc.Extension.SelectByID2(entityName2, entityType2, 0, 0, 0, true, 0, null, 0);
+                    }
+                    else if (entityIndex2 >= 0 || string.Equals(entityType2, "SKETCHSEGMENT", StringComparison.OrdinalIgnoreCase))
                     {
                         int ri2; double rd2, rmx2, rmy2; string ec2, em2;
                         var s2 = ResolveSketchSegment(activeSketch, entityIndex2, px2, py2, out ri2, out rd2, out rmx2, out rmy2, out ec2, out em2);
                         if (s2 == null)
                             return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(), ec2, em2);
                         sel2 = s2.Select4(true, null);
+                    }
+                    else if (string.Equals(entityType2, "EXTSKETCHPOINT", StringComparison.OrdinalIgnoreCase))
+                    {
+                        sel2 = modelDoc.Extension.SelectByID2("", "EXTSKETCHPOINT", 0, 0, 0, true, 0, null, 0);
                     }
                     else
                     {
@@ -1793,7 +1850,7 @@ namespace SolidworksExecution.Services
                     }
                     if (!sel2)
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                            "ENTITY_NOT_FOUND", $"Could not select second {entityType2} (entity_index2={entityIndex2}, px2={px2}, py2={py2}).");
+                            "ENTITY_NOT_FOUND", $"Could not select second {entityType2} (entity_index2={entityIndex2}, entity_name2='{entityName2}', px2={px2}, py2={py2}).");
                 }
 
                 modelDoc.SketchAddConstraints(swConstraintId);

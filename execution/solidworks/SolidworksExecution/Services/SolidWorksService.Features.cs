@@ -5362,15 +5362,91 @@ namespace SolidworksExecution.Services
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "NO_ACTIVE_DOCUMENT", "No active document found in SolidWorks.");
 
+                if (modelDoc.SketchManager.ActiveSketch != null)
+                    modelDoc.SketchManager.InsertSketch(true);
+
                 var featureMgr = modelDoc.FeatureManager;
                 IFeature feature = null;
 
                 if (geoType == "plane")
                 {
+                    string mode = (p?.Value<string>("mode") ?? "").Trim().ToLowerInvariant();
                     string originJson = (p?.Value<string>("origin_json") ?? "").Trim();
                     string xdirJson = (p?.Value<string>("xdir_json") ?? "").Trim();
                     string ydirJson = (p?.Value<string>("ydir_json") ?? "").Trim();
-                    if (!string.IsNullOrEmpty(originJson) && !string.IsNullOrEmpty(xdirJson) && !string.IsNullOrEmpty(ydirJson))
+                    if (mode == "curve_normal")
+                    {
+                        // RFC-003 P0-A5-2: plane normal to an upstream curve at a reference point.
+                        string curveName = (p?.Value<string>("curve_name") ?? "").Trim();
+                        string pointName = (p?.Value<string>("point_name") ?? "").Trim();
+                        if (string.IsNullOrEmpty(curveName) || string.IsNullOrEmpty(pointName))
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "MISSING_PARAMETER", "plane mode='curve_normal' requires curve_name and point_name.");
+                        modelDoc.ClearSelection2(true);
+                        if (!SelectCurveSegmentForRefGeom(modelDoc, curveName, false, 0))
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "ENTITY_NOT_FOUND", $"Curve '{curveName}' not found for curve_normal plane.");
+                        bool ptSel = modelDoc.Extension.SelectByID2(pointName, "DATUMPOINT", 0, 0, 0, true, 1, null, 0);
+                        if (!ptSel)
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "ENTITY_NOT_FOUND", $"Reference point '{pointName}' not found for curve_normal plane.");
+                        int c1 = (int)swRefPlaneReferenceConstraints_e.swRefPlaneReferenceConstraint_Perpendicular
+                               | (int)swRefPlaneReferenceConstraints_e.swRefPlaneReferenceConstraint_OptionOriginOnCurve;
+                        feature = featureMgr.InsertRefPlane(
+                            c1, 0.0,
+                            (int)swRefPlaneReferenceConstraints_e.swRefPlaneReferenceConstraint_Coincident, 0.0,
+                            0, 0.0) as IFeature;
+                        if (feature == null)
+                        {
+                            feature = featureMgr.InsertRefPlane(
+                                (int)swRefPlaneReferenceConstraints_e.swRefPlaneReferenceConstraint_Perpendicular, 0.0,
+                                (int)swRefPlaneReferenceConstraints_e.swRefPlaneReferenceConstraint_Coincident, 0.0,
+                                0, 0.0) as IFeature;
+                        }
+                    }
+                    else if (mode == "parallel_through_point")
+                    {
+                        // RFC-003 P0-A5-2: plane parallel to ref_plane_name through point_name (+ optional normal offset).
+                        string refPlaneName = (p?.Value<string>("ref_plane_name") ?? "").Trim();
+                        string pointName = (p?.Value<string>("point_name") ?? "").Trim();
+                        double offset = p?.Value<double?>("offset") ?? 0.0;
+                        if (string.IsNullOrEmpty(refPlaneName) || string.IsNullOrEmpty(pointName))
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "MISSING_PARAMETER", "plane mode='parallel_through_point' requires ref_plane_name and point_name.");
+                        modelDoc.ClearSelection2(true);
+                        if (!SelectPlaneFlexible(modelDoc, refPlaneName, false, 0))
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "PLANE_NOT_FOUND", $"Plane '{refPlaneName}' not found.");
+                        if (!modelDoc.Extension.SelectByID2(pointName, "DATUMPOINT", 0, 0, 0, true, 1, null, 0))
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "ENTITY_NOT_FOUND", $"Reference point '{pointName}' not found.");
+                        var basePlane = featureMgr.InsertRefPlane(
+                            (int)swRefPlaneReferenceConstraints_e.swRefPlaneReferenceConstraint_Parallel, 0.0,
+                            (int)swRefPlaneReferenceConstraints_e.swRefPlaneReferenceConstraint_Coincident, 0.0,
+                            0, 0.0) as IFeature;
+                        if (basePlane != null && Math.Abs(offset) > 1e-9)
+                        {
+                            try
+                            {
+                                modelDoc.ClearSelection2(true);
+                                if (basePlane.Select2(false, 0)) modelDoc.BlankRefGeom();
+                            }
+                            catch { }
+                            modelDoc.ClearSelection2(true);
+                            if (basePlane.Select2(false, 0))
+                            {
+                                int dc = (int)swRefPlaneReferenceConstraints_e.swRefPlaneReferenceConstraint_Distance;
+                                if (offset < 0.0)
+                                    dc |= (int)swRefPlaneReferenceConstraints_e.swRefPlaneReferenceConstraint_OptionFlip;
+                                feature = featureMgr.InsertRefPlane(dc, Math.Abs(offset), 0, 0, 0, 0) as IFeature;
+                            }
+                        }
+                        else
+                        {
+                            feature = basePlane;
+                        }
+                    }
+                    else if (!string.IsNullOrEmpty(originJson) && !string.IsNullOrEmpty(xdirJson) && !string.IsNullOrEmpty(ydirJson))
                     {
                         // v0.13.0: Arbitrary fixed reference plane via CreatePlaneFixed2(p0, p0+xdir, p0+ydir, true).
                         JArray oArr, xArr, yArr;
@@ -5504,19 +5580,76 @@ namespace SolidworksExecution.Services
                 }
                 else if (geoType == "point")
                 {
-                    double px = p?.Value<double?>("px") ?? 0.0;
-                    double py = p?.Value<double?>("py") ?? 0.0;
-                    double pz = p?.Value<double?>("pz") ?? 0.0;
+                    string curveName = (p?.Value<string>("curve_name") ?? "").Trim();
+                    if (!string.IsNullOrEmpty(curveName))
+                    {
+                        // RFC-003 P0-A5-2: reference point along curve at normalized percentage in [0.0, 1.0].
+                        double pct = p?.Value<double?>("percentage") ?? 0.5;
+                        if (pct < 0.0 || pct > 1.0 || double.IsNaN(pct) || double.IsInfinity(pct))
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "INVALID_PARAMETER", "point percentage must be in [0.0, 1.0].");
+                        if (pct <= 1e-6 || pct >= 1.0 - 1e-6)
+                        {
+                            // Endpoints: try sketch endpoint via EXTSKETCHPOINT first (exact associative vertex).
+                            modelDoc.ClearSelection2(true);
+                            if (SelectCurveEndpointForRefGeom(modelDoc, curveName, pct >= 0.5))
+                            {
+                                feature = FirstRefPointFeature(featureMgr.InsertReferencePoint(
+                                    (int)swRefPointType_e.swRefPointSketchPoint, 0, 0.0, 1));
+                                if (feature == null)
+                                    feature = FirstRefPointFeature(featureMgr.InsertReferencePoint(
+                                        (int)swRefPointType_e.swRefPointIntersection, 0, 0.0, 1));
+                            }
+                        }
+                        if (feature == null)
+                        {
+                            double safePct = Math.Max(1e-4, Math.Min(1.0 - 1e-4, pct));
+                            modelDoc.ClearSelection2(true);
+                            if (!SelectCurveSegmentForRefGeom(modelDoc, curveName, false, 0))
+                                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                    "ENTITY_NOT_FOUND", $"Curve '{curveName}' not found for point along curve.");
+                            feature = FirstRefPointFeature(featureMgr.InsertReferencePoint(
+                                (int)swRefPointType_e.swRefPointAlongCurve,
+                                (int)swRefPointAlongCurveType_e.swRefPointAlongCurvePercentage,
+                                (pct <= 1e-6 || pct >= 1.0 - 1e-6) ? safePct : pct, 1));
+                            if (feature == null)
+                            {
+                                // Fallback: some SW versions expect 0..100 for percentage OR distance along curve.
+                                double[] tryVals = { pct * 100.0, 0.001 };
+                                foreach (var tv in tryVals)
+                                {
+                                    modelDoc.ClearSelection2(true);
+                                    if (!SelectCurveSegmentForRefGeom(modelDoc, curveName, false, 0)) break;
+                                    feature = FirstRefPointFeature(featureMgr.InsertReferencePoint(
+                                        (int)swRefPointType_e.swRefPointAlongCurve,
+                                        (int)swRefPointAlongCurveType_e.swRefPointAlongCurvePercentage,
+                                        tv, 1));
+                                    if (feature != null) break;
+                                }
+                            }
+                        }
+                        if (feature == null)
+                        {
+                            // Diagnostic: report exact selection type tried
+                            ExecLog.Write($"add_reference_geometry(point): failed on curve='{curveName}' pct={pct}");
+                        }
+                    }
+                    else
+                    {
+                        double px = p?.Value<double?>("px") ?? 0.0;
+                        double py = p?.Value<double?>("py") ?? 0.0;
+                        double pz = p?.Value<double?>("pz") ?? 0.0;
 
-                    modelDoc.ClearSelection2(true);
-                    bool sel = modelDoc.Extension.SelectByID2("", "VERTEX", px, py, pz, false, 0, null, 0);
-                    if (!sel)
-                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                            "VERTEX_NOT_FOUND",
-                            $"No vertex found at ({px}, {py}, {pz}). Coordinates must match an existing vertex exactly.");
+                        modelDoc.ClearSelection2(true);
+                        bool sel = modelDoc.Extension.SelectByID2("", "VERTEX", px, py, pz, false, 0, null, 0);
+                        if (!sel)
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "VERTEX_NOT_FOUND",
+                                $"No vertex found at ({px}, {py}, {pz}). Coordinates must match an existing vertex exactly.");
 
-                    feature = featureMgr.InsertReferencePoint(
-                        (int)swRefPointType_e.swRefPointIntersection, 0, 0.0, 1) as IFeature;
+                        feature = FirstRefPointFeature(featureMgr.InsertReferencePoint(
+                            (int)swRefPointType_e.swRefPointIntersection, 0, 0.0, 1));
+                    }
                 }
                 else
                 {
@@ -5570,6 +5703,23 @@ namespace SolidworksExecution.Services
                                     ["ydir"]   = new JArray { R6(arr[3]), R6(arr[4]), R6(arr[5]) },
                                     ["normal"] = new JArray { R6(arr[6]), R6(arr[7]), R6(arr[8]) },
                                 }
+                            };
+                        }
+                    }
+                    catch { }
+                }
+                else if (geoType == "point")
+                {
+                    try
+                    {
+                        var rpt = feature.GetSpecificFeature2() as IRefPoint;
+                        var mp = rpt?.GetRefPoint() as IMathPoint;
+                        var arr = mp?.ArrayData as double[];
+                        if (arr != null && arr.Length >= 3)
+                        {
+                            resultGeom = new JObject
+                            {
+                                ["point"] = new JArray { R6(arr[0]), R6(arr[1]), R6(arr[2]) }
                             };
                         }
                     }
@@ -7457,6 +7607,265 @@ namespace SolidworksExecution.Services
         }
 
         // -----------------------------------------------------------------------
+        // Helper: find first non-construction segment of a named sketch/reference curve for AddReferenceGeometry.
+        // Uses EXTSKETCHSEGMENT coordinate pick when sketch is closed (required by SW InsertReferencePoint/InsertRefPlane).
+        private static IFeature FirstRefPointFeature(object raw)
+        {
+            if (raw is IFeature f) return f;
+            if (raw is object[] arr && arr.Length > 0) return arr[0] as IFeature;
+            return null;
+        }
+
+        private bool SelectCurveSegmentForRefGeom(IModelDoc2 modelDoc, string curveName, bool append, int mark)
+        {
+            if (string.IsNullOrEmpty(curveName)) return false;
+            IFeature f = modelDoc.FirstFeature() as IFeature;
+            while (f != null)
+            {
+                if (string.Equals(f.Name, curveName, StringComparison.OrdinalIgnoreCase))
+                {
+                    var sk = f.GetSpecificFeature2() as ISketch;
+                    if (sk != null)
+                    {
+                        var segs = sk.GetSketchSegments() as object[];
+                        if (segs != null)
+                        {
+                            foreach (var sObj in segs)
+                            {
+                                var seg = sObj as ISketchSegment;
+                                if (seg == null || seg.ConstructionGeometry) continue;
+                                var sd = (modelDoc.SelectionManager as ISelectionMgr)?.CreateSelectData();
+                                if (sd != null) sd.Mark = mark;
+                                try
+                                {
+                                    var curve = seg.GetCurve() as ICurve;
+                                    if (curve != null && curve.GetEndParams(out double ts, out double te, out bool _, out bool _))
+                                    {
+                                        var ev = curve.Evaluate2(0.5 * (ts + te), 0) as double[];
+                                        if (ev != null && ev.Length >= 3)
+                                        {
+                                            var mpt = SketchToModelPoint(sk, ev[0], ev[1]);
+                                            if (modelDoc.Extension.SelectByID2("", "EXTSKETCHSEGMENT", mpt[0], mpt[1], mpt[2], append, mark, null, 0))
+                                                return true;
+                                            if (modelDoc.Extension.SelectByID2("", "SKETCHSEGMENT", mpt[0], mpt[1], mpt[2], append, mark, null, 0))
+                                                return true;
+                                        }
+                                    }
+                                }
+                                catch { }
+                                return seg.Select4(append, sd);
+                            }
+                        }
+                    }
+                    return modelDoc.Extension.SelectByID2(curveName, "REFERENCECURVES", 0, 0, 0, append, mark, null, 0)
+                        || modelDoc.Extension.SelectByID2(curveName, "SKETCH", 0, 0, 0, append, mark, null, 0);
+                }
+                f = f.GetNextFeature() as IFeature;
+            }
+            return modelDoc.Extension.SelectByID2(curveName, "SKETCH", 0, 0, 0, append, mark, null, 0);
+        }
+
+        private bool SelectCurveEndpointForRefGeom(IModelDoc2 modelDoc, string curveName, bool pickEnd)
+        {
+            IFeature f = modelDoc.FirstFeature() as IFeature;
+            while (f != null)
+            {
+                if (string.Equals(f.Name, curveName, StringComparison.OrdinalIgnoreCase))
+                {
+                    var sk = f.GetSpecificFeature2() as ISketch;
+                    if (sk != null)
+                    {
+                        var segs = sk.GetSketchSegments() as object[];
+                        if (segs != null)
+                        {
+                            foreach (var sObj in segs)
+                            {
+                                var seg = sObj as ISketchSegment;
+                                if (seg == null || seg.ConstructionGeometry) continue;
+                                ISketchPoint pt = null;
+                                if (seg is ISketchLine ln) pt = pickEnd ? ln.IGetEndPoint2() : ln.IGetStartPoint2();
+                                else if (seg is ISketchArc arc) pt = pickEnd ? arc.IGetEndPoint2() : arc.IGetStartPoint2();
+                                if (pt != null)
+                                {
+                                    var mpt = SketchToModelPoint(sk, pt.X, pt.Y);
+                                    if (modelDoc.Extension.SelectByID2("", "EXTSKETCHPOINT", mpt[0], mpt[1], mpt[2], false, 0, null, 0))
+                                        return true;
+                                    return pt.Select4(false, null);
+                                }
+                            }
+                        }
+                    }
+                    break;
+                }
+                f = f.GetNextFeature() as IFeature;
+            }
+            return false;
+        }
+
+        // RFC-003 (Profile 1.4.0) P0-A2 — create_cosmetic_thread (InsertCosmeticThread3, dV=0, dA=0)
+        public ExecutionResponse CreateCosmeticThread(ToolRequest request)
+        {
+            if (_guard.IsDuplicate(request.OperationId))
+                return _guard.GetDuplicate(request.OperationId);
+
+            if (!_guard.IsStateVersionValid(request.StateVersion))
+                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                    "INVALID_STATE_VERSION", "Incoming state_version does not match current state.");
+
+            if (!EnsureConnected())
+                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                    "COM_ATTACH_FAILED", "SolidWorks process not found or COM not registered.");
+
+            try
+            {
+                var p = request.Params as JObject;
+                int faceIndex = p?.Value<int?>("face_index") ?? -1;
+                double threadDiam = p?.Value<double?>("thread_diameter")
+                                 ?? p?.Value<double?>("diameter")
+                                 ?? p?.Value<double?>("minor_diameter")
+                                 ?? p?.Value<double?>("major_diameter")
+                                 ?? 0.0;
+                bool through = p?.Value<bool?>("through") ?? false;
+                double depth = p?.Value<double?>("depth") ?? 0.0;
+                string designation = (p?.Value<string>("designation") ?? "").Trim();
+                if (threadDiam <= 0.0)
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "MISSING_PARAMETER", "thread_diameter (> 0 meters) is required.");
+                if (!through && depth <= 0.0)
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "MISSING_PARAMETER", "depth (> 0 meters) is required when through=false.");
+
+                var modelDoc = _solidWorks.IActiveDoc2 as IModelDoc2;
+                if (modelDoc == null)
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "NO_ACTIVE_DOCUMENT", "No active document found in SolidWorks.");
+
+                if (modelDoc.SketchManager.ActiveSketch != null)
+                    modelDoc.SketchManager.InsertSketch(true);
+
+                var partDoc = modelDoc as IPartDoc;
+                IFace2 cylFace = null;
+                var allFaces = new List<IFace2>();
+                object[] bodies = partDoc?.GetBodies2((int)swBodyType_e.swSolidBody, true) as object[];
+                if (bodies != null)
+                {
+                    foreach (var b in bodies)
+                    {
+                        var body = b as IBody2;
+                        if (body == null) continue;
+                        object[] fs = body.GetFaces() as object[];
+                        if (fs == null) continue;
+                        foreach (var fObj in fs) { var fa = fObj as IFace2; if (fa != null) allFaces.Add(fa); }
+                    }
+                }
+                if (faceIndex >= 0 && faceIndex < allFaces.Count)
+                {
+                    cylFace = allFaces[faceIndex];
+                }
+                else
+                {
+                    var nearArr = p?["near"] as JArray;
+                    if (nearArr != null && nearArr.Count >= 3)
+                    {
+                        double nx = nearArr[0].Value<double>(), ny = nearArr[1].Value<double>(), nz = nearArr[2].Value<double>();
+                        double bestD = double.MaxValue;
+                        foreach (var fa in allFaces)
+                        {
+                            var surf = fa.GetSurface() as ISurface;
+                            if (surf == null || !surf.IsCylinder()) continue;
+                            var cp = fa.GetClosestPointOn(nx, ny, nz) as double[];
+                            if (cp == null || cp.Length < 3) continue;
+                            double d = Math.Sqrt((cp[0] - nx) * (cp[0] - nx) + (cp[1] - ny) * (cp[1] - ny) + (cp[2] - nz) * (cp[2] - nz));
+                            if (d < bestD) { bestD = d; cylFace = fa; }
+                        }
+                    }
+                }
+                if (cylFace == null)
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "FACE_NOT_FOUND", $"Could not resolve cylindrical face for cosmetic_thread (face_index={faceIndex}).");
+
+                var startNear = p?["start_near"] as JArray;
+                bool hasStartNear = startNear != null && startNear.Count >= 3;
+                double sx = hasStartNear ? startNear[0].Value<double>() : 0.0;
+                double sy = hasStartNear ? startNear[1].Value<double>() : 0.0;
+                double sz = hasStartNear ? startNear[2].Value<double>() : 0.0;
+
+                IEdge targetEdge = null;
+                double bestEdgeDist = double.MaxValue;
+                var edges = cylFace.GetEdges() as object[];
+                if (edges != null)
+                {
+                    foreach (var eObj in edges)
+                    {
+                        var ed = eObj as IEdge;
+                        var curve = ed?.GetCurve() as ICurve;
+                        if (curve == null || !curve.IsCircle()) continue;
+                        if (!hasStartNear) { targetEdge = ed; break; }
+                        var cp = ed.GetClosestPointOn(sx, sy, sz) as double[];
+                        if (cp == null || cp.Length < 3) continue;
+                        double d = Math.Sqrt((cp[0] - sx) * (cp[0] - sx) + (cp[1] - sy) * (cp[1] - sy) + (cp[2] - sz) * (cp[2] - sz));
+                        if (d < bestEdgeDist) { bestEdgeDist = d; targetEdge = ed; }
+                    }
+                }
+                if (targetEdge == null)
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "EDGE_NOT_FOUND", "No circular end edge found on target cylindrical face for cosmetic_thread.");
+
+                modelDoc.ClearSelection2(true);
+                var eEnt = targetEdge as IEntity;
+                if (eEnt == null || !eEnt.Select4(false, null))
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "SELECTION_FAILED", "Failed to select circular edge for cosmetic_thread.");
+
+                int endCond = through ? (int)swEndConditions_e.swEndCondUpToNext : (int)swEndConditions_e.swEndCondBlind;
+                double effDepth = through ? 0.0 : depth;
+                IFeature ctFeat = modelDoc.FeatureManager.InsertCosmeticThread3(
+                    (int)swWzdHoleCosmeticThreadTypes_e.swCosmeticThreadNone,
+                    "", "", threadDiam, endCond, effDepth, designation) as IFeature;
+                if (ctFeat == null && through)
+                {
+                    ctFeat = modelDoc.FeatureManager.InsertCosmeticThread3(
+                        (int)swWzdHoleCosmeticThreadTypes_e.swCosmeticThreadNone,
+                        "", "", threadDiam, (int)swEndConditions_e.swEndCondThroughAll, 0.0, designation) as IFeature;
+                }
+                if (ctFeat == null)
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "COSMETIC_THREAD_FAILED",
+                        $"InsertCosmeticThread3 returned null (diameter={threadDiam}, through={through}, depth={effDepth}, note='{designation}').");
+
+                modelDoc.EditRebuild3();
+                var response = new ExecutionResponse
+                {
+                    OperationId = request.OperationId,
+                    Status = "COMPLETED",
+                    Verified = true,
+                    StateVersion = _guard.GetCurrentStateVersion() + 1,
+                    CadState = new CadState
+                    {
+                        StateVersion = _guard.GetCurrentStateVersion() + 1,
+                        ActiveDocument = modelDoc.GetTitle(),
+                        DocumentType = "PART",
+                        ActiveSketch = null,
+                        Features = new List<string> { ctFeat.Name, $"cosmetic_thread_note={designation}" },
+                        Dimensions = new List<string>()
+                    },
+                    Error = null
+                };
+                _guard.RegisterCompleted(request.OperationId, response);
+                return response;
+            }
+            catch (COMException ex)
+            {
+                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                    "COM_ERROR", ex.Message);
+            }
+            catch (Exception ex)
+            {
+                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                    "UNEXPECTED_ERROR", ex.Message);
+            }
+        }
+
         // v0.2.7 (#10) — create_hole_wizard (IFeatureManager.HoleWizard5)
         // -----------------------------------------------------------------------
         public ExecutionResponse CreateHoleWizard(ToolRequest request)
@@ -7485,6 +7894,23 @@ namespace SolidworksExecution.Services
                 double x = p?.Value<double?>("x") ?? 0.0;
                 double y = p?.Value<double?>("y") ?? 0.0;
                 double z = p?.Value<double?>("z") ?? 0.0;
+                var multiPoints = new List<double[]>();
+                var ptsTok = p?["points"] as JArray;
+                if (ptsTok != null && ptsTok.Count > 0)
+                {
+                    foreach (var ptItem in ptsTok)
+                    {
+                        var pa = ptItem as JArray;
+                        if (pa != null && pa.Count >= 3)
+                            multiPoints.Add(new[] { pa[0].Value<double>(), pa[1].Value<double>(), pa[2].Value<double>() });
+                    }
+                    if (multiPoints.Count > 0)
+                    {
+                        x = multiPoints[0][0];
+                        y = multiPoints[0][1];
+                        z = multiPoints[0][2];
+                    }
+                }
 
                 if (string.IsNullOrEmpty(size))
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
@@ -7626,6 +8052,65 @@ namespace SolidworksExecution.Services
                     if (feat != null) break;
                 }
 
+                // RFC-003 P1-A1: If HoleWizard5 succeeded with multiple points[], add remaining points
+                // to the HoleWizard positioning sketch so a single feature drives all coplanar holes.
+                if (feat != null && multiPoints.Count > 1)
+                {
+                    try
+                    {
+                        IFeature posSkFeat = null;
+                        IFeature sub = feat.GetFirstSubFeature() as IFeature;
+                        int skIdx = 0;
+                        while (sub != null)
+                        {
+                            string st = sub.GetTypeName2() ?? "";
+                            if (string.Equals(st, "ProfileFeature", StringComparison.OrdinalIgnoreCase)
+                                || string.Equals(st, "3DProfileFeature", StringComparison.OrdinalIgnoreCase))
+                            {
+                                posSkFeat = sub;
+                                skIdx++;
+                                if (skIdx >= 1) break; // positioning sketch is first sub-sketch
+                            }
+                            sub = sub.GetNextSubFeature() as IFeature;
+                        }
+                        if (posSkFeat != null)
+                        {
+                            modelDoc.ClearSelection2(true);
+                            if (posSkFeat.Select2(false, 0))
+                            {
+                                modelDoc.EditSketch();
+                                var posSk = modelDoc.SketchManager.ActiveSketch as ISketch;
+                                if (posSk != null)
+                                {
+                                    var xform = posSk.ModelToSketchTransform;
+                                    var mathUtil = _solidWorks.GetMathUtility() as IMathUtility;
+                                    bool prevDbM = modelDoc.SketchManager.AddToDB;
+                                    modelDoc.SketchManager.AddToDB = true;
+                                    try
+                                    {
+                                        for (int mi = 1; mi < multiPoints.Count; mi++)
+                                        {
+                                            var mp = multiPoints[mi];
+                                            double mx = mp[0], my = mp[1], mz = 0.0;
+                                            if (mathUtil != null && xform != null)
+                                            {
+                                                var mpt = mathUtil.CreatePoint(mp) as IMathPoint;
+                                                var skPt = mpt?.MultiplyTransform(xform) as IMathPoint;
+                                                var arr = skPt?.ArrayData as double[];
+                                                if (arr != null && arr.Length >= 2) { mx = arr[0]; my = arr[1]; }
+                                            }
+                                            modelDoc.SketchManager.CreatePoint(mx, my, mz);
+                                        }
+                                    }
+                                    finally { modelDoc.SketchManager.AddToDB = prevDbM; }
+                                    modelDoc.SketchManager.InsertSketch(true);
+                                }
+                            }
+                        }
+                    }
+                    catch { }
+                }
+
                 // Transparent geometric fallback when HoleWizard5 returns null (e.g. Toolbox / SOLIDWORKS Data
                 // not installed on this machine): sketch exact ISO drill/clearance/counterbore on the face and cut.
                 if (feat == null && resolvedFace != null)
@@ -7652,7 +8137,30 @@ namespace SolidworksExecution.Services
                             string skName = (sk as IFeature)?.Name;
                             bool prevDb = modelDoc.SketchManager.AddToDB;
                             modelDoc.SketchManager.AddToDB = true;
-                            try { modelDoc.SketchManager.CreateCircleByRadius(sx, sy, 0.0, diam / 2.0); }
+                            try
+                            {
+                                if (multiPoints.Count > 1)
+                                {
+                                    var xfFb = sk.ModelToSketchTransform;
+                                    var muFb = _solidWorks.GetMathUtility() as IMathUtility;
+                                    foreach (var mp in multiPoints)
+                                    {
+                                        double fsx = sx, fsy = sy;
+                                        if (muFb != null && xfFb != null)
+                                        {
+                                            var mpt = muFb.CreatePoint(mp) as IMathPoint;
+                                            var skPt = mpt?.MultiplyTransform(xfFb) as IMathPoint;
+                                            var arr = skPt?.ArrayData as double[];
+                                            if (arr != null && arr.Length >= 2) { fsx = arr[0]; fsy = arr[1]; }
+                                        }
+                                        modelDoc.SketchManager.CreateCircleByRadius(fsx, fsy, 0.0, diam / 2.0);
+                                    }
+                                }
+                                else
+                                {
+                                    modelDoc.SketchManager.CreateCircleByRadius(sx, sy, 0.0, diam / 2.0);
+                                }
+                            }
                             finally { modelDoc.SketchManager.AddToDB = prevDb; }
                             modelDoc.SketchManager.InsertSketch(true);
                             modelDoc.ClearSelection2(true);
@@ -7731,6 +8239,7 @@ namespace SolidworksExecution.Services
 
                 var featList = new List<string> { feat.Name };
                 if (usedFallback) featList.Add("hole_wizard_fallback=true");
+                if (multiPoints.Count > 1) featList.Add($"multi_point_count={multiPoints.Count}");
 
                 var response = new ExecutionResponse
                 {

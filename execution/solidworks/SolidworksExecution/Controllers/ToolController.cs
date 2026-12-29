@@ -391,6 +391,7 @@ namespace SolidworksExecution.Controllers
                 case "batch_export":           return _service.BatchExport(request);
                 case "extrude_feature":        return _service.ExtrudeFeature(request);
                 case "create_hole_wizard":     return _service.CreateHoleWizard(request);
+                case "create_cosmetic_thread": return _service.CreateCosmeticThread(request);
                 case "verify_state":           return _service.VerifyState(request);
                 case "list_documents":         return _service.ListDocuments(request);
                 case "close_document":         return _service.CloseDocument(request);

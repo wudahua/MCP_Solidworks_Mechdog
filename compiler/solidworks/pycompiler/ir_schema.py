@@ -46,7 +46,7 @@ NODE_TYPES = frozenset(("box", "sketch", "sketch_3d", "helix", "projected_curve"
                         "surface_offset", "surface_extend", "surface_fill", "surface_boundary", "ruled_surface",
                         "knit_surface", "thicken", "mirror_body", "combine", "trim_surface", "move_copy_body",
                         "delete_face", "surface_cut", "split_line", "move_face", "var_fillet", "dome", "delete_body",
-                        "split_body", "untrim_surface", "draft", "scale")) \
+                        "split_body", "untrim_surface", "draft", "scale", "cosmetic_thread")) \
     | ASSEMBLY_NODE_TYPES
 PROFILE_KINDS = frozenset(("rectangle", "circle", "line", "arc", "arc_3point", "ellipse", "spline", "slot", "slot_arc", "point"))
 SKETCH_3D_PROFILE_KINDS = frozenset(("line", "spline", "arc_3point", "point"))
@@ -84,7 +84,7 @@ FEATURE_PRODUCERS = frozenset(("box", "extrude", "revolve", "sweep", "rib", "hol
                                "surface_offset", "surface_extend", "surface_fill", "surface_boundary", "ruled_surface",
                                "knit_surface", "thicken", "mirror_body", "combine", "trim_surface", "move_copy_body",
                                "delete_face", "surface_cut", "split_line", "move_face", "var_fillet", "dome", "delete_body",
-                               "split_body", "untrim_surface", "draft", "scale"))
+                               "split_body", "untrim_surface", "draft", "scale", "cosmetic_thread"))
 CHAMFER_TYPES = frozenset(("distance_angle", "distance_distance"))
 BEND_POSITIONS = frozenset(("centerline", "material_inside", "material_outside", "bend_outside"))
 # Edge flange adds 'bend_sharp' (swFlangePositionTypes_e 5) to the shared position set.
@@ -206,7 +206,12 @@ SUPPORTED_EXTERNAL_SCHEMAS = frozenset((
     "crosscad-ir/1.1",
     "crosscad-ir/1.2",
     "crosscad-ir/1.3",
+    "crosscad-ir/1.4",
 ))
+THREAD_PLACEMENTS = frozenset(("external", "internal"))
+THREAD_HANDEDNESS = frozenset(("right", "left"))
+SKETCH_ATTACH_KINDS = frozenset(("curve_normal", "point_on_curve"))
+ATTACH_CURVE_PRODUCERS = frozenset(("sketch", "sketch_3d", "helix"))
 SKETCH_MODES = frozenset(("frozen", "auto_dimension", "fully_defined"))
 
 
@@ -813,15 +818,24 @@ def validate(graph, *, require_sketch_frame=False, doc_registry=None):
         errors.append("graph mixes part-vocabulary and assembly-vocabulary nodes — an assembly "
                       "IR references part FILES (component.source), it never embeds part nodes.")
 
-    # Graph-level material (v0.7.0): document state, not a tree feature — PART graphs only.
+    # Graph-level material (v0.7.0, density-only extension in v0.34+): document state, PART only.
     material = graph.get("material")
     if material is not None:
-        if not isinstance(material, dict) or not isinstance(material.get("name"), str) \
-                or not material.get("name"):
-            errors.append("graph.material must be {name: '<exact library material name>', "
-                          "library?: '<database>'} when present.")
-        elif material.get("library") is not None and not isinstance(material.get("library"), str):
-            errors.append("graph.material.library must be a string when present.")
+        if not isinstance(material, dict):
+            errors.append("graph.material must be an object with 'name' and/or positive 'density_kg_m3'.")
+        else:
+            mat_name = material.get("name")
+            mat_dens = material.get("density_kg_m3")
+            has_name = isinstance(mat_name, str) and bool(mat_name.strip())
+            has_dens = mat_dens is not None and _is_pos_number(mat_dens)
+            if mat_name is not None and not isinstance(mat_name, str):
+                errors.append("graph.material.name must be a string when present.")
+            if mat_dens is not None and not _is_pos_number(mat_dens):
+                errors.append("graph.material.density_kg_m3 must be a positive number (kg/m^3) when present.")
+            if not has_name and not has_dens:
+                errors.append("graph.material must provide 'name' (non-empty string) and/or positive 'density_kg_m3'.")
+            if material.get("library") is not None and not isinstance(material.get("library"), str):
+                errors.append("graph.material.library must be a string when present.")
         if "assembly" in kinds:
             errors.append("graph.material is PART-only — set_part_material requires a part "
                           "document, not an assembly.")
@@ -917,6 +931,34 @@ def validate(graph, *, require_sketch_frame=False, doc_registry=None):
                         or not all(_is_point3(frame.get(k)) for k in ("origin", "xdir", "ydir"))):
                     errors.append("%s: 'frame' must be {origin:[x,y,z], xdir:[x,y,z], ydir:[x,y,z]} "
                                   "— the ORIGINAL sketch's frame from analyze_model(sketch)." % label)
+            # RFC-003 (Profile 1.4.0) P0-A5-2: associative sketch.ref.attach
+            ref_obj = node.get("ref")
+            attach = ref_obj.get("attach") if isinstance(ref_obj, dict) else None
+            if attach is not None:
+                if not isinstance(attach, dict):
+                    errors.append("%s: ref.attach must be an object." % label)
+                else:
+                    akind = attach.get("kind")
+                    if akind not in SKETCH_ATTACH_KINDS:
+                        errors.append("%s: ref.attach.kind must be one of %s (got %r)."
+                                      % (label, sorted(SKETCH_ATTACH_KINDS), akind))
+                    acurve = attach.get("curve")
+                    if not isinstance(acurve, str) or not acurve:
+                        errors.append("%s: ref.attach.curve (earlier sketch/sketch_3d/helix id) is required." % label)
+                    elif seen.get(acurve) not in ATTACH_CURVE_PRODUCERS:
+                        errors.append("%s: ref.attach.curve '%s' must reference an earlier sketch, sketch_3d, or helix node."
+                                      % (label, acurve))
+                    aat = attach.get("at")
+                    at_ok = (aat in ("start", "end")) or (_is_number(aat) and 0.0 <= float(aat) <= 1.0)
+                    if not at_ok:
+                        errors.append("%s: ref.attach.at must be 'start', 'end', or a number in [0.0, 1.0] (got %r)."
+                                      % (label, aat))
+                    noff = attach.get("normal_offset")
+                    if noff is not None:
+                        if not _is_number(noff):
+                            errors.append("%s: ref.attach.normal_offset must be a finite number (meters)." % label)
+                        elif akind == "curve_normal" and abs(float(noff)) > 1e-12:
+                            errors.append("%s: ref.attach.normal_offset is only valid for kind='point_on_curve'." % label)
 
         elif ntype == "extrude":
             sk = node.get("sketch")
@@ -1032,14 +1074,45 @@ def validate(graph, *, require_sketch_frame=False, doc_registry=None):
             if not _is_pos_number(node.get("diameter")):
                 errors.append("%s: 'diameter' must be a positive number (meters)." % label)
             has_point = node.get("point") is not None
+            has_points = node.get("points") is not None
             has_on = node.get("on") is not None
-            if has_point:
-                # v0.9.10: Mode C — 3D point + axis hole (e.g. 3DSketch HoleWzd)
-                if not _is_point3(node.get("point")):
-                    errors.append("%s: 'point' must be a 3D coordinate [x, y, z] (meters)." % label)
+            if has_point and has_points:
+                errors.append("%s: 'point' and 'points' are mutually exclusive." % label)
+            elif has_point or has_points:
+                # v0.9.10: Mode C — 3D point/points + axis hole (RFC-003 P1-A1 adds multi-point hole.points[])
+                pts_to_check = []
+                if has_point:
+                    if not _is_point3(node.get("point")):
+                        errors.append("%s: 'point' must be a 3D coordinate [x, y, z] (meters)." % label)
+                    else:
+                        pts_to_check = [node["point"]]
+                else:
+                    pts_raw = node.get("points")
+                    if not isinstance(pts_raw, list) or len(pts_raw) == 0:
+                        errors.append("%s: 'points' must be a non-empty array of [x, y, z] coordinates (meters)." % label)
+                    else:
+                        all_ok = True
+                        for pi, pt in enumerate(pts_raw):
+                            if not _is_point3(pt):
+                                errors.append("%s.points[%d]: must be a 3D coordinate [x, y, z] (meters)." % (label, pi))
+                                all_ok = False
+                        if all_ok:
+                            pts_to_check = pts_raw
                 ax = node.get("axis")
-                if not _is_point3(ax) or (ax[0] == 0 and ax[1] == 0 and ax[2] == 0):
+                ax_ok = _is_point3(ax) and (ax[0] * ax[0] + ax[1] * ax[1] + ax[2] * ax[2]) > 0
+                if not ax_ok:
                     errors.append("%s: 'axis' must be a non-zero 3D vector [ax, ay, az]." % label)
+                elif len(pts_to_check) >= 2:
+                    alen = math.sqrt(ax[0] * ax[0] + ax[1] * ax[1] + ax[2] * ax[2])
+                    au = (ax[0] / alen, ax[1] / alen, ax[2] / alen)
+                    p0 = pts_to_check[0]
+                    for pi, pt in enumerate(pts_to_check[1:], start=1):
+                        off = (pt[0] - p0[0]) * au[0] + (pt[1] - p0[1]) * au[1] + (pt[2] - p0[2]) * au[2]
+                        if abs(off) > 1e-5:
+                            errors.append(
+                                "%s.points[%d]: not coplanar orthogonal to axis (offset=%.6g m > 1e-5 m)."
+                                % (label, pi, abs(off))
+                            )
                 thr = node.get("through")
                 if thr is not None and not isinstance(thr, bool):
                     errors.append("%s: 'through' must be a boolean." % label)
@@ -1082,6 +1155,93 @@ def validate(graph, *, require_sketch_frame=False, doc_registry=None):
                 depth = node.get("depth")
                 if depth not in THROUGH_DEPTHS:
                     errors.append("%s: 'depth' must be 'through_all' in v0.5 (got %r)." % (label, depth))
+            # RFC-003 (Profile 1.4.0) P0-A2: optional inline hole.thread (geometry-neutral metadata)
+            ht = node.get("thread")
+            if ht is not None:
+                tlabel = "%s.thread" % label
+                if not isinstance(ht, dict):
+                    errors.append("%s: must be an object." % tlabel)
+                else:
+                    des = ht.get("designation")
+                    if not isinstance(des, str) or not des.strip():
+                        errors.append("%s.designation: must be a non-empty string." % tlabel)
+                    maj = ht.get("major_diameter")
+                    if not _is_pos_number(maj):
+                        errors.append("%s.major_diameter: must be a positive number (meters)." % tlabel)
+                    elif _is_pos_number(node.get("diameter")) and float(maj) <= float(node["diameter"]):
+                        errors.append("%s.major_diameter: must exceed hole.diameter (%.6g <= %.6g)."
+                                      % (tlabel, float(maj), float(node["diameter"])))
+                    if not _is_pos_number(ht.get("pitch")):
+                        errors.append("%s.pitch: must be a positive number (meters)." % tlabel)
+                    t_depth = ht.get("depth")
+                    t_thr = ht.get("through_thread")
+                    if t_thr is not None and not isinstance(t_thr, bool):
+                        errors.append("%s.through_thread: must be a boolean." % tlabel)
+                    has_td = t_depth is not None
+                    is_tthr = t_thr is True
+                    if has_td == is_tthr:
+                        errors.append("%s: specify exactly one of positive 'depth' or 'through_thread: true'." % tlabel)
+                    elif has_td:
+                        if not _is_pos_number(t_depth):
+                            errors.append("%s.depth: must be a positive number (meters)." % tlabel)
+                        elif node.get("through") is not True and _is_pos_number(node.get("depth")):
+                            if float(t_depth) > float(node["depth"]) + 1e-12:
+                                errors.append("%s.depth: must be <= hole.depth (%.6g > %.6g)."
+                                              % (tlabel, float(t_depth), float(node["depth"])))
+                    elif is_tthr:
+                        hole_is_through = (node.get("through") is True) or (node.get("depth") in THROUGH_DEPTHS)
+                        if not hole_is_through:
+                            errors.append("%s.through_thread: only valid when hole is through." % tlabel)
+                    if ht.get("standard") is not None and not isinstance(ht.get("standard"), str):
+                        errors.append("%s.standard: must be a string." % tlabel)
+                    if ht.get("handedness") is not None and ht.get("handedness") not in THREAD_HANDEDNESS:
+                        errors.append("%s.handedness: must be 'right' or 'left'." % tlabel)
+
+        elif ntype == "cosmetic_thread":
+            # RFC-003 (Profile 1.4.0) P0-A2: 40th node — geometry-neutral cosmetic thread metadata (dV=0, dA=0)
+            pl = node.get("placement")
+            if pl not in THREAD_PLACEMENTS:
+                errors.append("%s: 'placement' must be 'external' or 'internal' (got %r)." % (label, pl))
+            face = node.get("face")
+            if not _is_face_anchor(face):
+                errors.append("%s: 'face' must be a valid cylinder face anchor ({near:[x,y,z], kind:'cylinder'} or {face_index:N})." % label)
+            elif isinstance(face, dict) and face.get("kind") is not None and face.get("kind") != "cylinder":
+                errors.append("%s: 'face.kind' must be 'cylinder' (got %r)." % (label, face.get("kind")))
+            elif isinstance(face, dict) and face.get("near") == [0, 0, 0] and not face.get("radius"):
+                errors.append("%s: 'face.near' cannot be fake [0,0,0] anchor without radius." % label)
+            sface = node.get("start_face")
+            if sface is not None:
+                if not _is_face_anchor(sface):
+                    errors.append("%s: 'start_face' must be a valid plane face anchor." % label)
+                elif isinstance(sface, dict) and sface.get("kind") is not None and sface.get("kind") != "plane":
+                    errors.append("%s: 'start_face.kind' must be 'plane' (got %r)." % (label, sface.get("kind")))
+            des = node.get("designation")
+            if not isinstance(des, str) or not des.strip():
+                errors.append("%s: 'designation' must be a non-empty string." % label)
+            maj = node.get("major_diameter")
+            if not _is_pos_number(maj):
+                errors.append("%s: 'major_diameter' must be a positive number (meters)." % label)
+            mnr = node.get("minor_diameter")
+            if mnr is not None:
+                if not _is_pos_number(mnr):
+                    errors.append("%s: 'minor_diameter' must be a positive number (meters)." % label)
+                elif _is_pos_number(maj) and float(mnr) >= float(maj):
+                    errors.append("%s: 'minor_diameter' must be strictly less than 'major_diameter'." % label)
+            if not _is_pos_number(node.get("pitch")):
+                errors.append("%s: 'pitch' must be a positive number (meters)." % label)
+            has_d = node.get("depth") is not None
+            thr = node.get("through")
+            if thr is not None and not isinstance(thr, bool):
+                errors.append("%s: 'through' must be a boolean." % label)
+            is_thr = thr is True
+            if has_d == is_thr:
+                errors.append("%s: specify exactly one of positive 'depth' or 'through: true'." % label)
+            elif has_d and not _is_pos_number(node.get("depth")):
+                errors.append("%s: 'depth' must be a positive number (meters)." % label)
+            if node.get("standard") is not None and not isinstance(node.get("standard"), str):
+                errors.append("%s: 'standard' must be a string." % label)
+            if node.get("handedness") is not None and node.get("handedness") not in THREAD_HANDEDNESS:
+                errors.append("%s: 'handedness' must be 'right' or 'left'." % label)
 
         elif ntype == "revolve":
             sk = node.get("sketch")
@@ -2774,6 +2934,8 @@ def _check_datum(node, label, errors):
         if ref.get("datum") is not None or ref.get("offset") is not None:
             errors.append("%s: ref.face and ref.datum/offset are mutually exclusive." % label)
         return
+    if ref.get("attach") is not None and ref.get("plane") is None and ref.get("face") is None and ref.get("datum") is None and ref.get("offset") is None:
+        return  # RFC-003 P0-A5-2: validated in validate()
     datum = ref.get("datum", "top")
     if datum not in DATUMS:
         errors.append("%s: ref.datum '%s' must be one of %s." % (label, datum, sorted(DATUMS)))
@@ -2817,10 +2979,24 @@ def _check_profile_prim(prim, label, errors):
         if prim.get("dir") not in (1, -1):
             errors.append("%s: arc 'dir' must be 1 (CCW) or -1 (CW) — centre+start+end alone "
                           "describe two arcs." % label)
+        for fk in ("driving_radius", "lock_center", "lock_angles"):
+            if prim.get(fk) is not None and not isinstance(prim.get(fk), bool):
+                errors.append("%s: arc '%s' must be a boolean." % (label, fk))
+        if prim.get("radius") is not None:
+            if not _is_pos_number(prim.get("radius")):
+                errors.append("%s: arc 'radius' must be a positive number (meters)." % label)
+            elif all(_is_number(prim.get(k)) for k in ("cx", "cy", "x1", "y1")):
+                calc_r = math.hypot(float(prim["x1"]) - float(prim["cx"]), float(prim["y1"]) - float(prim["cy"]))
+                if abs(calc_r - float(prim["radius"])) > 1e-6:
+                    errors.append("%s: arc 'radius' %.9g disagrees with hypot(x1-cx,y1-cy)=%.9g (>1e-6 m)."
+                                  % (label, float(prim["radius"]), calc_r))
     elif kind == "arc_3point":
         for k in ("x1", "y1", "xm", "ym", "x2", "y2"):
             if not _is_number(prim.get(k)):
                 errors.append("%s: arc_3point '%s' must be a number (exact 2D sketch coords, meters)." % (label, k))
+        for fk in ("driving_radius", "lock_center", "lock_angles"):
+            if prim.get(fk) is not None and not isinstance(prim.get(fk), bool):
+                errors.append("%s: arc_3point '%s' must be a boolean." % (label, fk))
     elif kind == "ellipse":
         # Centre + a point on the MAJOR axis + a point on the MINOR axis — exactly the reader's
         # shape and add_sketch_entity(ellipse)'s inputs (round-trips verbatim).
