@@ -279,6 +279,56 @@ class TestServerParamForwardingAndSurface(unittest.TestCase):
         self.assertIn("b.GetFeatures() as object[]", sf)
         self.assertIn("if (matchCount == 1 && matched != null)", sf)
 
+    def test_benchmark_and_calibration_scripts_no_hardcoded_paths_and_safe_close(self):
+        import importlib.util
+        import tempfile
+
+        bench_path = os.path.join(_REPO_ROOT, "scripts", "step_industrial_benchmark.py")
+        cal_path = os.path.join(_REPO_ROOT, "scripts", "calibrate_p2b_profile13_sw.py")
+        with open(bench_path, encoding="utf-8") as fh:
+            bench_src = fh.read()
+        with open(cal_path, encoding="utf-8") as fh:
+            cal_src = fh.read()
+
+        self.assertNotIn(r"D:\MCP_Solidworks_Mechdog", bench_src)
+        self.assertNotIn(r"D:\\MCP_Solidworks_Mechdog", bench_src)
+        self.assertNotIn("v0.33.0-sw2024", bench_src)
+        self.assertNotIn(r"D:\MCP_Solidworks_Mechdog", cal_src)
+        self.assertNotIn(r"C:\Users\wudah", cal_src)
+
+        spec = importlib.util.spec_from_file_location("step_industrial_benchmark_under_test", bench_path)
+        bench = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bench)
+
+        closed: list[dict] = []
+        docs_payload = [
+            {"title": "user_unsaved.SLDPRT", "name": "user_unsaved.SLDPRT", "path": "", "dirty": True},
+            {"title": "bench_temp.SLDPRT", "name": "bench_temp.SLDPRT", "path": r"C:\tmp\bench_temp.SLDPRT", "dirty": False},
+        ]
+
+        def fake_call_raw(tool, params):
+            if tool == "list_documents":
+                return {"status": "COMPLETED", "cadState": {"features": [json.dumps({"documents": docs_payload})]}}
+            if tool == "close_document":
+                closed.append(dict(params))
+                return {"status": "COMPLETED"}
+            raise AssertionError(f"Unexpected tool: {tool}")
+
+        with mock.patch.object(bench.server, "_call_raw", side_effect=fake_call_raw):
+            bench._PRESERVE_OPEN_DOCS = True
+            bench._PREEXISTING_DOC_KEYS.clear()
+            bench._PREEXISTING_DOC_KEYS.update(bench._doc_keys(docs_payload[0]))
+            bench._close_all_docs()
+
+        self.assertEqual(closed, [{"document": "bench_temp.SLDPRT", "save": False}])
+
+        with tempfile.TemporaryDirectory() as td:
+            stp = os.path.join(td, "ok.STEP")
+            with open(stp, "w", encoding="utf-8") as fh:
+                fh.write("ISO-10303-21;\nDATA;\nENDSEC;\nEND-ISO-10303-21;\n")
+            from pathlib import Path
+            self.assertTrue(bench._wait_step_file_ready(Path(stp), timeout_s=2.0, stable_interval_s=0.02))
+
 
 if __name__ == "__main__":
     unittest.main()

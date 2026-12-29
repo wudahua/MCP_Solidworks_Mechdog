@@ -167,10 +167,13 @@ class TestV0350HelixSweepAndReadback(unittest.TestCase):
         self.assertTrue(any("near_tangent_policy" in e for e in errs_pol), msg=errs_pol)
 
         # Lowering passes flag through when operation=cut
-        lowering.node_feature = lambda nid: f"feat_{nid}"  # type: ignore[assignment]
-        ops = lowering.lower_sweep(g_ok["nodes"][3])
-        self.assertTrue(ops[0].params.get("via_boss_then_subtract"))
-        self.assertEqual(ops[0].params.get("operation"), "cut")
+        orig_node_feature = lowering.node_feature
+        with mock.patch.object(lowering, "node_feature", lambda nid: f"feat_{nid}"):
+            ops = lowering.lower_sweep(g_ok["nodes"][3])
+            self.assertTrue(ops[0].params.get("via_boss_then_subtract"))
+            self.assertEqual(ops[0].params.get("operation"), "cut")
+        self.assertIs(lowering.node_feature, orig_node_feature)
+        self.assertEqual(lowering.node_feature("n6"), "__NODE_FEATURE__:n6")
 
         # Default policy with via_boss_then_subtract=True does not trip guard
         port = _FakePort()

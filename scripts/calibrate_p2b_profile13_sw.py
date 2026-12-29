@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import math
 import pathlib
 import sys
 import tempfile
 
-_REPO = pathlib.Path(r"D:\MCP_Solidworks_Mechdog\MCP_Solidworks_Mechdog")
+_REPO = pathlib.Path(__file__).resolve().parents[1]
 for p in (_REPO / "adapters/claude", _REPO / "compiler/solidworks", _REPO / "scripts"):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
@@ -17,9 +18,7 @@ import evaluate_crosscad_rebuild as ecr
 from ir_execution_port import AdapterExecutionPort
 from pycompiler import compile_and_run
 
-OUT_JSON = pathlib.Path(
-    r"C:\Users\wudah\.gemini\antigravity\brain\b01e5ddc-7ba6-4b5c-b120-fd7a2b514a92\scratch\p2b_sw_calibration_results.json"
-)
+DEFAULT_OUT_JSON = pathlib.Path(tempfile.gettempdir()) / "p2b_sw_calibration_results.json"
 
 
 def _measure(port: AdapterExecutionPort, tmp_dir: pathlib.Path, tag: str, *, is_surface: bool = False) -> dict:
@@ -302,6 +301,12 @@ def probe_c1_features(port: AdapterExecutionPort, tmp_dir: pathlib.Path) -> dict
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description="Live SolidWorks empirical calibration probes for CrossCAD-IR P2-B (Profile 1.3 RFC).")
+    parser.add_argument("--out-json", type=pathlib.Path, default=DEFAULT_OUT_JSON, help="Output JSON path.")
+    args = parser.parse_args()
+
+    out_json: pathlib.Path = args.out_json
+    out_json.parent.mkdir(parents=True, exist_ok=True)
     port = AdapterExecutionPort()
     with tempfile.TemporaryDirectory() as td:
         tmp_dir = pathlib.Path(td)
@@ -312,8 +317,8 @@ def main() -> int:
             "probe_c_c1": probe_c1_features(port, tmp_dir),
         }
         ecr._close_all_clean_docs(port)
-    OUT_JSON.write_text(json.dumps(res, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print(f"SAVED -> {OUT_JSON}", flush=True)
+    out_json.write_text(json.dumps(res, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(f"SAVED -> {out_json}", flush=True)
     return 0
 
 

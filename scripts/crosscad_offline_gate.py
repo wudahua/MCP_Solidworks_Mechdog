@@ -9,6 +9,7 @@ and asserts that `git status --porcelain` is identical before and after the run.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import subprocess
@@ -330,6 +331,60 @@ def run_gate(*, json_out: Path | None = None) -> dict:
         if not ok:
             print(proc.stdout)
             print(proc.stderr, file=sys.stderr)
+
+    single_proc_cmd = (
+        ["-m", "pytest", "-q"]
+        if importlib.util.find_spec("pytest") is not None
+        else [
+            "-c",
+            (
+                "import importlib.util, pathlib, sys, unittest\n"
+                "root = pathlib.Path('.').resolve()\n"
+                "suite = unittest.defaultTestLoader.discover(str(root / 'adapters/claude/tests'), pattern='test_*.py')\n"
+                "res = unittest.TextTestRunner(verbosity=1).run(suite)\n"
+                "if not res.wasSuccessful(): sys.exit(1)\n"
+                "for rel in (\n"
+                "    'compiler/solidworks/pycompiler/tests/test_compiler.py',\n"
+                "    'compiler/solidworks/pycompiler/tests/test_ir_schema_contract.py',\n"
+                "    'cad-planner/drawing/tests/test_draw_contract.py',\n"
+                "):\n"
+                "    p = root / rel\n"
+                "    spec = importlib.util.spec_from_file_location(p.stem, p)\n"
+                "    mod = importlib.util.module_from_spec(spec)\n"
+                "    spec.loader.exec_module(mod)\n"
+                "    for name, fn in sorted(vars(mod).items()):\n"
+                "        if name.startswith('test_') and callable(fn):\n"
+                "            fn()\n"
+                "print('SINGLE_PROCESS_FALLBACK_OK')\n"
+            ),
+        ]
+    )
+    t0 = time.monotonic()
+    proc = subprocess.run(
+        [sys.executable, "-B", *single_proc_cmd],
+        cwd=str(ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    ok = proc.returncode == 0
+    all_ok = all_ok and ok
+    tail = "\n".join((proc.stderr or proc.stdout).strip().splitlines()[-4:])
+    results.append(
+        {
+            "name": "single_process_full_pytest",
+            "ok": ok,
+            "returncode": proc.returncode,
+            "duration_seconds": round(time.monotonic() - t0, 3),
+            "summary_tail": tail,
+        }
+    )
+    print(f"[{'PASS' if ok else 'FAIL'}] single_process_full_pytest ({time.monotonic() - t0:.2f}s)")
+    if not ok:
+        print(proc.stdout)
+        print(proc.stderr, file=sys.stderr)
 
     if is_git_repo:
         after = _porcelain(ROOT)

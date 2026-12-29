@@ -5,10 +5,13 @@ Covers:
 - s01..s06: official step_reverse.corpus.BENCHMARK_PARTS (unchanged, len == 6)
 - s07..s12: 6 additional industrial part archetypes (cbore, bolt-circle flange,
   countersink bracket, hexagonal blind pocket, thin-wall enclosure, 2-body pin+bush)
-- real_01..real_04: read-only external industrial models from D:\\MCP_Solidworks_Mechdog\\测试用例
+- real_01..real_04: optional read-only external industrial models via --external-dir
+  (or MECHDOG_EXTERNAL_TEST_DIR env var)
 
 Strictly read-only on all external source files; all temporary .SLDPRT/.STEP artifacts
-are written into a scratch directory. Closes every SW document after each sample.
+are written into a scratch directory. By default preserves any pre-existing open
+SolidWorks documents (--preserve-open-documents) and only closes documents created
+by this benchmark run.
 """
 from __future__ import annotations
 
@@ -235,28 +238,31 @@ EXTERNAL_REAL_MODELS: List[Dict[str, str]] = [
     {
         "id": "real_01_assem001_skeleton",
         "kind": "step_assembly",
-        "path": r"D:\MCP_Solidworks_Mechdog\测试用例\可折叠无动力万向脚轮小车底盘3D数模图纸 STEP格式\Assem001.STEP",
+        "rel_path": "可折叠无动力万向脚轮小车底盘3D数模图纸 STEP格式/Assem001.STEP",
         "description": "Industrial folding caster cart chassis STEP assembly (zero-COM skeleton extraction)",
     },
     {
         "id": "real_02_h845_bottom_platform",
         "kind": "sldprt_readonly",
-        "path": r"D:\MCP_Solidworks_Mechdog\测试用例\H-845_Bottom_Platform\H-845_Bottom_Platform.SLDPRT",
+        "rel_path": "H-845_Bottom_Platform/H-845_Bottom_Platform.SLDPRT",
         "description": "Real H-845 hexapod bottom platform (.SLDPRT read-only -> STEP -> L5 reverse)",
     },
     {
         "id": "real_03_h845_actuator_bracket",
         "kind": "sldprt_readonly",
-        "path": r"D:\MCP_Solidworks_Mechdog\测试用例\H-845_Actuator_Bracket\H-845_Actuator_Bracket.SLDPRT",
+        "rel_path": "H-845_Actuator_Bracket/H-845_Actuator_Bracket.SLDPRT",
         "description": "Real H-845 actuator bracket (.SLDPRT read-only -> STEP -> L5 reverse)",
     },
     {
         "id": "real_04_small_semicircle",
         "kind": "sldprt_readonly",
-        "path": r"D:\MCP_Solidworks_Mechdog\测试用例\Small Semicircle\Small Semicircle.SLDPRT",
+        "rel_path": "Small Semicircle/Small Semicircle.SLDPRT",
         "description": "Real Small Semicircle part (.SLDPRT read-only -> STEP -> L5 reverse)",
     },
 ]
+
+_PRESERVE_OPEN_DOCS: bool = True
+_PREEXISTING_DOC_KEYS: set[str] = set()
 
 
 def _detect_sw_version() -> str:
@@ -270,27 +276,112 @@ def _detect_sw_version() -> str:
     return "unknown"
 
 
+def _doc_keys(doc: Dict[str, Any]) -> set[str]:
+    keys: set[str] = set()
+    for field in ("title", "name", "path"):
+        val = doc.get(field)
+        if val:
+            s = str(val).strip()
+            if s:
+                keys.add(s.lower())
+                if field == "path":
+                    keys.add(Path(s).name.lower())
+    return keys
+
+
+def _list_open_docs() -> List[Dict[str, Any]]:
+    try:
+        raw = server._call_raw("list_documents", {})
+        feats = (raw.get("cadState") or {}).get("features") or []
+        if feats:
+            obj = json.loads(feats[0])
+            return list(obj.get("documents") or [])
+    except Exception:
+        pass
+    return []
+
+
+def _snapshot_preexisting_docs() -> List[Dict[str, Any]]:
+    docs = _list_open_docs()
+    _PREEXISTING_DOC_KEYS.clear()
+    for d in docs:
+        _PREEXISTING_DOC_KEYS.update(_doc_keys(d))
+    if docs:
+        dirty_count = sum(1 for d in docs if d.get("dirty"))
+        print(
+            f"NOTE: Detected {len(docs)} pre-existing open SolidWorks document(s) "
+            f"(dirty={dirty_count}); preserving them (--preserve-open-documents).",
+            flush=True,
+        )
+    return docs
+
+
 def _close_all_docs() -> None:
+    if _PRESERVE_OPEN_DOCS:
+        for d in _list_open_docs():
+            if _doc_keys(d) & _PREEXISTING_DOC_KEYS:
+                continue
+            title = d.get("title") or d.get("name") or d.get("path")
+            if title:
+                try:
+                    server._call_raw("close_document", {"document": str(title), "save": False})
+                except Exception:
+                    pass
+        return
     try:
         resp = server._call_raw("close_document", {"close_all": True, "save": False})
         if isinstance(resp, dict) and resp.get("status") == "COMPLETED":
             return
     except Exception:
         pass
-    try:
-        raw = server._call_raw("list_documents", {})
-        feats = (raw.get("cadState") or {}).get("features") or []
-        if feats:
-            obj = json.loads(feats[0])
-            for d in obj.get("documents") or []:
-                title = d.get("title") or d.get("name")
-                if title:
+    for d in _list_open_docs():
+        title = d.get("title") or d.get("name")
+        if title:
+            try:
+                server._call_raw("close_document", {"document": title, "save": False})
+            except Exception:
+                pass
+
+
+def _wait_step_file_ready(
+    step_file: Path,
+    timeout_s: float = 5.0,
+    stable_interval_s: float = 0.1,
+) -> bool:
+    """Wait until exported STEP file exists, size stabilizes, and tail has END-ISO-10303-21;."""
+    deadline = time.monotonic() + timeout_s
+    prev_size = -1
+    stable_hits = 0
+    while True:
+        if step_file.is_file():
+            try:
+                size = step_file.stat().st_size
+            except OSError:
+                size = 0
+            if size > 0:
+                if size == prev_size:
+                    stable_hits += 1
+                else:
+                    prev_size = size
+                    stable_hits = 1
+                has_footer = False
+                if stable_hits >= 2:
                     try:
-                        server._call_raw("close_document", {"document": title, "save": False})
-                    except Exception:
-                        pass
-    except Exception:
-        pass
+                        with step_file.open("rb") as fh:
+                            if size > 4096:
+                                fh.seek(size - 4096)
+                            tail = fh.read()
+                        has_footer = b"END-ISO-10303-21;" in tail
+                    except OSError:
+                        has_footer = False
+                    if has_footer:
+                        return True
+                    # Fallback if file lacks standard footer after stabilizing across multiple polls
+                    if stable_hits >= 3:
+                        return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(stable_interval_s)
 
 
 def _summarize_step_report(sample_id: str, category: str, q_ms: float, q_res: Dict[str, Any], rep: Dict[str, Any]) -> Dict[str, Any]:
@@ -337,7 +428,7 @@ def _run_parametric_sample(spec: Dict[str, Any], work_dir: Path, sw_version: str
     build_out = server.submit_feature_graph(
         graph=json.dumps(spec["ir"]),
         fresh_document=True,
-        close_previous=True,
+        close_previous=(not _PRESERVE_OPEN_DOCS),
         discard_on_failure=True,
     )
     if "COMPLETED" not in build_out:
@@ -352,8 +443,9 @@ def _run_parametric_sample(spec: Dict[str, Any], work_dir: Path, sw_version: str
         }
     server.save_document(str(ref_part))
     exp_out = server.export_document("STEP", str(step_file))
+    ready = _wait_step_file_ready(step_file)
     _close_all_docs()
-    if not step_file.is_file() or step_file.stat().st_size == 0:
+    if not ready or not step_file.is_file() or step_file.stat().st_size == 0:
         return {
             "id": sid,
             "category": spec["category"],
@@ -363,39 +455,73 @@ def _run_parametric_sample(spec: Dict[str, Any], work_dir: Path, sw_version: str
             "error": exp_out[:300],
         }
 
-    tq0 = time.monotonic()
-    q_res = analyze_step_with_quiddity(str(step_file))
-    q_ms = (time.monotonic() - tq0) * 1000.0
-    rep = run_step_to_sldprt(
-        server,
-        str(step_file),
-        str(out_part),
-        reference_sldprt=str(ref_part),
-        sketch_mode="fully_defined",
-        verify_gates=True,
-        sw_version=sw_version,
-    )
-    _close_all_docs()
-    return _summarize_step_report(sid, spec["category"], q_ms, q_res, rep)
+    retried = False
+    last_exc: Exception | None = None
+    row: Dict[str, Any] | None = None
+    for attempt in range(2):
+        if attempt > 0:
+            retried = True
+            _close_all_docs()
+            server.open_document(str(ref_part))
+            exp_out = server.export_document("STEP", str(step_file))
+            ready = _wait_step_file_ready(step_file)
+            _close_all_docs()
+            if not ready or not step_file.is_file() or step_file.stat().st_size == 0:
+                return {
+                    "id": sid,
+                    "category": spec["category"],
+                    "route": "step_export_failed",
+                    "supported": False,
+                    "achieved_level": "STEP_EXPORT_FAILED",
+                    "retried": True,
+                    "error": exp_out[:300],
+                }
+        try:
+            tq0 = time.monotonic()
+            q_res = analyze_step_with_quiddity(str(step_file))
+            q_ms = (time.monotonic() - tq0) * 1000.0
+            rep = run_step_to_sldprt(
+                server,
+                str(step_file),
+                str(out_part),
+                reference_sldprt=str(ref_part),
+                sketch_mode="fully_defined",
+                verify_gates=True,
+                sw_version=sw_version,
+            )
+            _close_all_docs()
+            row = _summarize_step_report(sid, spec["category"], q_ms, q_res, rep)
+            if row.get("achieved_level") == "FAIL_GEOMETRY" and attempt == 0:
+                continue
+            break
+        except Exception as ex:
+            _close_all_docs()
+            last_exc = ex
+            if attempt == 0:
+                continue
+    if row is None:
+        raise last_exc if last_exc is not None else RuntimeError(f"Failed sample {sid}")
+    if retried:
+        row["retried"] = True
+    return row
 
 
 def _run_external_sample(spec: Dict[str, str], work_dir: Path, sw_version: str, external_dir: str = "") -> Dict[str, Any]:
     sid = spec["id"]
-    src_path = Path(spec["path"])
-    if external_dir and not src_path.is_file():
-        # Match by relative tail under external_dir override if author root doesn't exist locally.
-        marker = "测试用例"
-        raw_p = spec["path"]
-        idx = raw_p.find(marker)
-        if idx >= 0:
-            tail = raw_p[idx + len(marker):].lstrip("\\/")
-            cand = Path(external_dir) / tail
-            if cand.is_file():
-                src_path = cand
-        if not src_path.is_file():
-            cand_flat = Path(external_dir) / src_path.name
-            if cand_flat.is_file():
-                src_path = cand_flat
+    rel_path = spec["rel_path"]
+    if not external_dir:
+        return {
+            "id": sid,
+            "category": spec["kind"],
+            "achieved_level": "MISSING_FILE",
+            "path": rel_path,
+            "note": "Pass --external-dir or set MECHDOG_EXTERNAL_TEST_DIR",
+        }
+    src_path = Path(external_dir) / rel_path
+    if not src_path.is_file():
+        cand_flat = Path(external_dir) / Path(rel_path).name
+        if cand_flat.is_file():
+            src_path = cand_flat
     if not src_path.is_file():
         return {"id": sid, "category": spec["kind"], "achieved_level": "MISSING_FILE", "path": str(src_path)}
 
@@ -427,8 +553,9 @@ def _run_external_sample(spec: Dict[str, str], work_dir: Path, sw_version: str, 
         _close_all_docs()
         return {"id": sid, "category": "real_sldprt_to_step", "achieved_level": "OPEN_FAILED", "error": open_out[:240]}
     server.export_document("STEP", str(step_file))
+    ready = _wait_step_file_ready(step_file)
     _close_all_docs()
-    if not step_file.is_file() or step_file.stat().st_size == 0:
+    if not ready or not step_file.is_file() or step_file.stat().st_size == 0:
         return {"id": sid, "category": "real_sldprt_to_step", "achieved_level": "STEP_EXPORT_FAILED"}
 
     tq0 = time.monotonic()
@@ -448,8 +575,12 @@ def _run_external_sample(spec: Dict[str, str], work_dir: Path, sw_version: str, 
 
 
 def main() -> int:
+    global _PRESERVE_OPEN_DOCS
     parser = argparse.ArgumentParser(description="Run 16-sample industrial STEP reverse benchmark on live SolidWorks.")
-    parser.add_argument("--out-json", default=str(_REPO_ROOT / "docs" / "step-reverse-benchmark-v0.33.0-sw2024.json"))
+    parser.add_argument(
+        "--out-json",
+        default=str(Path(tempfile.gettempdir()) / "step-reverse-benchmark-latest.json"),
+    )
     parser.add_argument("--only", default="", help="Comma-separated sample IDs to run.")
     parser.add_argument("--skip-external", action="store_true", help="Skip EXTERNAL_REAL_MODELS samples.")
     parser.add_argument(
@@ -457,7 +588,21 @@ def main() -> int:
         default=os.getenv("MECHDOG_EXTERNAL_TEST_DIR", ""),
         help="Optional root directory overriding external real model paths (or set MECHDOG_EXTERNAL_TEST_DIR).",
     )
+    parser.add_argument(
+        "--preserve-open-documents",
+        dest="preserve_open_documents",
+        action="store_true",
+        default=True,
+        help="Preserve pre-existing open SolidWorks documents (default: enabled).",
+    )
+    parser.add_argument(
+        "--close-all-documents",
+        dest="preserve_open_documents",
+        action="store_false",
+        help="DESTRUCTIVE: close ALL open SolidWorks documents without saving (may discard unsaved work).",
+    )
     args = parser.parse_args()
+    _PRESERVE_OPEN_DOCS = bool(args.preserve_open_documents)
 
     selected = {x.strip() for x in args.only.split(",") if x.strip()} if args.only else None
 
@@ -467,6 +612,8 @@ def main() -> int:
         print("ERROR: SolidWorks is not attached/ready.", file=sys.stderr)
         return 2
 
+    if _PRESERVE_OPEN_DOCS:
+        _snapshot_preexisting_docs()
     sw_version = _detect_sw_version()
     all_param = list(BENCHMARK_PARTS) + EXTENDED_INDUSTRIAL_PARTS
     results: List[Dict[str, Any]] = []
