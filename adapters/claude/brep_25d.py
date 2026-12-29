@@ -300,8 +300,12 @@ def _loop_to_profile(
     loop: Dict[str, Any],
     spec: Dict[str, Any],
     precision: int,
+    unsupported_kinds: Optional[Dict[str, int]] = None,
 ) -> Tuple[List[Dict[str, Any]], int]:
     """Project a single B-rep loop onto the datum 2D frame as IR sketch primitives."""
+    def _bump(key: str) -> None:
+        if unsupported_kinds is not None:
+            unsupported_kinds[key] = unsupported_kinds.get(key, 0) + 1
     full_c = _loop_as_full_circle(loop, spec)
     if full_c is not None:
         cu, cv, r = full_c
@@ -321,6 +325,7 @@ def _loop_to_profile(
             p2 = _vec3(edge.get("end"))
             if p1 is None or p2 is None:
                 unsupported += 1
+                _bump("line_missing_pts")
                 continue
             u1, v1 = _project_uv(p1, spec)
             u2, v2 = _project_uv(p2, spec)
@@ -338,6 +343,7 @@ def _loop_to_profile(
             r = edge.get("radius")
             if c is None or not isinstance(r, (int, float)) or r <= 1e-7:
                 unsupported += 1
+                _bump("circle_invalid")
                 continue
             cu, cv = _project_uv(c, spec)
             prims.append({
@@ -352,6 +358,7 @@ def _loop_to_profile(
             p2 = _vec3(edge.get("end"))
             if p1 is None or pm is None or p2 is None:
                 unsupported += 1
+                _bump("arc_missing_pts")
                 continue
             u1, v1 = _project_uv(p1, spec)
             um, vm = _project_uv(pm, spec)
@@ -411,6 +418,7 @@ def _loop_to_profile(
                     })
             else:
                 unsupported += 1
+                _bump(kind or "other")
     return prims, unsupported
 
 
@@ -638,13 +646,14 @@ def _decompose_single_body(
     outer_sigs_by_sign: Dict[Tuple[Any, int], List[Tuple[int, Any]]] = {}
     inner_noncircle_entries: List[Dict[str, Any]] = []
     open_loops: List[Dict[str, Any]] = []
+    unsupported_edge_breakdown: Dict[str, int] = {}
 
     for cf in cap_faces:
         lvl_idx = min(range(len(levels)), key=lambda i: abs(levels[i] - cf["h"]))
         fi = cf["face"].get("i")
         outer_profiles: List[List[Dict[str, Any]]] = []
         for lp_idx, lp in enumerate(cf["face"].get("loops") or []):
-            prims, unsup = _loop_to_profile(lp, spec, precision)
+            prims, unsup = _loop_to_profile(lp, spec, precision, unsupported_kinds=unsupported_edge_breakdown)
             unsupported_edges += unsup
             is_outer = bool(lp.get("is_outer"))
             is_closed, dangling = _check_profile_closed(prims)
@@ -1132,13 +1141,19 @@ def _decompose_single_body(
     fillet_transitions: List[Dict[str, Any]] = []
     chamfer_transitions: List[Dict[str, Any]] = []
     unexplained_faces: List[Any] = []
+    face_kind_counts: Dict[str, int] = {}
+    drafted_planar_face_count = 0
 
     for f in faces:
         fi = f.get("i")
         planar = bool(f.get("planar"))
         kind = str(f.get("kind") or ("plane" if planar else "other"))
+        face_kind_counts[kind] = face_kind_counts.get(kind, 0) + 1
         n = _vec3(f.get("normal"))
         if planar and n is not None:
+            max_comp = max(abs(n[0]), abs(n[1]), abs(n[2]))
+            if 0.9659 <= max_comp < 0.9999:
+                drafted_planar_face_count += 1
             dn = abs(_dot(n, axis_vec))
             if dn >= _DOT_PARALLEL or dn <= _DOT_PERP:
                 explained_faces.append(fi)
@@ -1270,6 +1285,23 @@ def _decompose_single_body(
     else:
         status = "OK"
 
+    diagnosis_hint: Optional[str] = None
+    if status != "OK":
+        hint_parts: List[str] = []
+        if drafted_planar_face_count > 0:
+            hint_parts.append(f"{drafted_planar_face_count} drafted planar face(s) (~0.8°-15° off principal axes)")
+        if face_kind_counts.get("bspline", 0) > 0:
+            hint_parts.append(f"{face_kind_counts['bspline']} bspline/freeform face(s)")
+        if unsupported_edge_breakdown:
+            bd_str = ", ".join(f"{k}={v}" for k, v in sorted(unsupported_edge_breakdown.items()))
+            hint_parts.append(f"unsupported edges ({bd_str})")
+        if open_loops:
+            hint_parts.append(f"{len(open_loops)} open loop(s)")
+        if not hint_parts and feasibility_warnings:
+            hint_parts.extend(feasibility_warnings[:2])
+        if hint_parts:
+            diagnosis_hint = "; ".join(hint_parts) + "."
+
     return {
         "status": status,
         "body_index": body_index,
@@ -1287,8 +1319,12 @@ def _decompose_single_body(
             "chamfers": chamfer_transitions,
         },
         "face_accounting": face_accounting,
+        "face_kind_counts": face_kind_counts,
+        "drafted_planar_face_count": drafted_planar_face_count,
         "open_loops": open_loops,
         "unsupported_edge_count": unsupported_edges,
+        "unsupported_edge_breakdown": unsupported_edge_breakdown,
+        "diagnosis_hint": diagnosis_hint,
         "warnings": warnings,
         "ir_draft": ir_draft,
         "validation_errors": validation_errors,

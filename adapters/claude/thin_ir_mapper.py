@@ -73,6 +73,16 @@ _DATUMS = {
     "right": "right",
 }
 _THIN_FIELDS = ("thin", "thin_type", "thin_thickness", "thin_thickness2")
+_IMPORTED_BODY_TYPES = frozenset({
+    "BaseBody",
+    "Imported",
+    "MBimport",
+    "ImportBody",
+    "SavedExtBody",
+    "Stock",
+    "Import3D",
+    "3DInterconnect",
+})
 _MAPPABLE_BLOCKS = (
     "extrude", "revolve", "base_flange", "mirror", "fillet", "chamfer", "shell", "hole_wizard",
     "surface_extrude", "surface_revolve", "surface_offset", "surface_extend", "surface_cut",
@@ -105,6 +115,102 @@ def has_auto_features(features: dict) -> bool:
     return False
 
 
+def _collect_missing_anchor_features(source_features: list) -> list[dict]:
+    """Collect features whose edge/plane/region anchors were skipped or unavailable."""
+    out: list[dict] = []
+    for feat in (source_features or []):
+        if not isinstance(feat, dict):
+            continue
+        fname = feat.get("name") or "<unnamed>"
+        ftype = feat.get("type") or "<missing>"
+        reason = None
+        for blk_key in ("fillet", "chamfer"):
+            blk = feat.get(blk_key)
+            if isinstance(blk, dict) and blk.get("edges_unavailable"):
+                reason = blk.get("edges_unavailable_reason") or "edges_unavailable"
+                break
+        if reason is None:
+            m_blk = feat.get("mirror")
+            if isinstance(m_blk, dict) and isinstance(m_blk.get("plane_access_error"), dict):
+                reason = m_blk["plane_access_error"].get("code") or "plane_access_error"
+        if reason is None:
+            e_blk = feat.get("extrude")
+            if isinstance(e_blk, dict) and isinstance(e_blk.get("region_anchor_error"), dict):
+                reason = e_blk["region_anchor_error"].get("reason") or "region_anchor_error"
+        if reason is not None:
+            out.append({"name": fname, "type": ftype, "reason": str(reason)})
+    return out
+
+
+def _build_hybrid_failure_enrichment(features: dict) -> dict:
+    """Build actionable diagnostics for hybrid BaseBody + native trees when auto-IR fails closed."""
+    source_features = features.get("features") if isinstance(features, dict) else []
+    if not isinstance(source_features, list):
+        source_features = []
+
+    imported_features: list[dict] = []
+    for idx, feat in enumerate(source_features):
+        if not isinstance(feat, dict):
+            continue
+        ftype = str(feat.get("type") or "")
+        if ftype in _IMPORTED_BODY_TYPES:
+            imported_features.append({
+                "name": feat.get("name") or "<unnamed>",
+                "type": ftype,
+                "tree_index": idx,
+            })
+
+    missing_anchors = _collect_missing_anchor_features(source_features)
+    skeleton = build_partial_ir_skeleton(source_features) if source_features else None
+    enrichment: dict = {}
+
+    if imported_features:
+        enrichment["imported_features"] = imported_features
+
+    if skeleton and (skeleton.get("mapped_count", 0) > 0 or imported_features):
+        enrichment["partial_skeleton"] = {
+            "status": skeleton.get("status"),
+            "geometric_features_total": skeleton.get("geometric_features_total", 0),
+            "mapped_count": skeleton.get("mapped_count", 0),
+            "gap_count": skeleton.get("gap_count", 0),
+            "coverage_pct": skeleton.get("coverage_pct", 0.0),
+            "gaps_by_type": skeleton.get("gaps_by_type") or {},
+            "nodes": skeleton.get("nodes") or [],
+            "gaps": skeleton.get("gaps") or [],
+        }
+
+    if missing_anchors:
+        enrichment["missing_anchor_features"] = missing_anchors
+
+    next_steps: list[str] = []
+    if imported_features:
+        imp_name = imported_features[0]["name"]
+        next_steps.append(
+            f'Inspect and featurize the imported body isolated from downstream features: '
+            f'analyze_model(analysis_type="feature_map", to_feature="{imp_name}") and '
+            f'analyze_model(analysis_type="decompose_25d", to_feature="{imp_name}").'
+        )
+        if skeleton and skeleton.get("mapped_count", 0) > 0:
+            next_steps.append(
+                f'SolidWorks FeatureWorks refuses hybrid trees with downstream native features; '
+                f'isolate "{imp_name}" into a standalone .SLDPRT (rollback + save_body_as_part) '
+                f'before calling recognize_features.'
+            )
+        next_steps.append(
+            f'Always run delete_feature("{imp_name}", dry_run=True) before deleting an imported BaseBody '
+            f'— deleting it in place does NOT auto-rebind downstream SolidWorks B-Rep face/edge IDs.'
+        )
+    if missing_anchors:
+        next_steps.append(
+            'Recover skipped edge/plane anchors with: '
+            'analyze_model(analysis_type="features", name="Fillet,Chamfer", rollback_budget_s=60).'
+        )
+    if next_steps:
+        enrichment["recommended_next_steps"] = next_steps
+
+    return enrichment
+
+
 def build_auto_ir(features: dict, read_sketch, validate) -> Optional[dict]:
     """Return a complete ir block, or None outside the deterministic mapping slice.
 
@@ -124,7 +230,8 @@ def build_auto_ir(features: dict, read_sketch, validate) -> Optional[dict]:
                 partial_nodes=list(graph.get("nodes") or []))
         return _ir_block(graph, "unverified", "rebuild_from_ir + compare_parts")
     except ThinIrMappingError as exc:
-        return _failed_ir(exc.reason, str(exc), partial_nodes=exc.partial_nodes)
+        enrichment = _build_hybrid_failure_enrichment(features)
+        return _failed_ir(exc.reason, str(exc), partial_nodes=exc.partial_nodes, enrichment=enrichment or None)
     except (RuntimeError, TypeError, ValueError, KeyError, IndexError) as exc:
         return _failed_ir("RESOLVER_GAP", f"automatic IR source read failed: {exc}")
 
@@ -2607,7 +2714,7 @@ def _ir_block(graph, status: str, method: str, detail=None) -> dict:
     }
 
 
-def _failed_ir(reason: str, message: str, partial_nodes=None) -> dict:
+def _failed_ir(reason: str, message: str, partial_nodes=None, enrichment=None) -> dict:
     pnodes = list(partial_nodes) if partial_nodes else []
     feat_hint = message.split(":", 1)[0].strip() if isinstance(message, str) and ":" in message else ""
     reverse_note = {
@@ -2623,6 +2730,10 @@ def _failed_ir(reason: str, message: str, partial_nodes=None) -> dict:
         "partial_nodes": pnodes,
         "_reverse_notes": [reverse_note],
     }
+    if isinstance(enrichment, dict):
+        for ek, ev in enrichment.items():
+            if ek not in detail:
+                detail[ek] = ev
     if pnodes:
         detail["partial_graph"] = {
             "schema_version": IR_SCHEMA_VERSION,
@@ -2910,7 +3021,7 @@ def build_partial_ir_skeleton(source_features: list) -> dict:
             gaps.append({
                 "source_feature": fname,
                 "source_type": ftype,
-                "reason": "IMPORTED_NON_PARAMETRIC" if ftype == "RefSurface" else "VOCABULARY_GAP",
+                "reason": "IMPORTED_NON_PARAMETRIC" if (ftype == "RefSurface" or ftype in _IMPORTED_BODY_TYPES) else "VOCABULARY_GAP",
                 "available_keys": [k for k in feat.keys() if k not in ("name", "type", "suppressed", "dimensions", "in_folder")],
             })
 

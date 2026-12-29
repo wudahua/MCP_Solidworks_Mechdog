@@ -511,7 +511,14 @@ namespace SolidworksExecution.Services
                     int offset = Math.Max(0, p?.Value<int?>("offset") ?? 0);
                     int limit = Math.Max(0, p?.Value<int?>("limit") ?? 0);
                     bool lightweight = p?.Value<bool?>("lightweight") ?? false;
+                    double rollbackBudgetS = p?.Value<double?>("rollback_budget_s") ?? 0.0;
+                    if (rollbackBudgetS < 0.0 || double.IsNaN(rollbackBudgetS) || double.IsInfinity(rollbackBudgetS))
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "INVALID_PARAMETER", "rollback_budget_s must be a non-negative finite number (0..120).");
+                    if (rollbackBudgetS > 120.0) rollbackBudgetS = 120.0;
                     string typeFilterRaw = (p?.Value<string>("type_filter") ?? "").Trim();
+                    if (string.IsNullOrEmpty(typeFilterRaw))
+                        typeFilterRaw = (p?.Value<string>("name") ?? "").Trim();
                     HashSet<string> typeFilter = null;
                     if (!string.IsNullOrEmpty(typeFilterRaw))
                     {
@@ -522,7 +529,7 @@ namespace SolidworksExecution.Services
                             if (!string.IsNullOrEmpty(t)) typeFilter.Add(t);
                         }
                     }
-                    JObject analysis = BuildFeatureTreeAnalysis(modelDoc, offset, limit, lightweight, typeFilter);
+                    JObject analysis = BuildFeatureTreeAnalysis(modelDoc, offset, limit, lightweight, typeFilter, rollbackBudgetS);
                     results.Add(analysis.ToString(Newtonsoft.Json.Formatting.None));
                 }
                 else if (analysisType == "sketch")
@@ -627,7 +634,41 @@ namespace SolidworksExecution.Services
 
                     int offset = Math.Max(0, p?.Value<int?>("offset") ?? 0);
                     int limit = Math.Max(0, p?.Value<int?>("limit") ?? 0);
-                    results.Add(ReadFaceLoops(partDoc, offset, limit).ToString(Newtonsoft.Json.Formatting.None));
+                    string toFeature = (p?.Value<string>("to_feature") ?? "").Trim();
+                    if (!string.IsNullOrEmpty(toFeature))
+                    {
+                        if (FindFeatureByName(modelDoc, toFeature, null) == null)
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "FEATURE_NOT_FOUND", $"Feature '{toFeature}' not found for loops rollback.");
+
+                        IModelView av = null;
+                        bool prevG = true;
+                        bool prevT = true;
+                        bool rolled = false;
+                        IFeatureManager fm = modelDoc.FeatureManager;
+                        try
+                        {
+                            try { av = modelDoc.ActiveView as IModelView; if (av != null) { prevG = av.EnableGraphicsUpdate; av.EnableGraphicsUpdate = false; } } catch { }
+                            try { if (fm != null) { prevT = fm.EnableFeatureTree; fm.EnableFeatureTree = false; } } catch { }
+                            if (!fm.EditRollback((int)swMoveRollbackBarTo_e.swMoveRollbackBarToAfterFeature, toFeature))
+                                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                    "ROLLBACK_FAILED", $"Could not move rollback bar after feature '{toFeature}'.");
+                            rolled = true;
+                            var rbLoops = ReadFaceLoops(partDoc, offset, limit);
+                            rbLoops["rolled_back_to"] = toFeature;
+                            results.Add(rbLoops.ToString(Newtonsoft.Json.Formatting.None));
+                        }
+                        finally
+                        {
+                            if (rolled) { try { fm.EditRollback((int)swMoveRollbackBarTo_e.swMoveRollbackBarToEnd, ""); } catch { } }
+                            try { if (fm != null) fm.EnableFeatureTree = prevT; } catch { }
+                            try { if (av != null) av.EnableGraphicsUpdate = prevG; } catch { }
+                        }
+                    }
+                    else
+                    {
+                        results.Add(ReadFaceLoops(partDoc, offset, limit).ToString(Newtonsoft.Json.Formatting.None));
+                    }
                 }
                 else
                 {
@@ -865,7 +906,7 @@ namespace SolidworksExecution.Services
         private bool _deferTrimRollbackRestore = false;
         private bool _trimRollbackActive = false;
 
-        private JObject BuildFeatureTreeAnalysis(IModelDoc2 modelDoc, int offset = 0, int limit = 0, bool lightweight = false, HashSet<string> typeFilter = null)
+        private JObject BuildFeatureTreeAnalysis(IModelDoc2 modelDoc, int offset = 0, int limit = 0, bool lightweight = false, HashSet<string> typeFilter = null, double rollbackBudgetS = 0.0)
         {
             var root = new JObject();
             var featArr = new JArray();
@@ -898,6 +939,11 @@ namespace SolidworksExecution.Services
             const long SoftBudgetMs = 55000;
             long softBudgetMs = hasFilter ? 85000 : SoftBudgetMs;
             long rollbackCutoffMs = hasFilter ? 80000 : 25000;
+            if (rollbackBudgetS > 0.0)
+            {
+                rollbackCutoffMs = (long)(rollbackBudgetS * 1000.0);
+                softBudgetMs = Math.Max(softBudgetMs, rollbackCutoffMs + 10000);
+            }
             bool budgetExceeded = false;
 
             try
@@ -1052,6 +1098,29 @@ namespace SolidworksExecution.Services
             if (rollbackSkipped)
             {
                 root["rollback_skipped"] = true;
+                var missingAnchorArr = new JArray();
+                foreach (var tok in featArr)
+                {
+                    var fo = tok as JObject;
+                    if (fo == null) continue;
+                    string fn = fo.Value<string>("name") ?? "";
+                    bool miss = false;
+                    var fl = fo["fillet"] as JObject;
+                    if (fl != null && (fl.Value<bool?>("edges_unavailable") ?? false)) miss = true;
+                    var ch = fo["chamfer"] as JObject;
+                    if (!miss && ch != null && (ch.Value<bool?>("edges_unavailable") ?? false)) miss = true;
+                    var mi = fo["mirror"] as JObject;
+                    if (!miss && mi != null && mi["plane_access_error"] != null) miss = true;
+                    var ex = fo["extrude"] as JObject;
+                    if (!miss && ex != null && ex["region_anchor_error"] != null) miss = true;
+                    if (miss && !string.IsNullOrEmpty(fn)) missingAnchorArr.Add(fn);
+                }
+                if (missingAnchorArr.Count > 0)
+                {
+                    root["missing_anchor_features"] = missingAnchorArr;
+                    root["missing_anchor_followup_hint"] =
+                        "Re-query with analyze_model(analysis_type='features', name='Fillet,Chamfer', rollback_budget_s=60) or analyze_model(analysis_type='feature_map', from_feature='<feature>').";
+                }
             }
             root["features"] = featArr;
             // v0.5.13: Equations are document-global; only read them on unpaged calls or page 0 to avoid

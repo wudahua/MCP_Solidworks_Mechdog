@@ -271,6 +271,10 @@ COMMANDS: list[tuple[str, list[str]]] = [
         "surface_convergence_v0350",
         [str(ROOT / "adapters/claude/tests/test_v0350_surface_convergence.py")],
     ),
+    (
+        "basebody_reverse_and_guards_v0341",
+        [str(ROOT / "adapters/claude/tests/test_v0351_basebody_reverse_and_guards.py")],
+    ),
 ]
 
 

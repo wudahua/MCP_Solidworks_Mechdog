@@ -314,6 +314,32 @@ CAPABILITY_MATRIX: list[dict[str, Any]] = [
         },
         "evidence": "v0.2.8/v0.3.0/v0.3.5 SW2024+SW2026 live verified",
     },
+    {
+        "capability": "imported_basebody_reverse",
+        "mcp_surface": "exposed",
+        "mcp_tools": [
+            "save_analysis",
+            "recognize_features",
+            "analyze_model",
+            "save_body_as_part",
+            "delete_feature",
+            "edit_feature",
+        ],
+        "stages": {
+            "extract": "verified_sw2024",
+            "normalize": "partial",
+            "ir": "partial",
+            "compile": "partial",
+            "execute": "partial",
+            "validate": "verified_sw2024",
+        },
+        "evidence": "v0.34.1 hybrid BaseBody partial_skeleton + rollback decompose_25d + dry_run delete audit",
+        "limitations": (
+            "Pure dumb solids support rollback/FeatureWorks/2.5D drafts; hybrid BaseBody + downstream native "
+            "trees return fail-closed graph=null with partial_skeleton. SolidWorks does not auto-rebind "
+            "persistent B-Rep face/edge IDs when deleting a BaseBody in place."
+        ),
+    },
 ]
 
 

@@ -138,6 +138,15 @@ def ensure_ready() -> str:
     whenever a tool fails with a connection / COM-attach error."""
     global _state_version
     body = _ensure_ready()
+    if body.get("modal_dialog_blocking"):
+        dialogs = body.get("modal_dialogs") or []
+        titles = ", ".join(str(d.get("title") or "") for d in dialogs if isinstance(d, dict)) or "unknown"
+        if not body.get("comAttached"):
+            _fail(
+                "FAILED | SOLIDWORKS_NOT_READY | modal_dialog_blocking=True | "
+                f"dialogs=[{titles}] | "
+                f"launch_error={body.get('launchError') or body.get('ensureError') or body.get('comError') or 'unknown'}"
+            )
     if not body.get("comAttached"):
         _fail(
             "FAILED | SOLIDWORKS_NOT_READY | "
@@ -146,7 +155,7 @@ def ensure_ready() -> str:
     sv = body.get("stateVersion")
     if sv is not None:
         _state_version = sv
-    return (
+    out = (
         f"READY | server=UP | "
         f"com_attached={body.get('comAttached')} | "
         f"sw_launched={body.get('swLaunched')} | "
@@ -154,6 +163,11 @@ def ensure_ready() -> str:
         f"sw_version={body.get('swVersion')} | "
         f"state_version={body.get('stateVersion')}"
     )
+    if body.get("modal_dialog_blocking"):
+        dialogs = body.get("modal_dialogs") or []
+        titles = ", ".join(str(d.get("title") or "") for d in dialogs if isinstance(d, dict)) or "unknown"
+        out += f" | modal_dialog_blocking=True | modal_dialogs=[{titles}]"
+    return out
 
 
 @mcp.tool(structured_output=False)
@@ -173,6 +187,10 @@ def server_info() -> str:
         _cc_ver = "not_installed"
     info = {
         "name": "MCP_Solidworks_Mechdog",
+        "role": "cad_modeling_and_reverse_engineering",
+        "companion_servers": {
+            "Solidworks_AssetMate_MechDog": "read_only_audit_bom_and_drawing_export",
+        },
         "version": MECHDOG_VERSION,
         "version_matrix": {
             "server": MECHDOG_VERSION,
@@ -207,6 +225,9 @@ def server_info() -> str:
                 info["execution_mcp_version"] = hb.get("mcp_version")
             if hb.get("exe_sha256"):
                 info["execution_exe_sha256"] = hb.get("exe_sha256")
+            if "modal_dialog_blocking" in hb:
+                info["modal_dialog_blocking"] = bool(hb.get("modal_dialog_blocking"))
+                info["modal_dialogs"] = hb.get("modal_dialogs") or []
     except Exception:
         pass
     return json.dumps(info, ensure_ascii=False)
@@ -640,17 +661,22 @@ def recognize_features(
     allow_wizard_holes: bool = True,
     allow_fail_creation: bool = False,
     document: str = "",
+    rollback_to_feature: str = "",
 ) -> str:
     """Run SolidWorks FeatureWorks automatic feature recognition on the active imported PART (STEP / dumb solid).
     feature_families: comma-separated list from {extrude, revolve, hole, fillet_chamfer, rib, sheet_metal, volume};
         default 'extrude,revolve,hole,fillet_chamfer' (bitmask 29).
     options_mask: optional explicit fwAutomaticRecognitionOptions_e bitmask (>0 overrides feature_families).
     add_constraints: add sketch relations/constraints during CreateFeatures (default True).
-    allow_wizard_holes: allow Hole Wizard recognition (default True).
+    allow_wizard_holes: allow Hole Wizard recognition (default True; auto-degrades to False with warning if
+        Toolbox database swbrowser.sldedb is missing to prevent blocking modal dialogs).
     allow_fail_creation: default False (fail-closed — do NOT create broken features silently).
     document: optional title or full path of an open PART document.
+    rollback_to_feature: optional feature tree name to roll back right after before running recognition
+        (restored to end on NO_FEATURES_CREATED / failure).
     Returns structured JSON with recognized_count, native_feature_count, imported_feature_count,
-    error_feature_count, and status_hint (COMPLETE | PARTIAL | NO_FEATURES_CREATED). Increments state_version."""
+    error_feature_count, wizard_holes_degraded, warnings, failure_diagnosis, and status_hint
+    (COMPLETE | PARTIAL | NO_FEATURES_CREATED). Increments state_version."""
     fams = [s.strip() for s in (feature_families or "").split(",") if s.strip()]
     params: dict = {
         "feature_families": fams,
@@ -662,6 +688,8 @@ def recognize_features(
         params["options_mask"] = options_mask
     if document:
         params["document"] = document
+    if rollback_to_feature:
+        params["rollback_to_feature"] = rollback_to_feature
     resp = _call_raw("recognize_features", params)
     out = map_response(resp)
     if out.startswith("COMPLETED | "):
@@ -2147,6 +2175,7 @@ def analyze_model(
     density: Annotated[float, Field(ge=0, description="Optional override density in kg/m^3 for mass_properties (0 = use document material density; pass 1.0 for unit-density baseline comparison)")] = 0.0,
     inertia_convention: Literal["solidworks_engineering", "physics_iso"] = "solidworks_engineering",
     bbox_mode: Literal["auto", "conservative", "tight"] = "auto",
+    rollback_budget_s: Annotated[float, Field(ge=0.0, le=120.0, description="Optional rollback/AccessSelections time budget in seconds for features mode (0 = default 25s cutoff)")] = 0.0,
 ) -> str:
     """Analyze the active SolidWorks PART or ASSEMBLY document (read-only, does NOT change state).
     analysis_type='mass_properties': returns volume, surface_area, center of gravity (cx, cy, cz), mass,
@@ -2207,11 +2236,12 @@ def analyze_model(
     analysis_type='loops': high-speed single-pass B-rep Face -> Loop (is_outer) -> Edge extraction in STA COM.
         Each solid face carries its geometry (planar/kind/area/normal/d/point or cylinder origin/axis/radius) plus
         loops:[{is_outer, edge_count, edges:[...]}] where each edge matches 'edges' format (kind/start/end/mid/center/radius).
-        Supports offset/limit pagination and a 60s soft time budget (budget_exceeded/next_offset).
+        Supports offset/limit pagination, optional to_feature rollback scope, and a 60s soft time budget.
     analysis_type='decompose_25d': pure-Python 2.5D B-rep semi-automatic featurizer for dumb solids / SavedExtBody /
-        SplitBody parts. Fetches 'loops' (auto-paging if needed), detects principal extrusion axis (z->front, y->top,
-        x->right) and axis_coverage_ratio, slices cap elevations into mid_plane boss slabs + axial/transverse circular
-        hole cuts, and returns a schema-validated Feature Graph IR draft (ir_draft) ready for submit_feature_graph.
+        SplitBody parts. Fetches 'loops' (auto-paging if needed; honors optional to_feature rollback scope), detects
+        principal extrusion axis (z->front, y->top, x->right) and axis_coverage_ratio, slices cap elevations into
+        mid_plane boss slabs + axial/transverse circular hole cuts, reports face_kind_counts, drafted_planar_face_count,
+        unsupported_edge_breakdown, and diagnosis_hint, and returns a schema-validated Feature Graph IR draft.
     analysis_type='quiddity' (v0.14.0, requires name=<path to .STEP/.STP>): runs the Rust-native quiddity B-Rep
         recognizer directly on a STEP file (zero SolidWorks COM calls), returning turned_bodies -> revolve IR,
         fillet/chamfer modifier nodes with metric anchors, holes, and face_accounting.
@@ -2271,6 +2301,8 @@ def analyze_model(
             lp: dict = {"analysis_type": "loops", "precision": precision}
             if document:
                 lp["document"] = document
+            if to_feature:
+                lp["to_feature"] = to_feature
             if cur_offset > 0:
                 lp["offset"] = cur_offset
             if limit > 0:
@@ -2290,6 +2322,8 @@ def analyze_model(
         part_name = (name or os.path.splitext(os.path.basename(doc_title))[0] or "decomposed_25d").strip()
         result = _decompose_25d({"faces": all_faces}, name=part_name, precision=precision)
         result["source_face_count"] = len(all_faces)
+        if to_feature:
+            result["rolled_back_to"] = to_feature
         return json.dumps(result, ensure_ascii=False, separators=(",", ":"))
 
     if analysis_type in ("edges", "faces") and near != "":
@@ -2327,6 +2361,8 @@ def analyze_model(
         params["inertia_convention"] = inertia_convention
     if bbox_mode != "auto":
         params["bbox_mode"] = bbox_mode
+    if rollback_budget_s and rollback_budget_s > 0.0:
+        params["rollback_budget_s"] = rollback_budget_s
     if analysis_type == "feature_map":
         fm_resp = _call_raw("analyze_model", params)
         fm_out = map_response(fm_resp)
@@ -3360,6 +3396,7 @@ def edit_feature(
     new_name: str = "",
     delete_absorbed: bool = False,
     delete_children: bool = False,
+    dry_run: bool = False,
 ) -> str:
     """Structurally edit an existing feature by name (suppress / unsuppress / delete / rename).
     feature_name: exact feature-tree name, e.g. 'Boss-Extrude1', 'Cut-Extrude1', 'CirPattern1'
@@ -3367,21 +3404,25 @@ def edit_feature(
     action='suppress':   removes the feature (and anything dependent on it) from the build WITHOUT deleting it.
     action='unsuppress': brings a suppressed feature back into the build.
     action='delete':     permanently removes the feature (works for ANY feature type, incl. sketches and reference geometry).
-          Returns post-delete result_geometry body summary (body_count / surface_body_count) so re-exposed
-          sheet/solid bodies are immediately visible without an extra analyze_model call.
+          Returns post-delete result_geometry body summary (body_count / surface_body_count) plus impact_audit
+          (body split, volume/area delta, new error features) so downstream breakage is immediately visible.
     action='rename':     renames the feature; requires new_name.
     new_name: required only for action='rename' (ignored otherwise).
     delete_absorbed: action='delete' only (default False — intentionally conservative vs
         delete_feature's default True so absorbed child sketches are preserved for reuse unless
         explicitly requested).
     delete_children: action='delete' only (default False) — also delete dependent downstream features.
-    Bumps state_version. WARNING: suppress and delete CHANGE the model topology, so any coordinate /
-    edge / face selection captured earlier may no longer resolve — re-run analyze_model
+    dry_run: action='delete'|'suppress' only (default False) — return dependency preflight report
+        (direct/transitive children, risk_level, rebind_note) without mutating the document or state_version.
+    Bumps state_version (unless dry_run=True). WARNING: suppress and delete CHANGE the model topology, so any
+    coordinate / edge / face selection captured earlier may no longer resolve — re-run analyze_model
     (analysis_type='edges' or 'features') after a structural edit before selecting geometry again."""
     params: dict = {"feature_name": feature_name, "action": action, "new_name": new_name}
     if action == "delete":
         params["delete_absorbed"] = delete_absorbed
         params["delete_children"] = delete_children
+    if dry_run and action in ("delete", "suppress"):
+        params["dry_run"] = True
     return _call("edit_feature", params)
 
 
@@ -3390,20 +3431,25 @@ def delete_feature(
     feature_name: str,
     delete_absorbed: bool = True,
     delete_children: bool = False,
+    dry_run: bool = False,
 ) -> str:
     """Delete a single named feature from the active document without discarding the whole model.
     feature_name: exact feature-tree name from analyze_model(features).
     delete_absorbed: also delete absorbed child sketches for complete cleanup (default True;
         contrasts intentionally with edit_feature(action='delete') which defaults to False).
-    delete_children: also delete dependent downstream features (default False)."""
-    return _call(
-        "delete_feature",
-        {
-            "feature_name": feature_name,
-            "delete_absorbed": delete_absorbed,
-            "delete_children": delete_children,
-        },
-    )
+    delete_children: also delete dependent downstream features (default False).
+    dry_run: default False — when True, returns dependency preflight report (direct/transitive children,
+        is_imported_basebody, risk_level, rebind_note) without mutating the document or state_version.
+    On actual delete, runs post-delete impact audit (body_count delta, volume/area delta, new error
+    features) and sets verified=false + DAMAGE_WARNING if downstream breakage is detected."""
+    params: dict = {
+        "feature_name": feature_name,
+        "delete_absorbed": delete_absorbed,
+        "delete_children": delete_children,
+    }
+    if dry_run:
+        params["dry_run"] = True
+    return _call("delete_feature", params)
 
 
 # ---------------------------------------------------------------------------
@@ -4472,6 +4518,9 @@ def save_analysis(file_path: str, auto_exit_sketch: bool = True, recursive: bool
             }
             if any_rollback_skipped:
                 features["rollback_skipped"] = True
+                _missing_anchors = thin_ir_mapper._collect_missing_anchor_features(merged_features)
+                if _missing_anchors:
+                    features["missing_anchor_features"] = _missing_anchors
                 notes.append("features_rollback_skipped=true (some AccessSelections fields degraded at minimum page_limit=4)")
             if features_raw_fallback is not None:
                 features["partial"] = True
@@ -4672,11 +4721,24 @@ def save_analysis(file_path: str, auto_exit_sketch: bool = True, recursive: bool
     ir_summary = ""
     if auto_ir is not None:
         ir_graph = auto_ir.get("graph") or {}
+        ir_ver = auto_ir.get("verification") or {}
         ir_summary = (" | ir=%s | ir_nodes=%d" % (
-            (auto_ir.get("verification") or {}).get("status"), len(ir_graph.get("nodes") or [])))
+            ir_ver.get("status"), len(ir_graph.get("nodes") or [])))
         ign = ir_graph.get("ignored_sketches")
         if isinstance(ign, list) and ign:
             ir_summary += f" | ignored_sketches={json.dumps(ign, ensure_ascii=False)}"
+        ir_det = ir_ver.get("detail") or {}
+        if ir_ver.get("status") == "failed" and isinstance(ir_det, dict):
+            imp_list = ir_det.get("imported_features") or []
+            if imp_list:
+                ir_summary += f" | imported_bodies={len(imp_list)}"
+                notes.append(f"imported_bodies={[x.get('name') for x in imp_list if isinstance(x, dict)]}")
+            skel = ir_det.get("partial_skeleton") or {}
+            if isinstance(skel, dict) and skel.get("geometric_features_total"):
+                ir_summary += f" | partial_skeleton={skel.get('mapped_count', 0)}/{skel.get('geometric_features_total', 0)}"
+            miss_anc = ir_det.get("missing_anchor_features") or []
+            if miss_anc:
+                ir_summary += f" | missing_anchors={len(miss_anc)}"
     partial_summary = " | PARTIAL_FEATURES=true" if (isinstance(features, dict) and features.get("partial")) else ""
     return (f"COMPLETED | artifact={out_path} | features={feature_count} | "
             f"parameters={len(parameters)} | geometry={{bodies:{geo.get('bodies')},"

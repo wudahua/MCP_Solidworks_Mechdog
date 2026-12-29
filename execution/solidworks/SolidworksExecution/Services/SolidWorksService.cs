@@ -244,6 +244,13 @@ namespace SolidworksExecution.Services
                     result["zombieProcessPids"] = zombiePids;
             }
             catch { /* diagnostic only — never fail /health over it */ }
+            try
+            {
+                var dialogs = InspectModalDialogs();
+                result["modal_dialog_blocking"] = dialogs.Count > 0;
+                result["modal_dialogs"] = dialogs;
+            }
+            catch { }
             return result;
         }
 
@@ -277,12 +284,26 @@ namespace SolidworksExecution.Services
                     IsConnected = attached;
                     if (!attached)
                     {
+                        var dlgList = InspectModalDialogs();
+                        result["modal_dialog_blocking"] = dlgList.Count > 0;
+                        result["modal_dialogs"] = dlgList;
+                        string dlgHint = "";
+                        if (dlgList.Count > 0)
+                        {
+                            var parts = dlgList.Select(d =>
+                            {
+                                string dt = d.ContainsKey("title") ? (d["title"]?.ToString() ?? "") : "";
+                                string dx = d.ContainsKey("text") ? (d["text"]?.ToString() ?? "") : "";
+                                return string.IsNullOrEmpty(dx) ? dt : $"{dt}: {dx}";
+                            }).ToArray();
+                            dlgHint = " Blocking modal dialog(s) detected: [" + string.Join(" || ", parts) + "].";
+                        }
                         result["comAttached"] = false;
                         result["swLaunched"] = false;
                         result["solidworksProcessCount"] = running.Count;
                         result["ensureError"] =
                             "SolidWorks IS running (PID " + string.Join(", ", running.Select(p => p.ToString()).ToArray()) +
-                            ") but COM attach via the Running Object Table failed after 30s. A second instance was " +
+                            ") but COM attach via the Running Object Table failed after 30s." + dlgHint + " A second instance was " +
                             "deliberately NOT launched (KNOWN-LIMITATIONS #14). Most likely causes, in order: " +
                             "(1) SolidWorks is elevated/'Run as administrator' while this execution server is not " +
                             "(or the reverse) — the ROT is not shared across integrity levels, so run both the same way; " +
@@ -370,6 +391,13 @@ namespace SolidworksExecution.Services
 
             result["comAttached"] = attached;
             result["swLaunched"] = launched;
+            try
+            {
+                var dialogs = InspectModalDialogs();
+                result["modal_dialog_blocking"] = dialogs.Count > 0;
+                result["modal_dialogs"] = dialogs;
+            }
+            catch { }
             if (attached)
             {
                 try
@@ -1011,6 +1039,75 @@ namespace SolidworksExecution.Services
 
         private static readonly object CloseGuardLogSync = new object();
         private static readonly List<string> CloseGuardLastDismissedTexts = new List<string>();
+
+        // v0.34.1 (P2-8): Non-blocking Win32 scan of visible #32770 modal dialogs owned by SLDWORKS.
+        // Never clicks or mutates anything; safe to call from /health even while the STA thread is busy.
+        public static List<Dictionary<string, object>> InspectModalDialogs()
+        {
+            var found = new List<Dictionary<string, object>>();
+            try
+            {
+                var pids = new HashSet<int>(Process.GetProcessesByName("SLDWORKS").Select(p => p.Id));
+                if (pids.Count == 0) return found;
+                var dlgHandles = new List<Tuple<IntPtr, int>>();
+                CloseGuardEnumProc topCb = (hWnd, lParam) =>
+                {
+                    try
+                    {
+                        if (!CloseGuardIsWindowVisible(hWnd)) return true;
+                        uint pid;
+                        CloseGuardGetWindowThreadProcessId(hWnd, out pid);
+                        if (!pids.Contains((int)pid)) return true;
+                        var cls = new System.Text.StringBuilder(64);
+                        CloseGuardGetClassName(hWnd, cls, cls.Capacity);
+                        if (cls.ToString() == "#32770")
+                            dlgHandles.Add(Tuple.Create(hWnd, (int)pid));
+                    }
+                    catch { }
+                    return true;
+                };
+                CloseGuardEnumWindows(topCb, IntPtr.Zero);
+                GC.KeepAlive(topCb);
+
+                foreach (var item in dlgHandles)
+                {
+                    var d = item.Item1;
+                    var titleBuf = new System.Text.StringBuilder(256);
+                    try { CloseGuardGetWindowText(d, titleBuf, titleBuf.Capacity); } catch { }
+                    var statics = new List<string>();
+                    var buttons = new List<string>();
+                    CloseGuardEnumProc childCb = (ch, lParam) =>
+                    {
+                        try
+                        {
+                            var cls = new System.Text.StringBuilder(64);
+                            CloseGuardGetClassName(ch, cls, cls.Capacity);
+                            var txt = new System.Text.StringBuilder(512);
+                            CloseGuardGetWindowText(ch, txt, txt.Capacity);
+                            string s = (txt.ToString() ?? "").Trim();
+                            if (string.IsNullOrEmpty(s)) return true;
+                            if (cls.ToString() == "Static") statics.Add(s);
+                            else if (cls.ToString() == "Button") buttons.Add(s);
+                        }
+                        catch { }
+                        return true;
+                    };
+                    CloseGuardEnumChildWindows(d, childCb, IntPtr.Zero);
+                    GC.KeepAlive(childCb);
+                    string joined = string.Join(" | ", statics);
+                    if (joined.Length > 400) joined = joined.Substring(0, 400);
+                    found.Add(new Dictionary<string, object>
+                    {
+                        ["pid"] = item.Item2,
+                        ["title"] = (titleBuf.ToString() ?? "").Trim(),
+                        ["text"] = joined,
+                        ["buttons"] = buttons
+                    });
+                }
+            }
+            catch { }
+            return found;
+        }
 
         private static int CloseGuardScanAndDismissOnce()
         {

@@ -545,7 +545,7 @@
         "analysis_type": "string (required: 'mass_properties', 'geometry', 'bodies', 'edges', 'faces', 'features', 'sketch', 'feature_map', 'loops', 'decompose_25d', 'quiddity', or 'step_fuse')",
         "name": "string (required only for analysis_type='sketch' — the sketch feature name, e.g. 'Sketch2')",
         "from_feature": "string (optional, feature_map only — start the walk at this tree feature name; default = tree base)",
-        "to_feature": "string (optional, feature_map only — end the walk at this tree feature name; default = tree end)",
+        "to_feature": "string (optional, feature_map/loops/decompose_25d — end/roll back to this tree feature name; default = tree end)",
         "near": "string (optional, edges/faces only — JSON '[x,y,z]' in meters; return only entities nearest this point instead of the full dump, each annotated with dist and its stable index i; blank = full dump, backward compatible)",
         "k": "integer (optional, edges/faces only — keep only the k nearest to 'near'; 0 = no cap)",
         "axis": "string (optional, edges/faces only — JSON '[x,y,z]'; keep only entities whose direction is ~parallel to axis: faces filter by planar NORMAL, edges by chord direction)",
@@ -556,7 +556,8 @@
         "lightweight": "boolean (optional, default false — features mode only: skip AccessSelections feature-tree rollbacks for fast crash-free scanning of large multi-body/surface parts; also auto-engaged when total bodies >= 25 or elapsed >= 25s)",
         "density": "number (optional, mass_properties only — override density in kg/m^3; 0 uses document density; pass 1.0 for unit-density baseline comparison)",
         "inertia_convention": "string (optional, mass_properties only — 'solidworks_engineering' (default) | 'physics_iso')",
-        "bbox_mode": "string (optional, geometry only — 'auto' (default) | 'conservative' | 'tight')"
+        "bbox_mode": "string (optional, geometry only — 'auto' (default) | 'conservative' | 'tight')",
+        "rollback_budget_s": "number (optional, features mode only — rollback/AccessSelections time budget in seconds, 0 = default 25s cutoff, max 120)"
       }
     },
     "output": "→ see execution-response.json — results encoded in CadState.Features list. mass_properties/geometry: flat 'key=value' strings. edges: a single JSON string {edge_count, edges:[{i,start,end,mid}]} (closed/circular edges also carry length). faces: a single JSON string {face_count, faces:[{i, planar, area, normal?, point?}]} (normal/point only for planar faces). features: a single consolidated JSON string {feature_count, features[], equations[]} — sketches carry a summary (counts [+circle]); NO raw segments. sketch: a single JSON string {name, sketch:{counts, segments[]}, plane} for the one named sketch. feature_map: a single JSON string {feature_count, map:[{feature, type, suppressed?, delta:{faces,edges,vertices}, consumed_edges:[{mid,len}], created_faces:[{point, normal?, planar, area}]}]} — coords in meters rounded to 6 decimals; delta/consumed/created present only for unsuppressed solid-affecting features (sketches/ref geometry are listed name+type only)."
@@ -751,7 +752,8 @@
         "action": "string (required: 'suppress', 'unsuppress', 'delete', or 'rename')",
         "new_name": "string (required only for action='rename' — the new feature name)",
         "delete_absorbed": "boolean (optional, action='delete' only, default false — intentionally conservative vs delete_feature's default true so absorbed child sketches are preserved for reuse unless explicitly requested)",
-        "delete_children": "boolean (optional, action='delete' only, default false — also delete dependent downstream features)"
+        "delete_children": "boolean (optional, action='delete' only, default false — also delete dependent downstream features)",
+        "dry_run": "boolean (optional, action='delete'|'suppress' only, default false — return dependency preflight report without mutating the document)"
       }
     },
     "output": "→ see execution-response.json — CadState.Features[0] holds the (possibly renamed) feature name (delete works for any feature type incl. sketches); action='delete' also returns result_geometry body summary (body_count / surface_body_count)"
@@ -764,7 +766,8 @@
       "params": {
         "feature_name": "string (required — exact feature-tree name)",
         "delete_absorbed": "boolean (optional, default true — delete absorbed child sketches for complete cleanup; contrasts intentionally with edit_feature(action='delete') which defaults to false)",
-        "delete_children": "boolean (optional, default false — delete dependent downstream features)"
+        "delete_children": "boolean (optional, default false — delete dependent downstream features)",
+        "dry_run": "boolean (optional, default false — return dependency preflight report without mutating the document)"
       }
     },
     "output": "→ see execution-response.json — CadState.Features[0] = 'deleted=<name>'"
@@ -1185,7 +1188,8 @@
         "add_constraints": "boolean (optional, default true — add sketch constraints during CreateFeatures)",
         "allow_wizard_holes": "boolean (optional, default true — allow Hole Wizard recognition)",
         "allow_fail_creation": "boolean (optional, default false — fail-closed; do not create broken features silently)",
-        "document": "string (optional — title or full path of an open PART document)"
+        "document": "string (optional — title or full path of an open PART document)",
+        "rollback_to_feature": "string (optional — feature tree name to roll back right after before running recognition; restored to end on failure/no features created)"
       }
     },
     "output": "-> see execution-response.json - Features = [JSON {engine:'featureworks', status_hint:'COMPLETE'|'PARTIAL'|'NO_FEATURES_CREATED', recognized_count, native_feature_count, imported_feature_count, error_feature_count, native_features[], imported_features[], error_features[]}]"

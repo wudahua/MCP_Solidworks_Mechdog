@@ -6638,7 +6638,249 @@ namespace SolidworksExecution.Services
         // bumps state_version. RESOLVER PROBE (P1.3): suppress/delete CHANGE topology, so selectors or
         // coordinates captured earlier may no longer resolve — re-query with analyze_model afterwards.
         // -----------------------------------------------------------------------
-        // v0.4.0: delete_feature — remove a single named feature without discarding the whole document.
+        // v0.34.1: Dependency preflight (dry_run) + post-delete/suppress impact audit helpers.
+        private static bool IsImportedBaseBodyType(string ftype)
+        {
+            if (string.IsNullOrEmpty(ftype)) return false;
+            return ftype.IndexOf("Imported", StringComparison.OrdinalIgnoreCase) >= 0
+                || ftype.IndexOf("MBimport", StringComparison.OrdinalIgnoreCase) >= 0
+                || ftype.IndexOf("ImportBody", StringComparison.OrdinalIgnoreCase) >= 0
+                || ftype.IndexOf("SavedExtBody", StringComparison.OrdinalIgnoreCase) >= 0
+                || ftype.IndexOf("BaseBody", StringComparison.OrdinalIgnoreCase) >= 0
+                || ftype.IndexOf("Stock", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        private static JObject AnalyzeFeatureDependencies(IFeature targetFeat)
+        {
+            string targetName = targetFeat?.Name ?? "";
+            string targetType = targetFeat?.GetTypeName2() ?? "";
+            bool isImported = IsImportedBaseBodyType(targetType);
+
+            var directParents = new JArray();
+            try
+            {
+                object[] parents = targetFeat?.GetParents() as object[];
+                if (parents != null)
+                {
+                    var pSeen = new HashSet<string>(StringComparer.Ordinal);
+                    foreach (var po in parents)
+                    {
+                        var pf = po as IFeature;
+                        if (pf == null) continue;
+                        string pn = pf.Name ?? "";
+                        if (!string.IsNullOrEmpty(pn) && pSeen.Add(pn))
+                            directParents.Add(new JObject { ["name"] = pn, ["type"] = pf.GetTypeName2() ?? "" });
+                    }
+                }
+            }
+            catch { }
+
+            var directChildren = new JArray();
+            var transitiveChildren = new JArray();
+            var visited = new HashSet<string>(StringComparer.Ordinal) { targetName };
+            var queue = new Queue<IFeature>();
+            const int MaxTransitive = 500;
+
+            try
+            {
+                object[] children = targetFeat?.GetChildren() as object[];
+                if (children != null)
+                {
+                    foreach (var co in children)
+                    {
+                        var cf = co as IFeature;
+                        if (cf == null) continue;
+                        string cn = cf.Name ?? "";
+                        if (string.IsNullOrEmpty(cn)) continue;
+                        string ct = cf.GetTypeName2() ?? "";
+                        bool csupp = false;
+                        try { csupp = cf.IsSuppressed(); } catch { }
+                        directChildren.Add(new JObject { ["name"] = cn, ["type"] = ct, ["suppressed"] = csupp });
+                        if (visited.Add(cn))
+                        {
+                            queue.Enqueue(cf);
+                            if (transitiveChildren.Count < MaxTransitive)
+                                transitiveChildren.Add(new JObject { ["name"] = cn, ["type"] = ct, ["suppressed"] = csupp });
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            while (queue.Count > 0 && transitiveChildren.Count < MaxTransitive)
+            {
+                var cur = queue.Dequeue();
+                try
+                {
+                    object[] subChildren = cur.GetChildren() as object[];
+                    if (subChildren == null) continue;
+                    foreach (var co in subChildren)
+                    {
+                        var cf = co as IFeature;
+                        if (cf == null) continue;
+                        string cn = cf.Name ?? "";
+                        if (string.IsNullOrEmpty(cn) || !visited.Add(cn)) continue;
+                        string ct = cf.GetTypeName2() ?? "";
+                        bool csupp = false;
+                        try { csupp = cf.IsSuppressed(); } catch { }
+                        if (transitiveChildren.Count < MaxTransitive)
+                            transitiveChildren.Add(new JObject { ["name"] = cn, ["type"] = ct, ["suppressed"] = csupp });
+                        queue.Enqueue(cf);
+                    }
+                }
+                catch { }
+            }
+
+            int tcCount = transitiveChildren.Count;
+            string riskLevel = (isImported && tcCount > 0) || tcCount >= 5
+                ? "HIGH"
+                : (tcCount > 0 ? "MEDIUM" : "LOW");
+
+            var report = new JObject
+            {
+                ["feature_name"] = targetName,
+                ["feature_type"] = targetType,
+                ["is_imported_basebody"] = isImported,
+                ["direct_parents"] = directParents,
+                ["direct_children"] = directChildren,
+                ["transitive_children_count"] = tcCount,
+                ["transitive_children"] = transitiveChildren,
+                ["risk_level"] = riskLevel
+            };
+            if (isImported && tcCount > 0)
+            {
+                report["rebind_note"] =
+                    "SolidWorks does NOT auto-rebind persistent downstream B-Rep face/edge IDs when deleting an imported BaseBody in place. " +
+                    "Prefer isolating the BaseBody (rollback + save_body_as_part) or rebuilding parametrically via IR stitch instead of deleting in place.";
+            }
+            return report;
+        }
+
+        private class DeleteAuditSnapshot
+        {
+            public int SolidBodyCount;
+            public int SurfaceBodyCount;
+            public double Volume;
+            public double Area;
+            public bool HasMass;
+            public Dictionary<string, int> ErrorFeatures = new Dictionary<string, int>(StringComparer.Ordinal);
+            public HashSet<string> SuppressedFeatures = new HashSet<string>(StringComparer.Ordinal);
+        }
+
+        private static DeleteAuditSnapshot CaptureDeleteAuditSnapshot(IModelDoc2 modelDoc)
+        {
+            var snap = new DeleteAuditSnapshot();
+            try
+            {
+                var pd = modelDoc as IPartDoc;
+                if (pd != null)
+                {
+                    var sb = pd.GetBodies2((int)swBodyType_e.swSolidBody, true) as object[];
+                    var sh = pd.GetBodies2((int)swBodyType_e.swSheetBody, true) as object[];
+                    snap.SolidBodyCount = sb?.Length ?? 0;
+                    snap.SurfaceBodyCount = sh?.Length ?? 0;
+                }
+            }
+            catch { }
+            try
+            {
+                int ms = 0;
+                object raw = GetMassPropertiesHigherAccuracy(modelDoc, ref ms);
+                double[] d = raw as double[];
+                if (d == null && raw is object[] oa) d = Array.ConvertAll(oa, o => Convert.ToDouble(o));
+                if (d != null && d.Length >= 5)
+                {
+                    snap.Volume = d[3];
+                    snap.Area = d[4];
+                    snap.HasMass = true;
+                }
+            }
+            catch { }
+            try
+            {
+                var f = modelDoc.FirstFeature() as IFeature;
+                int guard = 0;
+                while (f != null && guard++ < 5000)
+                {
+                    string fn = f.Name ?? "";
+                    if (!string.IsNullOrEmpty(fn))
+                    {
+                        try { if (f.IsSuppressed()) snap.SuppressedFeatures.Add(fn); } catch { }
+                        try
+                        {
+                            bool isWarn = false;
+                            int ec = f.GetErrorCode2(out isWarn);
+                            if (ec != 0 && !isWarn) snap.ErrorFeatures[fn] = ec;
+                        }
+                        catch { }
+                    }
+                    f = f.GetNextFeature() as IFeature;
+                }
+            }
+            catch { }
+            return snap;
+        }
+
+        private static JObject BuildDeleteImpactAudit(DeleteAuditSnapshot before, DeleteAuditSnapshot after, JObject depReport)
+        {
+            bool bodySplit = before.SolidBodyCount > 0 && after.SolidBodyCount > before.SolidBodyCount;
+            double volDeltaPct = (before.HasMass && after.HasMass && Math.Abs(before.Volume) > 1e-12)
+                ? Math.Round((after.Volume - before.Volume) / before.Volume * 100.0, 4)
+                : 0.0;
+            double areaDeltaPct = (before.HasMass && after.HasMass && Math.Abs(before.Area) > 1e-12)
+                ? Math.Round((after.Area - before.Area) / before.Area * 100.0, 4)
+                : 0.0;
+
+            var newErrs = new JArray();
+            foreach (var kv in after.ErrorFeatures)
+            {
+                if (!before.ErrorFeatures.ContainsKey(kv.Key))
+                    newErrs.Add(new JObject { ["name"] = kv.Key, ["error_code"] = kv.Value });
+            }
+            var newSupp = new JArray();
+            foreach (var fn in after.SuppressedFeatures)
+            {
+                if (!before.SuppressedFeatures.Contains(fn))
+                    newSupp.Add(fn);
+            }
+
+            bool damage = bodySplit || newErrs.Count > 0;
+            var warnParts = new List<string>();
+            if (bodySplit)
+                warnParts.Add($"solid body split ({before.SolidBodyCount}->{after.SolidBodyCount})");
+            if (newErrs.Count > 0)
+                warnParts.Add($"{newErrs.Count} new error feature(s)");
+            if (Math.Abs(volDeltaPct) >= 1.0 && before.HasMass && after.HasMass)
+                warnParts.Add($"volume_delta={volDeltaPct}%");
+
+            string warning = damage
+                ? $"Downstream damage detected after structural edit: {string.Join(", ", warnParts)}."
+                : null;
+
+            var audit = new JObject
+            {
+                ["body_count_before"] = before.SolidBodyCount,
+                ["body_count_after"] = after.SolidBodyCount,
+                ["surface_body_count_before"] = before.SurfaceBodyCount,
+                ["surface_body_count_after"] = after.SurfaceBodyCount,
+                ["body_split_detected"] = bodySplit,
+                ["volume_before"] = before.HasMass ? (JToken)Math.Round(before.Volume, 12) : JValue.CreateNull(),
+                ["volume_after"] = after.HasMass ? (JToken)Math.Round(after.Volume, 12) : JValue.CreateNull(),
+                ["volume_delta_pct"] = before.HasMass && after.HasMass ? (JToken)volDeltaPct : JValue.CreateNull(),
+                ["area_before"] = before.HasMass ? (JToken)Math.Round(before.Area, 9) : JValue.CreateNull(),
+                ["area_after"] = after.HasMass ? (JToken)Math.Round(after.Area, 9) : JValue.CreateNull(),
+                ["area_delta_pct"] = before.HasMass && after.HasMass ? (JToken)areaDeltaPct : JValue.CreateNull(),
+                ["new_error_features"] = newErrs,
+                ["newly_suppressed_features"] = newSupp,
+                ["downstream_damage_detected"] = damage,
+                ["dependencies"] = depReport
+            };
+            if (warning != null)
+                audit["warning"] = warning;
+            return audit;
+        }
+
+        // v0.4.0 + v0.34.1: delete_feature — remove a single named feature with optional dry_run preflight & impact audit.
         public ExecutionResponse DeleteFeature(ToolRequest request)
         {
             if (_guard.IsDuplicate(request.OperationId))
@@ -6658,6 +6900,7 @@ namespace SolidworksExecution.Services
                 string featureName = (p?.Value<string>("feature_name") ?? "").Trim();
                 bool deleteAbsorbed = p?.Value<bool?>("delete_absorbed") ?? true;
                 bool deleteChildren = p?.Value<bool?>("delete_children") ?? false;
+                bool dryRun = p?.Value<bool?>("dry_run") ?? false;
                 if (string.IsNullOrEmpty(featureName))
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "MISSING_PARAMETER", "feature_name is required (exact feature tree name).");
@@ -6671,6 +6914,33 @@ namespace SolidworksExecution.Services
                 if (feat == null)
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "FEATURE_NOT_FOUND", $"Feature '{featureName}' not found in active document.");
+
+                var depReport = AnalyzeFeatureDependencies(feat);
+                if (dryRun)
+                {
+                    int curVer = _guard.GetCurrentStateVersion();
+                    return new ExecutionResponse
+                    {
+                        OperationId = request.OperationId,
+                        Status = "COMPLETED",
+                        Verified = true,
+                        StateVersion = curVer,
+                        CadState = new CadState
+                        {
+                            StateVersion = curVer,
+                            ActiveDocument = modelDoc.GetTitle(),
+                            ActiveDocumentPath = modelDoc.GetPathName(),
+                            DocumentType = GetDocTypeString(modelDoc),
+                            ActiveSketch = null,
+                            Features = new List<string> { $"dry_run={featureName}" },
+                            Dimensions = new List<string>()
+                        },
+                        ResultGeometry = depReport,
+                        Error = null
+                    };
+                }
+
+                var beforeSnap = CaptureDeleteAuditSnapshot(modelDoc);
 
                 modelDoc.ClearSelection2(true);
                 if (!feat.Select2(false, 0))
@@ -6687,22 +6957,31 @@ namespace SolidworksExecution.Services
                         "DELETE_FAILED", $"DeleteSelection2 returned false for feature '{featureName}'. If it has child features, pass delete_children=true.");
 
                 modelDoc.EditRebuild3();
+                var afterSnap = CaptureDeleteAuditSnapshot(modelDoc);
+                var audit = BuildDeleteImpactAudit(beforeSnap, afterSnap, depReport);
+                bool damage = audit.Value<bool>("downstream_damage_detected");
+                var featList = new List<string> { $"deleted={featureName}" };
+                if (damage)
+                    featList.Add("DAMAGE_WARNING=" + audit.Value<string>("warning"));
+
+                int newVer = _guard.GetCurrentStateVersion() + 1;
                 var response = new ExecutionResponse
                 {
                     OperationId = request.OperationId,
                     Status = "COMPLETED",
-                    Verified = true,
-                    StateVersion = _guard.GetCurrentStateVersion() + 1,
+                    Verified = !damage,
+                    StateVersion = newVer,
                     CadState = new CadState
                     {
-                        StateVersion = _guard.GetCurrentStateVersion() + 1,
+                        StateVersion = newVer,
                         ActiveDocument = modelDoc.GetTitle(),
                         ActiveDocumentPath = modelDoc.GetPathName(),
                         DocumentType = GetDocTypeString(modelDoc),
                         ActiveSketch = null,
-                        Features = new List<string> { $"deleted={featureName}" },
+                        Features = featList,
                         Dimensions = new List<string>()
                     },
+                    ResultGeometry = audit,
                     Error = null
                 };
                 _guard.RegisterCompleted(request.OperationId, response);
@@ -6739,6 +7018,7 @@ namespace SolidworksExecution.Services
                 string featureName = p != null ? p.Value<string>("feature_name") : null;
                 string action = ((p != null ? p.Value<string>("action") : null) ?? "").ToLowerInvariant();
                 string newName = p != null ? p.Value<string>("new_name") : null;
+                bool dryRun = p?.Value<bool?>("dry_run") ?? false;
 
                 if (string.IsNullOrEmpty(featureName))
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
@@ -6763,6 +7043,33 @@ namespace SolidworksExecution.Services
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "FEATURE_NOT_FOUND",
                         $"Feature '{featureName}' not found. Available features: [{string.Join(", ", allNames)}].");
+
+                bool auditAction = (action == "delete" || action == "suppress");
+                JObject depReport = auditAction ? AnalyzeFeatureDependencies(feature) : null;
+                if (dryRun && auditAction)
+                {
+                    int curVer = _guard.GetCurrentStateVersion();
+                    return new ExecutionResponse
+                    {
+                        OperationId = request.OperationId,
+                        Status = "COMPLETED",
+                        Verified = true,
+                        StateVersion = curVer,
+                        CadState = new CadState
+                        {
+                            StateVersion = curVer,
+                            ActiveDocument = modelDoc.GetTitle(),
+                            DocumentType = DocumentTypeName(modelDoc),
+                            ActiveSketch = null,
+                            Features = new List<string> { $"dry_run={action}:{featureName}" },
+                            Dimensions = new List<string>()
+                        },
+                        ResultGeometry = depReport,
+                        Error = null
+                    };
+                }
+
+                DeleteAuditSnapshot beforeSnap = auditAction ? CaptureDeleteAuditSnapshot(modelDoc) : null;
 
                 string resultName = featureName;
                 switch (action)
@@ -6813,22 +7120,37 @@ namespace SolidworksExecution.Services
                 modelDoc.EditRebuild3(); // commit so analyze_model/verify_state reflect the edit
                 ExecLog.Write($"edit_feature: {action} '{featureName}'" + (action == "rename" ? $" -> '{newName}'" : ""));
 
+                JObject resultGeom = action == "delete" ? BuildBodySummary(modelDoc) : null;
+                bool damage = false;
+                var featList = action == "delete" ? new List<string>() : new List<string> { resultName };
+                if (auditAction && beforeSnap != null)
+                {
+                    var afterSnap = CaptureDeleteAuditSnapshot(modelDoc);
+                    var audit = BuildDeleteImpactAudit(beforeSnap, afterSnap, depReport);
+                    damage = audit.Value<bool>("downstream_damage_detected");
+                    if (resultGeom == null) resultGeom = new JObject();
+                    resultGeom["impact_audit"] = audit;
+                    if (damage)
+                        featList.Add("DAMAGE_WARNING=" + audit.Value<string>("warning"));
+                }
+
+                int newVer = _guard.GetCurrentStateVersion() + 1;
                 var response = new ExecutionResponse
                 {
                     OperationId = request.OperationId,
                     Status = "COMPLETED",
-                    Verified = true,
-                    StateVersion = _guard.GetCurrentStateVersion() + 1,
+                    Verified = !damage,
+                    StateVersion = newVer,
                     CadState = new CadState
                     {
-                        StateVersion = _guard.GetCurrentStateVersion() + 1,
+                        StateVersion = newVer,
                         ActiveDocument = modelDoc.GetTitle(),
                         DocumentType = DocumentTypeName(modelDoc),
                         ActiveSketch = null,
-                        Features = action == "delete" ? new List<string>() : new List<string> { resultName },
+                        Features = featList,
                         Dimensions = new List<string>()
                     },
-                    ResultGeometry = action == "delete" ? BuildBodySummary(modelDoc) : null,
+                    ResultGeometry = resultGeom,
                     Error = null
                 };
 

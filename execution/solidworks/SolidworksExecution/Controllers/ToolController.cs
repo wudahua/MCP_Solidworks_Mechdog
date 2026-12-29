@@ -63,6 +63,13 @@ namespace SolidworksExecution.Controllers
             string busyTool;
             double busyElapsed;
             int queueDepth;
+            try
+            {
+                var modalDialogs = SolidWorksService.InspectModalDialogs();
+                info["modal_dialog_blocking"] = modalDialogs.Count > 0;
+                info["modal_dialogs"] = modalDialogs;
+            }
+            catch { }
             if (StaExecutor.Instance.TryGetBusyStatus(out busyTool, out busyElapsed, out queueDepth))
             {
                 info["busy"] = true;
