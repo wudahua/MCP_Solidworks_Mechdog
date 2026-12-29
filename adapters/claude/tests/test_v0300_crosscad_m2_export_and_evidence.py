@@ -200,9 +200,15 @@ class TestV0300CrossCadM2ExportAndEvidence(unittest.TestCase):
         cc_root = pathlib.Path(r"D:\CrossCAD-IR\CrossCAD-IR")
         if not (cc_root / "conformance" / "manifest.json").is_file():
             self.skipTest("local D:\\CrossCAD-IR\\CrossCAD-IR not present")
+        prev_cwd = os.getcwd()
+        prev_pypath = os.environ.get("PYTHONPATH")
+        cc_src = str(cc_root)
+        if (cc_root / "crosscad_ir").is_dir():
+            if cc_src not in sys.path:
+                sys.path.insert(0, cc_src)
+            os.environ["PYTHONPATH"] = cc_src if not prev_pypath else (cc_src + os.pathsep + prev_pypath)
         from crosscad_ir import conformance as cc_conf
         adapter_script = REPO / "adapters" / "claude" / "crosscad_adapter.py"
-        prev_cwd = os.getcwd()
         try:
             os.chdir(str(cc_root))
             rep = cc_conf.run_conformance(
@@ -213,6 +219,10 @@ class TestV0300CrossCadM2ExportAndEvidence(unittest.TestCase):
             )
         finally:
             os.chdir(prev_cwd)
+            if prev_pypath is None:
+                os.environ.pop("PYTHONPATH", None)
+            else:
+                os.environ["PYTHONPATH"] = prev_pypath
         self.assertTrue(rep["ok"], rep)
         self.assertGreaterEqual(rep["passed"], 7)
 

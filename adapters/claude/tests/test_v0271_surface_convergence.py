@@ -90,7 +90,7 @@ class TestV0271SurfaceConvergence(unittest.TestCase):
         src = COMPILER_PY.read_text(encoding="utf-8")
         self.assertIn("surface_offset_sliver_upgrade", src)
         self.assertIn("cur_area < 1.5e-5", src)
-        self.assertIn("best_up_d, best_up_i, best_up_a = 0.006, None, 0.0", src)
+        self.assertIn("best_up_d, best_up_i, best_up_a =", src)
         self.assertIn("fa < 5.0 * cur_area or fa < 1.5e-4", src)
 
     def test_tool_schema_documents_offset_direction(self):

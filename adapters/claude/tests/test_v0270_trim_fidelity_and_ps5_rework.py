@@ -134,13 +134,13 @@ class TestV0270TrimFidelityAndPS5Rework(unittest.TestCase):
         self.assertIn("ballooned", src)
         # Split body bystander isolation
         self.assertIn("splitHiddenBystanderNames", src)
-        # Knit multi-body sibling expansion restricted to construction features (never MirrorPattern)
-        self.assertIn("isMultiContourSurfK", src)
+        # Knit multi-body sibling expansion / partner-aware disambiguation
+        self.assertIn("perInputCands", src)
         # Multi-construction-line surface_revolve explicit contour selection (Mark=4)
         self.assertIn("selDataProf.Mark = 4", src)
         self.assertIn("multi-construction-line sketch", src)
-        # Mirror primary-half symmetry sweep when partial resolution misses shells
-        self.assertIn("mirroredSelNames.Count < bodyArr.Count", src)
+        # Mirror primary-half connected-subshell BFS & multi-body resolution
+        self.assertIn("openEdgeSamplesWithFaces", src)
         # MoveFace micro-offset reversed retry & multi-sheet pass-through
         self.assertIn("move_face: micro-offset", src)
         # DeleteBody large-shell protection in Pass 2 geometric anchor fallback
@@ -177,7 +177,7 @@ class TestV0270TrimFidelityAndPS5Rework(unittest.TestCase):
         self.assertEqual(ops[0].params["num_copies"], 3)
         src = SURFACE_CS.read_text(encoding="utf-8")
         self.assertIn("selectedAnySheetFace", src)
-        self.assertIn("bfo is IFeature bff && string.Equals(bff.Name, tBasePref", src)
+        self.assertIn("string.Equals(bff.Name, tBasePref", src)
         # Inverted-polarity PostTrimSurface retry & multi-pick / multi-body Fallback 4
         self.assertIn("PostTrimSurface inverted-remove fallback", src)
         self.assertIn("multi-pick SplitLine+DeleteFace fallback", src)

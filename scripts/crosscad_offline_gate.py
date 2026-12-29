@@ -267,6 +267,10 @@ COMMANDS: list[tuple[str, list[str]]] = [
         "helix_sweep_and_readback_v0350",
         [str(ROOT / "adapters/claude/tests/test_v0350_helix_sweep_and_readback.py")],
     ),
+    (
+        "surface_convergence_v0350",
+        [str(ROOT / "adapters/claude/tests/test_v0350_surface_convergence.py")],
+    ),
 ]
 
 

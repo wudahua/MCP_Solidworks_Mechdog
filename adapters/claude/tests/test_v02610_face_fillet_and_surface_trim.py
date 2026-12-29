@@ -100,7 +100,7 @@ class TestV02610FaceFilletAndSurfaceTrim(unittest.TestCase):
         self.assertIn("resolvedToolBodyName", surf_cs)
         self.assertIn("sheet-tool SplitLineIntersect fallback", surf_cs)
         self.assertIn("parsedPickPtsForFilter", surf_cs)
-        self.assertIn("Track in-place renamed sheet bodies (e.g. Surface-Sweep -> Trim/DeleteFace/Extend)", surf_cs)
+        self.assertIn("Track in-place renamed", surf_cs)
         self.assertIn("try Swapped D2-as-D1", surf_cs)
 
         feat_cs = (ROOT / "execution/solidworks/SolidworksExecution/Services/SolidWorksService.Features.cs").read_text(encoding="utf-8")

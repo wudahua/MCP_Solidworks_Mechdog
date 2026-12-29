@@ -623,10 +623,19 @@ def _feature_type_matches_node(node_type, feat_type):
     return any(tok in ft for tok in accepted)
 
 
+def _base_feat_name(name):
+    s = str(name or "").strip()
+    if s.endswith("]"):
+        lb = s.rfind("[")
+        if lb > 0 and s[lb + 1:-1].isdigit():
+            return s[:lb]
+    return s
+
+
 def _compute_trailing_unaccounted(live_features, claimed_names, allow_skip_leading_defaults=False):
     if not live_features:
         return []
-    claimed = {str(n) for n in claimed_names if n}
+    claimed = {str(n) for n in claimed_names if n} | {_base_feat_name(n) for n in claimed_names if n}
     last_claimed_idx = -1
     for i, feat in enumerate(live_features):
         fname = feat.get("name") if isinstance(feat, dict) else None
@@ -1407,10 +1416,36 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                 live_features = probe.get("features") or []
                 if not is_assembly_graph and node_features:
                     live_names = {str(f.get("name")) for f in live_features if isinstance(f, dict) and f.get("name")}
+                    _ABSORBABLE_SURFACE_TYPES = {
+                        "ruled_surface", "untrim_surface", "trim_surface",
+                        "surface_offset", "surface_extend", "knit_surface",
+                        "delete_face", "split_body",
+                    }
+                    last_feat_nm = node_features.get(last_completed_id) if last_completed_id else None
+                    last_feat_alive = bool(
+                        last_feat_nm
+                        and (str(last_feat_nm) in live_names or _base_feat_name(last_feat_nm) in live_names)
+                    )
+                    present_cnt = sum(
+                        1 for fv in node_features.values()
+                        if fv and (str(fv) in live_names or _base_feat_name(fv) in live_names)
+                    )
+                    allow_absorbed_surface = (
+                        last_feat_alive
+                        and len(node_features) >= 4
+                        and present_cnt >= int(0.9 * len(node_features))
+                    )
                     missing_refs = [
                         (nid_k, fname_v)
                         for nid_k, fname_v in node_features.items()
-                        if fname_v and str(fname_v) not in live_names
+                        if fname_v
+                        and str(fname_v) not in live_names
+                        and _base_feat_name(fname_v) not in live_names
+                        and not (
+                            allow_absorbed_surface
+                            and nid_k != last_completed_id
+                            and node_types.get(nid_k) in _ABSORBABLE_SURFACE_TYPES
+                        )
                     ]
                     if missing_refs:
                         result.status = "FAILED"
@@ -1554,20 +1589,35 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                                 result.final_state_version = sv
                                 return result
                     elif trailing:
-                        # No matching pending_node recorded, yet model has extra trailing features after last_completed_id
-                        result.status = "FAILED"
-                        result.resume_from_node = nodes[start_idx].get("id") if start_idx < len(nodes) else None
-                        result.error = {
-                            "code": "RESUME_UNSAFE",
-                            "message": (
-                                "model contains unaccounted trailing feature(s) %s after last_completed_feature=%s; "
-                                "refusing duplicate replay" % (trailing_names, last_known_feat)
-                            ),
-                            "unaccounted_features": trailing_names,
-                            "last_completed_feature": last_known_feat,
+                        # When pending_node is null (cleanly completed checkpoint), composite surfacing ops
+                        # (e.g. mutual trim deleting un-picked tool bodies via DeleteBody) may record the
+                        # primary body/split feature while leaving internal cleanup sub-features after it.
+                        _CLEAN_INTERNAL_SUBFEATURE_TYPES = {
+                            "DeleteBody", "SewRefSurface", "DelFace", "PLine",
+                            "RefPlane", "3DProfileFeature", "ProfileFeature",
                         }
-                        result.final_state_version = sv
-                        return result
+                        if not pending_node_id and all(
+                            str(tf.get("type") or "") in _CLEAN_INTERNAL_SUBFEATURE_TYPES for tf in trailing
+                        ):
+                            result.warnings.append(
+                                "resume accepted %d internal surfacing sub-feature(s) %s after clean checkpoint '%s'"
+                                % (len(trailing), trailing_names, last_known_feat)
+                            )
+                        else:
+                            # No matching pending_node recorded, yet model has extra trailing features after last_completed_id
+                            result.status = "FAILED"
+                            result.resume_from_node = nodes[start_idx].get("id") if start_idx < len(nodes) else None
+                            result.error = {
+                                "code": "RESUME_UNSAFE",
+                                "message": (
+                                    "model contains unaccounted trailing feature(s) %s after last_completed_feature=%s; "
+                                    "refusing duplicate replay" % (trailing_names, last_known_feat)
+                                ),
+                                "unaccounted_features": trailing_names,
+                                "last_completed_feature": last_known_feat,
+                            }
+                            result.final_state_version = sv
+                            return result
 
             if start_idx >= len(nodes) and not resume_pending_node:
                 result.status = "COMPLETED"
@@ -3146,30 +3196,40 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
                     fi, _info = resolve_face_by_anchor(port, state_version, anc, node_id=node.get("id"), allow_nearest_non_planar=True)
                     cur_area = (_info.get("area") if isinstance(_info, dict) else None)
                     near = anc.get("near") if isinstance(anc, dict) else None
-                    if cur_area is not None and cur_area < 1.5e-5 and isinstance(near, list) and len(near) >= 3:
+                    if (not node.get("surface")) and cur_area is not None and cur_area < 1.5e-5 and isinstance(near, list) and len(near) >= 3:
                         try:
                             if _fdata_cache is None:
                                 from .resolver import _analyze_payload
                                 _fdata_cache = _analyze_payload(port, state_version, "faces", node.get("id"), "surface_offset_sliver_upgrade")
                             flist = _fdata_cache.get("faces") or []
-                            best_up_d, best_up_i, best_up_a = 0.006, None, 0.0
+                            anc_n = anc.get("normal") if isinstance(anc, dict) else None
+                            cur_n = _info.get("normal") if isinstance(_info, dict) else None
+                            ref_n = anc_n if (isinstance(anc_n, list) and len(anc_n) >= 3) else (cur_n if (isinstance(cur_n, list) and len(cur_n) >= 3) else None)
+                            best_up_d, best_up_i, best_up_a = 0.004, None, 0.0
                             for f in flist:
                                 fa = f.get("area") or 0.0
                                 if fa < 5.0 * cur_area or fa < 1.5e-4:
+                                    continue
+                                if ref_n is not None and isinstance(f.get("normal"), list) and len(f["normal"]) >= 3:
+                                    fn = f["normal"]
+                                    if (fn[0] * ref_n[0] + fn[1] * ref_n[1] + fn[2] * ref_n[2]) < 0.5:
+                                        continue
+                                pt = f.get("point") or f.get("centroid")
+                                if not (isinstance(pt, list) and len(pt) >= 3):
+                                    continue
+                                pt_d = ((pt[0] - near[0]) ** 2 + (pt[1] - near[1]) ** 2 + (pt[2] - near[2]) ** 2) ** 0.5
+                                if pt_d > 0.015:
                                     continue
                                 bb = f.get("bbox")
                                 if isinstance(bb, list) and len(bb) >= 6:
                                     cx = max(bb[0], min(near[0], bb[3]))
                                     cy = max(bb[1], min(near[1], bb[4]))
                                     cz = max(bb[2], min(near[2], bb[5]))
-                                    d = ((cx - near[0]) ** 2 + (cy - near[1]) ** 2 + (cz - near[2]) ** 2) ** 0.5
+                                    d = ((cx - near[0]) ** 2 + (cy - near[1]) ** 2 + (cz - near[2]) ** 2) ** 0.5 + 0.1 * pt_d
                                 else:
-                                    pt = f.get("point") or f.get("centroid")
-                                    if not (isinstance(pt, list) and len(pt) >= 3):
-                                        continue
                                     if abs(pt[1] - near[1]) > 0.002:
                                         continue
-                                    d = ((pt[0] - near[0]) ** 2 + (pt[1] - near[1]) ** 2 + (pt[2] - near[2]) ** 2) ** 0.5
+                                    d = pt_d
                                 if d < best_up_d or (abs(d - best_up_d) < 1e-4 and fa > best_up_a):
                                     best_up_d, best_up_i, best_up_a = d, int(f.get("i", -1)), fa
                             if best_up_i is not None and best_up_i >= 0:
@@ -3180,17 +3240,23 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
                         fidx_list.append(fi)
                 except FeatureError:
                     pass
-            if not fidx_list and not node.get("surface"):
+            if not fidx_list:
                 try:
                     from .resolver import _analyze_payload
                     fdata = _analyze_payload(port, state_version, "faces", node.get("id"), "surface_offset_nearest_face")
                     flist = fdata.get("faces") or []
+                    max_snap = 0.025 if node.get("surface") else 0.15
                     for anc in node["face_anchors"]:
                         near = anc.get("near") if isinstance(anc, dict) else None
                         if not (isinstance(near, list) and len(near) >= 3):
                             continue
-                        best_d, best_i = 0.15, None
+                        anc_n = anc.get("normal") if isinstance(anc, dict) else None
+                        best_d, best_i = max_snap, None
                         for f in flist:
+                            if isinstance(anc_n, list) and len(anc_n) >= 3 and isinstance(f.get("normal"), list) and len(f["normal"]) >= 3:
+                                fn = f["normal"]
+                                if (fn[0] * anc_n[0] + fn[1] * anc_n[1] + fn[2] * anc_n[2]) < -0.25:
+                                    continue
                             bb = f.get("bbox")
                             if isinstance(bb, list) and len(bb) >= 6:
                                 cx = max(bb[0], min(near[0], bb[3]))
@@ -3358,10 +3424,20 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
                 vx, vy, vz = c1[0] - c0[0], c1[1] - c0[1], c1[2] - c0[2]
                 vlen2 = vx * vx + vy * vy + vz * vz
                 if vlen2 > 1e-8:
-                    proj = [((c[0] - c0[0]) * vx + (c[1] - c0[1]) * vy + (c[2] - c0[2]) * vz) for c in cents]
-                    if any(proj[i] > proj[i + 1] + 1e-9 for i in range(len(proj) - 1)):
-                        order = sorted(range(len(raw_pids)), key=lambda i: proj[i])
-                        raw_pids = [raw_pids[i] for i in order]
+                    # Do NOT linearly sort radial/horseshoe collar profiles (e.g. 5 profiles wrapping
+                    # 320 deg around an analog stick dome) whose transverse deviation exceeds 0.35 * span.
+                    max_perp2 = 0.0
+                    for cc in cents:
+                        t_p = ((cc[0] - c0[0]) * vx + (cc[1] - c0[1]) * vy + (cc[2] - c0[2]) * vz) / vlen2
+                        px = (cc[0] - c0[0]) - t_p * vx
+                        py = (cc[1] - c0[1]) - t_p * vy
+                        pz = (cc[2] - c0[2]) - t_p * vz
+                        max_perp2 = max(max_perp2, px * px + py * py + pz * pz)
+                    if max_perp2 <= 0.1225 * vlen2:
+                        proj = [((c[0] - c0[0]) * vx + (c[1] - c0[1]) * vy + (c[2] - c0[2]) * vz) for c in cents]
+                        if any(proj[i] > proj[i + 1] + 1e-9 for i in range(len(proj) - 1)):
+                            order = sorted(range(len(raw_pids)), key=lambda i: proj[i])
+                            raw_pids = [raw_pids[i] for i in order]
 
         p_names = []
         for pid in raw_pids:
@@ -3421,18 +3497,26 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
                 if best_d2 > 1e-8:
                     c0, c1 = d2_cents[best_pair[0]], d2_cents[best_pair[1]]
                     vx, vy, vz = c1[0] - c0[0], c1[1] - c0[1], c1[2] - c0[2]
-                    proj = [((c[0] - c0[0]) * vx + (c[1] - c0[1]) * vy + (c[2] - c0[2]) * vz) for c in d2_cents]
-                    order = sorted(range(len(raw_d2_ids)), key=lambda i: proj[i])
-                    # If direction2_edges are appended after direction2_curves, orient so the end closest to direction2_edges[0] is last
-                    d2e_ancs = node.get("direction2_edges") or []
-                    if d2e_ancs and isinstance(d2e_ancs[0], dict) and isinstance(d2e_ancs[0].get("near"), list) and len(d2e_ancs[0]["near"]) == 3:
-                        en = d2e_ancs[0]["near"]
-                        ca, cb = d2_cents[order[0]], d2_cents[order[-1]]
-                        da = (ca[0] - en[0]) ** 2 + (ca[1] - en[1]) ** 2 + (ca[2] - en[2]) ** 2
-                        db = (cb[0] - en[0]) ** 2 + (cb[1] - en[1]) ** 2 + (cb[2] - en[2]) ** 2
-                        if da < db:
-                            order.reverse()
-                    raw_d2_ids = [raw_d2_ids[i] for i in order]
+                    max_d2_perp2 = 0.0
+                    for cc in d2_cents:
+                        t_p = ((cc[0] - c0[0]) * vx + (cc[1] - c0[1]) * vy + (cc[2] - c0[2]) * vz) / best_d2
+                        px = (cc[0] - c0[0]) - t_p * vx
+                        py = (cc[1] - c0[1]) - t_p * vy
+                        pz = (cc[2] - c0[2]) - t_p * vz
+                        max_d2_perp2 = max(max_d2_perp2, px * px + py * py + pz * pz)
+                    if max_d2_perp2 <= 0.1225 * best_d2:
+                        proj = [((c[0] - c0[0]) * vx + (c[1] - c0[1]) * vy + (c[2] - c0[2]) * vz) for c in d2_cents]
+                        order = sorted(range(len(raw_d2_ids)), key=lambda i: proj[i])
+                        # If direction2_edges are appended after direction2_curves, orient so the end closest to direction2_edges[0] is last
+                        d2e_ancs = node.get("direction2_edges") or []
+                        if d2e_ancs and isinstance(d2e_ancs[0], dict) and isinstance(d2e_ancs[0].get("near"), list) and len(d2e_ancs[0]["near"]) == 3:
+                            en = d2e_ancs[0]["near"]
+                            ca, cb = d2_cents[order[0]], d2_cents[order[-1]]
+                            da = (ca[0] - en[0]) ** 2 + (ca[1] - en[1]) ** 2 + (ca[2] - en[2]) ** 2
+                            db = (cb[0] - en[0]) ** 2 + (cb[1] - en[1]) ** 2 + (cb[2] - en[2]) ** 2
+                            if da < db:
+                                order.reverse()
+                        raw_d2_ids = [raw_d2_ids[i] for i in order]
 
         d2_names = None
         if raw_d2_ids:
@@ -4019,18 +4103,63 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
                                code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
         return lowering.lower_thicken(node, nm)
     if ntype == "mirror_body":
+        def _extract_node_point_hints(target_id, depth=0):
+            if depth > 4 or not isinstance(node_defs, dict):
+                return []
+            nd = node_defs.get(target_id)
+            if not isinstance(nd, dict):
+                return []
+            pts = []
+            for ek in ("edges", "faces", "face_anchors", "edge_anchors"):
+                for item in (nd.get(ek) or []):
+                    if isinstance(item, dict) and isinstance(item.get("near"), list) and len(item["near"]) >= 3:
+                        pts.append([float(item["near"][0]), float(item["near"][1]), float(item["near"][2])])
+                        if len(pts) >= 3:
+                            return pts
+            for fs in (nd.get("face_sets") or []):
+                if isinstance(fs, list):
+                    for item in fs:
+                        if isinstance(item, dict) and isinstance(item.get("near"), list) and len(item["near"]) >= 3:
+                            pts.append([float(item["near"][0]), float(item["near"][1]), float(item["near"][2])])
+                            if len(pts) >= 3:
+                                return pts
+            for pp in (nd.get("pick_points") or nd.get("keep_picks") or []):
+                if isinstance(pp, list) and len(pp) >= 3:
+                    pts.append([float(pp[0]), float(pp[1]), float(pp[2])])
+                    if len(pts) >= 3:
+                        return pts
+            for pk in ("surface", "main_body"):
+                pv = nd.get(pk)
+                if isinstance(pv, str):
+                    pts.extend(_extract_node_point_hints(pv, depth + 1))
+                    if len(pts) >= 3:
+                        return pts[:3]
+            for lk in ("surfaces", "surface_bodies", "bodies"):
+                for pv in (nd.get(lk) or []):
+                    if isinstance(pv, str):
+                        pts.extend(_extract_node_point_hints(pv, depth + 1))
+                        if len(pts) >= 3:
+                            return pts[:3]
+            return pts[:3]
+
         body_names = []
-        seen_mb = set()
+        body_point_hints = []
+        seen_exact = set()
+        has_any_defs = isinstance(node_defs, dict) and any(bid in node_defs for bid in node["bodies"])
         for bid in node["bodies"]:
             nm = node_features.get(bid)
-            if not nm:
+            hints = _extract_node_point_hints(bid) if has_any_defs else []
+            if not nm and not hints:
                 if len(node["bodies"]) > 1:
                     continue
                 raise FeatureError("mirror_body target '%s' has no recorded runtime body name" % bid,
                                    code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
-            if nm not in seen_mb:
-                seen_mb.add(nm)
-                body_names.append(nm)
+            key = (nm, tuple(tuple(p) for p in hints)) if hints else (nm, None)
+            if key in seen_exact:
+                continue
+            seen_exact.add(key)
+            body_names.append(nm or ("__hint_%s" % bid))
+            body_point_hints.append(hints)
         if not body_names:
             raise FeatureError("mirror_body targets %s have no recorded runtime body names" % node["bodies"],
                                code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
@@ -4041,7 +4170,10 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
             if not plane_name:
                 raise FeatureError("mirror_body ref_plane '%s' has no recorded runtime plane name" % rpid,
                                    code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
-        return lowering.lower_mirror_body(node, body_names, plane_name=plane_name)
+        return lowering.lower_mirror_body(
+            node, body_names, plane_name=plane_name,
+            body_point_hints=(body_point_hints if any(body_point_hints) else None),
+        )
     if ntype == "combine":
         mid = node["main_body"]
         main_nm = node_features.get(mid)

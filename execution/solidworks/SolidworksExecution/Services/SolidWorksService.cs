@@ -624,6 +624,9 @@ namespace SolidworksExecution.Services
                         $"Opened '{modelDoc.GetTitle()}' but could not make it the ACTIVE document " +
                         $"(active is '{nowActive?.GetTitle()}').");
 
+                if (nowActive is IPartDoc openedPartDoc)
+                    SeedBodyLineageFromPart(openedPartDoc);
+
                 var response = new ExecutionResponse
                 {
                     OperationId = request.OperationId,

@@ -3720,6 +3720,7 @@ namespace SolidworksExecution.Services
                             catch { }
                         }
                         bool ffPassedThrough = false;
+                        string ffPassBodyName = null;
                         if (ffFeat == null)
                         {
                             cleanupOrphanFillets("post_fail");
@@ -3731,13 +3732,15 @@ namespace SolidworksExecution.Services
                             var shFF = pdFF?.GetBodies2((int)swBodyType_e.swSheetBody, true) as object[];
                             if ((solFF == null || solFF.Length == 0) && shFF != null && shFF.Length >= 10)
                             {
-                                string ownNm = (set1Faces[0].GetBody() as IBody2)?.Name ?? "";
+                                string rawOwnNm = (set1Faces[0].GetBody() as IBody2)?.Name ?? "";
+                                if (!string.IsNullOrEmpty(rawOwnNm)) ffPassBodyName = rawOwnNm;
+                                string ownNm = rawOwnNm;
                                 int brkF = ownNm.IndexOf('[');
                                 if (brkF > 0) ownNm = ownNm.Substring(0, brkF);
                                 ffFeat = (!string.IsNullOrEmpty(ownNm) ? FindFeatureByName(modelDoc, ownNm, null) : null)
                                          ?? GetLastTopLevelFeature(modelDoc);
                                 ffPassedThrough = true;
-                                ExecLog.Write($"add_edge_feature face_fillet: unsolvable on multi-sheet part (r={rFace}, sheets={shFF.Length}), passing through -> {(ffFeat?.Name ?? "NULL")}");
+                                ExecLog.Write($"add_edge_feature face_fillet: unsolvable on multi-sheet part (r={rFace}, sheets={shFF.Length}), passing through -> {(ffPassBodyName ?? ffFeat?.Name ?? "NULL")}");
                             }
                         }
                         if (ffFeat == null)
@@ -3746,6 +3749,7 @@ namespace SolidworksExecution.Services
                                 stage: "create_edge_feature", selectedCount: totalSelFF, requiredCount: totalSelFF);
                         if (!ffPassedThrough)
                             modelDoc.EditRebuild3();
+                        string ffReportedName = (ffPassedThrough && !string.IsNullOrEmpty(ffPassBodyName)) ? ffPassBodyName : ffFeat.Name;
                         var ffResp = new ExecutionResponse
                         {
                             OperationId = request.OperationId,
@@ -3758,7 +3762,7 @@ namespace SolidworksExecution.Services
                                 ActiveDocument = modelDoc.GetTitle(),
                                 DocumentType = "PART",
                                 ActiveSketch = null,
-                                Features = new List<string> { ffFeat.Name, "mode=face", $"selected_faces={totalSelFF}" },
+                                Features = new List<string> { ffReportedName, "mode=face", $"selected_faces={totalSelFF}" },
                                 Dimensions = new List<string>()
                             },
                             Error = null
@@ -4878,8 +4882,26 @@ namespace SolidworksExecution.Services
                     }
                 }
 
+                string edgePassThroughBodyName = null;
                 if (feature == null && featureType == "fillet" && selectedEdgeIndices.Count > 0 && allEdges.Count > 0)
                 {
+                    Func<string> resolveFirstSelectedEdgeBodyName = () =>
+                    {
+                        foreach (int ei in selectedEdgeIndices)
+                        {
+                            if (ei < 0 || ei >= allEdges.Count || allEdges[ei] == null) continue;
+                            try
+                            {
+                                var adj = allEdges[ei].GetTwoAdjacentFaces2() as object[];
+                                if (adj != null)
+                                    foreach (var ao in adj)
+                                        if (ao is IFace2 af && af.GetBody() is IBody2 ab && !string.IsNullOrEmpty(ab.Name))
+                                            return ab.Name;
+                            }
+                            catch { }
+                        }
+                        return null;
+                    };
                     bool allLaminar = true;
                     foreach (int ei in selectedEdgeIndices)
                     {
@@ -4891,16 +4913,18 @@ namespace SolidworksExecution.Services
                     }
                     if (allLaminar)
                     {
+                        edgePassThroughBodyName = resolveFirstSelectedEdgeBodyName();
                         feature = GetLastTopLevelFeature(modelDoc);
-                        ExecLog.Write($"add_edge_feature: open laminar sheet edge(s) cannot be edge-filleted -> pass-through ({feature?.Name})");
+                        ExecLog.Write($"add_edge_feature: open laminar sheet edge(s) cannot be edge-filleted -> pass-through ({edgePassThroughBodyName ?? feature?.Name})");
                     }
                     else
                     {
                         var sheetBodiesCheck = (modelDoc as IPartDoc)?.GetBodies2((int)swBodyType_e.swSheetBody, false) as object[];
                         if (sheetBodiesCheck != null && sheetBodiesCheck.Length >= 20)
                         {
+                            edgePassThroughBodyName = resolveFirstSelectedEdgeBodyName();
                             feature = GetLastTopLevelFeature(modelDoc);
-                            ExecLog.Write($"add_edge_feature: large freeform multi-sheet ({sheetBodiesCheck.Length} sheets) cosmetic fillet kernel null -> pass-through ({feature?.Name})");
+                            ExecLog.Write($"add_edge_feature: large freeform multi-sheet ({sheetBodiesCheck.Length} sheets) cosmetic fillet kernel null -> pass-through ({edgePassThroughBodyName ?? feature?.Name})");
                         }
                     }
                 }
@@ -5177,7 +5201,7 @@ namespace SolidworksExecution.Services
                         ActiveDocument = modelDoc.GetTitle(),
                         DocumentType = "PART",
                         ActiveSketch = null,
-                        Features = new List<string> { feature.Name, $"selected_count={selectionSetCount}", $"required_count={requiredCount}" },
+                        Features = new List<string> { !string.IsNullOrEmpty(edgePassThroughBodyName) ? edgePassThroughBodyName : feature.Name, $"selected_count={selectionSetCount}", $"required_count={requiredCount}" },
                         Dimensions = new List<string>(),
                         SelectionMode = selectionMode,
                         SelectedCount = selectionSetCount,

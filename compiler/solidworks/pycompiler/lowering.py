@@ -1441,7 +1441,7 @@ def lower_thicken(node, surface_body_name):
                "thicken %s t=%g side=%s" % (surface_body_name, float(node["thickness"]), params["side"]))]
 
 
-def lower_mirror_body(node, body_names, plane_name=None):
+def lower_mirror_body(node, body_names, plane_name=None, body_point_hints=None):
     """mirror_body -> surface_finish_feature(operation='mirror_body')."""
     ops = []
     pl = node.get("plane") or {}
@@ -1474,6 +1474,8 @@ def lower_mirror_body(node, body_names, plane_name=None):
         "merge_solids": node.get("merge_solids", False) is True,
         "knit_surfaces": node.get("knit_surfaces", False) is True,
     }
+    if body_point_hints and any(body_point_hints):
+        params["body_point_hints"] = json.dumps(body_point_hints)
     ops.append(Op("surface_finish_feature", params,
                   "mirror_body %s about %s" % (list(body_names), plane_name)))
     return ops

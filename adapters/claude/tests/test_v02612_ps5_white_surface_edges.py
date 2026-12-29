@@ -93,7 +93,7 @@ class TestV02612Ps5WhiteSurfaceEdges(unittest.TestCase):
 
         surf_cs = (ROOT / "execution/solidworks/SolidworksExecution/Services/SolidWorksService.Surface.cs").read_text(encoding="utf-8")
         self.assertIn("path_edge_indices", surf_cs)
-        self.assertIn("knitExplicitNames", surf_cs)
+        self.assertIn("perInputCands", surf_cs)
         self.assertIn("InsertSplitLineIntersect(1)", surf_cs)
 
         feat_cs = (ROOT / "execution/solidworks/SolidworksExecution/Services/SolidWorksService.Features.cs").read_text(encoding="utf-8")

@@ -131,7 +131,34 @@ class AdapterExecutionPort(ExecutionPort):
             if is_assembly:
                 probe["components"] = payload.get("components") or []
             else:
-                probe["features"] = payload.get("features") or []
+                all_feats = list(payload.get("features") or [])
+                page_guard = 0
+                cur_payload = payload
+                while (
+                    cur_payload.get("has_more")
+                    and isinstance(cur_payload.get("next_offset"), int)
+                    and cur_payload["next_offset"] > 0
+                    and page_guard < 10
+                ):
+                    page_guard += 1
+                    try:
+                        presp = call_tool(
+                            "analyze_model",
+                            str(uuid.uuid4()),
+                            sv,
+                            {
+                                "analysis_type": "features",
+                                "lightweight": True,
+                                "offset": cur_payload["next_offset"],
+                                "limit": 2000,
+                            },
+                        )
+                        pfeats = (presp.get("cadState") or {}).get("features") or []
+                        cur_payload = json.loads(pfeats[0]) if pfeats else {}
+                        all_feats.extend(cur_payload.get("features") or [])
+                    except Exception:  # noqa: BLE001
+                        break
+                probe["features"] = all_feats
         return probe
 
 
