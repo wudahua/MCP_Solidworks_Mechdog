@@ -1073,6 +1073,33 @@ namespace SolidworksExecution.Services
             try { if (feat.IsSuppressed()) fj["suppressed"] = true; } catch { }
 
             var dims = ReadDisplayDimensions(feat, seenDims);
+            if (string.Equals(type, "SheetMetal", StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    var smDef = feat.GetDefinition() as ISheetMetalFeatureData;
+                    if (smDef != null && smDef.Thickness > 0)
+                    {
+                        string docTitle = System.IO.Path.GetFileNameWithoutExtension(modelDoc.GetTitle() ?? "Part");
+                        string tName = $"Thickness@{feat.Name}@{docTitle}.Part";
+                        bool already = false;
+                        foreach (var tok in dims)
+                        {
+                            if (string.Equals(tok?["name"]?.ToString(), tName, StringComparison.OrdinalIgnoreCase))
+                            { already = true; break; }
+                        }
+                        if (!already)
+                        {
+                            dims.Add(new JObject
+                            {
+                                ["name"] = tName,
+                                ["value_si"] = Math.Round(smDef.Thickness, Math.Max(6, _analysisPrecision))
+                            });
+                        }
+                    }
+                }
+                catch { }
+            }
             if (dims.Count > 0) fj["dimensions"] = dims;
 
             var sketch = feat.GetSpecificFeature2() as ISketch;

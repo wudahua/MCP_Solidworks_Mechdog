@@ -381,6 +381,76 @@ class TestV0350Profile13L1AndReplay(unittest.TestCase):
         self.assertFalse(exp_bad["ok"])
         self.assertTrue(any(gap["code"] == "CROSSCAD_PROFILE_INVALID" for gap in exp_bad["gaps"]), msg=exp_bad)
 
+    def test_auto_dimension_preserves_sketch_feature_name(self) -> None:
+        from pycompiler import compiler as cc_compiler
+
+        calls: list[tuple[str, dict]] = []
+
+        class _MockPort:
+            def __init__(self) -> None:
+                self._sv = 0
+
+            def get_state(self) -> int:
+                return self._sv
+
+            def execute(self, tool: str, params: dict, state_version: int) -> dict:
+                calls.append((tool, dict(params)))
+                self._sv = state_version + 1
+                if tool == "create_sketch":
+                    n_sk = sum(1 for t, _ in calls if t == "create_sketch")
+                    return {
+                        "status": "COMPLETED",
+                        "stateVersion": self._sv,
+                        "cadState": {"stateVersion": self._sv, "activeSketch": f"草图{n_sk}", "features": []},
+                        "result_geometry": {"frame": {"origin": [0, 0, 0], "xdir": [1, 0, 0], "ydir": [0, 1, 0]}},
+                    }
+                if tool == "add_sketch_constraint":
+                    return {
+                        "status": "COMPLETED",
+                        "stateVersion": self._sv,
+                        "cadState": {
+                            "stateVersion": self._sv,
+                            "activeSketch": "草图2",
+                            "features": ["mode=auto_dimension", "sketch_status=fully_defined", "is_fully_defined=true"],
+                        },
+                    }
+                return {
+                    "status": "COMPLETED",
+                    "stateVersion": self._sv,
+                    "cadState": {"stateVersion": self._sv, "activeSketch": None, "features": [f"{tool}_feat"]},
+                }
+
+        graph = {
+            "schema_version": "crosscad-ir/1.3",
+            "profile_version": "1.3.0",
+            "units": "meters",
+            "extrude_direction_basis": "sketch_frame",
+            "auto_dimension_sketches": True,
+            "nodes": [
+                {
+                    "id": "sk_path",
+                    "type": "sketch",
+                    "ref": {"datum": "front", "offset": 0.0},
+                    "frame": {"origin": [0, 0, 0], "xdir": [1, 0, 0], "ydir": [0, 1, 0]},
+                    "profile": [{"kind": "arc_3point", "x1": 0.06, "y1": 0.0, "xm": 0.0424264069, "ym": 0.0424264069, "x2": 0.0, "y2": 0.06}],
+                },
+                {
+                    "id": "sk_section",
+                    "type": "sketch",
+                    "ref": {"datum": "top", "offset": 0.0},
+                    "frame": {"origin": [0.06, 0.0, 0.0], "xdir": [0, 0, 1], "ydir": [1, 0, 0]},
+                    "profile": [{"kind": "circle", "cx": 0.0, "cy": 0.0, "diameter": 0.02}],
+                },
+                {"id": "surf_pipe", "type": "surface_sweep", "sketch": "sk_section", "path": "sk_path"},
+            ],
+        }
+        res = cc_compiler.compile_and_run(_MockPort(), graph)
+        self.assertEqual(res.status, "COMPLETED", msg=res.to_dict())
+        sweep_calls = [p for t, p in calls if t == "surface_feature"]
+        self.assertEqual(len(sweep_calls), 1)
+        self.assertEqual(sweep_calls[0].get("sketch_name"), "草图2")
+        self.assertEqual(sweep_calls[0].get("path_sketch"), "草图1")
+
 
 if __name__ == "__main__":
     unittest.main()

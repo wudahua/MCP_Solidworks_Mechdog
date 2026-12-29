@@ -2272,7 +2272,7 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                             "requested %d sketch region(s) but SolidWorks selected %d" % (_expected_rc, _sel_rc),
                             code="REGION_SELECTION_MISMATCH", node_id=nid, node_type=ntype, step="extrude_feature",
                         )
-                if nid and feats and feats[0] and op.tool not in ("add_sketch_entity", "add_sketch_entities", "add_3d_sketch_entity"):
+                if nid and feats and feats[0] and op.tool not in ("add_sketch_entity", "add_sketch_entities", "add_3d_sketch_entity", "add_sketch_constraint", "add_dimension"):
                     node_features[nid] = feats[0]
                     if ntype == "fillet" and op.tool == "add_edge_feature":
                         fillet_feature_to_node[feats[0]] = nid

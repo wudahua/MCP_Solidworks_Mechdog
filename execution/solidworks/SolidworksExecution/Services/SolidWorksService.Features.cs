@@ -6467,6 +6467,110 @@ namespace SolidworksExecution.Services
                     modelDoc.SketchManager.InsertSketch(true);
 
                 var dim = modelDoc.Parameter(name) as IDimension;
+                if (dim == null && (name.StartsWith("Thickness@", StringComparison.OrdinalIgnoreCase) || name.StartsWith("厚度@", StringComparison.OrdinalIgnoreCase)))
+                {
+                    string[] parts = name.Split('@');
+                    string targetFeatName = parts.Length >= 2 ? parts[1] : null;
+                    IFeature smFeat = null;
+                    IFeature firstSm = null;
+                    var scan = modelDoc.FirstFeature() as IFeature;
+                    while (scan != null)
+                    {
+                        if (string.Equals(scan.GetTypeName2(), "SheetMetal", StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (firstSm == null) firstSm = scan;
+                            if (!string.IsNullOrEmpty(targetFeatName) && string.Equals(scan.Name, targetFeatName, StringComparison.OrdinalIgnoreCase))
+                            {
+                                smFeat = scan;
+                                break;
+                            }
+                        }
+                        scan = scan.GetNextFeature() as IFeature;
+                    }
+                    if (smFeat == null) smFeat = firstSm;
+                    if (smFeat != null)
+                    {
+                        bool anyModified = false;
+                        double smEff = value.Value;
+                        // 1. Update SheetMetal feature definition
+                        var smDef = smFeat.GetDefinition() as ISheetMetalFeatureData;
+                        if (smDef != null && smDef.AccessSelections(modelDoc, null))
+                        {
+                            smDef.Thickness = value.Value;
+                            bool modOk = smFeat.ModifyDefinition(smDef, modelDoc, null);
+                            if (modOk) anyModified = true;
+                            else { try { smDef.ReleaseSelectionAccess(); } catch { } }
+                        }
+                        // 2. Also update SMBaseFlange definition(s) when OverrideThickness is active
+                        var bfScan = modelDoc.FirstFeature() as IFeature;
+                        while (bfScan != null)
+                        {
+                            if (string.Equals(bfScan.GetTypeName2(), "SMBaseFlange", StringComparison.OrdinalIgnoreCase))
+                            {
+                                var bfDef = bfScan.GetDefinition() as IBaseFlangeFeatureData;
+                                if (bfDef != null && bfDef.AccessSelections(modelDoc, null))
+                                {
+                                    bfDef.OverrideThickness = true;
+                                    bfDef.Thickness = value.Value;
+                                    bool bfOk = bfScan.ModifyDefinition(bfDef, modelDoc, null);
+                                    if (bfOk) anyModified = true;
+                                    else { try { bfDef.ReleaseSelectionAccess(); } catch { } }
+                                }
+                            }
+                            bfScan = bfScan.GetNextFeature() as IFeature;
+                        }
+                        if (!anyModified)
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "MODIFY_FAILED", $"ModifyDefinition failed when setting thickness={value.Value} on '{smFeat.Name}'.");
+                        modelDoc.EditRebuild3();
+                        try
+                        {
+                            var bfCheck = modelDoc.FirstFeature() as IFeature;
+                            bool readFromBf = false;
+                            while (bfCheck != null)
+                            {
+                                if (string.Equals(bfCheck.GetTypeName2(), "SMBaseFlange", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    var bfAfter = bfCheck.GetDefinition() as IBaseFlangeFeatureData;
+                                    if (bfAfter != null) { smEff = bfAfter.Thickness; readFromBf = true; break; }
+                                }
+                                bfCheck = bfCheck.GetNextFeature() as IFeature;
+                            }
+                            if (!readFromBf)
+                            {
+                                var smAfter = smFeat.GetDefinition() as ISheetMetalFeatureData;
+                                if (smAfter != null) smEff = smAfter.Thickness;
+                            }
+                        }
+                        catch { }
+                        ExecLog.Write($"modify_dimension(SheetMetal): '{name}' requested={value.Value} effective={smEff}");
+                        var smResp = new ExecutionResponse
+                        {
+                            OperationId = request.OperationId,
+                            Status = "COMPLETED",
+                            Verified = true,
+                            StateVersion = _guard.GetCurrentStateVersion() + 1,
+                            CadState = new CadState
+                            {
+                                StateVersion = _guard.GetCurrentStateVersion() + 1,
+                                ActiveDocument = modelDoc.GetTitle(),
+                                DocumentType = "PART",
+                                ActiveSketch = null,
+                                Features = new List<string>(),
+                                Dimensions = new List<string> { name }
+                            },
+                            ResultGeometry = new JObject
+                            {
+                                ["dimension"] = name,
+                                ["requested"] = value.Value,
+                                ["effective"] = smEff
+                            },
+                            Error = null
+                        };
+                        _guard.RegisterCompleted(request.OperationId, smResp);
+                        return smResp;
+                    }
+                }
                 if (dim == null)
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "DIMENSION_NOT_FOUND",
