@@ -6430,6 +6430,119 @@ namespace SolidworksExecution.Services
         // changes — unlike analyze). Flow: analyze_model(features) reports every feature's dimension
         // full-names + SI values → pick a name → modify_dimension(name, value).
         // -----------------------------------------------------------------------
+        private static double ReadDimensionSystemValue(IDimension dim, double fallback)
+        {
+            if (dim == null) return fallback;
+            try
+            {
+                var sv = dim.GetSystemValue3(1, null) as double[];
+                if (sv != null && sv.Length > 0 && !double.IsNaN(sv[0]) && !double.IsInfinity(sv[0]))
+                    return sv[0];
+            }
+            catch { }
+            try
+            {
+                double v = dim.SystemValue;
+                if (!double.IsNaN(v) && !double.IsInfinity(v)) return v;
+            }
+            catch { }
+            return fallback;
+        }
+
+        private static Dictionary<string, int> CollectErrorFeatures(IModelDoc2 modelDoc)
+        {
+            var errs = new Dictionary<string, int>(StringComparer.Ordinal);
+            try
+            {
+                var f = modelDoc?.FirstFeature() as IFeature;
+                int guard = 0;
+                while (f != null && guard++ < 5000)
+                {
+                    string fn = f.Name ?? "";
+                    if (!string.IsNullOrEmpty(fn))
+                    {
+                        try
+                        {
+                            bool isWarn = false;
+                            int ec = f.GetErrorCode2(out isWarn);
+                            if (ec != 0 && !isWarn) errs[fn] = ec;
+                        }
+                        catch { }
+                    }
+                    f = f.GetNextFeature() as IFeature;
+                }
+            }
+            catch { }
+            return errs;
+        }
+
+        private static List<string> DiffNewErrorFeatures(Dictionary<string, int> before, Dictionary<string, int> after)
+        {
+            var created = new List<string>();
+            if (after == null) return created;
+            foreach (var kv in after)
+            {
+                if (before == null || !before.ContainsKey(kv.Key))
+                    created.Add($"{kv.Key}(code={kv.Value})");
+            }
+            return created;
+        }
+
+        private static double ReadSheetMetalThickness(IModelDoc2 modelDoc, IFeature smFeat, double fallback)
+        {
+            try
+            {
+                var bfCheck = modelDoc.FirstFeature() as IFeature;
+                while (bfCheck != null)
+                {
+                    if (string.Equals(bfCheck.GetTypeName2(), "SMBaseFlange", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var bfAfter = bfCheck.GetDefinition() as IBaseFlangeFeatureData;
+                        if (bfAfter != null && bfAfter.Thickness > 0) return bfAfter.Thickness;
+                    }
+                    bfCheck = bfCheck.GetNextFeature() as IFeature;
+                }
+                if (smFeat != null)
+                {
+                    var smAfter = smFeat.GetDefinition() as ISheetMetalFeatureData;
+                    if (smAfter != null && smAfter.Thickness > 0) return smAfter.Thickness;
+                }
+            }
+            catch { }
+            return fallback;
+        }
+
+        private static bool ApplySheetMetalThickness(IModelDoc2 modelDoc, IFeature smFeat, double targetThickness)
+        {
+            bool anyModified = false;
+            var smDef = smFeat?.GetDefinition() as ISheetMetalFeatureData;
+            if (smDef != null && smDef.AccessSelections(modelDoc, null))
+            {
+                smDef.Thickness = targetThickness;
+                bool modOk = smFeat.ModifyDefinition(smDef, modelDoc, null);
+                if (modOk) anyModified = true;
+                else { try { smDef.ReleaseSelectionAccess(); } catch { } }
+            }
+            var bfScan = modelDoc.FirstFeature() as IFeature;
+            while (bfScan != null)
+            {
+                if (string.Equals(bfScan.GetTypeName2(), "SMBaseFlange", StringComparison.OrdinalIgnoreCase))
+                {
+                    var bfDef = bfScan.GetDefinition() as IBaseFlangeFeatureData;
+                    if (bfDef != null && bfDef.AccessSelections(modelDoc, null))
+                    {
+                        bfDef.OverrideThickness = true;
+                        bfDef.Thickness = targetThickness;
+                        bool bfOk = bfScan.ModifyDefinition(bfDef, modelDoc, null);
+                        if (bfOk) anyModified = true;
+                        else { try { bfDef.ReleaseSelectionAccess(); } catch { } }
+                    }
+                }
+                bfScan = bfScan.GetNextFeature() as IFeature;
+            }
+            return anyModified;
+        }
+
         public ExecutionResponse ModifyDimension(ToolRequest request)
         {
             if (_guard.IsDuplicate(request.OperationId))
@@ -6457,6 +6570,10 @@ namespace SolidworksExecution.Services
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "MISSING_PARAMETER",
                         "value is required (SI units: meters for length, radians for angle).");
+                if (double.IsNaN(value.Value) || double.IsInfinity(value.Value))
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "INVALID_PARAMETER",
+                        $"value must be a finite number (got {value.Value}).");
 
                 var modelDoc = _solidWorks.IActiveDoc2 as IModelDoc2;
                 if (modelDoc == null)
@@ -6490,69 +6607,55 @@ namespace SolidworksExecution.Services
                     if (smFeat == null) smFeat = firstSm;
                     if (smFeat != null)
                     {
-                        bool anyModified = false;
-                        double smEff = value.Value;
-                        // 1. Update SheetMetal feature definition
-                        var smDef = smFeat.GetDefinition() as ISheetMetalFeatureData;
-                        if (smDef != null && smDef.AccessSelections(modelDoc, null))
-                        {
-                            smDef.Thickness = value.Value;
-                            bool modOk = smFeat.ModifyDefinition(smDef, modelDoc, null);
-                            if (modOk) anyModified = true;
-                            else { try { smDef.ReleaseSelectionAccess(); } catch { } }
-                        }
-                        // 2. Also update SMBaseFlange definition(s) when OverrideThickness is active
-                        var bfScan = modelDoc.FirstFeature() as IFeature;
-                        while (bfScan != null)
-                        {
-                            if (string.Equals(bfScan.GetTypeName2(), "SMBaseFlange", StringComparison.OrdinalIgnoreCase))
-                            {
-                                var bfDef = bfScan.GetDefinition() as IBaseFlangeFeatureData;
-                                if (bfDef != null && bfDef.AccessSelections(modelDoc, null))
-                                {
-                                    bfDef.OverrideThickness = true;
-                                    bfDef.Thickness = value.Value;
-                                    bool bfOk = bfScan.ModifyDefinition(bfDef, modelDoc, null);
-                                    if (bfOk) anyModified = true;
-                                    else { try { bfDef.ReleaseSelectionAccess(); } catch { } }
-                                }
-                            }
-                            bfScan = bfScan.GetNextFeature() as IFeature;
-                        }
+                        if (value.Value <= 0.0)
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "INVALID_DIMENSION_VALUE",
+                                $"SheetMetal thickness must be strictly positive (got {value.Value}).");
+
+                        double prevThickness = ReadSheetMetalThickness(modelDoc, smFeat, double.NaN);
+                        var beforeSmErrors = CollectErrorFeatures(modelDoc);
+                        bool anyModified = ApplySheetMetalThickness(modelDoc, smFeat, value.Value);
                         if (!anyModified)
                             return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                                 "MODIFY_FAILED", $"ModifyDefinition failed when setting thickness={value.Value} on '{smFeat.Name}'.");
-                        modelDoc.EditRebuild3();
-                        try
+
+                        bool smRebuildOk = modelDoc.EditRebuild3();
+                        double smEff = ReadSheetMetalThickness(modelDoc, smFeat, prevThickness);
+                        var afterSmErrors = CollectErrorFeatures(modelDoc);
+                        var newSmErrors = DiffNewErrorFeatures(beforeSmErrors, afterSmErrors);
+                        double smTol = Math.Max(1e-6, Math.Abs(value.Value) * 1e-4);
+                        bool smMismatch = double.IsNaN(smEff) || Math.Abs(smEff - value.Value) > smTol;
+                        if (smMismatch || newSmErrors.Count > 0)
                         {
-                            var bfCheck = modelDoc.FirstFeature() as IFeature;
-                            bool readFromBf = false;
-                            while (bfCheck != null)
+                            bool smRestored = false;
+                            if (!double.IsNaN(prevThickness) && prevThickness > 0.0)
                             {
-                                if (string.Equals(bfCheck.GetTypeName2(), "SMBaseFlange", StringComparison.OrdinalIgnoreCase))
+                                try
                                 {
-                                    var bfAfter = bfCheck.GetDefinition() as IBaseFlangeFeatureData;
-                                    if (bfAfter != null) { smEff = bfAfter.Thickness; readFromBf = true; break; }
+                                    ApplySheetMetalThickness(modelDoc, smFeat, prevThickness);
+                                    modelDoc.EditRebuild3();
+                                    double rEff = ReadSheetMetalThickness(modelDoc, smFeat, double.NaN);
+                                    smRestored = !double.IsNaN(rEff) && Math.Abs(rEff - prevThickness) <= Math.Max(1e-6, Math.Abs(prevThickness) * 1e-4);
                                 }
-                                bfCheck = bfCheck.GetNextFeature() as IFeature;
+                                catch { }
                             }
-                            if (!readFromBf)
-                            {
-                                var smAfter = smFeat.GetDefinition() as ISheetMetalFeatureData;
-                                if (smAfter != null) smEff = smAfter.Thickness;
-                            }
+                            string errCode = newSmErrors.Count > 0 ? "DIMENSION_REBUILD_FAILED" : "DIMENSION_VALUE_REJECTED";
+                            string errDetail = newSmErrors.Count > 0 ? $" new_error_features=[{string.Join(", ", newSmErrors)}]" : "";
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(), errCode,
+                                $"SheetMetal thickness '{name}' rejected: requested={value.Value} effective={smEff} previous={prevThickness} restored={smRestored}.{errDetail}");
                         }
-                        catch { }
-                        ExecLog.Write($"modify_dimension(SheetMetal): '{name}' requested={value.Value} effective={smEff}");
+
+                        ExecLog.Write($"modify_dimension(SheetMetal): '{name}' prev={prevThickness} requested={value.Value} effective={smEff} rebuild_ok={smRebuildOk}");
+                        int smVer = _guard.GetCurrentStateVersion() + 1;
                         var smResp = new ExecutionResponse
                         {
                             OperationId = request.OperationId,
                             Status = "COMPLETED",
                             Verified = true,
-                            StateVersion = _guard.GetCurrentStateVersion() + 1,
+                            StateVersion = smVer,
                             CadState = new CadState
                             {
-                                StateVersion = _guard.GetCurrentStateVersion() + 1,
+                                StateVersion = smVer,
                                 ActiveDocument = modelDoc.GetTitle(),
                                 DocumentType = "PART",
                                 ActiveSketch = null,
@@ -6562,8 +6665,10 @@ namespace SolidworksExecution.Services
                             ResultGeometry = new JObject
                             {
                                 ["dimension"] = name,
+                                ["previous"] = double.IsNaN(prevThickness) ? JValue.CreateNull() : (JToken)prevThickness,
                                 ["requested"] = value.Value,
-                                ["effective"] = smEff
+                                ["effective"] = smEff,
+                                ["rebuild_ok"] = smRebuildOk
                             },
                             Error = null
                         };
@@ -6576,34 +6681,92 @@ namespace SolidworksExecution.Services
                         "DIMENSION_NOT_FOUND",
                         $"Dimension '{name}' not found. Use the exact full-name reported by analyze_model(features) (e.g. 'D1@Boss-Extrude1@Part.Part').");
 
-                // SI setter (meters/radians). SystemValue writes the document-units (SI) value.
-                dim.SystemValue = value.Value;
-                modelDoc.EditRebuild3(); // commit so analyze_model/verify_state read the new geometry
-
-                // Read the effective value back (a rebuild may clamp it or an equation may drive it).
-                // Same reader analyze uses: GetSystemValue3(1=swThisConfiguration, ...) — inlined int (ADR-018).
-                double effective = value.Value;
+                // Inline swconst enum values verified via reflection against SolidWorks.Interop.swconst.dll:
+                // swDimensionDrivenState_e: swDimensionDriven=1, swDimensionDriving=2
+                // swSetValueInConfiguration_e: swSetValue_InThisConfiguration=1
+                // swSetValueReturnStatus_e: Successful=0, Failure=1, InvalidValue=2, DrivenDimension=3, ModelNotLoaded=4, FrozenFeatureOwner=5
+                const int SwDimDriven = 1;
+                const int SwSetInThisConfig = 1;
                 try
                 {
-                    var sv = dim.GetSystemValue3(1, null) as double[];
-                    if (sv != null && sv.Length > 0) effective = sv[0];
-                    else effective = dim.SystemValue;
+                    if (dim.DrivenState == SwDimDriven)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "DIMENSION_DRIVEN",
+                            $"Dimension '{name}' is a driven (reference) dimension and cannot be modified.");
                 }
-                catch { try { effective = dim.SystemValue; } catch { } }
+                catch { }
 
-                ExecLog.Write($"modify_dimension: '{name}' requested={value.Value} effective={effective}");
+                double prevVal = ReadDimensionSystemValue(dim, double.NaN);
+                var beforeErrors = CollectErrorFeatures(modelDoc);
 
+                int setStatus = 0;
+                try
+                {
+                    setStatus = dim.SetSystemValue3(value.Value, SwSetInThisConfig, null);
+                }
+                catch (COMException cex)
+                {
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                        "DIMENSION_VALUE_REJECTED",
+                        $"SetSystemValue3 threw COM error for '{name}' (requested={value.Value}, previous={prevVal}): {cex.Message}",
+                        hresult: cex.HResult);
+                }
+
+                bool rebuildOk = modelDoc.EditRebuild3(); // commit so analyze_model/verify_state read the new geometry
+                double effective = ReadDimensionSystemValue(dim, prevVal);
+                var afterErrors = CollectErrorFeatures(modelDoc);
+                var newErrors = DiffNewErrorFeatures(beforeErrors, afterErrors);
+                double tol = Math.Max(1e-6, Math.Abs(value.Value) * 1e-4);
+                bool mismatch = double.IsNaN(effective) || Math.Abs(effective - value.Value) > tol;
+
+                if (setStatus != 0 || mismatch || newErrors.Count > 0)
+                {
+                    bool restored = false;
+                    double restoredVal = effective;
+                    if (!double.IsNaN(prevVal) && (Math.Abs(effective - prevVal) > 1e-9 || newErrors.Count > 0))
+                    {
+                        try
+                        {
+                            dim.SetSystemValue3(prevVal, SwSetInThisConfig, null);
+                            modelDoc.EditRebuild3();
+                            restoredVal = ReadDimensionSystemValue(dim, double.NaN);
+                            restored = !double.IsNaN(restoredVal)
+                                && Math.Abs(restoredVal - prevVal) <= Math.Max(1e-6, Math.Abs(prevVal) * 1e-4);
+                        }
+                        catch { }
+                    }
+                    else if (!double.IsNaN(prevVal) && newErrors.Count == 0 && Math.Abs(effective - prevVal) <= 1e-9)
+                    {
+                        restored = true;
+                    }
+
+                    string errCode;
+                    if (setStatus == 3) errCode = "DIMENSION_DRIVEN";
+                    else if (setStatus == 5) errCode = "DIMENSION_FROZEN_OWNER";
+                    else if (newErrors.Count > 0) errCode = "DIMENSION_REBUILD_FAILED";
+                    else if (setStatus == 2 || mismatch) errCode = "DIMENSION_VALUE_REJECTED";
+                    else errCode = "MODIFY_DIMENSION_FAILED";
+
+                    string errDetail = newErrors.Count > 0 ? $" new_error_features=[{string.Join(", ", newErrors)}]" : "";
+                    ExecLog.Write($"modify_dimension REJECTED ({errCode}): '{name}' requested={value.Value} effective={effective} prev={prevVal} set_status={setStatus} restored={restored}{errDetail}");
+                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(), errCode,
+                        $"Dimension '{name}' rejected: requested={value.Value}, effective={effective}, previous={prevVal}, restored={restored}, set_status={setStatus}.{errDetail}");
+                }
+
+                ExecLog.Write($"modify_dimension: '{name}' prev={prevVal} requested={value.Value} effective={effective} rebuild_ok={rebuildOk}");
+
+                int newVer = _guard.GetCurrentStateVersion() + 1;
                 var response = new ExecutionResponse
                 {
                     OperationId = request.OperationId,
                     Status = "COMPLETED",
                     Verified = true,
-                    StateVersion = _guard.GetCurrentStateVersion() + 1,
+                    StateVersion = newVer,
                     CadState = new CadState
                     {
-                        StateVersion = _guard.GetCurrentStateVersion() + 1,
+                        StateVersion = newVer,
                         ActiveDocument = modelDoc.GetTitle(),
-                        DocumentType = "PART",
+                        DocumentType = DocumentTypeName(modelDoc),
                         ActiveSketch = null,
                         Features = new List<string>(),
                         Dimensions = new List<string> { name }
@@ -6611,8 +6774,10 @@ namespace SolidworksExecution.Services
                     ResultGeometry = new JObject
                     {
                         ["dimension"] = name,
+                        ["previous"] = double.IsNaN(prevVal) ? JValue.CreateNull() : (JToken)prevVal,
                         ["requested"] = value.Value,
-                        ["effective"] = effective
+                        ["effective"] = effective,
+                        ["rebuild_ok"] = rebuildOk
                     },
                     Error = null
                 };

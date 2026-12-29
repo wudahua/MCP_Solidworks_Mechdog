@@ -252,6 +252,22 @@ class TestServerParamForwardingAndSurface(unittest.TestCase):
         self.assertIn("if (isCut) rev = !rev;", an)
         self.assertIn("InspectModalDialogs", sw)
 
+    def test_modify_dimension_fail_closed_and_crosscad_v131_lock(self):
+        ft_path = os.path.join(_REPO_ROOT, "execution", "solidworks", "SolidworksExecution", "Services", "SolidWorksService.Features.cs")
+        req_path = os.path.join(_REPO_ROOT, "requirements.txt")
+        with open(ft_path, encoding="utf-8") as fh:
+            ft = fh.read()
+        with open(req_path, encoding="utf-8") as fh:
+            req = fh.read()
+
+        self.assertIn("SetSystemValue3", ft)
+        self.assertIn("DIMENSION_VALUE_REJECTED", ft)
+        self.assertIn("DIMENSION_REBUILD_FAILED", ft)
+        self.assertIn("DIMENSION_DRIVEN", ft)
+        self.assertIn("INVALID_DIMENSION_VALUE", ft)
+        self.assertIn("CollectErrorFeatures", ft)
+        self.assertIn("CrossCAD-IR@v1.3.1", req)
+
 
 if __name__ == "__main__":
     unittest.main()

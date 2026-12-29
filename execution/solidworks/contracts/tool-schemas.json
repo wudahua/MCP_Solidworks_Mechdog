@@ -740,7 +740,7 @@
         "value": "number (required — new value in SI: meters for length/distance, radians for angle)"
       }
     },
-    "output": "→ see execution-response.json (additionally returns result_geometry {dimension, requested, effective}: the value read back from SolidWorks after rebuild, for in-band verification)"
+    "output": "→ see execution-response.json (additionally returns result_geometry {dimension, previous, requested, effective, rebuild_ok}; fails closed with automatic rollback on DIMENSION_VALUE_REJECTED / DIMENSION_REBUILD_FAILED / DIMENSION_DRIVEN / INVALID_DIMENSION_VALUE)"
   },
   "edit_feature": {
     "description": "Discriminated structural edit of a named feature: suppress | unsuppress | delete | rename. Each rebuilds and bumps state_version. NOTE: suppress/delete change topology, so earlier coordinate/edge/face selections may no longer resolve — re-query analyze_model afterwards.",

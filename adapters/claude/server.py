@@ -3380,9 +3380,10 @@ def modify_dimension(
     Workflow: analyze_model(analysis_type='features') → read a feature's dimension name + value (SI) →
           modify_dimension(name, new_value) → analyze again to confirm. Bumps state_version (geometry
           changes, unlike analyze). On COMPLETED the result carries result_geometry
-          {dimension, requested, effective}: the value read back from SolidWorks AFTER rebuild — verify
-          it matches your intent (an equation/relation may have driven it elsewhere). This is how you
-          build variants (e.g. resize a boss, widen a slot, change a gear's tooth-spacing)."""
+          {dimension, previous, requested, effective, rebuild_ok}: the value read back from SolidWorks
+          AFTER rebuild. Fails closed with automatic rollback (no state_version bump) on rejected/clamped
+          values, driven dimensions, or new rebuild errors (DIMENSION_VALUE_REJECTED /
+          DIMENSION_REBUILD_FAILED / DIMENSION_DRIVEN / INVALID_DIMENSION_VALUE)."""
     return _call("modify_dimension", {"name": name, "value": value})
 
 
