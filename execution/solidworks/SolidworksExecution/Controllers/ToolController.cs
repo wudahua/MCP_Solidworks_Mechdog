@@ -162,8 +162,7 @@ namespace SolidworksExecution.Controllers
         private const string RunningRecoveryHint =
             "SolidWorks executes COM on a single STA thread (in-flight calls cannot be cancelled). " +
             "Poll get_operation_status; if sldworks_responding=false or hung on a helical cut, " +
-            "terminate SLDWORKS.exe and call ensure_ready() before retrying with near_tangent_policy='snap' " +
-            "or via_boss_then_subtract=true.";
+            "terminate SLDWORKS.exe and call ensure_ready() before retrying with near_tangent_policy='snap'.";
 
         [HttpGet]
         [Route("operations/{id}")]

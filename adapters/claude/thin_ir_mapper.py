@@ -518,6 +518,8 @@ def map_thin_graph(features: dict, read_sketch, *, allow_unconsumed_sketches: bo
                 )
             elif isinstance(feature.get("combine"), dict) or feature_type == "CombineBodies":
                 node = _combine_node(feature, feature.get("combine") or {}, feature_name_to_id)
+            elif isinstance(feature.get("scale"), dict):
+                node = _scale_node(feature, feature["scale"], feature_name_to_id)
             elif isinstance(feature.get("move_copy_body"), dict) or feature_type == "MoveCopyBody":
                 node = _move_copy_body_node(feature, feature.get("move_copy_body") or {}, feature_name_to_id)
             elif feature_type == "CirPattern" and isinstance(feature.get("instances"), int):
@@ -570,28 +572,16 @@ def map_thin_graph(features: dict, read_sketch, *, allow_unconsumed_sketches: bo
                 raise ThinIrMappingError(
                     "VOCABULARY_GAP", f"{leftover}: unconsumed sketch at end of tree")
     except ThinIrMappingError as exc:
-        if nodes and exc.partial_nodes is None:
-            exc.partial_nodes = list(nodes)
+        if nodes:
+            _tag_helical_near_tangent_snap(nodes)
+            if exc.partial_nodes is None:
+                exc.partial_nodes = list(nodes)
         raise
     if not nodes:
         raise ThinIrMappingError("VOCABULARY_GAP", "no mappable parametric feature nodes")
     out_graph: dict = {"schema_version": IR_SCHEMA_VERSION, "units": "meters", "auto_generated": True, "nodes": nodes}
     # Auto-snap near-tangent helical sweep cuts so replaying auto-mapped threads never hangs SW.
-    try:
-        import os as _os
-        import sys as _sys
-
-        _comp_dir = _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "..", "..", "compiler", "solidworks"))
-        if _comp_dir not in _sys.path:
-            _sys.path.insert(0, _comp_dir)
-        from pycompiler import ir_schema as _ir_schema
-
-        for _n in nodes:
-            if isinstance(_n, dict) and _n.get("type") == "sweep" and _n.get("operation") == "cut":
-                if _ir_schema.analyze_helical_sweep_near_tangent(out_graph, _n):
-                    _n["near_tangent_policy"] = "snap"
-    except Exception:
-        pass
+    _tag_helical_near_tangent_snap(nodes, graph_override=out_graph)
     if ignored_sketches:
         out_graph["ignored_sketches"] = ignored_sketches
     if skipped_suppressed_features:
@@ -601,6 +591,68 @@ def map_thin_graph(features: dict, read_sketch, *, allow_unconsumed_sketches: bo
     if unrecovered:
         out_graph["unrecovered_fields"] = unrecovered
     return out_graph
+
+
+def _tag_helical_near_tangent_snap(nodes: list, graph_override: Optional[dict] = None) -> None:
+    try:
+        import os as _os
+        import sys as _sys
+
+        _comp_dir = _os.path.abspath(_os.path.join(_os.path.dirname(__file__), "..", "..", "compiler", "solidworks"))
+        if _comp_dir not in _sys.path:
+            _sys.path.insert(0, _comp_dir)
+        from pycompiler import ir_schema as _ir_schema
+
+        g = graph_override if graph_override is not None else {"nodes": nodes}
+        for _n in nodes:
+            if isinstance(_n, dict) and _n.get("type") == "sweep" and _n.get("operation") == "cut":
+                if _ir_schema.analyze_helical_sweep_near_tangent(g, _n):
+                    _n["near_tangent_policy"] = "snap"
+    except Exception:
+        pass
+
+
+def _scale_node(feature: dict, block: dict, feature_name_to_id: dict[str, str]) -> dict:
+    name = feature.get("name")
+    about = str(block.get("type") or "centroid")
+    if about not in ("centroid", "origin", "coordinate_system"):
+        raise ThinIrMappingError("VOCABULARY_GAP", f"{name}: unsupported scale type {about!r}")
+    uniform = block.get("uniform") is not False
+    node: dict[str, Any] = {
+        "type": "scale",
+        "about": about,
+        "uniform": uniform,
+    }
+    if uniform:
+        fac = block.get("factor")
+        if not isinstance(fac, (int, float)) or isinstance(fac, bool) or not math.isfinite(float(fac)) or float(fac) <= 0.0:
+            raise ThinIrMappingError("RESOLVER_GAP", f"{name}: uniform scale requires positive factor (got {fac!r})")
+        node["factor"] = float(fac)
+    else:
+        for k in ("scale_x", "scale_y", "scale_z"):
+            v = block.get(k)
+            if not isinstance(v, (int, float)) or isinstance(v, bool) or not math.isfinite(float(v)) or float(v) <= 0.0:
+                raise ThinIrMappingError("RESOLVER_GAP", f"{name}: non-uniform scale requires positive {k} (got {v!r})")
+            node[k] = float(v)
+    cs = block.get("coordinate_system")
+    if isinstance(cs, str) and cs.strip():
+        node["coordinate_system"] = cs.strip()
+    elif about == "coordinate_system":
+        raise ThinIrMappingError("RESOLVER_GAP", f"{name}: scale about='coordinate_system' requires coordinate_system name")
+    # Resolve explicit body refs only when they cleanly map to earlier IR nodes; otherwise let
+    # SolidWorks scale all active solid bodies (safe for single-body parts like End Shaft).
+    raw_bodies = block.get("bodies")
+    if isinstance(raw_bodies, list) and len(raw_bodies) > 1:
+        mapped_bodies: list[str] = []
+        for bn in raw_bodies:
+            if not isinstance(bn, str) or not bn:
+                continue
+            nid = feature_name_to_id.get(bn) or feature_name_to_id.get(_strip_body_idx(bn))
+            if nid and nid not in mapped_bodies:
+                mapped_bodies.append(nid)
+        if mapped_bodies:
+            node["bodies"] = mapped_bodies
+    return node
 
 
 def _extrude_node(feature: dict, block: dict) -> dict:
@@ -2735,11 +2787,16 @@ def _failed_ir(reason: str, message: str, partial_nodes=None, enrichment=None) -
             if ek not in detail:
                 detail[ek] = ev
     if pnodes:
+        detail["partial_graph_flags"] = {
+            "auto_generated": True,
+            "compensate_flipped_face_normal": True,
+        }
         detail["partial_graph"] = {
             "schema_version": IR_SCHEMA_VERSION,
             "document_type": "part",
             "units": "meters",
             "auto_generated": True,
+            "compensate_flipped_face_normal": True,
             "nodes": copy.deepcopy(pnodes),
         }
     return _ir_block(None, "failed", "deterministic multi-feature mapping", detail)

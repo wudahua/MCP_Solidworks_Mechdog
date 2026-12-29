@@ -309,12 +309,19 @@ def call_tool(tool_name: str, operation_id: str, state_version: int, params: dic
         with _http_client(timeout=effective_timeout) as client:
             return client.post(EXECUTE_ENDPOINT, json=payload)
 
-    _STA_RECOVERY_HINT = (
-        "SolidWorks runs COM on a single STA thread (no in-flight cancel). "
-        "Poll get_operation_status; if sldworks_responding=false or hung on a helical cut, "
-        "terminate SLDWORKS.exe and call ensure_ready() before retrying with "
-        "near_tangent_policy='snap' or via_boss_then_subtract=true."
-    )
+    if isinstance(params, dict) and params.get("via_boss_then_subtract") is True:
+        _STA_RECOVERY_HINT = (
+            "SolidWorks runs COM on a single STA thread (no in-flight cancel). "
+            "Note: via_boss_then_subtract=true alone does NOT prevent near-tangent boolean hangs "
+            "in InsertCombineFeature(SWBODYCUT). Poll get_operation_status; if sldworks_responding=false, "
+            "terminate SLDWORKS.exe and call ensure_ready() before retrying with near_tangent_policy='snap'."
+        )
+    else:
+        _STA_RECOVERY_HINT = (
+            "SolidWorks runs COM on a single STA thread (no in-flight cancel). "
+            "Poll get_operation_status; if sldworks_responding=false or hung on a helical cut, "
+            "terminate SLDWORKS.exe and call ensure_ready() before retrying with near_tangent_policy='snap'."
+        )
 
     try:
         response = _request_with_autostart(_do, tool_name)

@@ -1464,7 +1464,7 @@ def surface_feature(
 # ---------------------------------------------------------------------------
 @mcp.tool(structured_output=False)
 def surface_finish_feature(
-    operation: Literal["knit", "thicken", "mirror_body", "combine", "trim", "move_copy_body", "split_body", "delete_face", "surface_cut", "split_line", "move_face", "var_fillet", "dome", "delete_body", "untrim_surface", "draft"],
+    operation: Literal["knit", "thicken", "mirror_body", "combine", "trim", "move_copy_body", "split_body", "delete_face", "surface_cut", "split_line", "move_face", "var_fillet", "dome", "delete_body", "untrim_surface", "draft", "scale"],
     surface_bodies: str = "",
     try_to_form_solid: bool = False,
     merge_entities: bool = True,
@@ -1517,6 +1517,13 @@ def surface_finish_feature(
     propagate_tangent: bool = True,
     elliptical: bool = False,
     keep_bodies: bool = False,
+    scale_type: Literal["centroid", "origin", "coordinate_system"] = "centroid",
+    uniform: bool = True,
+    scale_factor: float = 0.0,
+    scale_x: float = 0.0,
+    scale_y: float = 0.0,
+    scale_z: float = 0.0,
+    coordinate_system: str = "",
 ) -> str:
     """Finish surfaces into solids or perform body-level mirror/combine/trim/move_copy_body (Stage S3+).
     operation:
@@ -1535,7 +1542,8 @@ def surface_finish_feature(
       - 'dome': InsertDome on `face_indices` with `distance` m (`elliptical`, `reverse`).
       - 'delete_body': InsertDeleteBody deleting `bodies` JSON array (or keeping `keep_bodies=True`).
       - 'untrim_surface' (v0.25.0): InsertUntrimSurface extending trimmed surface `face_indices` or `surface_body` (`distance` m, `merge_result`).
-      - 'draft' (v0.25.0): InsertMultiFaceDraft drafting `face_indices` relative to neutral `plane` by `angle_deg` (`reverse`)."""
+      - 'draft' (v0.25.0): InsertMultiFaceDraft drafting `face_indices` relative to neutral `plane` by `angle_deg` (`reverse`).
+      - 'scale': InsertScale scaling `bodies` (or all solid bodies if empty) about `scale_type` ('centroid'|'origin'|'coordinate_system')."""
     params: dict = {"operation": operation}
     if operation == "knit":
         params.update({
@@ -1665,6 +1673,21 @@ def surface_finish_feature(
             "angle_deg": angle_deg,
             "reverse": reverse,
         })
+    elif operation == "scale":
+        params.update({
+            "scale_type": scale_type,
+            "uniform": uniform,
+        })
+        if uniform:
+            params["scale_factor"] = scale_factor
+        else:
+            params["scale_x"] = scale_x
+            params["scale_y"] = scale_y
+            params["scale_z"] = scale_z
+        if bodies:
+            params["bodies"] = bodies
+        if coordinate_system:
+            params["coordinate_system"] = coordinate_system
     return _call("surface_finish_feature", params)
 
 
@@ -2148,7 +2171,7 @@ def get_operation_status(operation_id: str) -> str:
                 "SolidWorks runs COM on a single STA thread (no in-flight cancel). "
                 "Wait while sldworks_responding=true; if hung on a helical cut, "
                 "terminate SLDWORKS.exe and call ensure_ready() before retrying with "
-                "near_tangent_policy='snap' or via_boss_then_subtract=true."
+                "near_tangent_policy='snap'."
             )
         return json.dumps(res, ensure_ascii=False)
     except ValueError as exc:
@@ -5238,6 +5261,7 @@ def compare_parts(
     geometry_equiv_tol_pct: float = 0.5,
     check_feature_level: bool = False,
     congruence_check: Literal["none", "coincidence_transform"] = "none",
+    ignore_zero_area_faces: bool = False,
 ) -> str:
     """Objectively diff two part documents — the round-trip verifier behind the artifact's
     `verified` label (and a general-purpose "are these the same part?" check).
@@ -5307,7 +5331,7 @@ def compare_parts(
                 bodies_list = []
         return geo, mass, faces, bodies_list, identity
 
-    want_faces = detail == "faces"
+    want_faces = (detail == "faces") or bool(ignore_zero_area_faces)
     want_bodies = verification_policy in ("strict_extended", "feature_level_strict")
     want_feature_level = check_feature_level or verification_policy == "feature_level_strict"
     try:
@@ -5490,9 +5514,32 @@ def compare_parts(
             1 for f in (missing + extra)
             if isinstance(f.get("area"), (int, float)) and abs(float(f.get("area"))) < 1e-10
         )
+        unmatched_total = len(missing) + len(extra)
+        all_unmatched_zero_area = unmatched_total > 0 and near_zero_count == unmatched_total
         area_ratio = (unmatched_area / (total_area_a + total_area_b) * 100.0) if (total_area_a + total_area_b) > 0 else None
         area_ratio_str = f" unmatched_area_ratio={area_ratio:.2f}%" if area_ratio is not None else ""
         zero_str = f" near_zero_area_faces={near_zero_count}" if near_zero_count > 0 else ""
+        if not topology_exact and all_unmatched_zero_area:
+            zero_str += f" zero_area_sliver_only=true(count={near_zero_count})"
+            if ignore_zero_area_faces and not surface_only:
+                if verification_policy == "strict" and dv is not None and abs(dv) <= 1.0 and da is not None and abs(da) <= 1.0:
+                    if "verified_criteria=FAIL" in line:
+                        line = line.replace("verified_criteria=FAIL", "verified_criteria=PASS_GEOMETRY_EQUIV_ZERO_AREA", 1)
+                        verdict_label = "PASS_GEOMETRY_EQUIV_ZERO_AREA"
+                        verified = True
+                elif (
+                    verification_policy in ("strict_extended", "feature_level_strict")
+                    and c_vol and c_area and c_diag and c_prod and c_bodies
+                ):
+                    if "verified_criteria=FAIL" in line:
+                        line = line.replace("verified_criteria=FAIL", "verified_criteria=PASS_GEOMETRY_EQUIV_ZERO_AREA", 1)
+                        line = line.replace(
+                            "six_criteria: topo=FAIL",
+                            f"six_criteria: topo=ZERO_AREA_SLIVER_ONLY({near_zero_count})",
+                            1,
+                        )
+                        verdict_label = "PASS_GEOMETRY_EQUIV_ZERO_AREA"
+                        verified = True
 
         # v0.5.12: Support-surface area aggregation for 1:N face segmentation (e.g. ICE split cylinders/planes).
         def _support_key(f: dict):
@@ -5771,6 +5818,7 @@ def compare_parts(
         if base_body_only:
             for pass_tok in ("verified_criteria=PASS_FEATURE_LEVEL_STRICT",
                              "verified_criteria=PASS_STRICT_EXTENDED",
+                             "verified_criteria=PASS_GEOMETRY_EQUIV_ZERO_AREA",
                              "verified_criteria=PASS_GEOMETRY_EQUIVALENT",
                              "verified_criteria=PASS_CONGRUENT",
                              "verified_criteria=PASS_SURFACE_ONLY",

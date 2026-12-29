@@ -11743,10 +11743,94 @@ namespace SolidworksExecution.Services
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                             "DRAFT_FAILED", $"InsertMultiFaceDraft(angle_deg={angleDeg}, reverse={rev}) returned null.");
                 }
+                else if (operation == "scale")
+                {
+                    string scaleTypeStr = (p?.Value<string>("scale_type") ?? "centroid").Trim().ToLowerInvariant();
+                    bool isUniform = p?.Value<bool?>("uniform") ?? true;
+                    double uFactor = p?.Value<double?>("scale_factor") ?? 0.0;
+                    double sx = p?.Value<double?>("scale_x") ?? 0.0;
+                    double sy = p?.Value<double?>("scale_y") ?? 0.0;
+                    double sz = p?.Value<double?>("scale_z") ?? 0.0;
+                    string csName = (p?.Value<string>("coordinate_system") ?? "").Trim();
+                    string bodiesRaw = (p?.Value<string>("bodies") ?? "").Trim();
+
+                    short swScaleType = (short)swScaleType_e.swScaleAboutCentroid;
+                    if (scaleTypeStr == "origin")
+                        swScaleType = (short)swScaleType_e.swScaleAboutOrigin;
+                    else if (scaleTypeStr == "coordinate_system")
+                        swScaleType = (short)swScaleType_e.swScaleAboutCoordinateSystem;
+                    else if (scaleTypeStr != "centroid")
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "INVALID_PARAMETER", $"Invalid scale_type '{scaleTypeStr}'. Expected centroid, origin, or coordinate_system.");
+
+                    if (isUniform)
+                    {
+                        double eff = uFactor > 0.0 ? uFactor : sx;
+                        if (eff <= 0.0 || double.IsNaN(eff) || double.IsInfinity(eff))
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "INVALID_PARAMETER", $"surface_finish_feature(scale) requires positive scale_factor (got {uFactor}).");
+                        sx = sy = sz = eff;
+                    }
+                    else
+                    {
+                        if (sx <= 0.0 || sy <= 0.0 || sz <= 0.0
+                            || double.IsNaN(sx) || double.IsNaN(sy) || double.IsNaN(sz)
+                            || double.IsInfinity(sx) || double.IsInfinity(sy) || double.IsInfinity(sz))
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "INVALID_PARAMETER", $"Non-uniform scale requires positive scale_x, scale_y, scale_z (got {sx}, {sy}, {sz}).");
+                    }
+
+                    modelDoc.ClearSelection2(true);
+                    int selCount = 0;
+                    if (!string.IsNullOrEmpty(bodiesRaw) && bodiesRaw != "[]")
+                    {
+                        var reqBodies = JArray.Parse(bodiesRaw);
+                        foreach (var bt in reqBodies)
+                        {
+                            string bn = (bt?.ToString() ?? "").Trim();
+                            if (string.IsNullOrEmpty(bn)) continue;
+                            bool ok = SelectBodyByName(modelDoc, bn, selCount > 0, 1, (int)swBodyType_e.swSolidBody)
+                                || SelectBodyByName(modelDoc, bn, selCount > 0, 1, (int)swBodyType_e.swSheetBody);
+                            if (ok) selCount++;
+                        }
+                    }
+                    if (selCount == 0 && modelDoc is IPartDoc pdScale)
+                    {
+                        var sBodies = pdScale.GetBodies2((int)swBodyType_e.swSolidBody, true) as object[];
+                        if (sBodies != null)
+                        {
+                            foreach (var bo in sBodies)
+                            {
+                                var sdScale = modelDoc.ISelectionManager?.CreateSelectData();
+                                if (sdScale != null) sdScale.Mark = 1;
+                                if (bo is IBody2 b && b.Select2(selCount > 0, sdScale))
+                                    selCount++;
+                            }
+                        }
+                    }
+                    if (selCount == 0)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "BODY_NOT_FOUND", "surface_finish_feature(scale) found no solid/surface bodies to scale.");
+
+                    if (swScaleType == (short)swScaleType_e.swScaleAboutCoordinateSystem)
+                    {
+                        if (string.IsNullOrEmpty(csName))
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "MISSING_PARAMETER", "scale_type='coordinate_system' requires 'coordinate_system' feature name.");
+                        if (!modelDoc.Extension.SelectByID2(csName, "COORDSYS", 0, 0, 0, true, 2, null, 0))
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "FEATURE_NOT_FOUND", $"Coordinate system '{csName}' not found for scale.");
+                    }
+
+                    createdFeat = featureMgr.InsertScale(swScaleType, isUniform, sx, sy, sz) as IFeature;
+                    if (createdFeat == null)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "SCALE_FAILED", $"InsertScale(type={scaleTypeStr}, uniform={isUniform}, x={sx}, y={sy}, z={sz}) returned null.");
+                }
                 else
                 {
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                        "INVALID_PARAMETER", $"Unsupported surface finish operation '{operation}'. Expected: knit, thicken, mirror_body, combine, trim, move_copy_body, split_body, delete_face, surface_cut, split_line, move_face, var_fillet, dome, delete_body, untrim_surface, draft.");
+                        "INVALID_PARAMETER", $"Unsupported surface finish operation '{operation}'. Expected: knit, thicken, mirror_body, combine, trim, move_copy_body, split_body, delete_face, surface_cut, split_line, move_face, var_fillet, dome, delete_body, untrim_surface, draft, scale.");
                 }
 
                 if (createdFeat == null)

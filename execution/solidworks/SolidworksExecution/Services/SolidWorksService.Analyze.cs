@@ -1278,10 +1278,93 @@ namespace SolidworksExecution.Services
             TryReadClosedCorner(feat, fj);
             TryReadConvertToSheetMetal(feat, fj);
             TryReadSplitBody(feat, fj);
+            TryReadScale(feat, type, modelDoc, fj);
             TryReadStageS5Features(feat, type, modelDoc, fj);
             TryReadPlanarUntrimDraft(feat, modelDoc, type, fj);
 
             return fj;
+        }
+
+        private static void TryReadScale(IFeature feat, string type, IModelDoc2 modelDoc, JObject fj)
+        {
+            if (type != "Scale") return;
+            try
+            {
+                var sd = feat.GetDefinition() as IScaleFeatureData;
+                if (sd == null) return;
+                bool isUniform = sd.IsUniform;
+                int scaleType = sd.Type;
+                string typeStr = scaleType == (int)swScaleType_e.swScaleAboutOrigin
+                    ? "origin"
+                    : (scaleType == (int)swScaleType_e.swScaleAboutCoordinateSystem ? "coordinate_system" : "centroid");
+                double uFactor = 0.0, sx = 0.0, sy = 0.0, sz = 0.0;
+                try { uFactor = sd.ScaleUniform; } catch { }
+                try { sx = sd.ScaleX; } catch { }
+                try { sy = sd.ScaleY; } catch { }
+                try { sz = sd.ScaleZ; } catch { }
+                if (isUniform)
+                {
+                    if (uFactor <= 0.0 && sx > 0.0) uFactor = sx;
+                    if (sx <= 0.0) sx = uFactor;
+                    if (sy <= 0.0) sy = uFactor;
+                    if (sz <= 0.0) sz = uFactor;
+                }
+                else
+                {
+                    if (uFactor <= 0.0) uFactor = sx;
+                }
+
+                var sj = new JObject
+                {
+                    ["type"] = typeStr,
+                    ["uniform"] = isUniform,
+                    ["factor"] = Math.Round(uFactor, 9),
+                    ["scale_x"] = Math.Round(sx, 9),
+                    ["scale_y"] = Math.Round(sy, 9),
+                    ["scale_z"] = Math.Round(sz, 9),
+                };
+
+                bool accessed = false;
+                try
+                {
+                    accessed = sd.AccessSelections(modelDoc, null);
+                    if (accessed)
+                    {
+                        var bodiesArr = new JArray();
+                        try
+                        {
+                            var bObj = sd.Bodies as object[];
+                            if (bObj != null)
+                            {
+                                foreach (var bo in bObj)
+                                {
+                                    if (bo is IBody2 b && !string.IsNullOrEmpty(b.Name))
+                                        bodiesArr.Add(b.Name);
+                                }
+                            }
+                        }
+                        catch { }
+                        if (bodiesArr.Count > 0) sj["bodies"] = bodiesArr;
+                        try
+                        {
+                            if (sd.CoordinateSystem is IFeature csFeat && !string.IsNullOrEmpty(csFeat.Name))
+                                sj["coordinate_system"] = csFeat.Name;
+                        }
+                        catch { }
+                    }
+                }
+                catch { }
+                finally
+                {
+                    if (accessed)
+                    {
+                        try { sd.ReleaseSelectionAccess(); } catch { }
+                    }
+                }
+
+                fj["scale"] = sj;
+            }
+            catch { }
         }
 
         private static void TryReadSurfaceRevolve(IFeature feat, string type, JObject fj)

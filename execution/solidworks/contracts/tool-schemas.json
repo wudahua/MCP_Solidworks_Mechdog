@@ -265,7 +265,7 @@
         "twist_ctrl": "string (optional, v0.13.0 sweep — 'follow_path'|'keep_normal_constant'|'constant_twist_along_path'|'normal_constant_twist_along_path')",
         "twist_angle": "number (optional, v0.13.0 sweep — twist angle in RADIANS along the sweep path)",
         "target_bodies": "string (optional, v0.20.2 cut only — JSON array of solid body names e.g. '[\"Boss-Extrude1\"]' to restrict FeatureCut4 Feature Scope via Mark=8 + UseAutoSelect=false so adjacent touching bodies are untouched)",
-        "via_boss_then_subtract": "boolean (optional, sweep cut only — create unmerged swept tool solid via InsertProtrusionSwept4 then subtract via InsertCombineFeature(SWBODYCUT), bypassing InsertCutSwept5 near-tangent slow paths)"
+        "via_boss_then_subtract": "boolean (optional, sweep cut only — create unmerged swept tool solid via InsertProtrusionSwept4 then subtract via InsertCombineFeature(SWBODYCUT); should still be paired with near_tangent_policy='snap' on near-tangent helical cuts because un-snapped boolean combine can also hang)"
       }
     },
     "output": "→ see execution-response.json"
@@ -885,7 +885,8 @@
         "verification_policy": "string (optional — 'strict' (default: topology EXACT & |dV|<=1% & |dA|<=1%), 'geometry_equivalent' (requires detail='faces'; upgrades to PASS_GEOMETRY_EQUIVALENT when |dV|<=1%, |dA|<=1%, and unmatched_area_ratio or agg_area_diff <= geometry_equiv_tol_pct; NOT topology EXACT), 'strict_extended' (v0.9.13 six-criteria gate), or 'feature_level_strict' (v0.19.0 — adds feature_tree_summary & fails BaseBody-only dumb solids with COMPLIANCE_FAIL(base_body_only)))",
         "geometry_equiv_tol_pct": "number (optional, default 0.5 — percentage tolerance for unmatched_area_ratio / agg_area_diff in geometry_equivalent checks)",
         "check_feature_level": "boolean (optional, default false, v0.19.0 — inspect doc_b feature tree, emit feature_tree_summary, and fail BaseBody-only dumb solids with COMPLIANCE_FAIL(base_body_only))",
-        "congruence_check": "string (optional, default 'none', v0.21.0 — 'none' or 'coincidence_transform' to run Parasolid IBody2.GetCoincidenceTransform2 across solid bodies and upgrade periodic-seam-vertex-only diffs to PASS_CONGRUENT)"
+        "congruence_check": "string (optional, default 'none', v0.21.0 — 'none' or 'coincidence_transform' to run Parasolid IBody2.GetCoincidenceTransform2 across solid bodies and upgrade periodic-seam-vertex-only diffs to PASS_CONGRUENT)",
+        "ignore_zero_area_faces": "boolean (optional, default false — forces detail='faces' and upgrades FAIL to PASS_GEOMETRY_EQUIV_ZERO_AREA when ALL unmatched faces have |area| < 1e-10 m^2 and remaining volume/area/inertia criteria pass)"
       }
     },
     "output": "One-line report: verified_criteria PASS/FAIL | topology A/B (EXACT|DIFFER) | volume A/B + dV% | area A/B + dA% | cg_distance. With detail='faces', a trailing faces: matched/MISSING/EXTRA breakdown."
@@ -1316,7 +1317,7 @@
       "operation_id": "string (required)",
       "state_version": "integer (required)",
       "params": {
-        "operation": "string (required: 'knit', 'thicken', 'mirror_body', 'combine', 'trim', 'move_copy_body', 'split_body', 'delete_face', 'surface_cut', 'split_line', 'move_face', or 'var_fillet')",
+        "operation": "string (required: 'knit', 'thicken', 'mirror_body', 'combine', 'trim', 'move_copy_body', 'split_body', 'delete_face', 'surface_cut', 'split_line', 'move_face', 'var_fillet', 'dome', 'delete_body', 'untrim_surface', 'draft', or 'scale')",
         "surface_bodies": "string (JSON array of surface body names; knit)",
         "try_to_form_solid": "boolean (optional, default false; knit)",
         "merge_entities": "boolean (optional, default true; knit)",
@@ -1368,7 +1369,14 @@
         "radii": "string (var_fillet only -- JSON array of >= 2 positive radii in meters)",
         "propagate_tangent": "boolean (var_fillet only, default true)",
         "elliptical": "boolean (dome only, default false -- true for elliptical dome)",
-        "keep_bodies": "boolean (delete_body only, default false -- true to keep selected bodies instead of deleting)"
+        "keep_bodies": "boolean (delete_body only, default false -- true to keep selected bodies instead of deleting)",
+        "scale_type": "string (scale only, default 'centroid' -- 'centroid' | 'origin' | 'coordinate_system')",
+        "uniform": "boolean (scale only, default true -- true for uniform scaling by scale_factor)",
+        "scale_factor": "number > 0 (scale only -- uniform scale factor when uniform=true)",
+        "scale_x": "number > 0 (scale only -- X scale factor when uniform=false)",
+        "scale_y": "number > 0 (scale only -- Y scale factor when uniform=false)",
+        "scale_z": "number > 0 (scale only -- Z scale factor when uniform=false)",
+        "coordinate_system": "string (scale only -- coordinate system feature name when scale_type='coordinate_system')"
       }
     },
     "output": "-> see execution-response.json - cadState.features[0] = new solid/sheet body runtime name"

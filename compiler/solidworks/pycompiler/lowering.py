@@ -985,6 +985,34 @@ def lower_move_copy_body(node, body_names):
                "move/copy %d body(ies) copy=%s" % (len(body_names), params["copy"]))]
 
 
+def lower_scale(node, body_names=None):
+    """scale -> ONE surface_finish_feature(operation='scale')."""
+    uniform = node.get("uniform", True) is not False
+    about = str(node.get("about") or "centroid")
+    params = {
+        "operation": "scale",
+        "scale_type": about,
+        "uniform": uniform,
+    }
+    if uniform:
+        fac = float(node["factor"])
+        params["scale_factor"] = fac
+    else:
+        params["scale_x"] = float(node["scale_x"])
+        params["scale_y"] = float(node["scale_y"])
+        params["scale_z"] = float(node["scale_z"])
+    if body_names:
+        params["bodies"] = json.dumps(body_names)
+    if node.get("coordinate_system"):
+        params["coordinate_system"] = str(node["coordinate_system"])
+    desc = (
+        "scale uniform=%.6g about %s" % (params["scale_factor"], about)
+        if uniform
+        else "scale (%g, %g, %g) about %s" % (params["scale_x"], params["scale_y"], params["scale_z"], about)
+    )
+    return [Op("surface_finish_feature", params, desc)]
+
+
 def lower_mirror(node, feature_names, plane_face_index=None):
     """mirror -> ONE create_pattern(mirror) over the referenced nodes' RUNTIME feature names
     (or solid bodies via bodies_json, v0.9.6). v0.5.9: supports planar face mirror via plane_face_index;

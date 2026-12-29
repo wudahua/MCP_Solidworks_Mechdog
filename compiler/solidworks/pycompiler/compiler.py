@@ -1196,10 +1196,8 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
             continue
         _pol = _sw_node.get("near_tangent_policy")
         if _pol is None:
-            if graph.get("auto_generated") is True:
+            if graph.get("auto_generated") is True or _sw_node.get("via_boss_then_subtract") is True:
                 _pol = "snap"
-            elif _sw_node.get("via_boss_then_subtract") is True:
-                _pol = "allow"
             else:
                 _pol = "guard"
         _sw_id = _sw_node.get("id") or f"nodes[{_sw_idx}]"
@@ -1212,8 +1210,9 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                 "message": (
                     f"sweep cut '{_sw_id}' has {len(_nt['offending'])} profile vertex/vertices within "
                     f"{_nt['min_gap_m']:.3e} m of helix '{_nt['helix_id']}' radius {_nt['helix_radius_m']:.6f} m "
-                    f"(eps={_eps:.3e} m). InsertCutSwept5 can hang on near-tangent boolean slivers. "
-                    "Set near_tangent_policy='snap', via_boss_then_subtract=true, or near_tangent_policy='allow'."
+                    f"(eps={_eps:.3e} m). InsertCutSwept5 (and un-snapped via_boss_then_subtract combine) can hang "
+                    "on near-tangent boolean slivers. Set near_tangent_policy='snap' (recommended) or "
+                    "near_tangent_policy='allow'."
                 ),
                 "near_tangent": _nt,
             }
@@ -1228,7 +1227,10 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                     _wmsg = (
                         f"HELIX_NEAR_TANGENT_SNAPPED: snapped {_scount} vertex/vertices of sketch "
                         f"'{_prof_id}' onto helix '{_nt['helix_id']}' radius {_nt['helix_radius_m']:.6f} m "
-                        f"(min_gap={_nt['min_gap_m']:.3e} m)"
+                        f"(min_gap={_nt['min_gap_m']:.3e} m). Note: snapping eliminates degenerate zero-area "
+                        "sliver faces that may exist on an unsnapped source part, so face/edge counts can be "
+                        "slightly lower; use compare_parts(..., detail='faces', ignore_zero_area_faces=True) "
+                        "or verification_policy='geometry_equivalent' to verify equivalence."
                     )
                     result.warnings.append(f"node {_sw_id}: {_wmsg}")
                     _pre_sweep_warnings.setdefault(_sw_id, []).append(_wmsg)
@@ -4050,6 +4052,13 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
             if not fidx and len(node_features) >= 100:
                 return []
         return lowering.lower_draft(node, face_indices=fidx)
+    if ntype == "scale":
+        bnames = []
+        for bid in (node.get("bodies") or []):
+            nm = node_features.get(bid) or bid
+            if nm and nm not in bnames:
+                bnames.append(nm)
+        return lowering.lower_scale(node, body_names=bnames or None)
     if ntype == "trim_surface":
         if node.get("mutual") is True:
             snames = []

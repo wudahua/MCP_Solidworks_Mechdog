@@ -175,11 +175,18 @@ class TestV0350HelixSweepAndReadback(unittest.TestCase):
         self.assertIs(lowering.node_feature, orig_node_feature)
         self.assertEqual(lowering.node_feature("n6"), "__NODE_FEATURE__:n6")
 
-        # Default policy with via_boss_then_subtract=True does not trip guard
+        # Default policy with via_boss_then_subtract=True now auto-snaps (prevents SWBODYCUT near-tangent hang)
         port = _FakePort()
         res = compile_and_run(port, g_ok)
         self.assertEqual(res.status, "COMPLETED", msg=res.error)
-        self.assertTrue(any("HELIX_NEAR_TANGENT_ALLOWED" in w for w in res.warnings), msg=res.warnings)
+        self.assertTrue(any("HELIX_NEAR_TANGENT_SNAPPED" in w for w in res.warnings), msg=res.warnings)
+
+        # Explicit near_tangent_policy='allow' still keeps original coordinates
+        g_allow = _make_endshaft_thread_graph(extra_sweep={"via_boss_then_subtract": True, "near_tangent_policy": "allow"})
+        port_allow = _FakePort()
+        res_allow = compile_and_run(port_allow, g_allow)
+        self.assertEqual(res_allow.status, "COMPLETED", msg=res_allow.error)
+        self.assertTrue(any("HELIX_NEAR_TANGENT_ALLOWED" in w for w in res_allow.warnings), msg=res_allow.warnings)
 
     def test_thin_ir_mapper_maps_helix_and_cut_sweep_with_auto_snap(self) -> None:
         features = {
@@ -288,6 +295,29 @@ class TestV0350HelixSweepAndReadback(unittest.TestCase):
         self.assertIn("elapsed_s=12.3", msg)
         self.assertIn("sldworks_responding=False", msg)
         self.assertIn("ensure_ready", msg)
+        self.assertNotIn("via_boss_then_subtract=true", msg)
+
+        # When caller ALREADY passed via_boss_then_subtract=True, hint explicitly warns it doesn't prevent hangs
+        with mock.patch.object(execution_client, "_http_client", _FakeClient), mock.patch.object(
+            execution_client,
+            "await_receipt",
+            return_value={
+                "status": "RUNNING",
+                "operationId": "22222222-2222-2222-2222-222222222222",
+                "elapsed_s": 780.6,
+                "sldworks_responding": False,
+            },
+        ):
+            with self.assertRaises(execution_client.UnconfirmedOperationError) as ctx_vb:
+                execution_client.call_tool(
+                    "extrude_feature",
+                    "22222222-2222-2222-2222-222222222222",
+                    1,
+                    {"feature_type": "sweep", "operation": "cut", "via_boss_then_subtract": True},
+                )
+        msg_vb = str(ctx_vb.exception)
+        self.assertIn("does NOT prevent", msg_vb)
+        self.assertIn("near_tangent_policy='snap'", msg_vb)
 
         with mock.patch.object(
             execution_client,
@@ -296,6 +326,7 @@ class TestV0350HelixSweepAndReadback(unittest.TestCase):
         ):
             out = json.loads(server.get_operation_status("11111111-1111-1111-1111-111111111111"))
         self.assertIn("recovery_hint", out)
+        self.assertNotIn("via_boss_then_subtract=true", out["recovery_hint"])
 
     def test_csharp_guards_present(self) -> None:
         analyze_cs = (
@@ -316,6 +347,112 @@ class TestV0350HelixSweepAndReadback(unittest.TestCase):
         self.assertIn("SWBODYCUT", features_cs)
         self.assertIn("sldworks_responding", ctrl_cs)
         self.assertIn("recovery_hint", ctrl_cs)
+        self.assertNotIn("via_boss_then_subtract=true", ctrl_cs)
+
+        surface_cs = (
+            REPO_ROOT / "execution/solidworks/SolidworksExecution/Services/SolidWorksService.Surface.cs"
+        ).read_text(encoding="utf-8")
+        self.assertIn("IScaleFeatureData", analyze_cs)
+        self.assertIn("InsertScale", surface_cs)
+
+    def test_scale_ir_validation_lowering_and_thin_ir_mapper(self) -> None:
+        g_scale = {
+            "schema_version": "0.8.0-mechdog-draft",
+            "units": "meters",
+            "nodes": [
+                {"id": "b1", "type": "box", "ref": {"datum": "front"}, "width": 0.02, "depth": 0.02, "height": 0.02},
+                {"id": "sc1", "type": "scale", "about": "centroid", "uniform": True, "factor": 2.0},
+            ],
+        }
+        self.assertEqual(ir_schema.validate(g_scale), [])
+        ops = lowering.lower_scale(g_scale["nodes"][1])
+        self.assertEqual(ops[0].tool, "surface_finish_feature")
+        self.assertEqual(ops[0].params["operation"], "scale")
+        self.assertEqual(ops[0].params["scale_factor"], 2.0)
+
+        g_bad = {
+            "schema_version": "0.8.0-mechdog-draft",
+            "units": "meters",
+            "nodes": [{"id": "sc1", "type": "scale", "about": "origin", "uniform": True, "factor": -1.0}],
+        }
+        self.assertTrue(any("positive" in e for e in ir_schema.validate(g_bad)))
+
+        # Auto-mapping Scale feature succeeds
+        feats = {
+            "features": [
+                {
+                    "name": "Scale2",
+                    "type": "Scale",
+                    "scale": {"type": "centroid", "uniform": True, "factor": 1.5, "scale_x": 1.5, "scale_y": 1.5, "scale_z": 1.5},
+                }
+            ]
+        }
+        g_mapped = thin_ir_mapper.map_thin_graph(feats, lambda _n: {})
+        self.assertEqual(g_mapped["nodes"][0]["type"], "scale")
+        self.assertEqual(g_mapped["nodes"][0]["factor"], 1.5)
+        self.assertEqual(g_mapped["nodes"][0]["about"], "centroid")
+
+        # Partial nodes carry partial_graph_flags & auto_generated snap tag
+        partial = thin_ir_mapper._failed_ir("VOCABULARY_GAP", "X: gap", partial_nodes=[{"id": "n1", "type": "box"}])
+        self.assertEqual(partial["verification"]["detail"]["partial_graph_flags"]["auto_generated"], True)
+        self.assertEqual(partial["verification"]["detail"]["partial_graph_flags"]["compensate_flipped_face_normal"], True)
+
+    def test_compare_parts_ignore_zero_area_faces(self) -> None:
+        faces_a = [
+            {"i": 0, "planar": True, "kind": "plane", "area": 0.001, "normal": [0, 0, 1], "point": [0, 0, 0.01]},
+            {"i": 1, "planar": False, "kind": "bspline", "area": 0.0, "point": [0.005, 0.0, 0.005]},
+        ]
+        faces_b = [
+            {"i": 0, "planar": True, "kind": "plane", "area": 0.001, "normal": [0, 0, 1], "point": [0, 0, 0.01]},
+        ]
+        id_a = {"title": "A.SLDPRT", "path": "C:/tmp/A.SLDPRT", "title_key": "a.sldprt", "sha256": "a" * 64}
+        id_b = {"title": "B.SLDPRT", "path": "C:/tmp/B.SLDPRT", "title_key": "b.sldprt", "sha256": "b" * 64}
+        _cur = ["A"]
+
+        def _fake_read_id(ref, label):
+            _cur[0] = label
+            return id_a if label == "A" else id_b
+
+        def _fake_call_raw(tool, params):
+            at = params.get("analysis_type")
+            if at == "geometry":
+                d = (
+                    {"bodies": 1, "faces": 2, "edges": 6, "vertices": 4}
+                    if _cur[0] == "A"
+                    else {"bodies": 1, "faces": 1, "edges": 4, "vertices": 4}
+                )
+                return {"status": "COMPLETED", "cadState": {"features": [f"{k}={v}" for k, v in d.items()]}}
+            if at == "mass_properties":
+                d = {
+                    "volume": 1e-05, "surface_area": 0.001, "cx": 0.0, "cy": 0.0, "cz": 0.0,
+                    "Ixx": 1e-07, "Iyy": 1e-07, "Izz": 1e-07, "Ixy": 0.0, "Ixz": 0.0, "Iyz": 0.0,
+                }
+                return {"status": "COMPLETED", "cadState": {"features": [f"{k}={v}" for k, v in d.items()]}}
+            if at == "bodies":
+                return {"status": "COMPLETED", "cadState": {"features": [json.dumps({"bodies": [{"volume": 1e-05}]})]}}
+            if at == "faces":
+                fl = faces_a if _cur[0] == "A" else faces_b
+                return {"status": "COMPLETED", "cadState": {"features": [json.dumps({"faces": fl})]}}
+            raise AssertionError(f"{tool} {params}")
+
+        with (
+            mock.patch.object(server, "_compare_references", return_value=({"raw": "A"}, {"raw": "B"})),
+            mock.patch.object(server, "_read_compare_identity", side_effect=_fake_read_id),
+            mock.patch.object(server, "_call_raw", side_effect=_fake_call_raw),
+            mock.patch.object(server, "_assert_distinct_compare_documents"),
+        ):
+            out_strict = server.compare_parts("A", "B", detail="faces", verification_policy="strict_extended", ignore_zero_area_faces=False)
+            self.assertIn("verified_criteria=FAIL", out_strict)
+            self.assertIn("zero_area_sliver_only=true(count=1)", out_strict)
+
+            out_ign = server.compare_parts("A", "B", detail="faces", verification_policy="strict_extended", ignore_zero_area_faces=True)
+            self.assertIn("verified_criteria=PASS_GEOMETRY_EQUIV_ZERO_AREA", out_ign)
+            self.assertIn("topo=ZERO_AREA_SLIVER_ONLY(1)", out_ign)
+
+            # Non-zero unmatched face must stay FAIL even with ignore_zero_area_faces=True
+            faces_a[1]["area"] = 0.0002
+            out_real = server.compare_parts("A", "B", detail="faces", verification_policy="strict_extended", ignore_zero_area_faces=True)
+            self.assertIn("verified_criteria=FAIL", out_real)
 
 
 if __name__ == "__main__":

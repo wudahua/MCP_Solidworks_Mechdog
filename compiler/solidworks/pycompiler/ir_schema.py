@@ -46,7 +46,7 @@ NODE_TYPES = frozenset(("box", "sketch", "sketch_3d", "helix", "projected_curve"
                         "surface_offset", "surface_extend", "surface_fill", "surface_boundary", "ruled_surface",
                         "knit_surface", "thicken", "mirror_body", "combine", "trim_surface", "move_copy_body",
                         "delete_face", "surface_cut", "split_line", "move_face", "var_fillet", "dome", "delete_body",
-                        "split_body", "untrim_surface", "draft")) \
+                        "split_body", "untrim_surface", "draft", "scale")) \
     | ASSEMBLY_NODE_TYPES
 PROFILE_KINDS = frozenset(("rectangle", "circle", "line", "arc", "arc_3point", "ellipse", "spline", "slot", "slot_arc", "point"))
 SKETCH_3D_PROFILE_KINDS = frozenset(("line", "spline", "arc_3point", "point"))
@@ -84,7 +84,7 @@ FEATURE_PRODUCERS = frozenset(("box", "extrude", "revolve", "sweep", "rib", "hol
                                "surface_offset", "surface_extend", "surface_fill", "surface_boundary", "ruled_surface",
                                "knit_surface", "thicken", "mirror_body", "combine", "trim_surface", "move_copy_body",
                                "delete_face", "surface_cut", "split_line", "move_face", "var_fillet", "dome", "delete_body",
-                               "split_body", "untrim_surface", "draft"))
+                               "split_body", "untrim_surface", "draft", "scale"))
 CHAMFER_TYPES = frozenset(("distance_angle", "distance_distance"))
 BEND_POSITIONS = frozenset(("centerline", "material_inside", "material_outside", "bend_outside"))
 # Edge flange adds 'bend_sharp' (swFlangePositionTypes_e 5) to the shared position set.
@@ -2471,6 +2471,32 @@ def validate(graph, *, require_sketch_frame=False, doc_registry=None):
             faces_anc = node.get("faces")
             if not ((isinstance(fidx, list) and len(fidx) > 0) or (isinstance(faces_anc, list) and len(faces_anc) > 0)):
                 errors.append("%s: draft requires non-empty 'face_indices' or 'faces' anchors." % label)
+
+        elif ntype == "scale":
+            uniform = node.get("uniform", True)
+            if not isinstance(uniform, bool):
+                errors.append("%s: scale 'uniform' must be a boolean." % label)
+            about = node.get("about", "centroid")
+            if about not in ("centroid", "origin", "coordinate_system"):
+                errors.append("%s: scale 'about' must be 'centroid', 'origin', or 'coordinate_system' (got %r)." % (label, about))
+            if uniform is True:
+                fac = node.get("factor")
+                if not (_is_number(fac) and math.isfinite(float(fac)) and float(fac) > 0.0):
+                    errors.append("%s: uniform scale requires finite positive 'factor' (got %r)." % (label, fac))
+            elif uniform is False:
+                for axk in ("scale_x", "scale_y", "scale_z"):
+                    fv = node.get(axk)
+                    if not (_is_number(fv) and math.isfinite(float(fv)) and float(fv) > 0.0):
+                        errors.append("%s: non-uniform scale requires finite positive '%s' (got %r)." % (label, axk, fv))
+            if node.get("bodies") is not None:
+                if not (isinstance(node["bodies"], list) and all(isinstance(b, str) and b for b in node["bodies"])):
+                    errors.append("%s: scale 'bodies' must be a list of non-empty strings." % label)
+            cs = node.get("coordinate_system")
+            if about == "coordinate_system":
+                if not isinstance(cs, str) or not cs.strip():
+                    errors.append("%s: scale with about='coordinate_system' requires non-empty 'coordinate_system'." % label)
+            elif cs is not None and (not isinstance(cs, str) or not cs.strip()):
+                errors.append("%s: scale 'coordinate_system' must be a non-empty string." % label)
 
         elif ntype == "surface_loft":
             profiles = node.get("profiles")
