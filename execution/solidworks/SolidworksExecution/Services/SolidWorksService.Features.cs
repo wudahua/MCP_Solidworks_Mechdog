@@ -6930,6 +6930,7 @@ namespace SolidworksExecution.Services
             public double Volume;
             public double Area;
             public bool HasMass;
+            public HashSet<string> PresentFeatures = new HashSet<string>(StringComparer.Ordinal);
             public Dictionary<string, int> ErrorFeatures = new Dictionary<string, int>(StringComparer.Ordinal);
             public HashSet<string> SuppressedFeatures = new HashSet<string>(StringComparer.Ordinal);
         }
@@ -6972,6 +6973,7 @@ namespace SolidworksExecution.Services
                     string fn = f.Name ?? "";
                     if (!string.IsNullOrEmpty(fn))
                     {
+                        snap.PresentFeatures.Add(fn);
                         try { if (f.IsSuppressed()) snap.SuppressedFeatures.Add(fn); } catch { }
                         try
                         {
@@ -6981,6 +6983,30 @@ namespace SolidworksExecution.Services
                         }
                         catch { }
                     }
+                    try
+                    {
+                        var sf = f.GetFirstSubFeature() as IFeature;
+                        int subGuard = 0;
+                        while (sf != null && subGuard++ < 500)
+                        {
+                            string sfn = sf.Name ?? "";
+                            if (!string.IsNullOrEmpty(sfn))
+                            {
+                                snap.PresentFeatures.Add(sfn);
+                                try { if (sf.IsSuppressed()) snap.SuppressedFeatures.Add(sfn); } catch { }
+                                try
+                                {
+                                    bool isWarn = false;
+                                    int ec = sf.GetErrorCode2(out isWarn);
+                                    if (ec != 0 && !isWarn && !snap.ErrorFeatures.ContainsKey(sfn))
+                                        snap.ErrorFeatures[sfn] = ec;
+                                }
+                                catch { }
+                            }
+                            sf = sf.GetNextSubFeature() as IFeature;
+                        }
+                    }
+                    catch { }
                     f = f.GetNextFeature() as IFeature;
                 }
             }
@@ -6988,15 +7014,26 @@ namespace SolidworksExecution.Services
             return snap;
         }
 
-        private static JObject BuildDeleteImpactAudit(DeleteAuditSnapshot before, DeleteAuditSnapshot after, JObject depReport)
+        private static JObject BuildDeleteImpactAudit(
+            DeleteAuditSnapshot before,
+            DeleteAuditSnapshot after,
+            JObject depReport,
+            bool deleteChildren = false,
+            string action = "delete")
         {
             bool bodySplit = before.SolidBodyCount > 0 && after.SolidBodyCount > before.SolidBodyCount;
+            bool bodyLoss = before.SolidBodyCount > 0 && after.SolidBodyCount < before.SolidBodyCount;
+            bool massLost = before.HasMass && !after.HasMass;
+            bool hasVolDelta = (before.HasMass && after.HasMass && Math.Abs(before.Volume) > 1e-12)
+                || (massLost && Math.Abs(before.Volume) > 1e-12);
             double volDeltaPct = (before.HasMass && after.HasMass && Math.Abs(before.Volume) > 1e-12)
                 ? Math.Round((after.Volume - before.Volume) / before.Volume * 100.0, 4)
-                : 0.0;
+                : (massLost && Math.Abs(before.Volume) > 1e-12 ? -100.0 : 0.0);
+            bool hasAreaDelta = (before.HasMass && after.HasMass && Math.Abs(before.Area) > 1e-12)
+                || (massLost && Math.Abs(before.Area) > 1e-12);
             double areaDeltaPct = (before.HasMass && after.HasMass && Math.Abs(before.Area) > 1e-12)
                 ? Math.Round((after.Area - before.Area) / before.Area * 100.0, 4)
-                : 0.0;
+                : (massLost && Math.Abs(before.Area) > 1e-12 ? -100.0 : 0.0);
 
             var newErrs = new JArray();
             foreach (var kv in after.ErrorFeatures)
@@ -7011,13 +7048,48 @@ namespace SolidworksExecution.Services
                     newSupp.Add(fn);
             }
 
-            bool damage = bodySplit || newErrs.Count > 0;
+            var downstreamRemoved = new JArray();
+            var downstreamSuppressed = new JArray();
+            var seenRemoved = new HashSet<string>(StringComparer.Ordinal);
+            var seenSuppressed = new HashSet<string>(StringComparer.Ordinal);
+            if (depReport?["transitive_children"] is JArray tcArr)
+            {
+                foreach (var child in tcArr)
+                {
+                    string cname = child?.Value<string>("name") ?? "";
+                    if (string.IsNullOrEmpty(cname)) continue;
+                    if (!after.PresentFeatures.Contains(cname))
+                    {
+                        if (seenRemoved.Add(cname))
+                            downstreamRemoved.Add(cname);
+                    }
+                    else if (after.SuppressedFeatures.Contains(cname) && !before.SuppressedFeatures.Contains(cname))
+                    {
+                        if (seenSuppressed.Add(cname))
+                            downstreamSuppressed.Add(cname);
+                    }
+                }
+            }
+            bool unintendedChildrenRemoved = !deleteChildren && downstreamRemoved.Count > 0;
+            bool unintendedChildrenSuppressed = string.Equals(action, "delete", StringComparison.OrdinalIgnoreCase)
+                && !deleteChildren && downstreamSuppressed.Count > 0;
+
+            bool damage = bodySplit || bodyLoss || massLost || newErrs.Count > 0
+                || unintendedChildrenRemoved || unintendedChildrenSuppressed;
             var warnParts = new List<string>();
             if (bodySplit)
                 warnParts.Add($"solid body split ({before.SolidBodyCount}->{after.SolidBodyCount})");
+            if (bodyLoss)
+                warnParts.Add($"solid body loss ({before.SolidBodyCount}->{after.SolidBodyCount})");
+            if (massLost)
+                warnParts.Add("mass properties lost");
+            if (unintendedChildrenRemoved)
+                warnParts.Add($"downstream_features_removed=[{string.Join(", ", downstreamRemoved.Select(t => t.ToString()))}]");
+            if (unintendedChildrenSuppressed)
+                warnParts.Add($"downstream_features_suppressed=[{string.Join(", ", downstreamSuppressed.Select(t => t.ToString()))}]");
             if (newErrs.Count > 0)
                 warnParts.Add($"{newErrs.Count} new error feature(s)");
-            if (Math.Abs(volDeltaPct) >= 1.0 && before.HasMass && after.HasMass)
+            if (hasVolDelta && Math.Abs(volDeltaPct) >= 1.0)
                 warnParts.Add($"volume_delta={volDeltaPct}%");
 
             string warning = damage
@@ -7031,14 +7103,20 @@ namespace SolidworksExecution.Services
                 ["surface_body_count_before"] = before.SurfaceBodyCount,
                 ["surface_body_count_after"] = after.SurfaceBodyCount,
                 ["body_split_detected"] = bodySplit,
+                ["body_loss_detected"] = bodyLoss,
+                ["mass_lost"] = massLost,
                 ["volume_before"] = before.HasMass ? (JToken)Math.Round(before.Volume, 12) : JValue.CreateNull(),
                 ["volume_after"] = after.HasMass ? (JToken)Math.Round(after.Volume, 12) : JValue.CreateNull(),
-                ["volume_delta_pct"] = before.HasMass && after.HasMass ? (JToken)volDeltaPct : JValue.CreateNull(),
+                ["volume_delta_pct"] = hasVolDelta ? (JToken)volDeltaPct : JValue.CreateNull(),
                 ["area_before"] = before.HasMass ? (JToken)Math.Round(before.Area, 9) : JValue.CreateNull(),
                 ["area_after"] = after.HasMass ? (JToken)Math.Round(after.Area, 9) : JValue.CreateNull(),
-                ["area_delta_pct"] = before.HasMass && after.HasMass ? (JToken)areaDeltaPct : JValue.CreateNull(),
+                ["area_delta_pct"] = hasAreaDelta ? (JToken)areaDeltaPct : JValue.CreateNull(),
                 ["new_error_features"] = newErrs,
                 ["newly_suppressed_features"] = newSupp,
+                ["downstream_features_removed"] = downstreamRemoved,
+                ["downstream_features_suppressed"] = downstreamSuppressed,
+                ["unintended_children_removed"] = unintendedChildrenRemoved,
+                ["unintended_children_suppressed"] = unintendedChildrenSuppressed,
                 ["downstream_damage_detected"] = damage,
                 ["dependencies"] = depReport
             };
@@ -7125,7 +7203,7 @@ namespace SolidworksExecution.Services
 
                 modelDoc.EditRebuild3();
                 var afterSnap = CaptureDeleteAuditSnapshot(modelDoc);
-                var audit = BuildDeleteImpactAudit(beforeSnap, afterSnap, depReport);
+                var audit = BuildDeleteImpactAudit(beforeSnap, afterSnap, depReport, deleteChildren, "delete");
                 bool damage = audit.Value<bool>("downstream_damage_detected");
                 var featList = new List<string> { $"deleted={featureName}" };
                 if (damage)
@@ -7237,6 +7315,7 @@ namespace SolidworksExecution.Services
                 }
 
                 DeleteAuditSnapshot beforeSnap = auditAction ? CaptureDeleteAuditSnapshot(modelDoc) : null;
+                bool delChildren = p?.Value<bool?>("delete_children") ?? false;
 
                 string resultName = featureName;
                 switch (action)
@@ -7269,7 +7348,6 @@ namespace SolidworksExecution.Services
                                 "FEATURE_NOT_FOUND",
                                 $"Feature '{featureName}' could not be selected for deletion.");
                         bool delAbsorbed = p?.Value<bool?>("delete_absorbed") ?? false;
-                        bool delChildren = p?.Value<bool?>("delete_children") ?? false;
                         if (delAbsorbed || delChildren)
                         {
                             int delOpts = 0;
@@ -7293,7 +7371,7 @@ namespace SolidworksExecution.Services
                 if (auditAction && beforeSnap != null)
                 {
                     var afterSnap = CaptureDeleteAuditSnapshot(modelDoc);
-                    var audit = BuildDeleteImpactAudit(beforeSnap, afterSnap, depReport);
+                    var audit = BuildDeleteImpactAudit(beforeSnap, afterSnap, depReport, delChildren, action);
                     damage = audit.Value<bool>("downstream_damage_detected");
                     if (resultGeom == null) resultGeom = new JObject();
                     resultGeom["impact_audit"] = audit;

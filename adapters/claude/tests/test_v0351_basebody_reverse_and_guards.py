@@ -329,6 +329,28 @@ class TestServerParamForwardingAndSurface(unittest.TestCase):
             from pathlib import Path
             self.assertTrue(bench._wait_step_file_ready(Path(stp), timeout_s=2.0, stable_interval_s=0.02))
 
+    def test_delete_impact_audit_covers_body_loss_mass_loss_and_removed_children(self):
+        ft_path = os.path.join(
+            _REPO_ROOT,
+            "execution", "solidworks", "SolidworksExecution", "Services", "SolidWorksService.Features.cs",
+        )
+        with open(ft_path, encoding="utf-8") as fh:
+            ft = fh.read()
+        for token in (
+            "PresentFeatures",
+            "body_loss_detected",
+            "mass_lost",
+            "downstream_features_removed",
+            "downstream_features_suppressed",
+            "unintended_children_removed",
+            "unintended_children_suppressed",
+            "solid body loss",
+            "mass properties lost",
+            'BuildDeleteImpactAudit(beforeSnap, afterSnap, depReport, deleteChildren, "delete")',
+            "BuildDeleteImpactAudit(beforeSnap, afterSnap, depReport, delChildren, action)",
+        ):
+            self.assertIn(token, ft)
+
 
 if __name__ == "__main__":
     unittest.main()
