@@ -266,7 +266,7 @@ class TestServerParamForwardingAndSurface(unittest.TestCase):
         self.assertIn("DIMENSION_DRIVEN", ft)
         self.assertIn("INVALID_DIMENSION_VALUE", ft)
         self.assertIn("CollectErrorFeatures", ft)
-        self.assertIn("CrossCAD-IR@v1.3.1", req)
+        self.assertIn("CrossCAD-IR@v1.3.2", req)
 
 
 if __name__ == "__main__":
