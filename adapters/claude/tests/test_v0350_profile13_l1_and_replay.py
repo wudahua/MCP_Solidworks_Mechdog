@@ -451,6 +451,55 @@ class TestV0350Profile13L1AndReplay(unittest.TestCase):
         self.assertEqual(sweep_calls[0].get("sketch_name"), "草图2")
         self.assertEqual(sweep_calls[0].get("path_sketch"), "草图1")
 
+    def test_sketch_ref_plane_origin_normal_normalization(self) -> None:
+        g_with_frame = {
+            "schema_version": "crosscad-ir/1.3",
+            "profile_version": "1.3.0",
+            "units": "meters",
+            "extrude_direction_basis": "sketch_frame",
+            "nodes": [
+                {
+                    "id": "sk1",
+                    "type": "sketch",
+                    "ref": {"plane": {"origin": [0.06, 0.0, 0.0], "normal": [0.0, 1.0, 0.0]}},
+                    "frame": {"origin": [0.06, 0.0, 0.0], "xdir": [0.0, 0.0, 1.0], "ydir": [1.0, 0.0, 0.0]},
+                    "profile": [{"kind": "circle", "cx": 0.0, "cy": 0.0, "diameter": 0.02}],
+                }
+            ],
+        }
+        norm = ir_schema.normalize_crosscad_ir(g_with_frame)
+        self.assertEqual(
+            norm["nodes"][0]["ref"]["plane"],
+            {"origin": [0.06, 0.0, 0.0], "xdir": [0.0, 0.0, 1.0], "ydir": [1.0, 0.0, 0.0]},
+        )
+
+        g_no_frame = {
+            "schema_version": "crosscad-ir/1.3",
+            "profile_version": "1.3.0",
+            "units": "meters",
+            "extrude_direction_basis": "sketch_frame",
+            "nodes": [
+                {
+                    "id": "sk2",
+                    "type": "sketch",
+                    "ref": {"plane": {"origin": [0.0, 0.0, 0.01], "normal": [0.0, 0.0, 1.0]}},
+                    "profile": [{"kind": "circle", "cx": 0.0, "cy": 0.0, "diameter": 0.02}],
+                }
+            ],
+        }
+        rp = ir_schema.normalize_crosscad_ir(g_no_frame)["nodes"][0]["ref"]["plane"]
+        self.assertEqual(rp["origin"], [0.0, 0.0, 0.01])
+        self.assertIn("xdir", rp)
+        self.assertIn("ydir", rp)
+        self.assertNotIn("normal", rp)
+        # xdir x ydir == (0, 0, 1)
+        nx = rp["xdir"][1] * rp["ydir"][2] - rp["xdir"][2] * rp["ydir"][1]
+        ny = rp["xdir"][2] * rp["ydir"][0] - rp["xdir"][0] * rp["ydir"][2]
+        nz = rp["xdir"][0] * rp["ydir"][1] - rp["xdir"][1] * rp["ydir"][0]
+        self.assertAlmostEqual(nx, 0.0, places=9)
+        self.assertAlmostEqual(ny, 0.0, places=9)
+        self.assertAlmostEqual(nz, 1.0, places=9)
+
 
 if __name__ == "__main__":
     unittest.main()

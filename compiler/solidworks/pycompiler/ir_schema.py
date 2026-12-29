@@ -462,6 +462,26 @@ def normalize_crosscad_ir(graph):
             fr = node.get("frame")
             if isinstance(fr, dict) and all(k in fr for k in ("origin", "xdir", "ydir")):
                 node["ref"] = {"plane": copy.deepcopy(fr)}
+        if is_crosscad and ntype == "sketch" and isinstance(node.get("ref"), dict):
+            rp = node["ref"].get("plane")
+            if isinstance(rp, dict) and "normal" in rp and not ("xdir" in rp and "ydir" in rp):
+                fr = node.get("frame")
+                if isinstance(fr, dict) and all(k in fr for k in ("origin", "xdir", "ydir")):
+                    node["ref"] = dict(node["ref"])
+                    node["ref"]["plane"] = copy.deepcopy(fr)
+                elif isinstance(rp.get("origin"), list) and isinstance(rp.get("normal"), list) and len(rp["normal"]) >= 3:
+                    nu = _unit3([float(rp["normal"][i]) for i in range(3)])
+                    if nu:
+                        ref_v = (0.0, 0.0, 1.0) if abs(nu[2]) < 0.9 else (1.0, 0.0, 0.0)
+                        xu = _unit3(_cross3(ref_v, nu))
+                        yu = _unit3(_cross3(nu, xu)) if xu else None
+                        if xu and yu:
+                            node["ref"] = dict(node["ref"])
+                            node["ref"]["plane"] = {
+                                "origin": list(rp["origin"]),
+                                "xdir": list(xu),
+                                "ydir": list(yu),
+                            }
         if is_crosscad and ntype == "component" and "fixed" not in node:
             pl = node.get("placement")
             if pl in ("fixed", "float"):

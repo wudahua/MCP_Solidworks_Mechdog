@@ -724,13 +724,30 @@ namespace SolidworksExecution.Services
 
                 int done = 0;
                 var counts = new Dictionary<string, int>();
-                // ONE AddToDB + DisplayWhenAdded=false bracket around the whole batch (ADR-042 —
-                // frozen-exact coordinates, no pixel-tolerance snapping or per-segment redraws)
-                // and ONE GraphicsRedraw2 at the end.
-                bool prevAddToDb = modelDoc.SketchManager.AddToDB;
-                bool prevDisplayWhenAdded = modelDoc.SketchManager.DisplayWhenAdded;
-                modelDoc.SketchManager.AddToDB = true;
-                modelDoc.SketchManager.DisplayWhenAdded = false;
+                // ONE AddToDB + DisplayWhenAdded=false + inference-disabled bracket around the
+                // whole batch (ADR-042 — frozen-exact coordinates, no pixel-tolerance snapping,
+                // model-edge inference, or per-segment redraws) and ONE GraphicsRedraw2 at the end.
+                var sm = modelDoc.SketchManager;
+                bool prevAddToDb = sm.AddToDB;
+                bool prevDisplayWhenAdded = sm.DisplayWhenAdded;
+                bool prevAutoInference = sm.AutoInference;
+                bool prevInferenceMode = sm.InferenceMode;
+                bool prevInferFromModel = false;
+                bool hadInferFromModel = false;
+                if (_solidWorks != null)
+                {
+                    try
+                    {
+                        prevInferFromModel = _solidWorks.GetUserPreferenceToggle((int)swUserPreferenceToggle_e.swSketchInferFromModel);
+                        _solidWorks.SetUserPreferenceToggle((int)swUserPreferenceToggle_e.swSketchInferFromModel, false);
+                        hadInferFromModel = true;
+                    }
+                    catch { }
+                }
+                sm.AddToDB = true;
+                sm.DisplayWhenAdded = false;
+                try { sm.AutoInference = false; } catch { }
+                try { sm.InferenceMode = false; } catch { }
                 try
                 {
                     for (int i = 0; i < segsTok.Count; i++)
@@ -760,8 +777,14 @@ namespace SolidworksExecution.Services
                 }
                 finally
                 {
-                    modelDoc.SketchManager.DisplayWhenAdded = prevDisplayWhenAdded;
-                    modelDoc.SketchManager.AddToDB = prevAddToDb;
+                    try { sm.InferenceMode = prevInferenceMode; } catch { }
+                    try { sm.AutoInference = prevAutoInference; } catch { }
+                    if (hadInferFromModel && _solidWorks != null)
+                    {
+                        try { _solidWorks.SetUserPreferenceToggle((int)swUserPreferenceToggle_e.swSketchInferFromModel, prevInferFromModel); } catch { }
+                    }
+                    sm.DisplayWhenAdded = prevDisplayWhenAdded;
+                    sm.AddToDB = prevAddToDb;
                 }
                 modelDoc.GraphicsRedraw2();
 
@@ -952,10 +975,30 @@ namespace SolidworksExecution.Services
                 // v0.18.4 (P0-2): When merge_endpoints=true (e.g. curve_pattern / sweep multi-segment path sketches),
                 // disable AddToDB so SolidWorks automatically merges coincident endpoints into a continuous chain.
                 bool mergeEndpoints = p?.Value<bool?>("merge_endpoints") ?? false;
-                bool prevAddToDbAll = modelDoc.SketchManager.AddToDB;
-                bool prevDisplayWhenAddedAll = modelDoc.SketchManager.DisplayWhenAdded;
-                modelDoc.SketchManager.AddToDB = !mergeEndpoints;
-                modelDoc.SketchManager.DisplayWhenAdded = false;
+                var smAll = modelDoc.SketchManager;
+                bool prevAddToDbAll = smAll.AddToDB;
+                bool prevDisplayWhenAddedAll = smAll.DisplayWhenAdded;
+                bool prevAutoInferenceAll = smAll.AutoInference;
+                bool prevInferenceModeAll = smAll.InferenceMode;
+                bool prevInferFromModelAll = false;
+                bool hadInferFromModelAll = false;
+                smAll.AddToDB = !mergeEndpoints;
+                smAll.DisplayWhenAdded = false;
+                if (!mergeEndpoints)
+                {
+                    if (_solidWorks != null)
+                    {
+                        try
+                        {
+                            prevInferFromModelAll = _solidWorks.GetUserPreferenceToggle((int)swUserPreferenceToggle_e.swSketchInferFromModel);
+                            _solidWorks.SetUserPreferenceToggle((int)swUserPreferenceToggle_e.swSketchInferFromModel, false);
+                            hadInferFromModelAll = true;
+                        }
+                        catch { }
+                    }
+                    try { smAll.AutoInference = false; } catch { }
+                    try { smAll.InferenceMode = false; } catch { }
+                }
                 try
                 {
                     coreErr = CreateSketchEntityCore(modelDoc, p, entityType,
@@ -963,8 +1006,17 @@ namespace SolidworksExecution.Services
                 }
                 finally
                 {
-                    modelDoc.SketchManager.DisplayWhenAdded = prevDisplayWhenAddedAll;
-                    modelDoc.SketchManager.AddToDB = prevAddToDbAll;
+                    if (!mergeEndpoints)
+                    {
+                        try { smAll.InferenceMode = prevInferenceModeAll; } catch { }
+                        try { smAll.AutoInference = prevAutoInferenceAll; } catch { }
+                        if (hadInferFromModelAll && _solidWorks != null)
+                        {
+                            try { _solidWorks.SetUserPreferenceToggle((int)swUserPreferenceToggle_e.swSketchInferFromModel, prevInferFromModelAll); } catch { }
+                        }
+                    }
+                    smAll.DisplayWhenAdded = prevDisplayWhenAddedAll;
+                    smAll.AddToDB = prevAddToDbAll;
                 }
                 if (coreErr != null)
                 {
