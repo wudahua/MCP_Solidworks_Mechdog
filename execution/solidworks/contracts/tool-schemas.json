@@ -180,15 +180,19 @@
       "operation_id": "string (required, unique idempotency key)",
       "state_version": "integer (required, must match current execution state)",
       "params": {
-        "constraint_type": "string (required: 'horizontal', 'vertical', 'fix', 'coincident', 'parallel', 'perpendicular', 'tangent', 'equal', 'midpoint', 'concentric', 'collinear', 'fully_define', 'auto_dimension')",
+        "constraint_type": "string (required: 'horizontal', 'vertical', 'fix', 'fix_center', 'lock_arc_polar', 'anchor_to_ref_point', 'coincident', 'pierce', 'parallel', 'perpendicular', 'tangent', 'equal', 'midpoint', 'concentric', 'collinear', 'fully_define', 'auto_dimension')",
         "px1": "number (optional when entity_index1>=0 or fully_define/auto_dimension — X coordinate in 2D sketch meters)",
         "py1": "number (optional when entity_index1>=0 or fully_define/auto_dimension — Y coordinate in 2D sketch meters)",
         "px2": "number (optional — X coordinate on second entity in 2D sketch meters)",
         "py2": "number (optional — Y coordinate on second entity in 2D sketch meters)",
-        "entity_type1": "string (optional, default 'SKETCHSEGMENT' — 'SKETCHSEGMENT' or 'SKETCHPOINT')",
+        "entity_type1": "string (optional, default 'SKETCHSEGMENT' — 'SKETCHSEGMENT', 'SKETCHPOINT', or 'EXTSKETCHPOINT')",
         "entity_type2": "string (optional, default 'SKETCHSEGMENT' — 'SKETCHSEGMENT' or 'SKETCHPOINT')",
         "entity_index1": "integer (optional, default -1 — 0-based segment index from analyze_model(sketch), view/plane-invariant)",
-        "entity_index2": "integer (optional, default -1 — 0-based second segment index for two-entity constraints)"
+        "entity_index2": "integer (optional, default -1 — 0-based second segment index for two-entity constraints)",
+        "entity_name1": "string (optional — named entity such as a DATUMPOINT for anchor_to_ref_point)",
+        "entity_name2": "string (optional — named second entity)",
+        "lock_center": "boolean (optional, default true — lock_arc_polar center fix)",
+        "lock_angles": "boolean (optional, default true — lock_arc_polar polar rays)"
       }
     },
     "output": "→ see execution-response.json (reports sketch_status, and for fully_define/auto_dimension also fully_define_status and constraint_count)"
@@ -631,7 +635,11 @@
         "mode": "string (plane only, optional, RFC-003 P0-A5-2 — 'curve_normal' or 'parallel_through_point' for associative sketch.ref.attach planes)",
         "curve_name": "string (point/plane optional, RFC-003 P0-A5-2 — upstream sketch/curve name for point-along-curve or curve_normal plane)",
         "percentage": "number (point only, optional, RFC-003 P0-A5-2 — normalized curve parameter in [0.0, 1.0])",
-        "point_name": "string (plane only, optional, RFC-003 P0-A5-2 — reference datum point name for curve_normal / parallel_through_point)"
+        "point_name": "string (plane only, optional, RFC-003 P0-A5-2 — reference datum point name for curve_normal / parallel_through_point)",
+        "orient_xdir_json": "string (plane only, optional, RFC-003 P0-A5-2 — JSON '[x,y,z]' X-axis vector for tilted parallel_through_point plane)",
+        "orient_ydir_json": "string (plane only, optional, RFC-003 P0-A5-2 — JSON '[x,y,z]' Y-axis vector for tilted parallel_through_point plane)",
+        "target_normal_json": "string (plane only, optional, RFC-003 P0-A5-2 — JSON '[nx,ny,nz]' unit normal to orient normal_offset sign on parallel_through_point)",
+        "target_point_json": "string (point only, optional, RFC-003 P0-A5-2 — JSON '[x,y,z]' expected 3D curve point to disambiguate curve start/end for percentage)"
       }
     },
     "output": "→ see execution-response.json — created feature name in CadState.Features[0] (e.g. 'Plane1', 'Axis1')"

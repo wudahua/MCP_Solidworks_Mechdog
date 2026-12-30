@@ -1734,23 +1734,405 @@ namespace SolidworksExecution.Services
                 bool needsTwoEntities = false;
                 switch (ctNorm)
                 {
-                    case "horizontal":    swConstraintId = "sgHORIZONTAL";    break;
-                    case "vertical":      swConstraintId = "sgVERTICAL";      break;
-                    case "fix":           swConstraintId = "sgFIXED";         break;
-                    case "fix_center":    swConstraintId = "sgFIXED";         break;
-                    case "coincident":    swConstraintId = "sgCOINCIDENT";    needsTwoEntities = true; break;
-                    case "pierce":        swConstraintId = "sgPIERCE";        needsTwoEntities = true; break;
-                    case "parallel":      swConstraintId = "sgPARALLEL";      needsTwoEntities = true; break;
-                    case "perpendicular": swConstraintId = "sgPERPENDICULAR"; needsTwoEntities = true; break;
-                    case "tangent":       swConstraintId = "sgTANGENT";       needsTwoEntities = true; break;
-                    case "equal":         swConstraintId = "sgSAMELENGTH";    needsTwoEntities = true; break;
-                    case "midpoint":      swConstraintId = "sgATMIDDLE";      needsTwoEntities = true; break;
-                    case "concentric":    swConstraintId = "sgCONCENTRIC";    needsTwoEntities = true; break;
-                    case "collinear":     swConstraintId = "sgCOLINEAR";      needsTwoEntities = true; break;
+                    case "horizontal":          swConstraintId = "sgHORIZONTAL";    break;
+                    case "vertical":            swConstraintId = "sgVERTICAL";      break;
+                    case "fix":                 swConstraintId = "sgFIXED";         break;
+                    case "fix_center":          swConstraintId = "sgFIXED";         break;
+                    case "lock_arc_polar":      swConstraintId = "sgFIXED";         break;
+                    case "anchor_to_ref_point": swConstraintId = "sgCOINCIDENT";    break;
+                    case "coincident":          swConstraintId = "sgCOINCIDENT";    needsTwoEntities = true; break;
+                    case "pierce":              swConstraintId = "sgPIERCE";        needsTwoEntities = true; break;
+                    case "parallel":            swConstraintId = "sgPARALLEL";      needsTwoEntities = true; break;
+                    case "perpendicular":       swConstraintId = "sgPERPENDICULAR"; needsTwoEntities = true; break;
+                    case "tangent":             swConstraintId = "sgTANGENT";       needsTwoEntities = true; break;
+                    case "equal":               swConstraintId = "sgSAMELENGTH";    needsTwoEntities = true; break;
+                    case "midpoint":            swConstraintId = "sgATMIDDLE";      needsTwoEntities = true; break;
+                    case "concentric":          swConstraintId = "sgCONCENTRIC";    needsTwoEntities = true; break;
+                    case "collinear":           swConstraintId = "sgCOLINEAR";      needsTwoEntities = true; break;
                     default:
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                             "UNSUPPORTED_CONSTRAINT_TYPE",
-                            $"constraint_type '{constraintType}' is not supported. Supported: horizontal, vertical, fix, fix_center, coincident, pierce, parallel, perpendicular, tangent, equal, midpoint, concentric, collinear, fully_define, auto_dimension.");
+                            $"constraint_type '{constraintType}' is not supported. Supported: horizontal, vertical, fix, fix_center, lock_arc_polar, anchor_to_ref_point, coincident, pierce, parallel, perpendicular, tangent, equal, midpoint, concentric, collinear, fully_define, auto_dimension.");
+                }
+
+                if (ctNorm == "lock_arc_polar")
+                {
+                    // RFC-003 (Profile 1.4.0) P0-A5-1: lock arc center + fixed polar rays along start/end radii
+                    // so a single driving radius dimension controls R while center & angles remain invariant.
+                    bool lockCenter = p?.Value<bool?>("lock_center") ?? true;
+                    bool lockAngles = p?.Value<bool?>("lock_angles") ?? true;
+                    int riP; double rdP, rmxP, rmyP; string ecP, emP;
+                    var pArc = ResolveSketchSegment(activeSketch, entityIndex1, px1, py1, out riP, out rdP, out rmxP, out rmyP, out ecP, out emP) as ISketchArc;
+                    if (pArc == null)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "ENTITY_NOT_FOUND", $"lock_arc_polar requires an arc segment (entity_index1={entityIndex1}).");
+                    var cPt = pArc.GetCenterPoint2() as ISketchPoint;
+                    var sPt = pArc.GetStartPoint2() as ISketchPoint;
+                    var ePt = pArc.GetEndPoint2() as ISketchPoint;
+                    if (cPt == null || sPt == null || ePt == null)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "ENTITY_NOT_FOUND", "lock_arc_polar could not read arc center/start/end points.");
+                    if (lockCenter)
+                    {
+                        modelDoc.ClearSelection2(true);
+                        if (!cPt.Select4(false, null))
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "SELECTION_FAILED", "Could not select arc center point for lock_arc_polar.");
+                        modelDoc.SketchAddConstraints("sgFIXED");
+                    }
+                    if (lockAngles)
+                    {
+                        double cx = cPt.X, cy = cPt.Y;
+                        double sx = sPt.X, sy = sPt.Y;
+                        double ex = ePt.X, ey = ePt.Y;
+                        var smPolar = modelDoc.SketchManager;
+                        bool prevAddToDb = smPolar.AddToDB;
+                        ISketchSegment rayStart = null;
+                        ISketchSegment rayEnd = null;
+                        try
+                        {
+                            smPolar.AddToDB = true;
+                            rayStart = smPolar.CreateLine(cx, cy, 0.0, cx + 2.0 * (sx - cx), cy + 2.0 * (sy - cy), 0.0);
+                            rayEnd = smPolar.CreateLine(cx, cy, 0.0, cx + 2.0 * (ex - cx), cy + 2.0 * (ey - cy), 0.0);
+                            if (rayStart != null) rayStart.ConstructionGeometry = true;
+                            if (rayEnd != null) rayEnd.ConstructionGeometry = true;
+                        }
+                        finally
+                        {
+                            smPolar.AddToDB = prevAddToDb;
+                        }
+                        if (rayStart == null || rayEnd == null)
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "SKETCH_OPERATION_FAILED", "lock_arc_polar failed to create construction polar rays.");
+                        modelDoc.ClearSelection2(true);
+                        if (rayStart.Select4(false, null)) modelDoc.SketchAddConstraints("sgFIXED");
+                        modelDoc.ClearSelection2(true);
+                        if (rayEnd.Select4(false, null)) modelDoc.SketchAddConstraints("sgFIXED");
+                        modelDoc.ClearSelection2(true);
+                        if (sPt.Select4(false, null) && rayStart.Select4(true, null))
+                            modelDoc.SketchAddConstraints("sgCOINCIDENT");
+                        modelDoc.ClearSelection2(true);
+                        if (ePt.Select4(false, null) && rayEnd.Select4(true, null))
+                            modelDoc.SketchAddConstraints("sgCOINCIDENT");
+                    }
+                    modelDoc.ClearSelection2(true);
+                    string pStatus = SketchConstrainedStatusName(activeSketch);
+                    var respP = new ExecutionResponse
+                    {
+                        OperationId = request.OperationId,
+                        Status = "COMPLETED",
+                        Verified = true,
+                        StateVersion = _guard.GetCurrentStateVersion() + 1,
+                        CadState = new CadState
+                        {
+                            StateVersion = _guard.GetCurrentStateVersion() + 1,
+                            ActiveDocument = modelDoc.GetTitle(),
+                            DocumentType = "PART",
+                            ActiveSketch = activeSketchName,
+                            Features = new List<string> { $"sketch_status={pStatus}", $"lock_center={lockCenter.ToString().ToLowerInvariant()}", $"lock_angles={lockAngles.ToString().ToLowerInvariant()}" },
+                            Dimensions = new List<string>()
+                        },
+                        Error = null
+                    };
+                    _guard.RegisterCompleted(request.OperationId, respP);
+                    return respP;
+                }
+
+                if (ctNorm == "anchor_to_ref_point")
+                {
+                    // RFC-003 (Profile 1.4.0) P0-A5-2: tie sketch profile rigidly to an upstream DATUMPOINT
+                    // so changing the driving curve regenerates attached profiles without drifting or disconnecting.
+                    if (string.IsNullOrEmpty(entityName1))
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "MISSING_PARAMETER", "anchor_to_ref_point requires entity_name1 (DATUMPOINT name).");
+                    double ax = px1 ?? 0.0, ay = py1 ?? 0.0;
+                    var smAnc = modelDoc.SketchManager;
+                    bool prevAddToDbAnc = smAnc.AddToDB;
+                    ISketchPoint anchorPt = null;
+                    try
+                    {
+                        smAnc.AddToDB = true;
+                        anchorPt = smAnc.CreatePoint(ax, ay, 0.0);
+                    }
+                    finally
+                    {
+                        smAnc.AddToDB = prevAddToDbAnc;
+                    }
+                    if (anchorPt == null)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "SKETCH_OPERATION_FAILED", "anchor_to_ref_point failed to create sketch anchor point.");
+                    modelDoc.ClearSelection2(true);
+                    bool ancSel = anchorPt.Select4(false, null)
+                        && modelDoc.Extension.SelectByID2(entityName1, "DATUMPOINT", 0, 0, 0, true, 0, null, 0);
+                    if (!ancSel)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "ENTITY_NOT_FOUND", $"anchor_to_ref_point could not select DATUMPOINT '{entityName1}'.");
+                    modelDoc.SketchAddConstraints("sgCOINCIDENT");
+
+                    // Inspect non-construction segments to preserve rigid shape across associative rebuilds.
+                    var segsObj = activeSketch.GetSketchSegments() as object[];
+                    var solidSegs = new List<ISketchSegment>();
+                    var solidArcs = new List<ISketchArc>();
+                    var solidLines = new List<ISketchLine>();
+                    if (segsObj != null)
+                    {
+                        foreach (var o in segsObj)
+                        {
+                            var seg = o as ISketchSegment;
+                            if (seg == null || seg.ConstructionGeometry) continue;
+                            solidSegs.Add(seg);
+                            if (seg is ISketchArc a) solidArcs.Add(a);
+                            else if (seg is ISketchLine l) solidLines.Add(l);
+                        }
+                    }
+
+                    bool prevInputDimValAnc = _solidWorks.GetUserPreferenceToggle(
+                        (int)swUserPreferenceToggle_e.swInputDimValOnCreate);
+                    _solidWorks.SetUserPreferenceToggle(
+                        (int)swUserPreferenceToggle_e.swInputDimValOnCreate, false);
+                    string anchorMode = "point_only";
+                    try
+                    {
+                        if (solidSegs.Count == 1 && solidArcs.Count == 1)
+                        {
+                            anchorMode = "single_arc";
+                            var arc = solidArcs[0];
+                            var aStart = arc.GetStartPoint2() as ISketchPoint;
+                            var aEnd = arc.GetEndPoint2() as ISketchPoint;
+                            var aCtr = arc.GetCenterPoint2() as ISketchPoint;
+                            if (aStart != null && aEnd != null && aCtr != null)
+                            {
+                                double sx = aStart.X, sy = aStart.Y, ex = aEnd.X, ey = aEnd.Y;
+                                double cx = aCtr.X, cy = aCtr.Y;
+                                ISketchSegment chord = null;
+                                ISketchSegment bis = null;
+                                bool pDb = smAnc.AddToDB;
+                                try
+                                {
+                                    smAnc.AddToDB = true;
+                                    chord = smAnc.CreateLine(sx, sy, 0.0, ex, ey, 0.0);
+                                    if (chord != null) chord.ConstructionGeometry = true;
+                                    if (Math.Sqrt((cx - ax) * (cx - ax) + (cy - ay) * (cy - ay)) > 1e-6)
+                                    {
+                                        bis = smAnc.CreateLine(ax, ay, 0.0, cx, cy, 0.0);
+                                        if (bis != null) bis.ConstructionGeometry = true;
+                                    }
+                                }
+                                finally { smAnc.AddToDB = pDb; }
+
+                                if (chord is ISketchLine chordLine)
+                                {
+                                    var cS = chordLine.GetStartPoint2() as ISketchPoint;
+                                    var cE = chordLine.GetEndPoint2() as ISketchPoint;
+                                    if (cS != null)
+                                    {
+                                        modelDoc.ClearSelection2(true);
+                                        if (cS.Select4(false, null) && aStart.Select4(true, null))
+                                            modelDoc.SketchAddConstraints("sgCOINCIDENT");
+                                    }
+                                    if (cE != null)
+                                    {
+                                        modelDoc.ClearSelection2(true);
+                                        if (cE.Select4(false, null) && aEnd.Select4(true, null))
+                                            modelDoc.SketchAddConstraints("sgCOINCIDENT");
+                                    }
+                                    if (Math.Abs(sy - ey) < 1e-6)
+                                    {
+                                        modelDoc.ClearSelection2(true);
+                                        if (chord.Select4(false, null)) modelDoc.SketchAddConstraints("sgHORIZONTAL");
+                                    }
+                                    else if (Math.Abs(sx - ex) < 1e-6)
+                                    {
+                                        modelDoc.ClearSelection2(true);
+                                        if (chord.Select4(false, null)) modelDoc.SketchAddConstraints("sgVERTICAL");
+                                    }
+                                    double mx = 0.5 * (sx + ex), my = 0.5 * (sy + ey);
+                                    if (Math.Sqrt((ax - mx) * (ax - mx) + (ay - my) * (ay - my)) < 1e-5)
+                                    {
+                                        modelDoc.ClearSelection2(true);
+                                        if (anchorPt.Select4(false, null) && chord.Select4(true, null))
+                                            modelDoc.SketchAddConstraints("sgATMIDDLE");
+                                    }
+                                    if (bis is ISketchLine bisLine)
+                                    {
+                                        var bS = bisLine.GetStartPoint2() as ISketchPoint;
+                                        var bE = bisLine.GetEndPoint2() as ISketchPoint;
+                                        if (bS != null)
+                                        {
+                                            modelDoc.ClearSelection2(true);
+                                            if (bS.Select4(false, null) && anchorPt.Select4(true, null))
+                                                modelDoc.SketchAddConstraints("sgCOINCIDENT");
+                                        }
+                                        if (bE != null)
+                                        {
+                                            modelDoc.ClearSelection2(true);
+                                            if (bE.Select4(false, null) && aCtr.Select4(true, null))
+                                                modelDoc.SketchAddConstraints("sgCOINCIDENT");
+                                        }
+                                        modelDoc.ClearSelection2(true);
+                                        if (bis.Select4(false, null) && chord.Select4(true, null))
+                                            modelDoc.SketchAddConstraints("sgPERPENDICULAR");
+                                    }
+                                    modelDoc.ClearSelection2(true);
+                                    if (chord.Select4(false, null))
+                                    {
+                                        double[] lp = SketchToModelPoint(activeSketch, mx + 0.006, my + 0.006);
+                                        modelDoc.AddDimension2(lp[0], lp[1], lp[2]);
+                                    }
+                                }
+                                modelDoc.ClearSelection2(true);
+                                if (((ISketchSegment)arc).Select4(false, null))
+                                {
+                                    double[] lpR = SketchToModelPoint(activeSketch, ax + 0.008, ay - 0.008);
+                                    modelDoc.AddDimension2(lpR[0], lpR[1], lpR[2]);
+                                }
+                            }
+                        }
+                        else if (solidSegs.Count == 4 && solidLines.Count == 4)
+                        {
+                            anchorMode = "rectangle_4lines";
+                            // Merge any duplicate corner sketch points first.
+                            var pts = new List<ISketchPoint>();
+                            foreach (var ln in solidLines)
+                            {
+                                var sp = ln.GetStartPoint2() as ISketchPoint;
+                                var ep = ln.GetEndPoint2() as ISketchPoint;
+                                if (sp != null) pts.Add(sp);
+                                if (ep != null) pts.Add(ep);
+                            }
+                            var uniquePts = new List<ISketchPoint>();
+                            foreach (var pt in pts)
+                            {
+                                ISketchPoint match = null;
+                                foreach (var up in uniquePts)
+                                {
+                                    if (Math.Sqrt((pt.X - up.X) * (pt.X - up.X) + (pt.Y - up.Y) * (pt.Y - up.Y)) < 1e-6)
+                                    { match = up; break; }
+                                }
+                                if (match == null) uniquePts.Add(pt);
+                                else if (!ReferenceEquals(pt, match))
+                                {
+                                    modelDoc.ClearSelection2(true);
+                                    if (pt.Select4(false, null) && match.Select4(true, null))
+                                        modelDoc.SketchAddConstraints("sgCOINCIDENT");
+                                }
+                            }
+                            ISketchLine hSample = null, vSample = null;
+                            foreach (var ln in solidLines)
+                            {
+                                var sp = ln.GetStartPoint2() as ISketchPoint;
+                                var ep = ln.GetEndPoint2() as ISketchPoint;
+                                if (sp == null || ep == null) continue;
+                                var segL = (ISketchSegment)ln;
+                                if (Math.Abs(sp.Y - ep.Y) < 1e-6)
+                                {
+                                    modelDoc.ClearSelection2(true);
+                                    if (segL.Select4(false, null)) modelDoc.SketchAddConstraints("sgHORIZONTAL");
+                                    if (hSample == null) hSample = ln;
+                                }
+                                else if (Math.Abs(sp.X - ep.X) < 1e-6)
+                                {
+                                    modelDoc.ClearSelection2(true);
+                                    if (segL.Select4(false, null)) modelDoc.SketchAddConstraints("sgVERTICAL");
+                                    if (vSample == null) vSample = ln;
+                                }
+                            }
+                            if (uniquePts.Count == 4)
+                            {
+                                ISketchPoint c0 = uniquePts[0], cOpp = null;
+                                double maxD = -1.0;
+                                foreach (var up in uniquePts)
+                                {
+                                    double d = Math.Sqrt((up.X - c0.X) * (up.X - c0.X) + (up.Y - c0.Y) * (up.Y - c0.Y));
+                                    if (d > maxD) { maxD = d; cOpp = up; }
+                                }
+                                if (cOpp != null)
+                                {
+                                    ISketchSegment diag = null;
+                                    bool pDbR = smAnc.AddToDB;
+                                    try
+                                    {
+                                        smAnc.AddToDB = true;
+                                        diag = smAnc.CreateLine(c0.X, c0.Y, 0.0, cOpp.X, cOpp.Y, 0.0);
+                                        if (diag != null) diag.ConstructionGeometry = true;
+                                    }
+                                    finally { smAnc.AddToDB = pDbR; }
+                                    if (diag is ISketchLine diagLine)
+                                    {
+                                        var dS = diagLine.GetStartPoint2() as ISketchPoint;
+                                        var dE = diagLine.GetEndPoint2() as ISketchPoint;
+                                        if (dS != null)
+                                        {
+                                            modelDoc.ClearSelection2(true);
+                                            if (dS.Select4(false, null) && c0.Select4(true, null))
+                                                modelDoc.SketchAddConstraints("sgCOINCIDENT");
+                                        }
+                                        if (dE != null)
+                                        {
+                                            modelDoc.ClearSelection2(true);
+                                            if (dE.Select4(false, null) && cOpp.Select4(true, null))
+                                                modelDoc.SketchAddConstraints("sgCOINCIDENT");
+                                        }
+                                        double dmx = 0.5 * (c0.X + cOpp.X), dmy = 0.5 * (c0.Y + cOpp.Y);
+                                        if (Math.Sqrt((ax - dmx) * (ax - dmx) + (ay - dmy) * (ay - dmy)) < 1e-5)
+                                        {
+                                            modelDoc.ClearSelection2(true);
+                                            if (anchorPt.Select4(false, null) && diag.Select4(true, null))
+                                                modelDoc.SketchAddConstraints("sgATMIDDLE");
+                                        }
+                                    }
+                                }
+                            }
+                            if (hSample != null)
+                            {
+                                var sp = hSample.GetStartPoint2() as ISketchPoint;
+                                var ep = hSample.GetEndPoint2() as ISketchPoint;
+                                modelDoc.ClearSelection2(true);
+                                if (((ISketchSegment)hSample).Select4(false, null) && sp != null && ep != null)
+                                {
+                                    double[] lpH = SketchToModelPoint(activeSketch, 0.5 * (sp.X + ep.X), sp.Y + 0.006);
+                                    modelDoc.AddDimension2(lpH[0], lpH[1], lpH[2]);
+                                }
+                            }
+                            if (vSample != null)
+                            {
+                                var sp = vSample.GetStartPoint2() as ISketchPoint;
+                                var ep = vSample.GetEndPoint2() as ISketchPoint;
+                                modelDoc.ClearSelection2(true);
+                                if (((ISketchSegment)vSample).Select4(false, null) && sp != null && ep != null)
+                                {
+                                    double[] lpV = SketchToModelPoint(activeSketch, sp.X + 0.006, 0.5 * (sp.Y + ep.Y));
+                                    modelDoc.AddDimension2(lpV[0], lpV[1], lpV[2]);
+                                }
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        _solidWorks.SetUserPreferenceToggle(
+                            (int)swUserPreferenceToggle_e.swInputDimValOnCreate, prevInputDimValAnc);
+                    }
+                    modelDoc.ClearSelection2(true);
+                    string aStatus = SketchConstrainedStatusName(activeSketch);
+                    var respA = new ExecutionResponse
+                    {
+                        OperationId = request.OperationId,
+                        Status = "COMPLETED",
+                        Verified = true,
+                        StateVersion = _guard.GetCurrentStateVersion() + 1,
+                        CadState = new CadState
+                        {
+                            StateVersion = _guard.GetCurrentStateVersion() + 1,
+                            ActiveDocument = modelDoc.GetTitle(),
+                            DocumentType = "PART",
+                            ActiveSketch = activeSketchName,
+                            Features = new List<string> { $"sketch_status={aStatus}", $"anchor_mode={anchorMode}" },
+                            Dimensions = new List<string>()
+                        },
+                        Error = null
+                    };
+                    _guard.RegisterCompleted(request.OperationId, respA);
+                    return respA;
                 }
 
                 if (ctNorm == "fix_center")

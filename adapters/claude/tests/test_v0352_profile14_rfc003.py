@@ -63,8 +63,10 @@ class TestRFC003Profile14Primitives(unittest.TestCase):
         dim_op = [o for o in ops if o.tool == "add_dimension"][0]
         self.assertAlmostEqual(dim_op.params["value"], 0.08, places=6)
         c_types = [o.params.get("constraint_type") for o in ops if o.tool == "add_sketch_constraint"]
-        self.assertIn("fix_center", c_types)
-        self.assertEqual(c_types.count("fix"), 2)
+        self.assertEqual(c_types, ["lock_arc_polar"])
+        lap = [o for o in ops if o.tool == "add_sketch_constraint"][0]
+        self.assertTrue(lap.params["lock_center"])
+        self.assertTrue(lap.params["lock_angles"])
 
         # arc with mismatched redundant radius must fail
         g_bad_r = _base_v14([
@@ -128,6 +130,40 @@ class TestRFC003Profile14Primitives(unittest.TestCase):
         self.assertEqual(ops_poc[0].params["percentage"], 0.75)
         self.assertEqual(ops_poc[1].params["mode"], "parallel_through_point")
         self.assertAlmostEqual(ops_poc[1].params["offset"], 0.005, places=9)
+        self.assertIn("target_normal_json", ops_poc[1].params)
+        self.assertNotIn("orient_xdir_json", ops_poc[1].params)
+        anc_ops_cn = [o for o in ops_cn if o.tool == "add_sketch_constraint"]
+        self.assertEqual(len(anc_ops_cn), 1)
+        self.assertEqual(anc_ops_cn[0].params["constraint_type"], "anchor_to_ref_point")
+        self.assertEqual(anc_ops_cn[0].params["entity_name1"], "<<ATTACH_POINT>>")
+        anc_ops_poc = [o for o in ops_poc if o.tool == "add_sketch_constraint"]
+        self.assertEqual(len(anc_ops_poc), 1)
+        self.assertEqual(anc_ops_poc[0].params["constraint_type"], "anchor_to_ref_point")
+
+        # Tilted point_on_curve plane emits orient_xdir_json/orient_ydir_json/target_normal_json
+        tilted = {
+            "id": "sk_win",
+            "type": "sketch",
+            "ref": {"attach": {"kind": "point_on_curve", "curve": "sk_sweep_path", "at": 0.375, "normal_offset": 0.015}},
+            "frame": {
+                "origin": [0.08776855558857224, 0.03635492607468353, 0.0],
+                "xdir": [-0.3826834323650898, 0.9238795325112867, 0.0],
+                "ydir": [0.0, 0.0, 1.0],
+            },
+            "profile": [{"kind": "circle", "cx": 0.0, "cy": 0.0, "diameter": 0.01}],
+        }
+        ops_tilt = lowering.lower_sketch(tilted, attach_curve_name="草图1")
+        self.assertIn("orient_xdir_json", ops_tilt[1].params)
+        self.assertIn("orient_ydir_json", ops_tilt[1].params)
+        self.assertIn("target_normal_json", ops_tilt[1].params)
+        self.assertNotIn("ref_plane_name", ops_tilt[1].params)
+
+        # compiler placeholder substitution for <<ATTACH_POINT>>
+        from pycompiler import compiler as sw_compiler  # noqa: E402
+        filled = sw_compiler._fill_placeholders(
+            anc_ops_cn[0], None, {}, "sk_prof", "sketch", attach_point_name="点1"
+        )
+        self.assertEqual(filled["entity_name1"], "点1")
 
         # Negative cases
         bad_off = json.loads(json.dumps(g))
@@ -210,6 +246,11 @@ class TestRFC003Profile14Primitives(unittest.TestCase):
         bad_mnr = json.loads(json.dumps(g))
         bad_mnr["nodes"][2]["minor_diameter"] = 0.010
         self.assertTrue(ir_schema.validate(bad_mnr))
+
+        # Blind cosmetic_thread missing start_face must fail (Stage 2 parity)
+        bad_no_sf = json.loads(json.dumps(g))
+        del bad_no_sf["nodes"][2]["start_face"]
+        self.assertTrue(ir_schema.validate(bad_no_sf))
 
     def test_p1_a1_hole_points_array_validation_and_lowering(self) -> None:
         g = _base_v14([

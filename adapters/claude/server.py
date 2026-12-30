@@ -978,7 +978,8 @@ def add_sketch_entities(segments: str) -> str:
 @mcp.tool(structured_output=False)
 def add_sketch_constraint(
     constraint_type: Literal[
-        "horizontal", "vertical", "fix", "coincident", "parallel",
+        "horizontal", "vertical", "fix", "fix_center", "lock_arc_polar", "anchor_to_ref_point",
+        "coincident", "pierce", "parallel",
         "perpendicular", "tangent", "equal", "midpoint",
         "concentric", "collinear", "fully_define", "auto_dimension",
     ],
@@ -986,10 +987,14 @@ def add_sketch_constraint(
     py1: float = 0.0,
     px2: float = 0.0,
     py2: float = 0.0,
-    entity_type1: Literal["SKETCHSEGMENT", "SKETCHPOINT"] = "SKETCHSEGMENT",
+    entity_type1: Literal["SKETCHSEGMENT", "SKETCHPOINT", "EXTSKETCHPOINT"] = "SKETCHSEGMENT",
     entity_type2: Literal["SKETCHSEGMENT", "SKETCHPOINT"] = "SKETCHSEGMENT",
     entity_index1: int = -1,
     entity_index2: int = -1,
+    entity_name1: str = "",
+    entity_name2: str = "",
+    lock_center: bool = True,
+    lock_angles: bool = True,
 ) -> str:
     """Apply a geometric constraint or native solver pass to the active sketch (works across Front/Top/Right/offset/face planes).
     constraint_type:
@@ -1017,6 +1022,13 @@ def add_sketch_constraint(
         params["entity_index1"] = entity_index1
     if entity_index2 >= 0:
         params["entity_index2"] = entity_index2
+    if entity_name1:
+        params["entity_name1"] = entity_name1
+    if entity_name2:
+        params["entity_name2"] = entity_name2
+    if constraint_type == "lock_arc_polar":
+        params["lock_center"] = bool(lock_center)
+        params["lock_angles"] = bool(lock_angles)
     return _call("add_sketch_constraint", params)
 
 
@@ -2911,6 +2923,10 @@ def add_reference_geometry(
     curve_name: str = "",
     percentage: float = -1.0,
     point_name: str = "",
+    orient_xdir_json: str = "",
+    orient_ydir_json: str = "",
+    target_normal_json: str = "",
+    target_point_json: str = "",
 ) -> str:
     """Create reference geometry (plane, axis, or point) in the active part.
     type='plane': offset plane from ref_plane_name by offset (meters), OR angled plane through
@@ -2949,6 +2965,13 @@ def add_reference_geometry(
         params["percentage"] = percentage
     if point_name:
         params["point_name"] = point_name
+    if orient_xdir_json and orient_ydir_json:
+        params["orient_xdir_json"] = orient_xdir_json
+        params["orient_ydir_json"] = orient_ydir_json
+    if target_normal_json:
+        params["target_normal_json"] = target_normal_json
+    if target_point_json:
+        params["target_point_json"] = target_point_json
     return _call("add_reference_geometry", params)
 
 

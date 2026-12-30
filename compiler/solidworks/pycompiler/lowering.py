@@ -100,9 +100,31 @@ def lower_sketch(node, face_index=None, auto_dimension_default=False, fully_defi
         # RFC-003 (Profile 1.4.0) P0-A5-2: associative ref point + ref plane attached to upstream curve.
         aat = attach.get("at")
         pct = 0.0 if aat == "start" else (1.0 if aat == "end" else float(aat))
+        pt_params = {"type": "point", "curve_name": attach_curve_name, "percentage": pct}
+        fr_pt = node.get("frame") or {}
+        if isinstance(fr_pt.get("origin"), list) and len(fr_pt["origin"]) >= 3:
+            tgt_pt = [float(v) for v in fr_pt["origin"][:3]]
+            noff_pt = float(attach.get("normal_offset") or 0.0)
+            if (
+                abs(noff_pt) > 1e-12
+                and isinstance(fr_pt.get("xdir"), list)
+                and isinstance(fr_pt.get("ydir"), list)
+                and len(fr_pt["xdir"]) >= 3
+                and len(fr_pt["ydir"]) >= 3
+            ):
+                fx_p, fy_p = [float(v) for v in fr_pt["xdir"][:3]], [float(v) for v in fr_pt["ydir"][:3]]
+                fn_p = [
+                    fx_p[1] * fy_p[2] - fx_p[2] * fy_p[1],
+                    fx_p[2] * fy_p[0] - fx_p[0] * fy_p[2],
+                    fx_p[0] * fy_p[1] - fx_p[1] * fy_p[0],
+                ]
+                fn_plen = math.sqrt(fn_p[0] * fn_p[0] + fn_p[1] * fn_p[1] + fn_p[2] * fn_p[2])
+                if fn_plen > 1e-12:
+                    tgt_pt = [tgt_pt[k] - noff_pt * (fn_p[k] / fn_plen) for k in range(3)]
+            pt_params["target_point_json"] = json.dumps(tgt_pt)
         ops.append(Op(
             "add_reference_geometry",
-            {"type": "point", "curve_name": attach_curve_name, "percentage": pct},
+            pt_params,
             "sketch attach: ref point along %s @ %g" % (attach_curve_name, pct),
         ))
         if attach.get("kind") == "curve_normal":
@@ -116,17 +138,35 @@ def lower_sketch(node, face_index=None, auto_dimension_default=False, fully_defi
             # point_on_curve: parallel to initial frame orientation through ref point (+ optional normal_offset)
             fr = node.get("frame") or {}
             base_plane = "Front Plane"
-            if isinstance(fr.get("xdir"), list) and isinstance(fr.get("ydir"), list) and len(fr["xdir"]) >= 3 and len(fr["ydir"]) >= 3:
-                fx, fy = [float(v) for v in fr["xdir"][:3]], [float(v) for v in fr["ydir"][:3]]
-                fn = [fx[1] * fy[2] - fx[2] * fy[1], fx[2] * fy[0] - fx[0] * fy[2], fx[0] * fy[1] - fx[1] * fy[0]]
-                ax_m = max(range(3), key=lambda k: abs(fn[k]))
-                base_plane = ("Right Plane", "Top Plane", "Front Plane")[ax_m]
             p_params = {
                 "type": "plane",
                 "mode": "parallel_through_point",
-                "ref_plane_name": base_plane,
                 "point_name": FROM_PREV_FEATURE,
             }
+            if isinstance(fr.get("xdir"), list) and isinstance(fr.get("ydir"), list) and len(fr["xdir"]) >= 3 and len(fr["ydir"]) >= 3:
+                fx, fy = [float(v) for v in fr["xdir"][:3]], [float(v) for v in fr["ydir"][:3]]
+                fn = [fx[1] * fy[2] - fx[2] * fy[1], fx[2] * fy[0] - fx[0] * fy[2], fx[0] * fy[1] - fx[1] * fy[0]]
+                fn_len = math.sqrt(fn[0] * fn[0] + fn[1] * fn[1] + fn[2] * fn[2])
+                if fn_len > 1e-12:
+                    fn_u = [fn[0] / fn_len, fn[1] / fn_len, fn[2] / fn_len]
+                    p_params["target_normal_json"] = json.dumps(fn_u)
+                    if abs(abs(fn_u[0]) - 1.0) < 1e-7 and abs(fn_u[1]) < 1e-7 and abs(fn_u[2]) < 1e-7:
+                        base_plane = "Right Plane"
+                        p_params["ref_plane_name"] = base_plane
+                    elif abs(abs(fn_u[1]) - 1.0) < 1e-7 and abs(fn_u[0]) < 1e-7 and abs(fn_u[2]) < 1e-7:
+                        base_plane = "Top Plane"
+                        p_params["ref_plane_name"] = base_plane
+                    elif abs(abs(fn_u[2]) - 1.0) < 1e-7 and abs(fn_u[0]) < 1e-7 and abs(fn_u[1]) < 1e-7:
+                        base_plane = "Front Plane"
+                        p_params["ref_plane_name"] = base_plane
+                    else:
+                        base_plane = "tilted"
+                        p_params["orient_xdir_json"] = json.dumps(fx)
+                        p_params["orient_ydir_json"] = json.dumps(fy)
+                else:
+                    p_params["ref_plane_name"] = base_plane
+            else:
+                p_params["ref_plane_name"] = base_plane
             noff = float(attach.get("normal_offset") or 0.0)
             if abs(noff) > 1e-12:
                 p_params["offset"] = noff
@@ -244,6 +284,18 @@ def lower_sketch(node, face_index=None, auto_dimension_default=False, fully_defi
         if dim.get("label_offset_y") is not None:
             dparams["label_offset_y"] = float(dim["label_offset_y"])
         ops.append(Op("add_dimension", dparams, "dimension"))
+    # RFC-003 (Profile 1.4.0) P0-A5-2: anchor attached sketch geometry to its upstream DATUMPOINT.
+    if isinstance(attach, dict) and attach_curve_name:
+        ops.append(Op(
+            "add_sketch_constraint",
+            {
+                "constraint_type": "anchor_to_ref_point",
+                "entity_name1": "<<ATTACH_POINT>>",
+                "px1": 0.0,
+                "py1": 0.0,
+            },
+            "sketch attach: anchor profile to ref point on %s" % attach_curve_name,
+        ))
     # RFC-003 (Profile 1.4.0) P0-A5-1: explicit single driving radius for arc / arc_3point.
     driving_arcs = []
     for pidx, prim in enumerate(node.get("profile") or []):
@@ -264,18 +316,17 @@ def lower_sketch(node, face_index=None, auto_dimension_default=False, fully_defi
                 s1, sm, s2 = x1 * x1 + y1 * y1, xm * xm + ym * ym, x2 * x2 + y2 * y2
                 cx = (s1 * (ym - y2) + sm * (y2 - y1) + s2 * (y1 - ym)) / d
                 cy = (s1 * (x2 - xm) + sm * (x1 - x2) + s2 * (xm - x1)) / d
-        if lock_center:
-            ops.append(Op("add_sketch_constraint",
-                          {"constraint_type": "fix_center", "entity_index1": pidx},
-                          "driving_radius: lock center of profile[%d]" % pidx))
-        if lock_angles and cx is not None and cy is not None:
-            for tag, ex, ey in (("start", x1, y1), ("end", x2, y2)):
-                ops.append(Op("add_sketch_entity",
-                              {"entity_type": "line", "x1": cx, "y1": cy, "x2": ex, "y2": ey, "construction": True},
-                              "driving_radius: %s polar ray" % tag))
-                ops.append(Op("add_sketch_constraint",
-                              {"constraint_type": "fix", "px1": 0.5 * (cx + ex), "py1": 0.5 * (cy + ey)},
-                              "driving_radius: lock %s polar angle" % tag))
+        if lock_center or lock_angles:
+            ops.append(Op(
+                "add_sketch_constraint",
+                {
+                    "constraint_type": "lock_arc_polar",
+                    "entity_index1": pidx,
+                    "lock_center": lock_center,
+                    "lock_angles": lock_angles,
+                },
+                "driving_radius: lock arc polar center/angles on profile[%d]" % pidx,
+            ))
         r_val = prim.get("radius")
         if r_val is None and cx is not None and cy is not None:
             r_val = math.hypot(x1 - cx, y1 - cy)

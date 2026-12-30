@@ -1238,6 +1238,8 @@ def validate(graph, *, require_sketch_frame=False, doc_registry=None):
                 errors.append("%s: specify exactly one of positive 'depth' or 'through: true'." % label)
             elif has_d and not _is_pos_number(node.get("depth")):
                 errors.append("%s: 'depth' must be a positive number (meters)." % label)
+            elif has_d and sface is None:
+                errors.append("%s: blind cosmetic_thread ('depth') requires 'start_face' (kind='plane')." % label)
             if node.get("standard") is not None and not isinstance(node.get("standard"), str):
                 errors.append("%s: 'standard' must be a string." % label)
             if node.get("handedness") is not None and node.get("handedness") not in THREAD_HANDEDNESS:

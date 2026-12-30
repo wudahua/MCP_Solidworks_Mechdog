@@ -1918,6 +1918,7 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
             frame_fn = None  # 2D coord transform for this node's entities (sketch frame fix)
             frame_mirror = False
             last_created_sketch = None
+            attach_point_name = None
             created_sketches = []
             ef_sketches = []  # v0.28.0: tracks generated edge_flange_sketch names for multi-edge custom profiles
             ef_prof_idx = 0
@@ -1945,6 +1946,7 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                 params = _fill_placeholders(
                     op, last_resp, node_features, nid, ntype,
                     last_created_sketch=last_created_sketch, created_sketches=created_sketches,
+                    attach_point_name=attach_point_name,
                 )
                 if (
                     ntype == "edge_flange"
@@ -1982,6 +1984,21 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                         _transform_entity_params(seg, frame_fn, frame_mirror)
                         for seg in params["segments"]
                     ]
+                elif frame_fn is not None and op.tool == "add_sketch_constraint":
+                    _changed_c = False
+                    _cp = dict(params)
+                    if isinstance(_cp.get("px1"), (int, float)) and isinstance(_cp.get("py1"), (int, float)):
+                        _cp["px1"], _cp["py1"] = frame_fn(float(_cp["px1"]), float(_cp["py1"]))
+                        _changed_c = True
+                    if isinstance(_cp.get("px2"), (int, float)) and isinstance(_cp.get("py2"), (int, float)):
+                        _cp["px2"], _cp["py2"] = frame_fn(float(_cp["px2"]), float(_cp["py2"]))
+                        _changed_c = True
+                    if _changed_c:
+                        params = _cp
+                elif frame_fn is not None and op.tool == "add_dimension":
+                    if isinstance(params.get("px"), (int, float)) and isinstance(params.get("py"), (int, float)):
+                        params = dict(params)
+                        params["px"], params["py"] = frame_fn(float(params["px"]), float(params["py"]))
                 # v0.9.16 (P8): Transform revolve axis coords through the preceding sketch's frame transform
                 # so custom-frame sketches (e.g. Right Plane custom xdir/ydir) match their transformed lines.
                 if (
@@ -2274,6 +2291,8 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                             "requested %d sketch region(s) but SolidWorks selected %d" % (_expected_rc, _sel_rc),
                             code="REGION_SELECTION_MISMATCH", node_id=nid, node_type=ntype, step="extrude_feature",
                         )
+                if op.tool == "add_reference_geometry" and (op.params or {}).get("type") == "point" and feats and feats[0]:
+                    attach_point_name = feats[0]
                 if nid and feats and feats[0] and op.tool not in ("add_sketch_entity", "add_sketch_entities", "add_3d_sketch_entity", "add_sketch_constraint", "add_dimension"):
                     node_features[nid] = feats[0]
                     if ntype == "fillet" and op.tool == "add_edge_feature":
@@ -2658,6 +2677,7 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
                 isinstance(pr, dict) and pr.get("driving_radius") is True
                 for pr in (node.get("profile") or [])
             )
+            _has_attach_ref = isinstance((node.get("ref") or {}).get("attach"), dict)
             if (
                 is_crosscad_ir_schema(graph_schema_version)
                 and not auto_dimension_sketches
@@ -2665,6 +2685,7 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
                 and node.get("fully_define") is not True
                 and node.get("auto_dimension") is not True
                 and not _has_driving_arc
+                and not _has_attach_ref
             ):
                 filtered = [o for o in ops_list if o.tool not in ("add_sketch_constraint", "add_dimension")]
                 skipped_cnt = len(ops_list) - len(filtered)
@@ -4240,15 +4261,22 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
     raise FeatureError("unknown node type '%s'" % ntype, code="UNKNOWN_NODE_TYPE", node_id=node.get("id"))
 
 
-def _fill_placeholders(op, last_resp, node_features, nid, ntype, last_created_sketch=None, created_sketches=None):
+def _fill_placeholders(op, last_resp, node_features, nid, ntype, last_created_sketch=None, created_sketches=None, attach_point_name=None):
     """Substitute runtime-name sentinels in op params (returns a copy only when needed):
       - FROM_PREV_FEATURE -> the PREVIOUS op's created feature name (cadState.features[0]) —
         how an offset plane's / pattern axis's RUNTIME name (localized, 'Düzlem1'/'Eksen1')
         reaches the very next op;
       - <<SYNTH_SKETCH_k>> -> the k-th sketch created in pre_ops for this node;
+      - <<ATTACH_POINT>> -> the DATUMPOINT feature name created for sketch.ref.attach;
       - node_feature(id) -> the feature name recorded when node <id> executed — how a
         circular_pattern references its seed feature across nodes."""
     def _fill(v):
+        if isinstance(v, str) and "<<ATTACH_POINT>>" in v:
+            if not attach_point_name:
+                raise FeatureError(
+                    "op '%s' needs the attach DATUMPOINT name, but none was recorded" % op.tool,
+                    code="PREV_FEATURE_UNAVAILABLE", node_id=nid, node_type=ntype, step=op.tool)
+            v = v.replace("<<ATTACH_POINT>>", attach_point_name)
         if isinstance(v, str) and "<<SYNTH_SKETCH_" in v and created_sketches:
             out_s = v
             for idx_s, sk_nm_s in enumerate(created_sketches):
@@ -4278,7 +4306,7 @@ def _fill_placeholders(op, last_resp, node_features, nid, ntype, last_created_sk
 
     if not any(
         v == lowering.FROM_PREV_FEATURE
-        or (isinstance(v, str) and (lowering.FROM_PREV_FEATURE in v or "<<SYNTH_SKETCH_" in v))
+        or (isinstance(v, str) and (lowering.FROM_PREV_FEATURE in v or "<<SYNTH_SKETCH_" in v or "<<ATTACH_POINT>>" in v))
         or lowering.parse_node_feature(v) is not None
         for v in op.params.values()
     ):

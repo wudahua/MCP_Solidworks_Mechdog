@@ -5420,17 +5420,76 @@ namespace SolidworksExecution.Services
                     }
                     else if (mode == "parallel_through_point")
                     {
-                        // RFC-003 P0-A5-2: plane parallel to ref_plane_name through point_name (+ optional normal offset).
+                        // RFC-003 P0-A5-2: plane parallel to ref_plane_name or tilted (orient_xdir_json/orient_ydir_json)
+                        // through point_name (+ optional normal offset signed along target_normal_json).
                         string refPlaneName = (p?.Value<string>("ref_plane_name") ?? "").Trim();
                         string pointName = (p?.Value<string>("point_name") ?? "").Trim();
+                        string orientXJson = (p?.Value<string>("orient_xdir_json") ?? "").Trim();
+                        string orientYJson = (p?.Value<string>("orient_ydir_json") ?? "").Trim();
+                        string targetNJson = (p?.Value<string>("target_normal_json") ?? "").Trim();
                         double offset = p?.Value<double?>("offset") ?? 0.0;
-                        if (string.IsNullOrEmpty(refPlaneName) || string.IsNullOrEmpty(pointName))
+                        bool hasOrient = !string.IsNullOrEmpty(orientXJson) && !string.IsNullOrEmpty(orientYJson);
+                        if ((!hasOrient && string.IsNullOrEmpty(refPlaneName)) || string.IsNullOrEmpty(pointName))
                             return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                                "MISSING_PARAMETER", "plane mode='parallel_through_point' requires ref_plane_name and point_name.");
+                                "MISSING_PARAMETER", "plane mode='parallel_through_point' requires point_name and either ref_plane_name or orient_xdir_json+orient_ydir_json.");
+
+                        IFeature orientPlane = null;
+                        if (hasOrient)
+                        {
+                            JArray oxArr, oyArr;
+                            try
+                            {
+                                oxArr = JArray.Parse(orientXJson);
+                                oyArr = JArray.Parse(orientYJson);
+                            }
+                            catch
+                            {
+                                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                    "INVALID_PARAMETER", "orient_xdir_json and orient_ydir_json must be valid 3-element JSON arrays.");
+                            }
+                            if (oxArr.Count < 3 || oyArr.Count < 3)
+                                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                    "INVALID_PARAMETER", "orient_xdir_json and orient_ydir_json each require 3 numbers [x,y,z].");
+                            double[] op0 = new[] { 0.0, 0.0, 0.0 };
+                            double[] op1 = new[] { oxArr[0].Value<double>(), oxArr[1].Value<double>(), oxArr[2].Value<double>() };
+                            double[] op2 = new[] { oyArr[0].Value<double>(), oyArr[1].Value<double>(), oyArr[2].Value<double>() };
+                            modelDoc.ClearSelection2(true);
+                            object orpObj = modelDoc.CreatePlaneFixed2(op0, op1, op2, true);
+                            try { modelDoc.ForceRebuild3(false); } catch { }
+                            orientPlane = orpObj as IFeature;
+                            if (orientPlane == null)
+                            {
+                                IFeature scanO = modelDoc.FirstFeature() as IFeature;
+                                while (scanO != null)
+                                {
+                                    if (string.Equals(scanO.GetTypeName2(), "RefPlane", StringComparison.OrdinalIgnoreCase))
+                                        orientPlane = scanO;
+                                    scanO = scanO.GetNextFeature() as IFeature;
+                                }
+                            }
+                            if (orientPlane == null)
+                                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                    "PLANE_CREATION_FAILED", "CreatePlaneFixed2 failed for tilted parallel_through_point orientation plane.");
+                            try
+                            {
+                                modelDoc.ClearSelection2(true);
+                                if (orientPlane.Select2(false, 0)) modelDoc.BlankRefGeom();
+                            }
+                            catch { }
+                        }
+
                         modelDoc.ClearSelection2(true);
-                        if (!SelectPlaneFlexible(modelDoc, refPlaneName, false, 0))
+                        if (orientPlane != null)
+                        {
+                            if (!orientPlane.Select2(false, 0))
+                                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                    "PLANE_NOT_FOUND", $"Could not select orientation plane '{orientPlane.Name}'.");
+                        }
+                        else if (!SelectPlaneFlexible(modelDoc, refPlaneName, false, 0))
+                        {
                             return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                                 "PLANE_NOT_FOUND", $"Plane '{refPlaneName}' not found.");
+                        }
                         if (!modelDoc.Extension.SelectByID2(pointName, "DATUMPOINT", 0, 0, 0, true, 1, null, 0))
                             return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                                 "ENTITY_NOT_FOUND", $"Reference point '{pointName}' not found.");
@@ -5440,6 +5499,25 @@ namespace SolidworksExecution.Services
                             0, 0.0) as IFeature;
                         if (basePlane != null && Math.Abs(offset) > 1e-9)
                         {
+                            double signedOffset = offset;
+                            if (!string.IsNullOrEmpty(targetNJson))
+                            {
+                                try
+                                {
+                                    JArray tnArr = JArray.Parse(targetNJson);
+                                    var rpBase = basePlane.GetSpecificFeature2() as IRefPlane;
+                                    double[] tdBase = rpBase?.Transform?.ArrayData as double[];
+                                    if (tnArr.Count >= 3 && tdBase != null && tdBase.Length >= 12)
+                                    {
+                                        double dotN = tdBase[6] * tnArr[0].Value<double>()
+                                                    + tdBase[7] * tnArr[1].Value<double>()
+                                                    + tdBase[8] * tnArr[2].Value<double>();
+                                        if (dotN < 0.0)
+                                            signedOffset = -signedOffset;
+                                    }
+                                }
+                                catch { }
+                            }
                             try
                             {
                                 modelDoc.ClearSelection2(true);
@@ -5450,9 +5528,9 @@ namespace SolidworksExecution.Services
                             if (basePlane.Select2(false, 0))
                             {
                                 int dc = (int)swRefPlaneReferenceConstraints_e.swRefPlaneReferenceConstraint_Distance;
-                                if (offset < 0.0)
+                                if (signedOffset < 0.0)
                                     dc |= (int)swRefPlaneReferenceConstraints_e.swRefPlaneReferenceConstraint_OptionFlip;
-                                feature = featureMgr.InsertRefPlane(dc, Math.Abs(offset), 0, 0, 0, 0) as IFeature;
+                                feature = featureMgr.InsertRefPlane(dc, Math.Abs(signedOffset), 0, 0, 0, 0) as IFeature;
                             }
                         }
                         else
@@ -5598,15 +5676,29 @@ namespace SolidworksExecution.Services
                     if (!string.IsNullOrEmpty(curveName))
                     {
                         // RFC-003 P0-A5-2: reference point along curve at normalized percentage in [0.0, 1.0].
+                        // SolidWorks InsertReferencePoint(swRefPointAlongCurvePercentage) expects 0..100 AND
+                        // measures from whichever curve endpoint is closer to the segment pick point.
                         double pct = p?.Value<double?>("percentage") ?? 0.5;
                         if (pct < 0.0 || pct > 1.0 || double.IsNaN(pct) || double.IsInfinity(pct))
                             return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                                 "INVALID_PARAMETER", "point percentage must be in [0.0, 1.0].");
+                        double[] targetPt = null;
+                        string tgtPtJson = (p?.Value<string>("target_point_json") ?? "").Trim();
+                        if (!string.IsNullOrEmpty(tgtPtJson))
+                        {
+                            try
+                            {
+                                JArray ta = JArray.Parse(tgtPtJson);
+                                if (ta.Count >= 3)
+                                    targetPt = new[] { ta[0].Value<double>(), ta[1].Value<double>(), ta[2].Value<double>() };
+                            }
+                            catch { }
+                        }
                         if (pct <= 1e-6 || pct >= 1.0 - 1e-6)
                         {
-                            // Endpoints: try sketch endpoint via EXTSKETCHPOINT first (exact associative vertex).
+                            // Endpoints: select sketch endpoint via EXTSKETCHPOINT (disambiguated by targetPt when given).
                             modelDoc.ClearSelection2(true);
-                            if (SelectCurveEndpointForRefGeom(modelDoc, curveName, pct >= 0.5))
+                            if (SelectCurveEndpointForRefGeom(modelDoc, curveName, pct >= 0.5, targetPt))
                             {
                                 feature = FirstRefPointFeature(featureMgr.InsertReferencePoint(
                                     (int)swRefPointType_e.swRefPointSketchPoint, 0, 0.0, 1));
@@ -5614,31 +5706,82 @@ namespace SolidworksExecution.Services
                                     feature = FirstRefPointFeature(featureMgr.InsertReferencePoint(
                                         (int)swRefPointType_e.swRefPointIntersection, 0, 0.0, 1));
                             }
+                            // Guard: if a blanked/absorbed sketch caused EXTSKETCHPOINT pick to snap onto Origin/center,
+                            // verify against targetPt and discard the mis-snapped point so the along-curve fallback runs.
+                            if (feature != null && targetPt != null && targetPt.Length >= 3)
+                            {
+                                try
+                                {
+                                    var rpChk = feature.GetSpecificFeature2() as IRefPoint;
+                                    var mpChk = rpChk?.GetRefPoint() as IMathPoint;
+                                    var adChk = mpChk?.ArrayData as double[];
+                                    if (adChk != null && adChk.Length >= 3)
+                                    {
+                                        double dChk = Math.Sqrt(
+                                            Math.Pow(adChk[0] - targetPt[0], 2) +
+                                            Math.Pow(adChk[1] - targetPt[1], 2) +
+                                            Math.Pow(adChk[2] - targetPt[2], 2));
+                                        if (dChk > 1e-3)
+                                        {
+                                            modelDoc.ClearSelection2(true);
+                                            if (feature.Select2(false, 0))
+                                                modelDoc.Extension.DeleteSelection2((int)swDeleteSelectionOptions_e.swDelete_Absorbed);
+                                            feature = null;
+                                        }
+                                    }
+                                }
+                                catch { }
+                            }
                         }
                         if (feature == null)
                         {
                             double safePct = Math.Max(1e-4, Math.Min(1.0 - 1e-4, pct));
-                            modelDoc.ClearSelection2(true);
-                            if (!SelectCurveSegmentForRefGeom(modelDoc, curveName, false, 0))
-                                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                                    "ENTITY_NOT_FOUND", $"Curve '{curveName}' not found for point along curve.");
-                            feature = FirstRefPointFeature(featureMgr.InsertReferencePoint(
-                                (int)swRefPointType_e.swRefPointAlongCurve,
-                                (int)swRefPointAlongCurveType_e.swRefPointAlongCurvePercentage,
-                                (pct <= 1e-6 || pct >= 1.0 - 1e-6) ? safePct : pct, 1));
-                            if (feature == null)
+                            double effPct = (pct <= 1e-6 || pct >= 1.0 - 1e-6) ? safePct : pct;
+                            double pickFrac = ResolveCurvePickFracForPct(modelDoc, curveName, effPct, targetPt);
+                            // Try 0..100 first (confirmed on SW 2024 SP4); fall back to 0..1 if a version expects normalized.
+                            double[] tryVals = (pct <= 1e-6 || pct >= 1.0 - 1e-6)
+                                ? new[] { 99.99, 100.0, effPct * 100.0, effPct }
+                                : new[] { effPct * 100.0, effPct };
+                            if (pct <= 1e-6)
+                                tryVals = new[] { 0.01, 0.0, effPct * 100.0, effPct };
+                            foreach (var tv in tryVals)
                             {
-                                // Fallback: some SW versions expect 0..100 for percentage OR distance along curve.
-                                double[] tryVals = { pct * 100.0, 0.001 };
-                                foreach (var tv in tryVals)
+                                modelDoc.ClearSelection2(true);
+                                if (!SelectCurveSegmentForRefGeom(modelDoc, curveName, false, 0, pickFrac))
+                                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                        "ENTITY_NOT_FOUND", $"Curve '{curveName}' not found for point along curve.");
+                                var cand = FirstRefPointFeature(featureMgr.InsertReferencePoint(
+                                    (int)swRefPointType_e.swRefPointAlongCurve,
+                                    (int)swRefPointAlongCurveType_e.swRefPointAlongCurvePercentage,
+                                    tv, 1));
+                                if (cand != null)
                                 {
-                                    modelDoc.ClearSelection2(true);
-                                    if (!SelectCurveSegmentForRefGeom(modelDoc, curveName, false, 0)) break;
-                                    feature = FirstRefPointFeature(featureMgr.InsertReferencePoint(
-                                        (int)swRefPointType_e.swRefPointAlongCurve,
-                                        (int)swRefPointAlongCurveType_e.swRefPointAlongCurvePercentage,
-                                        tv, 1));
-                                    if (feature != null) break;
+                                    if (targetPt != null && targetPt.Length >= 3)
+                                    {
+                                        try
+                                        {
+                                            var rpC = cand.GetSpecificFeature2() as IRefPoint;
+                                            var mpC = rpC?.GetRefPoint() as IMathPoint;
+                                            var adC = mpC?.ArrayData as double[];
+                                            if (adC != null && adC.Length >= 3)
+                                            {
+                                                double dC = Math.Sqrt(
+                                                    Math.Pow(adC[0] - targetPt[0], 2) +
+                                                    Math.Pow(adC[1] - targetPt[1], 2) +
+                                                    Math.Pow(adC[2] - targetPt[2], 2));
+                                                if (dC > 1e-3)
+                                                {
+                                                    modelDoc.ClearSelection2(true);
+                                                    if (cand.Select2(false, 0))
+                                                        modelDoc.Extension.DeleteSelection2((int)swDeleteSelectionOptions_e.swDelete_Absorbed);
+                                                    continue;
+                                                }
+                                            }
+                                        }
+                                        catch { }
+                                    }
+                                    feature = cand;
+                                    break;
                                 }
                             }
                         }
@@ -7630,7 +7773,51 @@ namespace SolidworksExecution.Services
             return null;
         }
 
-        private bool SelectCurveSegmentForRefGeom(IModelDoc2 modelDoc, string curveName, bool append, int mark)
+        private double ResolveCurvePickFracForPct(IModelDoc2 modelDoc, string curveName, double pct, double[] targetPt)
+        {
+            if (targetPt == null || targetPt.Length < 3 || string.IsNullOrEmpty(curveName)) return 0.1;
+            IFeature f = modelDoc.FirstFeature() as IFeature;
+            while (f != null)
+            {
+                if (string.Equals(f.Name, curveName, StringComparison.OrdinalIgnoreCase))
+                {
+                    var sk = f.GetSpecificFeature2() as ISketch;
+                    var segs = sk?.GetSketchSegments() as object[];
+                    if (sk != null && segs != null)
+                    {
+                        foreach (var sObj in segs)
+                        {
+                            var seg = sObj as ISketchSegment;
+                            if (seg == null || seg.ConstructionGeometry) continue;
+                            try
+                            {
+                                var curve = seg.GetCurve() as ICurve;
+                                if (curve != null && curve.GetEndParams(out double ts, out double te, out bool _, out bool _))
+                                {
+                                    var evS = curve.Evaluate2(ts + pct * (te - ts), 0) as double[];
+                                    var evE = curve.Evaluate2(te - pct * (te - ts), 0) as double[];
+                                    if (evS != null && evS.Length >= 3 && evE != null && evE.Length >= 3)
+                                    {
+                                        var mS = SketchToModelPoint(sk, evS[0], evS[1]);
+                                        var mE = SketchToModelPoint(sk, evE[0], evE[1]);
+                                        double dS = Math.Sqrt(Math.Pow(mS[0] - targetPt[0], 2) + Math.Pow(mS[1] - targetPt[1], 2) + Math.Pow(mS[2] - targetPt[2], 2));
+                                        double dE = Math.Sqrt(Math.Pow(mE[0] - targetPt[0], 2) + Math.Pow(mE[1] - targetPt[1], 2) + Math.Pow(mE[2] - targetPt[2], 2));
+                                        return (dE < dS) ? 0.9 : 0.1;
+                                    }
+                                }
+                            }
+                            catch { }
+                            break;
+                        }
+                    }
+                    break;
+                }
+                f = f.GetNextFeature() as IFeature;
+            }
+            return 0.1;
+        }
+
+        private bool SelectCurveSegmentForRefGeom(IModelDoc2 modelDoc, string curveName, bool append, int mark, double pickFrac = 0.5)
         {
             if (string.IsNullOrEmpty(curveName)) return false;
             IFeature f = modelDoc.FirstFeature() as IFeature;
@@ -7655,7 +7842,7 @@ namespace SolidworksExecution.Services
                                     var curve = seg.GetCurve() as ICurve;
                                     if (curve != null && curve.GetEndParams(out double ts, out double te, out bool _, out bool _))
                                     {
-                                        var ev = curve.Evaluate2(0.5 * (ts + te), 0) as double[];
+                                        var ev = curve.Evaluate2(ts + pickFrac * (te - ts), 0) as double[];
                                         if (ev != null && ev.Length >= 3)
                                         {
                                             var mpt = SketchToModelPoint(sk, ev[0], ev[1]);
@@ -7679,7 +7866,7 @@ namespace SolidworksExecution.Services
             return modelDoc.Extension.SelectByID2(curveName, "SKETCH", 0, 0, 0, append, mark, null, 0);
         }
 
-        private bool SelectCurveEndpointForRefGeom(IModelDoc2 modelDoc, string curveName, bool pickEnd)
+        private bool SelectCurveEndpointForRefGeom(IModelDoc2 modelDoc, string curveName, bool pickEnd, double[] targetPt = null)
         {
             IFeature f = modelDoc.FirstFeature() as IFeature;
             while (f != null)
@@ -7696,9 +7883,18 @@ namespace SolidworksExecution.Services
                             {
                                 var seg = sObj as ISketchSegment;
                                 if (seg == null || seg.ConstructionGeometry) continue;
-                                ISketchPoint pt = null;
-                                if (seg is ISketchLine ln) pt = pickEnd ? ln.IGetEndPoint2() : ln.IGetStartPoint2();
-                                else if (seg is ISketchArc arc) pt = pickEnd ? arc.IGetEndPoint2() : arc.IGetStartPoint2();
+                                ISketchPoint p0 = null, p1 = null;
+                                if (seg is ISketchLine ln) { p0 = ln.IGetStartPoint2(); p1 = ln.IGetEndPoint2(); }
+                                else if (seg is ISketchArc arc) { p0 = arc.IGetStartPoint2(); p1 = arc.IGetEndPoint2(); }
+                                ISketchPoint pt = pickEnd ? p1 : p0;
+                                if (targetPt != null && targetPt.Length >= 3 && p0 != null && p1 != null)
+                                {
+                                    var m0 = SketchToModelPoint(sk, p0.X, p0.Y);
+                                    var m1 = SketchToModelPoint(sk, p1.X, p1.Y);
+                                    double d0 = Math.Sqrt(Math.Pow(m0[0] - targetPt[0], 2) + Math.Pow(m0[1] - targetPt[1], 2) + Math.Pow(m0[2] - targetPt[2], 2));
+                                    double d1 = Math.Sqrt(Math.Pow(m1[0] - targetPt[0], 2) + Math.Pow(m1[1] - targetPt[1], 2) + Math.Pow(m1[2] - targetPt[2], 2));
+                                    pt = (d1 < d0) ? p1 : p0;
+                                }
                                 if (pt != null)
                                 {
                                     var mpt = SketchToModelPoint(sk, pt.X, pt.Y);
