@@ -152,7 +152,7 @@ class TestV0268FeedbackFixes(unittest.TestCase):
         self.assertIn("FacesToDraft", analyze_cs)
         self.assertIn("wanted.Sort();", features_cs)
         self.assertIn("GetLongPathName", service_cs)
-        self.assertIn("features_page_halved_for_rollback_skipped", server_py)
+        self.assertIn("features_page_auto_tuned=resolved_after_retry", server_py)
         self.assertIn('"MBimport"', server_py)
         self.assertIn("inertia_ok_for_seam", server_py)
         self.assertIn("strip_suffix_a", server_py)

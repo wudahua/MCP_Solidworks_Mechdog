@@ -142,7 +142,12 @@ def _collect_missing_anchor_features(source_features: list) -> list[dict]:
     return out
 
 
-def _build_hybrid_failure_enrichment(features: dict) -> dict:
+def _build_hybrid_failure_enrichment(
+    features: dict,
+    *,
+    read_sketch=None,
+    body_count: Optional[int] = None,
+) -> dict:
     """Build actionable diagnostics for hybrid BaseBody + native trees when auto-IR fails closed."""
     source_features = features.get("features") if isinstance(features, dict) else []
     if not isinstance(source_features, list):
@@ -181,6 +186,30 @@ def _build_hybrid_failure_enrichment(features: dict) -> dict:
 
     if missing_anchors:
         enrichment["missing_anchor_features"] = missing_anchors
+
+    if imported_features and read_sketch is not None:
+        try:
+            draft_graph = map_thin_graph(
+                features,
+                read_sketch,
+                allow_unconsumed_sketches=True,
+                body_count=body_count,
+                skip_imported_placeholders=True,
+            )
+            placeholders = [
+                n.get("id")
+                for n in (draft_graph.get("nodes") or [])
+                if isinstance(n, dict) and n.get("type") == "__PLACEHOLDER_IMPORTED_BODY__"
+            ]
+            if placeholders:
+                enrichment["downstream_ir_draft"] = {
+                    "status": "DRAFT_REQUIRES_BASEBODY_REPLACEMENT",
+                    "placeholder_node_ids": placeholders,
+                    "node_count": len(draft_graph.get("nodes") or []),
+                    "graph": draft_graph,
+                }
+        except Exception:
+            pass
 
     next_steps: list[str] = []
     if imported_features:
@@ -236,7 +265,9 @@ def build_auto_ir(
                 partial_nodes=list(graph.get("nodes") or []))
         return _ir_block(graph, "unverified", "rebuild_from_ir + compare_parts")
     except ThinIrMappingError as exc:
-        enrichment = _build_hybrid_failure_enrichment(features)
+        enrichment = _build_hybrid_failure_enrichment(
+            features, read_sketch=read_sketch, body_count=body_count,
+        )
         return _failed_ir(exc.reason, str(exc), partial_nodes=exc.partial_nodes, enrichment=enrichment or None)
     except (RuntimeError, TypeError, ValueError, KeyError, IndexError) as exc:
         return _failed_ir("RESOLVER_GAP", f"automatic IR source read failed: {exc}")
@@ -252,6 +283,7 @@ def map_thin_graph(
     *,
     allow_unconsumed_sketches: bool = False,
     body_count: Optional[int] = None,
+    skip_imported_placeholders: bool = False,
 ) -> dict:
     """Map a complete eligible tree or raise; callers must not catch-and-emit partial nodes."""
     source_features = features.get("features") if isinstance(features, dict) else None
@@ -536,6 +568,16 @@ def map_thin_graph(
                 node = _move_copy_body_node(feature, feature.get("move_copy_body") or {}, feature_name_to_id)
             elif feature_type == "CirPattern" and isinstance(feature.get("instances"), int):
                 node = _circular_pattern_node(feature, feature, feature_name_to_id)
+            elif skip_imported_placeholders and feature_type in _IMPORTED_BODY_TYPES:
+                node = {
+                    "type": "__PLACEHOLDER_IMPORTED_BODY__",
+                    "source_feature": feature_name,
+                    "source_type": feature_type,
+                    "action_required": (
+                        "Replace this placeholder with parametric base geometry nodes "
+                        "before submitting to submit_feature_graph."
+                    ),
+                }
             else:
                 raise ThinIrMappingError(
                     "VOCABULARY_GAP",
@@ -770,10 +812,19 @@ def _extrude_node(feature: dict, block: dict) -> dict:
         node["translate_surface"] = True
     if block.get("from_type") == "offset":
         foff = block.get("from_offset")
-        if isinstance(foff, (int, float)) and float(foff) > 1e-9:
-            node["from_offset"] = float(foff)
-            if block.get("from_offset_reverse") is True:
-                node["from_offset_reverse"] = True
+        if not isinstance(foff, (int, float)) or isinstance(foff, bool) or abs(float(foff)) <= 1e-9:
+            raise ThinIrMappingError(
+                "RESOLVER_GAP",
+                f"{feature.get('name')}: from_type='offset' lacks non-zero from_offset",
+            )
+        foff_f = float(foff)
+        foff_rev = block.get("from_offset_reverse") is True
+        if foff_f < 0.0:
+            foff_f = abs(foff_f)
+            foff_rev = not foff_rev
+        node["from_offset"] = foff_f
+        if foff_rev:
+            node["from_offset_reverse"] = True
     reg_anchors = block.get("region_anchors")
     reg_indices = block.get("region_indices")
     contour_count = block.get("contour_count")

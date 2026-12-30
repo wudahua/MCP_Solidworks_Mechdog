@@ -2521,17 +2521,21 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
             result.status = "FAILED"
             result.resume_from_node = nid
             err_msg_out = fe.message
-            if (
-                ntype == "extrude"
-                and fe.code == "EXTRUSION_FAILED"
-                and sketch_normal_flipped.get(node.get("sketch")) is True
-                and not rec.get("extrude_direction_compensated")
-            ):
-                err_msg_out += (
-                    " [hint: profile sketch landed on an anti-parallel face — pass ir_reversed from "
-                    "analyze_model(features), or set graph.compensate_flipped_face_normal=true / "
-                    "extrude_direction_basis='sketch_frame']"
-                )
+            if ntype == "extrude" and fe.code == "EXTRUSION_FAILED":
+                if (
+                    sketch_normal_flipped.get(node.get("sketch")) is True
+                    and not rec.get("extrude_direction_compensated")
+                ):
+                    err_msg_out += (
+                        " [hint: profile sketch landed on an anti-parallel face — pass ir_reversed from "
+                        "analyze_model(features), or set graph.compensate_flipped_face_normal=true / "
+                        "extrude_direction_basis='sketch_frame']"
+                    )
+                elif node.get("operation") == "cut":
+                    err_msg_out += (
+                        " [hint: verify cut start plane / from_offset / from_offset_reverse (overlapping blind cuts "
+                        "can miss material); if a checkpoint was written, fix the node and resume via checkpoint_path + resume=True]"
+                    )
             err_obj = {
                 "code": fe.code, "message": err_msg_out,
                 "node_id": fe.node_id or nid, "node_type": ntype, "step": fe.step,

@@ -1776,9 +1776,12 @@ namespace SolidworksExecution.Services
                         feature = thin
                             ? FeatureCutThinOnce(featureMgr, !dir, singleDir, flipSideToCut, endCond, endCond2,
                                 depthVal, depth2Val, draftEnable, draftOutward, draftRad,
-                                thinThickness, thinThickness2, thinTypeValue, useFeatScope: true)
+                                thinThickness, thinThickness2, thinTypeValue, useFeatScope: true,
+                                startCond: startCond, startOffset: fromOffset, flipStartOffset: fromOffsetReverse)
                             : FeatureCutOnce(featureMgr, !dir, singleDir, flipSideToCut, endCond, endCond2,
-                                depthVal, depth2Val, draftEnable, draftOutward, draftRad, normalCut);
+                                depthVal, depth2Val, draftEnable, draftOutward, draftRad, normalCut,
+                                offsetReverse, translateSurface, startCond, fromOffset, fromOffsetReverse,
+                                useAutoSelect: useAutoSelectCut);
                         ExecLog.Write($"cut: flipped-direction retry (sheetMetal={isSheetMetal}, thin={thin}) → feature={(feature != null)}");
                     }
                     if (feature == null && throughAllBoth && !thin && !upToSurface && !upToBody && !string.IsNullOrEmpty(activeProfileSketchName))
@@ -1803,13 +1806,17 @@ namespace SolidworksExecution.Services
                         reselectForCut();
                         int ta = (int)swEndConditions_e.swEndCondThroughAll;
                         feature = FeatureCutOnce(featureMgr, dir, false, flipSideToCut, ta, ta,
-                            0.0, 0.0, draftEnable, draftOutward, draftRad, normalCut);
+                            0.0, 0.0, draftEnable, draftOutward, draftRad, normalCut,
+                            offsetReverse, translateSurface, startCond, fromOffset, fromOffsetReverse,
+                            useAutoSelect: useAutoSelectCut);
                         if (feature == null)
                         {
                             reselectForCut();
                             feature = FeatureCutOnce(featureMgr, dir, true, flipSideToCut,
                                 (int)swEndConditions_e.swEndCondMidPlane, 0,
-                                10.0, 0.0, draftEnable, draftOutward, draftRad, normalCut);
+                                10.0, 0.0, draftEnable, draftOutward, draftRad, normalCut,
+                                offsetReverse, translateSurface, startCond, fromOffset, fromOffsetReverse,
+                                useAutoSelect: useAutoSelectCut);
                         }
                         ExecLog.Write($"cut: through_all_both fallback -> feature={(feature != null)}");
                     }
@@ -1826,9 +1833,12 @@ namespace SolidworksExecution.Services
                                 feature = thin
                                     ? FeatureCutThinOnce(featureMgr, dir, singleDir, flipSideToCut, endCond, endCond2,
                                         depthVal, depth2Val, draftEnable, draftOutward, draftRad,
-                                        thinThickness, thinThickness2, thinTypeValue, useFeatScope: true)
+                                        thinThickness, thinThickness2, thinTypeValue, useFeatScope: true,
+                                        startCond: startCond, startOffset: fromOffset, flipStartOffset: fromOffsetReverse)
                                     : FeatureCutOnce(featureMgr, dir, singleDir, flipSideToCut, endCond, endCond2,
-                                        depthVal, depth2Val, draftEnable, draftOutward, draftRad, normalCut);
+                                        depthVal, depth2Val, draftEnable, draftOutward, draftRad, normalCut,
+                                        offsetReverse, translateSurface, startCond, fromOffset, fromOffsetReverse,
+                                        useAutoSelect: useAutoSelectCut);
                                 if (feature == null && allowDirectionRecovery)
                                 {
                                     if (SelectSketchRegions(modelDoc, activeProfileSketchName, "all", out selRegs, out regErr) && selRegs > 0)
@@ -1837,9 +1847,12 @@ namespace SolidworksExecution.Services
                                             feature = thin
                                                 ? FeatureCutThinOnce(featureMgr, !dir, singleDir, flipSideToCut, endCond, endCond2,
                                                     depthVal, depth2Val, draftEnable, draftOutward, draftRad,
-                                                    thinThickness, thinThickness2, thinTypeValue, useFeatScope: true)
+                                                    thinThickness, thinThickness2, thinTypeValue, useFeatScope: true,
+                                                    startCond: startCond, startOffset: fromOffset, flipStartOffset: fromOffsetReverse)
                                                 : FeatureCutOnce(featureMgr, !dir, singleDir, flipSideToCut, endCond, endCond2,
-                                                    depthVal, depth2Val, draftEnable, draftOutward, draftRad, normalCut);
+                                                    depthVal, depth2Val, draftEnable, draftOutward, draftRad, normalCut,
+                                                    offsetReverse, translateSurface, startCond, fromOffset, fromOffsetReverse,
+                                                    useAutoSelect: useAutoSelectCut);
                                     }
                                 }
                                 ExecLog.Write($"cut: ISketchRegion('all', {selRegs} regions) retry -> feature={(feature != null)}");
@@ -1956,7 +1969,8 @@ namespace SolidworksExecution.Services
                                 feature = thin
                                     ? FeatureExtrusionThinOnce(featureMgr, singleDir, reverse, endCond, endCond2,
                                         depthVal, depth2Val, draftEnable, draftOutward, draftRad,
-                                        thinThickness, thinThickness2, thinTypeValue, merge, useFeatScope, useAutoSelect)
+                                        thinThickness, thinThickness2, thinTypeValue, merge, useFeatScope, useAutoSelect,
+                                        startCond: startCond, startOffset: fromOffset, flipStartOffset: fromOffsetReverse)
                                     : featureMgr.FeatureExtrusion3(
                                         singleDir, false, reverse,
                                         endCond, endCond2,
@@ -1964,10 +1978,10 @@ namespace SolidworksExecution.Services
                                         draftEnable, !singleDir && draftEnable,
                                         draftOutward, draftOutward,
                                         draftRad, (!singleDir && draftEnable) ? draftRad : 0.0,
-                                        false, false, false, false,
+                                        offsetReverse, false, translateSurface, false,
                                         merge, useFeatScope, useAutoSelect,
-                                        (int)swStartConditions_e.swStartSketchPlane, 0,
-                                        false) as IFeature;
+                                        startCond, fromOffset,
+                                        fromOffsetReverse) as IFeature;
                                 ExecLog.Write($"boss: ISketchRegion('all', {selRegs} regions) retry -> feature={(feature != null)}");
                             }
                         }

@@ -186,6 +186,7 @@ namespace SolidworksExecution.Services
                 var importedBefore = new JArray();
                 var downstreamNativeAfterImported = new JArray();
                 int nativeBeforeCount = 0;
+                int fullTreeDownstreamCount = 0;
                 bool seenImported = false;
                 {
                     IFeature scanFeat = modelDoc.FirstFeature() as IFeature;
@@ -207,6 +208,7 @@ namespace SolidworksExecution.Services
                         }
                         scanFeat = scanFeat.GetNextFeature() as IFeature;
                     }
+                    fullTreeDownstreamCount = downstreamNativeAfterImported.Count;
                 }
 
                 // Optional rollback_to_feature scope so callers can isolate an imported BaseBody.
@@ -224,6 +226,34 @@ namespace SolidworksExecution.Services
                             "ROLLBACK_FAILED",
                             $"Could not move rollback bar after feature '{rollbackTo}'.");
                     rolledBack = true;
+
+                    // Re-scan active tree up to and including rollbackTo so precheck & failure_diagnosis
+                    // reflect the isolated post-rollback scope instead of stale full-tree counts.
+                    importedBefore = new JArray();
+                    downstreamNativeAfterImported = new JArray();
+                    nativeBeforeCount = 0;
+                    seenImported = false;
+                    IFeature rbScan = modelDoc.FirstFeature() as IFeature;
+                    while (rbScan != null)
+                    {
+                        string sfName = rbScan.Name ?? "";
+                        string sfType = rbScan.GetTypeName2() ?? "";
+                        if (IsImportedBodyType(sfType))
+                        {
+                            seenImported = true;
+                            importedBefore.Add(new JObject { ["name"] = sfName, ["type"] = sfType });
+                        }
+                        else if (!FwNoiseTypes.Contains(sfType)
+                                 && sfType.IndexOf("ProfileFeature", StringComparison.OrdinalIgnoreCase) < 0)
+                        {
+                            nativeBeforeCount++;
+                            if (seenImported)
+                                downstreamNativeAfterImported.Add(new JObject { ["name"] = sfName, ["type"] = sfType });
+                        }
+                        if (string.Equals(sfName, rollbackTo, StringComparison.OrdinalIgnoreCase))
+                            break;
+                        rbScan = rbScan.GetNextFeature() as IFeature;
+                    }
                 }
 
                 // Obtain FeatureWorks add-in COM object (attempt LoadAddIn once if not yet loaded)
@@ -426,6 +456,7 @@ namespace SolidworksExecution.Services
                 {
                     var faceKinds = CountBodyFaceKinds(partDoc);
                     int bsplineCount = faceKinds.Value<int?>("bspline") ?? 0;
+                    int otherCount = faceKinds.Value<int?>("other") ?? 0;
                     string diagCode;
                     string diagSummary;
                     var nextSteps = new JArray();
@@ -444,10 +475,11 @@ namespace SolidworksExecution.Services
                         nextSteps.Add($"Run analyze_model(analysis_type='decompose_25d', to_feature='{impName}') to inspect the 2.5D structure of the imported body alone.");
                         nextSteps.Add($"Run delete_feature('{impName}', dry_run=True) before attempting in-place replacement — SolidWorks does not auto-rebind downstream B-Rep IDs.");
                     }
-                    else if (bsplineCount > 0)
+                    else if (bsplineCount > 0 || otherCount > 0)
                     {
                         diagCode = "COMPLEX_FREEFORM_OR_UNSUPPORTED_SOLID";
-                        diagSummary = $"Solid body contains {bsplineCount} bspline/freeform face(s) that FeatureWorks automatic recognition could not convert.";
+                        string scopeNote = rolledBack ? $" (isolated after rollback to '{rollbackTo}')" : "";
+                        diagSummary = $"Solid body{scopeNote} contains {bsplineCount} bspline and {otherCount} other non-analytic face(s) that FeatureWorks automatic recognition could not convert.";
                         nextSteps.Add("Run analyze_model(analysis_type='decompose_25d') to inspect prismatic faces, drafts, and unsupported edge breakdowns.");
                         nextSteps.Add("Rebuild interactively or via STEP reverse-engineering (analyze_model(analysis_type='step_fuse', name='<path.step>')).");
                     }
@@ -479,7 +511,9 @@ namespace SolidworksExecution.Services
                     ["imported_feature_count_before"] = importedBefore.Count,
                     ["native_feature_count_before"] = nativeBeforeCount,
                     ["downstream_native_count_after_imported"] = downstreamNativeAfterImported.Count,
-                    ["is_hybrid_tree"] = importedBefore.Count > 0 && downstreamNativeAfterImported.Count > 0
+                    ["full_tree_downstream_native_count"] = fullTreeDownstreamCount,
+                    ["is_hybrid_tree"] = importedBefore.Count > 0 && downstreamNativeAfterImported.Count > 0,
+                    ["scope_rolled_back"] = rolledBack
                 };
 
                 var payload = new JObject

@@ -208,6 +208,11 @@ def server_info() -> str:
         "tool_count": tool_count,
         "execution_server_up": False,
         "com_attached": False,
+        "connection_state": "lazy_not_started",
+        "connection_note": (
+            "Execution server has not been started yet (lazy startup). "
+            "SolidWorks may already be running; call open_document or ensure_ready to attach."
+        ),
         "sw_version": None,
         "state_version": _state_version,
         "active_document": None,
@@ -217,6 +222,15 @@ def server_info() -> str:
         if isinstance(hb, dict) and hb.get("status") == "UP":
             info["execution_server_up"] = True
             info["com_attached"] = bool(hb.get("comAttached", False))
+            if info["com_attached"]:
+                info["connection_state"] = "connected"
+                info.pop("connection_note", None)
+            else:
+                info["connection_state"] = "execution_up_com_detached"
+                info["connection_note"] = (
+                    "Execution server is UP but not yet attached to SolidWorks COM; "
+                    "call open_document or ensure_ready to attach."
+                )
             info["state_version"] = hb.get("stateVersion", _state_version)
             info["active_document"] = hb.get("activeDocument")
             info["server_instance"] = hb.get("server_instance")
@@ -4519,6 +4533,7 @@ def save_analysis(file_path: str, auto_exit_sketch: bool = True, recursive: bool
         got_any_payload = False
         features_raw_fallback = None
         any_rollback_skipped = False
+        halved_steps: list[str] = []
         while True:
             stage = f"analyze_model(features, offset={page_offset}, limit={page_limit})"
             t_stage = time.monotonic()
@@ -4567,7 +4582,7 @@ def save_analysis(file_path: str, auto_exit_sketch: bool = True, recursive: bool
             if page_rb_skipped:
                 if page_limit > 4:
                     page_limit = max(4, page_limit // 2)
-                    notes.append(f"features_page_halved_for_rollback_skipped={page_limit}@offset={page_offset}")
+                    halved_steps.append(f"{page_limit}@{page_offset}")
                     continue
                 any_rollback_skipped = True
             merged_features.extend(chunk)
@@ -4577,6 +4592,15 @@ def save_analysis(file_path: str, auto_exit_sketch: bool = True, recursive: bool
             if not has_more or not chunk:
                 break
             page_offset += len(chunk)
+
+        if halved_steps and not any_rollback_skipped:
+            notes.append(
+                f"features_page_auto_tuned=resolved_after_retry(steps={len(halved_steps)}, final_page_limit={page_limit})"
+            )
+        elif halved_steps and any_rollback_skipped:
+            notes.append(
+                f"features_page_auto_tuned=partial_after_retry(steps={len(halved_steps)}, final_page_limit={page_limit})"
+            )
 
         if not got_any_payload:
             _fail("FAILED | NO_PAYLOAD | analyze_model(features) returned an empty payload")
