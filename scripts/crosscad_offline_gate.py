@@ -276,6 +276,10 @@ COMMANDS: list[tuple[str, list[str]]] = [
         "basebody_reverse_and_guards_v0341",
         [str(ROOT / "adapters/claude/tests/test_v0351_basebody_reverse_and_guards.py")],
     ),
+    (
+        "crosscad_export_v14_v0357",
+        [str(ROOT / "adapters/claude/tests/test_v0357_crosscad_export_v14.py")],
+    ),
 ]
 
 

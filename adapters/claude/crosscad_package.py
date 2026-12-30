@@ -69,6 +69,7 @@ NODE_TIERS: dict[str, str] = {
     "surface_cut": "Core",
     "var_fillet": "Ext",
     "draft": "Core",
+    "cosmetic_thread": "Core",
     "trim_surface": "Ext",
     "hem": "GAP-v1",
 }
@@ -236,7 +237,7 @@ def export_crosscad_package(
     out_root = os.path.abspath(output_dir)
     os.makedirs(out_root, exist_ok=True)
     target_ir_schema = f"crosscad-ir/{profile}"
-    use_tightener = bool(strict_profile or profile in ("1.1", "1.2"))
+    use_tightener = bool(strict_profile or profile in ("1.1", "1.2", "1.3", "1.4"))
     skipped_parts: list[dict[str, Any]] = []
 
     used_keys: set[str] = set()
@@ -452,7 +453,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--part-artifact", action="append", default=[], help="Path to part *.analysis.json")
     ap.add_argument("--part-ir", action="append", default=[], help="Path to standalone part *.ir.json")
     ap.add_argument("--baseline", default="", help="Optional baseline JSON paired with single --part-ir")
-    ap.add_argument("--profile", default="1.0", choices=["1.0", "1.1", "1.2"], help="Target CrossCAD-IR profile")
+    ap.add_argument("--profile", default="1.0", choices=["1.0", "1.1", "1.2", "1.3", "1.4"], help="Target CrossCAD-IR profile")
     ap.add_argument("--strict-profile", action="store_true", help="Tighten & self-check every part against target profile")
     ap.add_argument("--allow-partial", action="store_true", help="Omit unsupported nodes into extensions.solidworks.omitted_features")
     ap.add_argument("--verify", action="store_true", help="Verify an existing package directory")

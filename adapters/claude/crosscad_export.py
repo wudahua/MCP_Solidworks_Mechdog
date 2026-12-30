@@ -1,7 +1,8 @@
 """SW-04: Layer 0 -> Layer 1 CrossCAD-IR Profile tightening exporter.
 
 Converts SolidWorks Feature Graph IR (Layer 0) into validated CrossCAD-IR Layer 1 exchange IR
-(`crosscad-ir/1.0`, `1.1`, or `1.2`) suitable for Creo / CATIA consumption and `crosscad-package/1`.
+(`crosscad-ir/1.0`, `1.1`, `1.2`, `1.3`, or `1.4`) suitable for Creo / CATIA consumption and
+`crosscad-package/1`.
 
 Rules enforced:
 1. Profile node filtering against `crosscad_ir.profiles.load(profile)` (GAP or optional partial omit).
@@ -49,6 +50,9 @@ _FALLBACK_PROFILES["1.2"] = _FALLBACK_PROFILES["1.1"] | {
 }
 _FALLBACK_PROFILES["1.3"] = _FALLBACK_PROFILES["1.2"] | {
     "draft",
+}
+_FALLBACK_PROFILES["1.4"] = _FALLBACK_PROFILES["1.3"] | {
+    "cosmetic_thread",
 }
 
 _CANONICAL_FRAMES: dict[str, tuple[list[float], list[float], list[float]]] = {
@@ -122,20 +126,36 @@ def _rewrite_refs(node: dict[str, Any], id_map: dict[str, str]) -> None:
             return id_map.get(val, val)
         return val
 
-    for k in ("sketch", "path", "surface", "component", "trim_tool", "seed"):
+    for k in ("sketch", "path", "surface", "component", "trim_tool", "seed", "main_body"):
         if k in node:
             node[k] = _mp(node[k])
-    for k in ("features", "profiles", "guide_curves", "target_bodies", "bodies", "boundaries", "constraint_curves", "split_tools"):
+    for k in (
+        "features",
+        "profiles",
+        "guide_curves",
+        "target_bodies",
+        "tool_bodies",
+        "surface_bodies",
+        "bodies",
+        "boundaries",
+        "constraint_curves",
+        "split_tools",
+    ):
         if isinstance(node.get(k), list):
             node[k] = [_mp(v) if isinstance(v, str) else v for v in node[k]]
     if isinstance(node.get("sides"), list):
         for s in node["sides"]:
             if isinstance(s, dict) and isinstance(s.get("component"), str):
                 s["component"] = _mp(s["component"])
-    if isinstance(node.get("ref"), dict) and isinstance(node["ref"].get("node_face"), dict):
-        nf = node["ref"]["node_face"]
-        if isinstance(nf.get("node"), str):
-            nf["node"] = _mp(nf["node"])
+    if isinstance(node.get("ref"), dict):
+        if isinstance(node["ref"].get("node_face"), dict):
+            nf = node["ref"]["node_face"]
+            if isinstance(nf.get("node"), str):
+                nf["node"] = _mp(nf["node"])
+        if isinstance(node["ref"].get("attach"), dict):
+            att = node["ref"]["attach"]
+            if isinstance(att.get("curve"), str):
+                att["curve"] = _mp(att["curve"])
 
 
 def _extract_artifact_lookups(artifact: dict[str, Any] | None) -> tuple[dict[str, dict[str, Any]], dict[int, dict[str, Any]], dict[int, dict[str, Any]]]:
@@ -236,7 +256,7 @@ def tighten_ir_to_profile(
     allow_partial: bool = False,
 ) -> dict[str, Any]:
     """Tighten a SolidWorks Layer 0 Feature Graph IR to a validated CrossCAD-IR Layer 1 graph."""
-    if profile not in ("1.0", "1.1", "1.2", "1.3"):
+    if profile not in ("1.0", "1.1", "1.2", "1.3", "1.4"):
         raise ValueError(f"Unsupported target CrossCAD-IR profile: {profile!r}")
     if not isinstance(graph, dict) or not isinstance(graph.get("nodes"), list):
         return {
@@ -347,15 +367,15 @@ def tighten_ir_to_profile(
             elif isinstance(ref, dict) and ref.get("datum") is None and ref.get("face") is None and ref.get("plane") is None:
                 ref["datum"] = "top"
 
-        # 5d) surface_cut (v1.2/v1.3): SW flip -> calibrated side ('positive'|'negative')
-        elif ntype == "surface_cut" and profile in ("1.2", "1.3"):
+        # 5d) surface_cut (v1.2/v1.3/v1.4): SW flip -> calibrated side ('positive'|'negative')
+        elif ntype == "surface_cut" and profile in ("1.2", "1.3", "1.4"):
             if node.get("side") is None:
                 node["side"] = "positive" if bool(node.get("flip", False)) else "negative"
             node.pop("flip", None)
             node.pop("flip_side", None)
 
-        # 5e) var_fillet (v1.2/v1.3 Option A): 2-element radii -> control_points; >2 -> GAP
-        elif ntype == "var_fillet" and profile in ("1.2", "1.3"):
+        # 5e) var_fillet (v1.2/v1.3/v1.4 Option A): 2-element radii -> control_points; >2 -> GAP
+        elif ntype == "var_fillet" and profile in ("1.2", "1.3", "1.4"):
             if isinstance(node.get("radii"), list):
                 radii = node["radii"]
                 if len(radii) == 2 and all(isinstance(r, (int, float)) and float(r) > 0 for r in radii):
@@ -371,8 +391,8 @@ def tighten_ir_to_profile(
                         "message": "var_fillet with >2 radii lacks explicit control_point ratios for Layer 1 v1.2.",
                     })
 
-        # 5e2) surface_revolve (v1.3 PR #49 errata): require explicit non-degenerate 2D axis
-        elif ntype == "surface_revolve" and profile == "1.3":
+        # 5e2) surface_revolve (v1.3/v1.4 PR #49 errata): require explicit non-degenerate 2D axis
+        elif ntype == "surface_revolve" and profile in ("1.3", "1.4"):
             ax = node.get("axis")
             ax_ok = (
                 isinstance(ax, dict)
@@ -388,19 +408,75 @@ def tighten_ir_to_profile(
                 gaps.append({
                     "code": "CROSSCAD_PROFILE_INVALID",
                     "node_id": nid,
-                    "message": "Profile 1.3 surface_revolve requires explicit non-degenerate 2D axis {x1, y1, x2, y2}.",
+                    "message": f"Profile {profile} surface_revolve requires explicit non-degenerate 2D axis {{x1, y1, x2, y2}}.",
                 })
 
-        # 5e3) surface_offset (v1.3): must be open sheet body (closed=false)
-        elif ntype == "surface_offset" and profile == "1.3":
+        # 5e3) surface_offset (v1.3/v1.4): must be open sheet body (closed=false)
+        elif ntype == "surface_offset" and profile in ("1.3", "1.4"):
             if node.get("closed") is True:
                 gaps.append({
                     "code": "CROSSCAD_PROFILE_INVALID",
                     "node_id": nid,
-                    "message": "Profile 1.3 surface_offset requires open sheet body (closed=false).",
+                    "message": f"Profile {profile} surface_offset requires open sheet body (closed=false).",
                 })
             else:
                 node.setdefault("closed", False)
+
+        # 5e4) cosmetic_thread & hole (v1.4 RFC-003 invariants)
+        elif ntype == "cosmetic_thread" and profile == "1.4":
+            if isinstance(node.get("start_face_index"), int) and "start_face" not in node and faces_by_i:
+                sfinfo = faces_by_i.get(node["start_face_index"])
+                sanc = _face_anchor_from_info(sfinfo) if sfinfo else None
+                if sanc is not None:
+                    node["start_face"] = sanc
+                    node.pop("start_face_index", None)
+            has_through = bool(node.get("through"))
+            has_depth = node.get("depth") is not None
+            if has_through == has_depth:
+                gaps.append({
+                    "code": "CROSSCAD_PROFILE_INVALID",
+                    "node_id": nid,
+                    "message": "Profile 1.4 cosmetic_thread requires exactly one of through=true or depth.",
+                })
+            elif has_depth and not isinstance(node.get("start_face"), dict):
+                gaps.append({
+                    "code": "CROSSCAD_PROFILE_INVALID",
+                    "node_id": nid,
+                    "message": "Profile 1.4 blind cosmetic_thread requires explicit start_face anchor.",
+                })
+
+        elif ntype == "hole" and profile == "1.4":
+            has_pt = node.get("point") is not None
+            has_pts = node.get("points") is not None
+            if has_pt and has_pts:
+                gaps.append({
+                    "code": "CROSSCAD_PROFILE_INVALID",
+                    "node_id": nid,
+                    "message": "Profile 1.4 hole forbids specifying both 'point' and 'points'.",
+                })
+            elif has_pts:
+                pts = node.get("points")
+                pts_ok = (
+                    isinstance(pts, list)
+                    and len(pts) > 0
+                    and all(
+                        isinstance(p, list)
+                        and len(p) == 3
+                        and all(
+                            isinstance(c, (int, float))
+                            and not isinstance(c, bool)
+                            and math.isfinite(float(c))
+                            for c in p
+                        )
+                        for p in pts
+                    )
+                )
+                if not pts_ok:
+                    gaps.append({
+                        "code": "CROSSCAD_PROFILE_INVALID",
+                        "node_id": nid,
+                        "message": "Profile 1.4 hole.points must be a non-empty list of finite [x, y, z] coordinates.",
+                    })
 
         # 5f) extrude: convert SW canonical_datum zero-offset flipped frames -> sketch_frame
         elif ntype == "extrude" and input_basis != "sketch_frame":
@@ -455,6 +531,8 @@ def tighten_ir_to_profile(
                      "extensions_used", "extensions_required", "document_type"):
             out_graph[k] = v
     out_graph["schema_version"] = f"crosscad-ir/{profile}"
+    if profile == "1.4":
+        out_graph["profile_version"] = "1.4.0"
     out_graph["units"] = "meters"
     out_graph["source_cad"] = "solidworks"
     out_graph["extrude_direction_basis"] = "sketch_frame"
@@ -474,7 +552,7 @@ def tighten_ir_to_profile(
     for node in kept_nodes:
         if isinstance(node.get("extensions"), dict):
             used_ns.update(k for k in node["extensions"].keys() if isinstance(k, str) and k)
-    if used_ns or profile in ("1.2", "1.3"):
+    if used_ns or profile in ("1.2", "1.3", "1.4"):
         out_graph["extensions_used"] = sorted(used_ns)
         out_graph["extensions_required"] = []
 
@@ -510,7 +588,7 @@ def tighten_ir_to_profile(
                 "warnings": warnings,
                 "omitted_nodes": omitted_nodes,
             }
-        warnings.append("installed crosscad_ir lacks profile 1.3; validated with local ir_schema.")
+        warnings.append(f"installed crosscad_ir lacks profile {profile}; validated with local ir_schema.")
         return None
 
     try:
@@ -518,7 +596,7 @@ def tighten_ir_to_profile(
         try:
             rep = crosscad_ir.validate(out_graph, profile=profile)
         except (FileNotFoundError, KeyError, ValueError):
-            if profile != "1.3":
+            if profile not in ("1.3", "1.4"):
                 raise
             local_fail = _validate_local_v13()
             if local_fail is not None:
@@ -526,7 +604,7 @@ def tighten_ir_to_profile(
         else:
             if not rep.ok:
                 only_unsupported_sv = (
-                    profile == "1.3"
+                    profile in ("1.3", "1.4")
                     and bool(rep.errors)
                     and all(
                         (e.get("code") if isinstance(e, dict) else getattr(e, "code", None))
