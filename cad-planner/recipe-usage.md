@@ -351,8 +351,15 @@ Per PART (never per batch):
    document: part graphs → a new part, assembly graphs → a new assembly).
 2. Objectively diff rebuilt vs original — via `compare_parts` (parts) / `compare_assemblies`
    (assemblies).
-3. **`verified` (PART) =** topology EXACT (bodies, faces, edges, vertices counts ALL equal)
-   **AND** |volume Δ| ≤ 1% **AND** |surface-area Δ| ≤ 1%.
+3. **`verified` (PART) =** either:
+   - **Strict (`PASS` / `PASS_STRICT_EXTENDED`)**: topology EXACT (bodies, faces, edges, vertices counts ALL equal)
+     **AND** |volume Δ| ≤ 1% **AND** |surface-area Δ| ≤ 1%; or
+   - **Zero-area sliver equivalent (`PASS_GEOMETRY_EQUIV_ZERO_AREA`)**: via `compare_parts(..., ignore_zero_area_faces=True)`
+     when ALL unmatched faces have `|area| < 1e-10 m²` (`zero_area_sliver_only=true`, `unmatched_area_ratio=0.00%`)
+     **AND** |volume Δ| ≤ 1% **AND** |surface-area Δ| ≤ 1% (plus remaining non-topology six-criteria gates under `strict_extended`).
+     Record `ir.verification.detail.verified_by = 'PASS_GEOMETRY_EQUIV_ZERO_AREA'`, `zero_area_sliver_only = true`,
+     and `zero_area_sliver_count = N`. Default `compare_parts` (`ignore_zero_area_faces=False`) remains strict `FAIL`
+     on differing topology counts.
    **`verified` (ASSEMBLY) =** component set EXACT (source + config + instance counts) **AND**
    every component transform within tolerance (position ≤ 1 µm, rotation ≤ 1e-6) **AND** mate
    count + type multiset match **AND** |ΔV| ≤ 1% AND |ΔA| ≤ 1%.

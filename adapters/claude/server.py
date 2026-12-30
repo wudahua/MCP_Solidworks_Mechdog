@@ -4380,6 +4380,43 @@ def _collect_parameters(node, out: list, feature_name: str = "") -> None:
     doesn't match the shape is simply not lifted."""
     if isinstance(node, dict):
         owner = node.get("name") if node.get("type") else None
+        if node.get("type") == "Scale" and isinstance(node.get("scale"), dict):
+            sc = node["scale"]
+            fname = node.get("name") or feature_name or "Scale"
+            about = str(sc.get("type") or "centroid")
+            is_uniform = sc.get("uniform") is not False
+
+            def _is_pos_ratio(v) -> bool:
+                return (
+                    isinstance(v, (int, float))
+                    and not isinstance(v, bool)
+                    and math.isfinite(float(v))
+                    and float(v) > 0.0
+                )
+
+            if is_uniform:
+                fac = sc.get("factor")
+                if _is_pos_ratio(fac):
+                    out.append({
+                        "name": f"Scale@{fname}",
+                        "value_si": float(fac),
+                        "feature": fname,
+                        "kind": "scale",
+                        "uniform": True,
+                        "about": about,
+                    })
+            else:
+                for key, lbl in (("scale_x", "ScaleX"), ("scale_y", "ScaleY"), ("scale_z", "ScaleZ")):
+                    val = sc.get(key)
+                    if _is_pos_ratio(val):
+                        out.append({
+                            "name": f"{lbl}@{fname}",
+                            "value_si": float(val),
+                            "feature": fname,
+                            "kind": "scale",
+                            "uniform": False,
+                            "about": about,
+                        })
         value = node.get("value_si", node.get("value"))
         name = node.get("name")
         if isinstance(name, str) and "@" in name and isinstance(value, (int, float)):
@@ -5341,7 +5378,16 @@ def compare_parts(
           (requires both documents simultaneously open). Reports `congruence: coincidence_transform=CONGRUENT(...)`
           or `NOT_CONGRUENT(...)`. When congruent in identity pose with matching bodies/faces/edges and |dV|<=1%
           and |dA|<=1% (differing only in periodic seam vertices, e.g. 1-11-10-10 vs 1-11-10-0), appends
-          `seam_vertex_only_congruent=true` and upgrades FAIL to PASS_CONGRUENT."""
+          `seam_vertex_only_congruent=true` and upgrades FAIL to PASS_CONGRUENT.
+    ignore_zero_area_faces (optional, default False): forces detail='faces' and, when topology counts
+        differ ONLY because of degenerate zero-area sliver faces (all unmatched faces satisfy |area| < 1e-10 m^2,
+        unmatched_area_ratio=0.00%, zero_area_sliver_only=true) while |dV|<=1%, |dA|<=1% (and remaining
+        non-topology six-criteria gates pass under strict_extended/feature_level_strict), upgrades FAIL to
+        PASS_GEOMETRY_EQUIV_ZERO_AREA (accepted as status='verified' with detail.verified_by='PASS_GEOMETRY_EQUIV_ZERO_AREA'
+        per analysis-artifact.schema.json). Default False stays strict FAIL and appends a retry hint.
+    density_normalized (optional, default False): queries analyze_model(mass_properties) on both documents
+        with density=1.0 and appends density_normalized=true so strict_extended compares pure geometry
+        without density-mismatch false alarms (e.g. 7800 vs 1000 kg/m^3)."""
     def _read(ref: dict, label: str, want_faces: bool, want_bodies: bool):
         identity = _read_compare_identity(ref, label)
         geo = _kv_dict(_analysis_items(_call_raw("analyze_model", {"analysis_type": "geometry", "name": ""})))
@@ -5580,6 +5626,8 @@ def compare_parts(
                         )
                         verdict_label = "PASS_GEOMETRY_EQUIV_ZERO_AREA"
                         verified = True
+            elif not ignore_zero_area_faces and not surface_only:
+                zero_str += " hint=strict_FAIL_only_zero_area_slivers_differ(retry with ignore_zero_area_faces=True)"
 
         # v0.5.12: Support-surface area aggregation for 1:N face segmentation (e.g. ICE split cylinders/planes).
         def _support_key(f: dict):

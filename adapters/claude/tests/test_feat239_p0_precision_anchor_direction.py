@@ -153,7 +153,7 @@ class TestP01ExtrudePrecision(unittest.TestCase):
         block = _round_floats({"operation": "boss", "end": "mid_plane", "depth": total, "reversed": False}, 12)
         node = thin_ir_mapper._extrude_node({"name": "MidBoss"}, block)
         self.assertLessEqual(abs(node["depth"] / 2.0 - half), 1e-12)
-        self.assertIs(node["reversed"], False)
+        self.assertNotIn("reversed", node)
         lowered = lowering.lower_extrude(node)[0].params
         self.assertEqual(lowered["mid_plane"], True)
         self.assertLessEqual(abs(lowered["depth"] - total), 1e-12)

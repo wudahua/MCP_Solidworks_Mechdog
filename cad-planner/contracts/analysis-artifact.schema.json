@@ -46,8 +46,8 @@
   },
 
   "parameters": {
-    "_note": "The LIFTED named-parameter table — the basis for variants, rebinding and pattern recognition ('same pattern, different parameters'). One entry per meaningful driving dimension.",
-    "entry": "{ name: 'string (FULL dimension name, e.g. D1@Boss-Extrude1@Part1.Part — the modify_dimension target)', value_si: 'number (meters or radians)', feature: 'string (owning feature name)', kind: 'linear | diameter | radius | angle | count' }"
+    "_note": "The LIFTED named-parameter table — the basis for variants, rebinding and pattern recognition ('same pattern, different parameters'). One entry per meaningful driving dimension. Scale features lift dimensionless scale factor(s) (`Scale@<feat>` for uniform, or `ScaleX/Y/Z@<feat>` for non-uniform) with `kind: 'scale'`, `uniform`, and `about`.",
+    "entry": "{ name: 'string (FULL dimension name, e.g. D1@Boss-Extrude1@Part1.Part — the modify_dimension target; or Scale@<feat> / ScaleX@<feat> for Scale features)', value_si: 'number (meters, radians, or dimensionless ratio for scale)', feature: 'string (owning feature name)', kind: 'linear | diameter | radius | angle | count | scale' }"
   },
 
   "ir": {
@@ -59,11 +59,11 @@
       "status": "string (required — 'verified' | 'unverified' | 'failed'). unverified = graph produced but round-trip not yet run; failed = round-trip ran and missed, or the attempt could not produce/build a graph.",
       "method": "string (e.g. 'rebuild_from_ir + compare_parts')",
       "verified_at": "string (ISO-8601 — when the round-trip ran)",
-      "detail": "object — on verified/failed-mismatch: { topology: {bodies,faces,edges,vertices} for original AND rebuilt, volume_delta_pct, surface_delta_pct, cg_delta_mm }; on failed-attempt: { reason: 'VOCABULARY_GAP | RESOLVER_GAP | BUILD_FAILED | MISMATCH', missing: ['feature types / selectors the vocabulary lacks — feeds P1.2 coverage'] }"
+      "detail": "object — on verified/failed-mismatch: { topology: {bodies,faces,edges,vertices} for original AND rebuilt, volume_delta_pct, surface_delta_pct, cg_delta_mm, verified_by?: 'PASS | PASS_STRICT_EXTENDED | PASS_GEOMETRY_EQUIV_ZERO_AREA', zero_area_sliver_only?: bool, zero_area_sliver_count?: int }; on failed-attempt: { reason: 'VOCABULARY_GAP | RESOLVER_GAP | BUILD_FAILED | MISMATCH', missing: ['feature types / selectors the vocabulary lacks — feeds P1.2 coverage'] }"
     }
   },
 
-  "verified_definition": "DECIDED (user, 2026-07-03 — A1 sign-off): status='verified' requires (a) topology EXACT — bodies, faces, edges, vertices counts ALL equal between original and rebuilt — AND (b) |volume delta| <= 1% AND (c) |surface-area delta| <= 1%. Anything else that built = 'failed' with detail.MISMATCH. Rationale: topology-exact matches the Aşama-2 objective standard; the 1% tolerances absorb rounding (1µm grid) without letting a wrong feature slip through.",
+  "verified_definition": "DECIDED (user, 2026-07-03 — A1 sign-off; extended v0.34.3/v0.34.4 for degenerate zero-area slivers): status='verified' accepts exactly two objective verdicts: (1) STRICT (PASS / PASS_STRICT_EXTENDED): (a) topology EXACT — bodies, faces, edges, vertices counts ALL equal between original and rebuilt — AND (b) |volume delta| <= 1% AND (c) |surface-area delta| <= 1% (plus inertia/body gates under strict_extended); (2) ZERO_AREA_SLIVER_EQUIVALENT (PASS_GEOMETRY_EQUIV_ZERO_AREA, via compare_parts(..., detail='faces', ignore_zero_area_faces=True)): ALL unmatched faces have |area| < 1e-10 m^2 (zero_area_sliver_only=true, unmatched_area_ratio=0.00%) AND |volume delta| <= 1% AND |surface-area delta| <= 1% (plus remaining non-topology six-criteria gates under strict_extended), and ir.verification.detail MUST record verified_by='PASS_GEOMETRY_EQUIV_ZERO_AREA', zero_area_sliver_only=true, and zero_area_sliver_count=N. Default compare_parts (ignore_zero_area_faces=False) still returns FAIL when topology counts differ. Anything else that built = 'failed' with detail.MISMATCH.",
 
   "relationships_v1": {
     "_note": "V1 scope is DELIBERATELY limited (ADR-040): drawing↔part matching + category clusters. The mate-based assembly graph arrives in V2/B2 with a schema_version bump (regenerate).",

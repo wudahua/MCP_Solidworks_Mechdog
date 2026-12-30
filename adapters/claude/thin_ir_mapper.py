@@ -723,8 +723,9 @@ def _extrude_node(feature: dict, block: dict) -> dict:
                     if (dn == prefix_exact or dn.startswith(prefix_exact + "@")) and isinstance(dv, (int, float)) and dv > 0:
                         node["depth"] = float(dv)
                         break
-    if "reversed" in block:
-        # Preserve explicit false as well: lowering disables cut-direction recovery for either value.
+    if "reversed" in block and end not in ("mid_plane", "through_all_both"):
+        # Preserve explicit false on directional extrudes (lowering disables cut-direction recovery);
+        # omit on symmetric/bidirectional ends so rebuild_from_ir does not emit DIRECTION_CONFLICT_IGNORED.
         node["reversed"] = block["reversed"] is True
     if block.get("flip_side_to_cut") is True:
         node["flip_side_to_cut"] = True
