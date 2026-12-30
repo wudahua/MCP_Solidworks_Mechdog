@@ -4653,7 +4653,11 @@ def save_analysis(file_path: str, auto_exit_sketch: bool = True, recursive: bool
     parameters: list = []
     _collect_parameters(features, parameters)
     auto_ir = thin_ir_mapper.build_auto_ir(
-        features, _read_thin_ir_sketch, _ir_validation_errors)
+        features,
+        _read_thin_ir_sketch,
+        _ir_validation_errors,
+        body_count=geometry.get("bodies") if isinstance(geometry, dict) else None,
+    )
     if auto_ir is not None:
         verification = auto_ir.get("verification") or {}
         if verification.get("status") == "unverified":

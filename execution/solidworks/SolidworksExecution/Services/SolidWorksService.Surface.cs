@@ -5150,6 +5150,7 @@ namespace SolidworksExecution.Services
                 var featureMgr = modelDoc.FeatureManager;
                 IFeature createdFeat = null;
                 string finishPassThroughBodyName = null;
+                List<string> scaleUnmatchedBodies = null;
                 double? requestedKnitTol = null;
                 double? effectiveKnitTol = null;
                 List<KeyValuePair<string, double>> mirrorSourceVols = null;
@@ -11782,19 +11783,51 @@ namespace SolidworksExecution.Services
 
                     modelDoc.ClearSelection2(true);
                     int selCount = 0;
+                    var requestedBodies = new List<string>();
                     if (!string.IsNullOrEmpty(bodiesRaw) && bodiesRaw != "[]")
                     {
                         var reqBodies = JArray.Parse(bodiesRaw);
                         foreach (var bt in reqBodies)
                         {
                             string bn = (bt?.ToString() ?? "").Trim();
-                            if (string.IsNullOrEmpty(bn)) continue;
+                            if (!string.IsNullOrEmpty(bn)) requestedBodies.Add(bn);
+                        }
+                    }
+                    bool hasExplicitBodies = requestedBodies.Count > 0;
+                    if (hasExplicitBodies)
+                    {
+                        var unmatchedBodies = new List<string>();
+                        foreach (string bn in requestedBodies)
+                        {
                             bool ok = SelectBodyByName(modelDoc, bn, selCount > 0, 1, (int)swBodyType_e.swSolidBody)
                                 || SelectBodyByName(modelDoc, bn, selCount > 0, 1, (int)swBodyType_e.swSheetBody);
                             if (ok) selCount++;
+                            else unmatchedBodies.Add(bn);
                         }
+                        if (selCount == 0)
+                        {
+                            var availNames = new List<string>();
+                            if (modelDoc is IPartDoc pdAvail)
+                            {
+                                foreach (int btAvail in new[] { (int)swBodyType_e.swSolidBody, (int)swBodyType_e.swSheetBody })
+                                {
+                                    var bArr = pdAvail.GetBodies2(btAvail, true) as object[];
+                                    if (bArr == null) continue;
+                                    foreach (var bo in bArr)
+                                    {
+                                        if (bo is IBody2 b && !string.IsNullOrEmpty(b.Name) && !availNames.Contains(b.Name))
+                                            availNames.Add(b.Name);
+                                    }
+                                }
+                            }
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "BODY_NOT_FOUND",
+                                $"surface_finish_feature(scale): none of requested bodies [{string.Join(", ", requestedBodies)}] matched any body. Available bodies: [{string.Join(", ", availNames)}].");
+                        }
+                        if (unmatchedBodies.Count > 0)
+                            scaleUnmatchedBodies = unmatchedBodies;
                     }
-                    if (selCount == 0 && modelDoc is IPartDoc pdScale)
+                    else if (modelDoc is IPartDoc pdScale)
                     {
                         var sBodies = pdScale.GetBodies2((int)swBodyType_e.swSolidBody, true) as object[];
                         if (sBodies != null)
@@ -11805,6 +11838,21 @@ namespace SolidworksExecution.Services
                                 if (sdScale != null) sdScale.Mark = 1;
                                 if (bo is IBody2 b && b.Select2(selCount > 0, sdScale))
                                     selCount++;
+                            }
+                        }
+                        // Fallback for sheet-only parts when bodies is omitted
+                        if (selCount == 0)
+                        {
+                            var shBodies = pdScale.GetBodies2((int)swBodyType_e.swSheetBody, true) as object[];
+                            if (shBodies != null)
+                            {
+                                foreach (var bo in shBodies)
+                                {
+                                    var sdScale = modelDoc.ISelectionManager?.CreateSelectData();
+                                    if (sdScale != null) sdScale.Mark = 1;
+                                    if (bo is IBody2 b && b.Select2(selCount > 0, sdScale))
+                                        selCount++;
+                                }
                             }
                         }
                     }
@@ -11891,6 +11939,8 @@ namespace SolidworksExecution.Services
                     featList.Add($"feature={createdFeat.Name}");
                 if (solidClosureFallback)
                     featList.Add("solid_closure_fallback=true");
+                if (scaleUnmatchedBodies != null && scaleUnmatchedBodies.Count > 0)
+                    featList.Add($"bodies_unmatched=[{string.Join(",", scaleUnmatchedBodies)}]");
 
                 var bodySummary = BuildBodySummary(modelDoc);
                 // v0.18.3 (P2): Emit deterministic source -> mirrored body_map for multi-body mirror_body.

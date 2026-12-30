@@ -211,7 +211,13 @@ def _build_hybrid_failure_enrichment(features: dict) -> dict:
     return enrichment
 
 
-def build_auto_ir(features: dict, read_sketch, validate) -> Optional[dict]:
+def build_auto_ir(
+    features: dict,
+    read_sketch,
+    validate,
+    *,
+    body_count: Optional[int] = None,
+) -> Optional[dict]:
     """Return a complete ir block, or None outside the deterministic mapping slice.
 
     read_sketch(name) must return the existing analyze_model(sketch) structured payload.
@@ -221,7 +227,7 @@ def build_auto_ir(features: dict, read_sketch, validate) -> Optional[dict]:
     if not has_auto_features(features):
         return None
     try:
-        graph = map_thin_graph(features, read_sketch)
+        graph = map_thin_graph(features, read_sketch, body_count=body_count)
         errors = validate(graph)
         if errors:
             raise ThinIrMappingError(
@@ -240,7 +246,13 @@ def build_auto_ir(features: dict, read_sketch, validate) -> Optional[dict]:
 build_thin_ir = build_auto_ir
 
 
-def map_thin_graph(features: dict, read_sketch, *, allow_unconsumed_sketches: bool = False) -> dict:
+def map_thin_graph(
+    features: dict,
+    read_sketch,
+    *,
+    allow_unconsumed_sketches: bool = False,
+    body_count: Optional[int] = None,
+) -> dict:
     """Map a complete eligible tree or raise; callers must not catch-and-emit partial nodes."""
     source_features = features.get("features") if isinstance(features, dict) else None
     if not isinstance(source_features, list):
@@ -519,7 +531,7 @@ def map_thin_graph(features: dict, read_sketch, *, allow_unconsumed_sketches: bo
             elif isinstance(feature.get("combine"), dict) or feature_type == "CombineBodies":
                 node = _combine_node(feature, feature.get("combine") or {}, feature_name_to_id)
             elif isinstance(feature.get("scale"), dict):
-                node = _scale_node(feature, feature["scale"], feature_name_to_id)
+                node = _scale_node(feature, feature["scale"], feature_name_to_id, body_count=body_count)
             elif isinstance(feature.get("move_copy_body"), dict) or feature_type == "MoveCopyBody":
                 node = _move_copy_body_node(feature, feature.get("move_copy_body") or {}, feature_name_to_id)
             elif feature_type == "CirPattern" and isinstance(feature.get("instances"), int):
@@ -612,7 +624,13 @@ def _tag_helical_near_tangent_snap(nodes: list, graph_override: Optional[dict] =
         pass
 
 
-def _scale_node(feature: dict, block: dict, feature_name_to_id: dict[str, str]) -> dict:
+def _scale_node(
+    feature: dict,
+    block: dict,
+    feature_name_to_id: dict[str, str],
+    *,
+    body_count: Optional[int] = None,
+) -> dict:
     name = feature.get("name")
     about = str(block.get("type") or "centroid")
     if about not in ("centroid", "origin", "coordinate_system"):
@@ -639,19 +657,28 @@ def _scale_node(feature: dict, block: dict, feature_name_to_id: dict[str, str]) 
         node["coordinate_system"] = cs.strip()
     elif about == "coordinate_system":
         raise ThinIrMappingError("RESOLVER_GAP", f"{name}: scale about='coordinate_system' requires coordinate_system name")
-    # Resolve explicit body refs only when they cleanly map to earlier IR nodes; otherwise let
-    # SolidWorks scale all active solid bodies (safe for single-body parts like End Shaft).
+    # Preserve explicit single- or multi-body selections; fail closed if any named body cannot
+    # map to an earlier IR node unless the document is provably a single-body part with 1 entry.
     raw_bodies = block.get("bodies")
-    if isinstance(raw_bodies, list) and len(raw_bodies) > 1:
-        mapped_bodies: list[str] = []
-        for bn in raw_bodies:
-            if not isinstance(bn, str) or not bn:
-                continue
-            nid = feature_name_to_id.get(bn) or feature_name_to_id.get(_strip_body_idx(bn))
-            if nid and nid not in mapped_bodies:
-                mapped_bodies.append(nid)
-        if mapped_bodies:
-            node["bodies"] = mapped_bodies
+    if isinstance(raw_bodies, list):
+        non_empty = [bn.strip() for bn in raw_bodies if isinstance(bn, str) and bn.strip()]
+        if non_empty:
+            mapped_bodies: list[str] = []
+            unmapped_bodies: list[str] = []
+            for bn in non_empty:
+                nid = feature_name_to_id.get(bn) or feature_name_to_id.get(_strip_body_idx(bn))
+                if nid:
+                    if nid not in mapped_bodies:
+                        mapped_bodies.append(nid)
+                else:
+                    unmapped_bodies.append(bn)
+            if not unmapped_bodies and mapped_bodies:
+                node["bodies"] = mapped_bodies
+            elif unmapped_bodies and not (body_count == 1 and len(non_empty) == 1):
+                raise ThinIrMappingError(
+                    "VOCABULARY_GAP",
+                    f"{name}: scale references body name(s) {unmapped_bodies} not mapped to earlier IR nodes",
+                )
     return node
 
 
