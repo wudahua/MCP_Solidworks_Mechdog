@@ -5438,7 +5438,10 @@ def compare_parts(
         per analysis-artifact.schema.json). Default False stays strict FAIL and appends a retry hint.
     density_normalized (optional, default False): queries analyze_model(mass_properties) on both documents
         with density=1.0 and appends density_normalized=true so strict_extended compares pure geometry
-        without density-mismatch false alarms (e.g. 7800 vs 1000 kg/m^3)."""
+        without density-mismatch false alarms (e.g. 7800 vs 1000 kg/m^3). Even when False, strict_extended /
+        feature_level_strict automatically gate inertia_diag and inertia_prod on density-normalized inertia
+        (I/ρ, i.e. norm_max_diag / norm_max_prod) whenever both documents report positive differing densities,
+        and explicitly emit density_mismatch=true(A=...,B=...,ratio=...,inertia_gated_on=I/rho)."""
     def _read(ref: dict, label: str, want_faces: bool, want_bodies: bool):
         identity = _read_compare_identity(ref, label)
         geo = _kv_dict(_analysis_items(_call_raw("analyze_model", {"analysis_type": "geometry", "name": ""})))
@@ -5553,6 +5556,12 @@ def compare_parts(
     # so identical geometry with unmatched material density is not mistaken for a geometric error.
     max_diag = None
     max_prod = None
+    norm_max = None
+    norm_max_prod = None
+    dens_mismatch = False
+    density_ratio = None
+    dens_a_val = None
+    dens_b_val = None
     if all(isinstance(m.get(k), (int, float)) for m in (mass_a, mass_b) for k in ("Ixx", "Iyy", "Izz")):
         diag_pcts = [
             abs(_delta_pct(mass_a[k], mass_b[k]))
@@ -5579,13 +5588,25 @@ def compare_parts(
             dens_str = f" density A={fmt(dens_a, '.6g')} B={fmt(dens_b, '.6g')}"
             ratio = float(dens_a) / float(dens_b)
             if not density_normalized and abs(ratio - 1.0) > 1e-4:
+                dens_mismatch = True
+                density_ratio = ratio
+                dens_a_val = float(dens_a)
+                dens_b_val = float(dens_b)
                 norm_pcts = [
                     abs(_delta_pct(mass_a[k], float(mass_b[k]) * ratio))
                     for k in ("Ixx", "Iyy", "Izz")
                     if _delta_pct(mass_a[k], float(mass_b[k]) * ratio) is not None
                 ]
                 norm_max = max(norm_pcts) if norm_pcts else None
+                norm_prod_diffs = [
+                    abs(float(mass_b[k]) * ratio - float(mass_a[k]))
+                    for k in ("Ixy", "Ixz", "Iyz")
+                    if isinstance(mass_a.get(k), (int, float)) and isinstance(mass_b.get(k), (int, float))
+                ]
+                norm_max_prod = max(norm_prod_diffs) if norm_prod_diffs else None
                 norm_str = f" norm_max_diag={fmt(norm_max, '.4f')}% (density_ratio={ratio:.4f})"
+                if norm_max_prod is not None:
+                    norm_str += f" norm_max_prod={fmt(norm_max_prod, '.3e')} kg*m^2"
         if density_normalized:
             norm_str += " density_normalized=true"
         tag = "[gated]" if verification_policy in ("strict_extended", "feature_level_strict") else "[informational]"
@@ -5596,6 +5617,8 @@ def compare_parts(
 
     # v0.9.13 + v0.26.8 + v0.27.2: Six-criteria gate applies to solid parts under strict_extended
     # and feature_level_strict; pure surface-only parts keep PASS_SURFACE_ONLY cleanly.
+    # When both documents report differing positive densities, gate inertia on I/ρ so material-only
+    # mismatches never cause false geometric failures while remaining explicitly disclosed.
     if verification_policy in ("strict_extended", "feature_level_strict"):
         if surface_only:
             line += "\nsix_criteria: NOT_APPLICABLE(surface_only)"
@@ -5603,8 +5626,10 @@ def compare_parts(
             c_topo = topology_exact
             c_vol = dv is not None and abs(dv) <= 1.0
             c_area = da is not None and abs(da) <= 1.0
-            c_diag = max_diag is not None and max_diag <= 1.0
-            c_prod = max_prod is not None and max_prod <= 1e-4
+            eff_diag = norm_max if dens_mismatch else max_diag
+            eff_prod = norm_max_prod if dens_mismatch else max_prod
+            c_diag = eff_diag is not None and eff_diag <= 1.0
+            c_prod = eff_prod is not None and eff_prod <= 1e-4
             max_body_dv = None
             n_bodies_a = int(geo_a["bodies"]) if isinstance(geo_a.get("bodies"), (int, float)) else None
             n_bodies_b = int(geo_b["bodies"]) if isinstance(geo_b.get("bodies"), (int, float)) else None
@@ -5632,11 +5657,17 @@ def compare_parts(
             )
             verdict_label = new_label
             verified = all_six
+            dens_mismatch_str = (
+                f" density_mismatch=true(A={fmt(dens_a_val, '.6g')},B={fmt(dens_b_val, '.6g')},ratio={density_ratio:.4f},inertia_gated_on=I/rho)"
+                if dens_mismatch
+                else ""
+            )
             line += (
                 f"\nsix_criteria: topo={'PASS' if c_topo else 'FAIL'} "
                 f"dV={'PASS' if c_vol else 'FAIL'} dA={'PASS' if c_area else 'FAIL'} "
                 f"inertia_diag={'PASS' if c_diag else 'FAIL'} inertia_prod={'PASS' if c_prod else 'FAIL'} "
                 f"body_volumes={'PASS' if c_bodies else 'FAIL'}(max_dV={fmt(max_body_dv, '.4f')}%)"
+                f"{dens_mismatch_str}"
             )
 
     if want_faces:

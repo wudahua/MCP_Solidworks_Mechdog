@@ -356,7 +356,8 @@ Per PART (never per batch):
      **AND** |volume Δ| ≤ 1% **AND** |surface-area Δ| ≤ 1%; or
    - **Zero-area sliver equivalent (`PASS_GEOMETRY_EQUIV_ZERO_AREA`)**: via `compare_parts(..., ignore_zero_area_faces=True)`
      when ALL unmatched faces have `|area| < 1e-10 m²` (`zero_area_sliver_only=true`, `unmatched_area_ratio=0.00%`)
-     **AND** |volume Δ| ≤ 1% **AND** |surface-area Δ| ≤ 1% (plus remaining non-topology six-criteria gates under `strict_extended`).
+     **AND** |volume Δ| ≤ 1% **AND** |surface-area Δ| ≤ 1% (plus remaining non-topology six-criteria gates under `strict_extended`,
+     where inertia gates use density-normalized `I/ρ` when document densities differ and report `density_mismatch=true(...)` separately).
      Record `ir.verification.detail.verified_by = 'PASS_GEOMETRY_EQUIV_ZERO_AREA'`, `zero_area_sliver_only = true`,
      and `zero_area_sliver_count = N`. Default `compare_parts` (`ignore_zero_area_faces=False`) remains strict `FAIL`
      on differing topology counts.
