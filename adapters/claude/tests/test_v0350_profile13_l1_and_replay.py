@@ -20,7 +20,7 @@ class TestV0350Profile13L1AndReplay(unittest.TestCase):
     def test_supported_schemas_and_server_info_include_v13(self) -> None:
         self.assertIn("crosscad-ir/1.3", ir_schema.SUPPORTED_EXTERNAL_SCHEMAS)
         info = json.loads(server.server_info())
-        self.assertEqual(info["crosscad"]["profiles_supported"], ["1.0", "1.1", "1.2", "1.3"])
+        self.assertEqual(info["crosscad"]["profiles_supported"], ["1.4", "1.3", "1.2", "1.1", "1.0"])
         self.assertEqual(info["crosscad"]["export_default"], "1.2")
 
     def test_v13_draft_valid_and_negative_rules(self) -> None:

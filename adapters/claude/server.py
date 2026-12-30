@@ -200,7 +200,7 @@ def server_info() -> str:
         },
         "crosscad": {
             "package_version": _cc_ver,
-            "profiles_supported": ["1.0", "1.1", "1.2", "1.3"],
+            "profiles_supported": ["1.4", "1.3", "1.2", "1.1", "1.0"],
             "export_default": "1.2",
             "extensions_namespace": "solidworks",
             "conformance_level": "L1",

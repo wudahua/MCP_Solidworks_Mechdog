@@ -35,7 +35,7 @@ jobs:
           ref: main
           path: _crosscad_ir_repo
 
-      - name: Run CrossCAD-IR L1 conformance (SW adapter, 48/48)
+      - name: Run CrossCAD-IR L1 conformance (SW adapter, 58/58)
         run: |
           $env:PYTHONPATH = "${{ github.workspace }}"
           Push-Location _crosscad_ir_repo
