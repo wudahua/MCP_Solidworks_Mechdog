@@ -280,6 +280,10 @@ COMMANDS: list[tuple[str, list[str]]] = [
         "crosscad_export_v14_v0357",
         [str(ROOT / "adapters/claude/tests/test_v0357_crosscad_export_v14.py")],
     ),
+    (
+        "export_v14_and_evaluator_v0352",
+        [str(ROOT / "adapters/claude/tests/test_v0352_export_v14_and_evaluator.py")],
+    ),
 ]
 
 

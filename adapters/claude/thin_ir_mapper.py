@@ -89,7 +89,7 @@ _MAPPABLE_BLOCKS = (
     "trim_surface", "delete_face", "split_line", "move_face", "var_fillet",
     "projected_curve", "surface_boundary", "surface_fill", "knit_surface", "thicken", "ruled_surface", "delete_body",
     "loft", "sweep", "helix", "rib",
-    "planar_surface", "untrim_surface", "draft", "split_body", "move_copy_body",
+    "planar_surface", "untrim_surface", "draft", "split_body", "move_copy_body", "cosmetic_thread",
 )
 
 
@@ -299,11 +299,14 @@ def map_thin_graph(
     all_sketches: dict[str, dict] = {}
     all_sketches_base: dict[str, dict] = {}
     all_sketches_3d: dict[str, dict] = {}
-    for sf in source_features:
+    feature_order_index: dict[str, int] = {}
+    for sf_idx, sf in enumerate(source_features):
         if not isinstance(sf, dict):
             continue
         sft = sf.get("type")
         sn = sf.get("name") or ""
+        if sn and sn not in feature_order_index:
+            feature_order_index[sn] = sf_idx
         if sft == "3DProfileFeature" and sn:
             all_sketches_3d[sn] = sf
         elif sft in ("ProfileFeature", "BeltProfileFeature") and isinstance(sf.get("sketch"), dict) and sn:
@@ -540,7 +543,7 @@ def map_thin_graph(
             elif isinstance(loft, dict) and loft.get("is_surface") is not True:
                 node = _solid_loft_node(feature, loft, _ensure_curve_or_sketch_id, unrecovered)
             elif isinstance(feature.get("sweep"), dict) and feature["sweep"].get("is_surface") is True:
-                node = _surface_sweep_node(feature, feature["sweep"], _ensure_curve_or_sketch_id)
+                node = _surface_sweep_node(feature, feature["sweep"], _ensure_curve_or_sketch_id, feature_order_index=feature_order_index)
             elif isinstance(feature.get("sweep"), dict):
                 node = _solid_sweep_node(feature, feature["sweep"], _ensure_curve_or_sketch_id, unrecovered)
             elif isinstance(feature.get("move_copy_body"), dict):
@@ -553,6 +556,15 @@ def map_thin_graph(
                 node = _untrim_surface_node(feature, feature.get("untrim_surface") or {}, feature_name_to_id)
             elif isinstance(feature.get("draft"), dict) or feature_type == "Draft":
                 node = _draft_node(feature, feature.get("draft") or {})
+            elif isinstance(feature.get("cosmetic_thread"), dict) or feature_type == "CosmeticThread":
+                ct_parent_nm = feature.get("in_folder")
+                ct_parent = next(
+                    (pf for pf in source_features if isinstance(pf, dict) and pf.get("name") == ct_parent_nm),
+                    None,
+                ) if ct_parent_nm else None
+                if ct_parent is not None and ct_parent.get("type") == "HoleWzd" and isinstance((ct_parent.get("hole_wizard") or {}).get("thread"), dict):
+                    continue
+                node = _cosmetic_thread_node(feature, feature.get("cosmetic_thread") or {}, parent_feature=ct_parent)
             elif isinstance(feature.get("split_body"), dict) or feature_type == "Split":
                 node = _split_body_node(
                     feature,
@@ -1776,7 +1788,7 @@ def _solid_loft_node(feature: dict, block: dict, ensure_curve_id, unrecovered=No
     return node
 
 
-def _surface_sweep_node(feature: dict, block: dict, ensure_curve_id) -> dict:
+def _surface_sweep_node(feature: dict, block: dict, ensure_curve_id, feature_order_index: dict[str, int] | None = None) -> dict:
     """v0.24.0 / v0.26.12: Map SweepRefSurface (sweep with is_surface=True) -> IR surface_sweep node (including edge paths)."""
     name = feature.get("name", "Surface-Sweep")
     prof_name = block.get("profile_sketch")
@@ -1802,12 +1814,28 @@ def _surface_sweep_node(feature: dict, block: dict, ensure_curve_id) -> dict:
                 path_name = cand
     elif not path_name and not p_edges and len(pcurves) == 1 and block.get("circular_profile") is True:
         path_name = pcurves[0]
-    prof_id = ensure_curve_id(prof_name) if prof_name else None
-    if not prof_id and isinstance(prof_name, str) and "<" in prof_name:
-        prof_id = ensure_curve_id(prof_name.split("<", 1)[0])
-    path_id = ensure_curve_id(path_name) if path_name else None
-    if not path_id and isinstance(path_name, str) and "<" in path_name:
-        path_id = ensure_curve_id(path_name.split("<", 1)[0])
+    order = feature_order_index or {}
+    prof_key = prof_name.split("<", 1)[0] if isinstance(prof_name, str) and "<" in prof_name else prof_name
+    path_key = path_name.split("<", 1)[0] if isinstance(path_name, str) and "<" in path_name else path_name
+    path_before_prof = (
+        isinstance(prof_name, str)
+        and isinstance(path_name, str)
+        and order.get(path_name, order.get(path_key, 10**9)) < order.get(prof_name, order.get(prof_key, 10**9))
+    )
+    if path_before_prof:
+        path_id = ensure_curve_id(path_name) if path_name else None
+        if not path_id and isinstance(path_name, str) and "<" in path_name:
+            path_id = ensure_curve_id(path_name.split("<", 1)[0])
+        prof_id = ensure_curve_id(prof_name) if prof_name else None
+        if not prof_id and isinstance(prof_name, str) and "<" in prof_name:
+            prof_id = ensure_curve_id(prof_name.split("<", 1)[0])
+    else:
+        prof_id = ensure_curve_id(prof_name) if prof_name else None
+        if not prof_id and isinstance(prof_name, str) and "<" in prof_name:
+            prof_id = ensure_curve_id(prof_name.split("<", 1)[0])
+        path_id = ensure_curve_id(path_name) if path_name else None
+        if not path_id and isinstance(path_name, str) and "<" in path_name:
+            path_id = ensure_curve_id(path_name.split("<", 1)[0])
     if block.get("circular_profile") is True and (path_id or p_edges):
         node: dict[str, Any] = {
             "type": "surface_sweep",
@@ -2738,6 +2766,17 @@ def _profile_primitive(segment, sketch_name: str) -> dict:
             raise ThinIrMappingError(
                 "RESOLVER_GAP", f"{sketch_name}: full circle lacks radius")
         primitive["diameter"] = 2.0 * segment["radius"]
+    elif kind == "spline" and "points" in primitive and isinstance(primitive["points"], list):
+        pts = primitive["points"]
+        is_closed = segment.get("closed") is True
+        if len(pts) >= 8 and len(pts) % 2 == 0:
+            dx_c = float(pts[-2]) - float(pts[0])
+            dy_c = float(pts[-1]) - float(pts[1])
+            if (dx_c * dx_c + dy_c * dy_c) ** 0.5 < 1e-6:
+                is_closed = True
+                primitive["points"] = pts[:-2]
+        if is_closed and len(primitive["points"]) >= 6 and len(primitive["points"]) % 2 == 0:
+            primitive["closed"] = True
     if segment.get("construction") is True:
         primitive["construction"] = True
     return primitive
@@ -2903,6 +2942,124 @@ def _untrim_surface_node(feature: dict, block: dict, feature_name_to_id: dict[st
         node["distance"] = float(block["distance"])
     if isinstance(block.get("merge_result"), bool):
         node["merge_result"] = block["merge_result"]
+    return node
+
+
+_ISO_COARSE_PITCH_MM = {
+    3: 0.5, 4: 0.7, 5: 0.8, 6: 1.0, 8: 1.25, 10: 1.5, 12: 1.75, 14: 2.0,
+    16: 2.0, 18: 2.5, 20: 2.5, 22: 2.5, 24: 3.0, 27: 3.0, 30: 3.5, 32: 2.0,
+    33: 3.5, 36: 4.0, 39: 4.0, 42: 4.5, 45: 4.5, 48: 5.0,
+}
+
+
+def _cosmetic_thread_node(feature: dict, block: dict, parent_feature: dict | None = None) -> dict:
+    """Map SolidWorks CosmeticThread -> Profile 1.4 cosmetic_thread node (fail-closed on missing anchors/spec)."""
+    name = feature.get("name", "CosmeticThread")
+    raw_face = block.get("face")
+    if not isinstance(raw_face, dict):
+        raise ThinIrMappingError("RESOLVER_GAP", f"{name}: cosmetic_thread requires cylindrical face anchor")
+    near_pt = raw_face.get("near") or raw_face.get("point")
+    if not (isinstance(near_pt, list) and len(near_pt) == 3):
+        raise ThinIrMappingError("RESOLVER_GAP", f"{name}: cosmetic_thread face lacks 3D near/point anchor")
+    face_anc: dict = {"kind": "cylinder", "near": [float(v) for v in near_pt[:3]]}
+    cyl_r = raw_face.get("radius")
+    if isinstance(cyl_r, (int, float)) and float(cyl_r) > 0:
+        face_anc["radius"] = float(cyl_r)
+
+    dims = feature.get("dimensions") or []
+    d_diam = None
+    d_depth = None
+    for d in dims:
+        if not isinstance(d, dict):
+            continue
+        dn = str(d.get("name") or "")
+        dv = d.get("value_si")
+        if not (isinstance(dv, (int, float)) and float(dv) > 0):
+            continue
+        if dn.upper().startswith("D2@") and d_diam is None:
+            d_diam = float(dv)
+        elif dn.upper().startswith("D1@") and d_depth is None:
+            d_depth = float(dv)
+
+    callout = str(block.get("callout") or "").strip()
+    designation = None
+    major_d = None
+    pitch = None
+    m_full = re.search(r"M\s*(\d+(?:\.\d+)?)\s*[xX×]\s*(\d+(?:\.\d+)?)", callout)
+    m_nom = re.search(r"M\s*(\d+(?:\.\d+)?)", callout)
+    if m_full:
+        mm_d = float(m_full.group(1))
+        mm_p = float(m_full.group(2))
+        major_d = mm_d / 1000.0
+        pitch = mm_p / 1000.0
+        designation = f"M{m_full.group(1)}x{m_full.group(2)}"
+    else:
+        raw_d = block.get("diameter") or d_diam or (2.0 * float(cyl_r) if isinstance(cyl_r, (int, float)) and float(cyl_r) > 0 else None)
+        if m_nom:
+            mm_d = float(m_nom.group(1))
+            major_d = mm_d / 1000.0
+        elif isinstance(raw_d, (int, float)) and float(raw_d) > 0:
+            major_d = float(raw_d)
+            mm_d = major_d * 1000.0
+        else:
+            raise ThinIrMappingError("RESOLVER_GAP", f"{name}: cosmetic_thread lacks major diameter or callout")
+        mm_key = int(round(mm_d))
+        if abs(mm_d - mm_key) <= 0.1 and mm_key in _ISO_COARSE_PITCH_MM:
+            mm_p = _ISO_COARSE_PITCH_MM[mm_key]
+            pitch = mm_p / 1000.0
+            d_lbl = str(mm_key)
+            p_lbl = ("%g" % mm_p)
+            designation = f"M{d_lbl}x{p_lbl}"
+        else:
+            raise ThinIrMappingError("RESOLVER_GAP", f"{name}: cosmetic_thread callout {callout!r} lacks explicit pitch")
+
+    placement = block.get("placement")
+    if placement not in ("external", "internal"):
+        if isinstance(parent_feature, dict) and isinstance(parent_feature.get("extrude"), dict):
+            op = parent_feature["extrude"].get("operation")
+            if op == "cut":
+                placement = "internal"
+            elif op == "boss":
+                placement = "external"
+        if placement not in ("external", "internal") and isinstance(cyl_r, (int, float)) and float(cyl_r) > 0:
+            placement = "internal" if major_d > 2.0 * float(cyl_r) + 1e-5 else "external"
+    if placement not in ("external", "internal"):
+        raise ThinIrMappingError("RESOLVER_GAP", f"{name}: cosmetic_thread placement (internal/external) is ambiguous")
+
+    through = block.get("through") is True
+    blind_depth = block.get("blind_depth")
+    if not isinstance(blind_depth, (int, float)) or float(blind_depth) <= 0:
+        blind_depth = d_depth
+    if through and isinstance(blind_depth, (int, float)) and float(blind_depth) > 0:
+        through = False
+
+    node: dict = {
+        "type": "cosmetic_thread",
+        "placement": placement,
+        "face": face_anc,
+        "standard": "ISO_METRIC",
+        "designation": designation,
+        "major_diameter": round(float(major_d), 9),
+        "pitch": round(float(pitch), 9),
+        "handedness": "right",
+    }
+    if through:
+        node["through"] = True
+    elif isinstance(blind_depth, (int, float)) and float(blind_depth) > 0:
+        raw_sf = block.get("start_face")
+        if not isinstance(raw_sf, dict):
+            raise ThinIrMappingError("RESOLVER_GAP", f"{name}: blind cosmetic_thread requires planar start_face anchor")
+        sf_near = raw_sf.get("near") or raw_sf.get("point")
+        if not (isinstance(sf_near, list) and len(sf_near) == 3):
+            raise ThinIrMappingError("RESOLVER_GAP", f"{name}: blind cosmetic_thread start_face lacks 3D near/point anchor")
+        sf_anc: dict = {"kind": "plane", "near": [float(v) for v in sf_near[:3]]}
+        sf_dir = raw_sf.get("dir") or raw_sf.get("normal")
+        if isinstance(sf_dir, list) and len(sf_dir) == 3:
+            sf_anc["dir"] = [float(v) for v in sf_dir[:3]]
+        node["start_face"] = sf_anc
+        node["depth"] = round(float(blind_depth), 9)
+    else:
+        raise ThinIrMappingError("RESOLVER_GAP", f"{name}: cosmetic_thread requires through=true or positive depth")
     return node
 
 
@@ -3106,6 +3263,7 @@ def build_partial_ir_skeleton(source_features: list) -> dict:
                 "PlanarSurface": ("surface_planar", feat.get("planar_surface") or {}),
                 "UnTrimRefSurf": ("untrim_surface", feat.get("untrim_surface") or {}),
                 "Draft": ("draft", feat.get("draft") or {}),
+                "CosmeticThread": ("cosmetic_thread", feat.get("cosmetic_thread") or {}),
                 "Split": ("split_body", feat.get("split_body") or {}),
                 "MoveCopyBody": ("move_copy_body", feat.get("move_copy_body") or {}),
             }

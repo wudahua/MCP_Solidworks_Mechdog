@@ -258,6 +258,19 @@ def _extract_bbox(obj: dict[str, Any]) -> tuple[list[float], list[float]]:
 def _extract_mass_values(mass_obj: dict[str, Any]) -> dict[str, Any]:
     vol = float(mass_obj.get("volume_m3", mass_obj.get("volume", 0.0)))
     area = float(mass_obj.get("surface_area_m2", mass_obj.get("surface_area", 0.0)))
+    meas_density = 1.0
+    explicit_rho = mass_obj.get("density_kg_m3", mass_obj.get("density"))
+    if isinstance(explicit_rho, (int, float)) and not isinstance(explicit_rho, bool) and float(explicit_rho) > 0:
+        meas_density = float(explicit_rho)
+    else:
+        raw_mass = mass_obj.get("mass_kg", mass_obj.get("mass"))
+        if (
+            isinstance(raw_mass, (int, float))
+            and not isinstance(raw_mass, bool)
+            and float(raw_mass) > 0
+            and vol > 0
+        ):
+            meas_density = float(raw_mass) / vol
     if "center_of_mass" in mass_obj and isinstance(mass_obj["center_of_mass"], list):
         cg = [float(x) for x in mass_obj["center_of_mass"]]
     elif "center_of_mass_m" in mass_obj and isinstance(mass_obj["center_of_mass_m"], list):
@@ -295,6 +308,7 @@ def _extract_mass_values(mass_obj: dict[str, Any]) -> dict[str, Any]:
         "principal_moments": pm_vals,
         "principal_axes": pa_vecs,
         "degeneracy": mass_obj.get("principal_axes_degeneracy"),
+        "density_kg_m3": meas_density,
     }
 
 
@@ -342,8 +356,14 @@ def evaluate_model_metrics(
             b_pm_eig = b_pm_sorted
 
         if b_pm_sorted and meas["principal_moments"]:
+            m_rho = float(meas.get("density_kg_m3") or 1.0)
+            m_pm_norm = (
+                [v / m_rho for v in meas["principal_moments"]]
+                if m_rho > 0 and m_rho != 1.0
+                else list(meas["principal_moments"])
+            )
             m_pm_pairs = sorted(
-                zip(meas["principal_moments"], meas["principal_axes"] or [[1, 0, 0], [0, 1, 0], [0, 0, 1]]),
+                zip(m_pm_norm, meas["principal_axes"] or [[1, 0, 0], [0, 1, 0], [0, 0, 1]]),
                 key=lambda item: item[0],
             )
             m_pm_sorted = [p[0] for p in m_pm_pairs]
@@ -376,6 +396,7 @@ def evaluate_model_metrics(
         "bbox_max_abs_error_m": bbox_max_abs,
         "bbox_max_abs_error_mm": bbox_max_abs * 1000.0,
         "principal_moments_measured": meas["principal_moments"],
+        "density_kg_m3": meas.get("density_kg_m3"),
         "principal_moments_max_rel_error": pm_max_rel,
         "principal_axis_max_angle_deg": axis_max_deg,
         "principal_axes_degeneracy": axis_deg_note or meas.get("degeneracy"),

@@ -1184,7 +1184,29 @@ namespace SolidworksExecution.Services
                 {
                     fj["sketch"] = sk;
                     var plane = ReadSketchPlane(sketch);
-                    if (plane != null) fj["plane"] = plane;
+                    if (plane != null)
+                    {
+                        if (plane.Value<string>("support_kind") == "ref_plane" && plane["support_name"] == null)
+                        {
+                            try
+                            {
+                                var spParents = feat.GetParents() as object[];
+                                if (spParents != null)
+                                {
+                                    foreach (var po in spParents)
+                                    {
+                                        if (po is IFeature pf && string.Equals(pf.GetTypeName2(), "RefPlane", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(pf.Name))
+                                        {
+                                            plane["support_name"] = pf.Name;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            catch { }
+                        }
+                        fj["plane"] = plane;
+                    }
                 }
             }
 
@@ -1547,6 +1569,170 @@ namespace SolidworksExecution.Services
                     }
                     catch { }
                     fj["draft"] = dj;
+                }
+                else if (type == "CosmeticThread")
+                {
+                    var ctj = new JObject();
+                    var ctParents = ParentFeatureNames(feat, false);
+                    if (ctParents.Count > 0) ctj["parent_features"] = ctParents;
+                    double ctDiam = 0.0;
+                    double ctDepth = 0.0;
+                    int ctEndCond = 0;
+                    string ctCallout = null;
+                    var ct = feat.GetDefinition() as ICosmeticThreadFeatureData;
+                    if (ct != null)
+                    {
+                        try { ctDiam = ct.Diameter; } catch { }
+                        try { ctDepth = ct.BlindDepth; } catch { }
+                        try { ctEndCond = ct.EndCondition; } catch { }
+                        try { ctCallout = ct.ThreadCallout; } catch { }
+                    }
+                    // Fallback to display dimensions (SW convention: D2=diameter, D1=depth) when definition returns 0
+                    if (fj["dimensions"] is JArray ctDims)
+                    {
+                        foreach (var tok in ctDims)
+                        {
+                            string dn = tok?["name"]?.ToString() ?? "";
+                            double dv = 0.0;
+                            try { dv = tok["value_si"].Value<double>(); } catch { }
+                            if (dv <= 0.0) continue;
+                            if (ctDiam <= 0.0 && dn.StartsWith("D2@", StringComparison.OrdinalIgnoreCase)) ctDiam = dv;
+                            else if (ctDepth <= 0.0 && dn.StartsWith("D1@", StringComparison.OrdinalIgnoreCase)) ctDepth = dv;
+                        }
+                    }
+                    if (ctDiam > 0.0) ctj["diameter"] = R6(ctDiam);
+                    if (ctDepth > 0.0) ctj["blind_depth"] = R6(ctDepth);
+                    if (ctEndCond > 0) ctj["end_condition"] = ctEndCond;
+                    if (!string.IsNullOrWhiteSpace(ctCallout)) ctj["callout"] = ctCallout.Trim();
+                    bool isThrough = (ctEndCond == 2 || ctEndCond == 3) && ctDepth <= 1e-9;
+                    ctj["through"] = isThrough;
+
+                    JObject cylFaceJson = null;
+                    JObject planeFaceJson = null;
+                    double cylRadius = 0.0;
+                    if (ct != null && modelDoc != null && !_skipAccessSelections)
+                    {
+                        bool cacc = false;
+                        try
+                        {
+                            cacc = ct.AccessSelections(modelDoc as ModelDoc2, null);
+                            var ctEdge = ct.Edge as IEdge;
+                            if (ctEdge != null)
+                            {
+                                var adjFaces = ctEdge.GetTwoAdjacentFaces2() as object[];
+                                if (adjFaces != null)
+                                {
+                                    foreach (var fo in adjFaces)
+                                    {
+                                        if (!(fo is IFace2 f2)) continue;
+                                        var fjson = BuildFaceJson(f2, -1);
+                                        string skind = fjson.Value<string>("surface_kind") ?? "";
+                                        if (skind == "cylinder" && cylFaceJson == null)
+                                        {
+                                            cylFaceJson = fjson;
+                                            if (fjson["radius"] != null) cylRadius = fjson["radius"].Value<double>();
+                                        }
+                                        else if (skind == "plane" && planeFaceJson == null)
+                                        {
+                                            planeFaceJson = fjson;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        catch { }
+                        finally
+                        {
+                            if (cacc) { try { ct.ReleaseSelectionAccess(); } catch { } }
+                        }
+                    }
+                    // Fallback: inspect faces of parent / in_folder feature when Edge is unavailable
+                    if (cylFaceJson == null || planeFaceJson == null)
+                    {
+                        try
+                        {
+                            var pArr = feat.GetParents() as object[];
+                            if (pArr != null)
+                            {
+                                foreach (var po in pArr)
+                                {
+                                    if (!(po is IFeature pf)) continue;
+                                    var pFaces = pf.GetFaces() as object[];
+                                    if (pFaces == null) continue;
+                                    foreach (var fo in pFaces)
+                                    {
+                                        if (!(fo is IFace2 f2)) continue;
+                                        var fjson = BuildFaceJson(f2, -1);
+                                        string skind = fjson.Value<string>("surface_kind") ?? "";
+                                        if (skind == "cylinder" && cylFaceJson == null)
+                                        {
+                                            double fr = fjson["radius"] != null ? fjson["radius"].Value<double>() : 0.0;
+                                            if (ctDiam <= 0.0 || Math.Abs(2.0 * fr - ctDiam) <= 0.004)
+                                            {
+                                                cylFaceJson = fjson;
+                                                cylRadius = fr;
+                                            }
+                                        }
+                                        else if (skind == "plane" && planeFaceJson == null)
+                                        {
+                                            planeFaceJson = fjson;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        catch { }
+                    }
+                    if (cylFaceJson != null)
+                    {
+                        ctj["face"] = cylFaceJson;
+                        if (ctDiam > 0.0 && cylRadius > 0.0)
+                            ctj["placement"] = (ctDiam > 2.0 * cylRadius + 1e-5) ? "internal" : "external";
+                    }
+                    if (planeFaceJson != null) ctj["start_face"] = planeFaceJson;
+                    if (ctj["placement"] == null)
+                    {
+                        string folderNm = fj.Value<string>("in_folder") ?? "";
+                        if (folderNm.IndexOf("Cut", StringComparison.OrdinalIgnoreCase) >= 0 || folderNm.IndexOf("切除", StringComparison.OrdinalIgnoreCase) >= 0)
+                            ctj["placement"] = "internal";
+                        else if (folderNm.IndexOf("Boss", StringComparison.OrdinalIgnoreCase) >= 0 || folderNm.IndexOf("凸台", StringComparison.OrdinalIgnoreCase) >= 0)
+                            ctj["placement"] = "external";
+                    }
+                    fj["cosmetic_thread"] = ctj;
+                }
+                else if (type == "RefPoint")
+                {
+                    var rpj = new JObject();
+                    var rpParents = ParentFeatureNames(feat, false);
+                    if (rpParents.Count > 0) rpj["parent_features"] = rpParents;
+                    try
+                    {
+                        var rp = feat.GetSpecificFeature2() as IRefPoint;
+                        var mp = rp?.GetRefPoint() as IMathPoint;
+                        if (mp?.ArrayData is double[] pd && pd.Length >= 3)
+                            rpj["point"] = new JArray { R6(pd[0]), R6(pd[1]), R6(pd[2]) };
+                    }
+                    catch { }
+                    if (rpParents.Count > 0 || rpj["point"] != null) fj["ref_point"] = rpj;
+                }
+                else if (type == "RefPlane")
+                {
+                    var plParents = ParentFeatureNames(feat, false);
+                    if (plParents.Count > 0)
+                    {
+                        var rplj = new JObject { ["parent_features"] = plParents };
+                        try
+                        {
+                            var rpl = feat.GetSpecificFeature2() as IRefPlane;
+                            if (rpl?.Transform?.ArrayData is double[] td && td.Length >= 12)
+                            {
+                                rplj["origin"] = new JArray { R6(td[9]), R6(td[10]), R6(td[11]) };
+                                rplj["normal"] = new JArray { R6(td[6]), R6(td[7]), R6(td[8]) };
+                            }
+                        }
+                        catch { }
+                        fj["ref_plane"] = rplj;
+                    }
                 }
             }
             catch { }
@@ -5757,8 +5943,13 @@ namespace SolidworksExecution.Services
                 try
                 {
                     int refEntType = 0;
-                    sketch.GetReferenceEntity(ref refEntType);
-                    if (refEntType == 4) pj["support_kind"] = "ref_plane";
+                    object refEntObj = sketch.GetReferenceEntity(ref refEntType);
+                    if (refEntType == 4)
+                    {
+                        pj["support_kind"] = "ref_plane";
+                        if (refEntObj is IFeature refFeat && !string.IsNullOrEmpty(refFeat.Name))
+                            pj["support_name"] = refFeat.Name;
+                    }
                     else if (refEntType == 2) pj["support_kind"] = "face";
                 }
                 catch { }
@@ -6106,6 +6297,28 @@ namespace SolidworksExecution.Services
                                 ej["points_count"] = pts.Count / stride;
                                 if (sampled) ej["sampled"] = true;
                                 if (pts.Count / stride <= 2) ej["is_degenerate_2pt"] = true;
+                                try
+                                {
+                                    bool spClosed = false;
+                                    var spCurveCl = seg.GetCurve() as ICurve;
+                                    if (spCurveCl != null)
+                                    {
+                                        double ct0 = 0.0, ct1 = 0.0;
+                                        bool cClosed = false, cPeriodic = false;
+                                        if (spCurveCl.GetEndParams(out ct0, out ct1, out cClosed, out cPeriodic))
+                                            spClosed = cClosed || cPeriodic;
+                                    }
+                                    if (!spClosed && pts.Count >= 4 * stride)
+                                    {
+                                        double dxC = pts[pts.Count - stride].Value<double>() - pts[0].Value<double>();
+                                        double dyC = pts[pts.Count - stride + 1].Value<double>() - pts[1].Value<double>();
+                                        double dzC = is3d ? (pts[pts.Count - stride + 2].Value<double>() - pts[2].Value<double>()) : 0.0;
+                                        if (Math.Sqrt(dxC * dxC + dyC * dyC + dzC * dzC) < 1e-6)
+                                            spClosed = true;
+                                    }
+                                    if (spClosed) ej["closed"] = true;
+                                }
+                                catch { }
                             }
                             // v0.9.16: Also export B-spline order, control points, and knot vector via early-bound
                             // ICurve.GetBCurveParams5 -> ISplineParamData.GetControlPoints / GetKnotPoints.

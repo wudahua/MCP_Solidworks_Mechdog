@@ -248,6 +248,389 @@ def _check_forbidden_topo(obj: Any, path: str, nid: str, gaps: list[dict[str, An
             _check_forbidden_topo(item, f"{path}[{i}]", nid, gaps)
 
 
+def _cross3(a: list[float], b: list[float]) -> list[float]:
+    return [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+
+
+def _dot3(a: list[float], b: list[float]) -> float:
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+def _norm3(v: list[float]) -> list[float] | None:
+    mag = math.sqrt(_dot3(v, v))
+    if mag < 1e-12:
+        return None
+    return [v[0] / mag, v[1] / mag, v[2] / mag]
+
+
+def _local_to_world(frame: dict[str, Any], lx: float, ly: float) -> list[float]:
+    o = frame["origin"]
+    xd = frame["xdir"]
+    yd = frame["ydir"]
+    return [
+        float(o[0]) + lx * float(xd[0]) + ly * float(yd[0]),
+        float(o[1]) + lx * float(xd[1]) + ly * float(yd[1]),
+        float(o[2]) + lx * float(xd[2]) + ly * float(yd[2]),
+    ]
+
+
+def _extract_artifact_features(artifact: dict[str, Any] | None) -> list[dict[str, Any]]:
+    if not isinstance(artifact, dict):
+        return []
+    rec = artifact.get("recipe")
+    raw_f = rec.get("features") if isinstance(rec, dict) else None
+    flist = raw_f.get("features") if isinstance(raw_f, dict) else raw_f
+    if isinstance(flist, list):
+        return [f for f in flist if isinstance(f, dict)]
+    return []
+
+
+def _frames_match(fa: dict[str, Any] | None, fb: dict[str, Any] | None, tol: float = 1e-4) -> bool:
+    if not (_is_orthonormal(fa) and _is_orthonormal(fb)):
+        return False
+    for k in ("origin", "xdir", "ydir"):
+        va, vb = fa[k], fb[k]
+        if any(abs(float(va[i]) - float(vb[i])) > tol for i in range(3)):
+            return False
+    return True
+
+
+def _arc_midpoint_and_radius(prim: dict[str, Any]) -> tuple[float, float, float] | None:
+    try:
+        cx, cy = float(prim["cx"]), float(prim["cy"])
+        x1, y1 = float(prim["x1"]), float(prim["y1"])
+        x2, y2 = float(prim["x2"]), float(prim["y2"])
+        direction = int(prim.get("dir", 1))
+    except (KeyError, TypeError, ValueError):
+        return None
+    r = math.hypot(x1 - cx, y1 - cy)
+    if r <= 1e-9:
+        return None
+    a1 = math.atan2(y1 - cy, x1 - cx)
+    a2 = math.atan2(y2 - cy, x2 - cx)
+    if direction >= 0:
+        span = (a2 - a1) % (2.0 * math.pi)
+        if span < 1e-9:
+            span = 2.0 * math.pi
+        am = a1 + 0.5 * span
+    else:
+        span = (a1 - a2) % (2.0 * math.pi)
+        if span < 1e-9:
+            span = 2.0 * math.pi
+        am = a1 - 0.5 * span
+    return (round(cx + r * math.cos(am), 9), round(cy + r * math.sin(am), 9), r)
+
+
+def _point_on_ray(px: float, py: float, ox: float, oy: float, tx: float, ty: float, tol: float = 1e-4) -> bool:
+    dx, dy = tx - ox, ty - oy
+    rlen = math.hypot(dx, dy)
+    if rlen < 1e-9:
+        return False
+    ux, uy = dx / rlen, dy / rlen
+    proj = (px - ox) * ux + (py - oy) * uy
+    if proj < -tol:
+        return False
+    perp = abs((px - ox) * uy - (py - oy) * ux)
+    return perp <= tol
+
+
+def _arc_world_point_and_tangent(sk_node: dict[str, Any], at_param: float) -> tuple[list[float], list[float]] | None:
+    """Evaluate a 3D world point and unit tangent on a single-arc sketch curve at parameter t in [0, 1]."""
+    frame = sk_node.get("frame")
+    if not _is_orthonormal(frame):
+        return None
+    real_prims = [
+        p for p in (sk_node.get("profile") or [])
+        if isinstance(p, dict) and not p.get("construction")
+    ]
+    if len(real_prims) != 1:
+        return None
+    p = real_prims[0]
+    kind = p.get("kind")
+    if kind == "arc":
+        try:
+            cx, cy = float(p["cx"]), float(p["cy"])
+            x1, y1 = float(p["x1"]), float(p["y1"])
+            x2, y2 = float(p["x2"]), float(p["y2"])
+            direction = int(p.get("dir", 1))
+        except (KeyError, TypeError, ValueError):
+            return None
+        r = math.hypot(x1 - cx, y1 - cy)
+        a1 = math.atan2(y1 - cy, x1 - cx)
+        a2 = math.atan2(y2 - cy, x2 - cx)
+        if direction >= 0:
+            span = (a2 - a1) % (2.0 * math.pi)
+            ang = a1 + at_param * span
+            tx_l, ty_l = -math.sin(ang), math.cos(ang)
+        else:
+            span = (a1 - a2) % (2.0 * math.pi)
+            ang = a1 - at_param * span
+            tx_l, ty_l = math.sin(ang), -math.cos(ang)
+        lx, ly = cx + r * math.cos(ang), cy + r * math.sin(ang)
+    elif kind == "arc_3point":
+        try:
+            x1, y1 = float(p["x1"]), float(p["y1"])
+            xm, ym = float(p["xm"]), float(p["ym"])
+            x2, y2 = float(p["x2"]), float(p["y2"])
+        except (KeyError, TypeError, ValueError):
+            return None
+        d = 2.0 * (x1 * (ym - y2) + xm * (y2 - y1) + x2 * (y1 - ym))
+        if abs(d) < 1e-12:
+            return None
+        cx = ((x1 * x1 + y1 * y1) * (ym - y2) + (xm * xm + ym * ym) * (y2 - y1) + (x2 * x2 + y2 * y2) * (y1 - ym)) / d
+        cy = ((x1 * x1 + y1 * y1) * (x2 - xm) + (xm * xm + ym * ym) * (x1 - x2) + (x2 * x2 + y2 * y2) * (xm - x1)) / d
+        r = math.hypot(x1 - cx, y1 - cy)
+        a1 = math.atan2(y1 - cy, x1 - cx)
+        am = math.atan2(ym - cy, xm - cx)
+        a2 = math.atan2(y2 - cy, x2 - cx)
+        ccw_12 = (a2 - a1) % (2.0 * math.pi)
+        ccw_1m = (am - a1) % (2.0 * math.pi)
+        if ccw_1m <= ccw_12 + 1e-9:
+            ang = a1 + at_param * ccw_12
+            tx_l, ty_l = -math.sin(ang), math.cos(ang)
+        else:
+            cw_12 = (a1 - a2) % (2.0 * math.pi)
+            ang = a1 - at_param * cw_12
+            tx_l, ty_l = math.sin(ang), -math.cos(ang)
+        lx, ly = cx + r * math.cos(ang), cy + r * math.sin(ang)
+    else:
+        return None
+    wpt = _local_to_world(frame, lx, ly)
+    xd, yd = frame["xdir"], frame["ydir"]
+    wt = _norm3([
+        tx_l * float(xd[0]) + ty_l * float(yd[0]),
+        tx_l * float(xd[1]) + ty_l * float(yd[1]),
+        tx_l * float(xd[2]) + ty_l * float(yd[2]),
+    ])
+    if wt is None:
+        return None
+    return wpt, wt
+
+
+def _recover_v14_sketch_associativity(
+    kept_nodes: list[dict[str, Any]],
+    artifact: dict[str, Any] | None,
+) -> None:
+    """Best-effort recovery of Profile 1.4 driving_radius and ref.attach from artifact feature tree."""
+    art_feats = _extract_artifact_features(artifact)
+    if not art_feats:
+        return
+    feat_by_name = {f["name"]: f for f in art_feats if isinstance(f.get("name"), str) and f["name"]}
+    sk_feats = [f for f in art_feats if f.get("type") in ("ProfileFeature", "BeltProfileFeature") and isinstance(f.get("plane"), dict)]
+
+    # Match IR sketch nodes to artifact ProfileFeatures in order by orthonormal frame equality
+    node_to_feat: dict[str, dict[str, Any]] = {}
+    feat_name_to_node_id: dict[str, str] = {}
+    used_fnames: set[str] = set()
+    node_pos: dict[str, int] = {}
+    node_by_id: dict[str, dict[str, Any]] = {}
+    for pos, node in enumerate(kept_nodes):
+        nid = node.get("id", "")
+        node_pos[nid] = pos
+        node_by_id[nid] = node
+        if node.get("type") != "sketch":
+            continue
+        nf = node.get("frame")
+        matched = None
+        for sf in sk_feats:
+            fn = sf.get("name") or ""
+            if fn in used_fnames:
+                continue
+            pf = (sf.get("plane") or {}).get("frame")
+            if _frames_match(nf, pf):
+                matched = sf
+                break
+        if matched is not None:
+            fn = matched["name"]
+            used_fnames.add(fn)
+            node_to_feat[nid] = matched
+            feat_name_to_node_id[fn] = nid
+
+    # Pass A: driving_radius recovery (arc + matching radius dimension + optional polar construction rays)
+    for node in kept_nodes:
+        if node.get("type") != "sketch":
+            continue
+        nid = node["id"]
+        sf = node_to_feat.get(nid)
+        if sf is None:
+            continue
+        profs = node.get("profile")
+        if not isinstance(profs, list) or not profs:
+            continue
+        real_idx = [i for i, p in enumerate(profs) if isinstance(p, dict) and not p.get("construction")]
+        cons_idx = [i for i, p in enumerate(profs) if isinstance(p, dict) and p.get("construction")]
+        if len(real_idx) != 1 or profs[real_idx[0]].get("kind") != "arc":
+            continue
+        if len(cons_idx) not in (0, 2):
+            continue
+        arc_p = profs[real_idx[0]]
+        mid_r = _arc_midpoint_and_radius(arc_p)
+        if mid_r is None:
+            continue
+        xm, ym, r_val = mid_r
+        dims = sf.get("dimensions") or []
+        has_r_dim = any(
+            isinstance(d, dict) and isinstance(d.get("value_si"), (int, float))
+            and abs(float(d["value_si"]) - r_val) <= 1e-4
+            for d in dims
+        )
+        if not has_r_dim:
+            continue
+        cx, cy = float(arc_p["cx"]), float(arc_p["cy"])
+        x1, y1 = float(arc_p["x1"]), float(arc_p["y1"])
+        x2, y2 = float(arc_p["x2"]), float(arc_p["y2"])
+        new_arc: dict[str, Any] = {
+            "kind": "arc_3point",
+            "driving_radius": True,
+            "x1": x1,
+            "y1": y1,
+            "xm": xm,
+            "ym": ym,
+            "x2": x2,
+            "y2": y2,
+        }
+        has_polar_rays = False
+        if len(cons_idx) == 2:
+            ray_ok = [False, False]
+            for ci in cons_idx:
+                cp = profs[ci]
+                if cp.get("kind") != "line":
+                    ray_ok = [False, False]
+                    break
+                try:
+                    lx1, ly1, lx2, ly2 = float(cp["x1"]), float(cp["y1"]), float(cp["x2"]), float(cp["y2"])
+                except (KeyError, TypeError, ValueError):
+                    ray_ok = [False, False]
+                    break
+                if math.hypot(lx1 - cx, ly1 - cy) <= 1e-4:
+                    tx, ty = lx2, ly2
+                elif math.hypot(lx2 - cx, ly2 - cy) <= 1e-4:
+                    tx, ty = lx1, ly1
+                else:
+                    ray_ok = [False, False]
+                    break
+                if _point_on_ray(x1, y1, cx, cy, tx, ty):
+                    ray_ok[0] = True
+                elif _point_on_ray(x2, y2, cx, cy, tx, ty):
+                    ray_ok[1] = True
+            has_polar_rays = all(ray_ok)
+        if has_polar_rays:
+            new_arc["lock_center"] = True
+            new_arc["lock_angles"] = True
+            node["profile"] = [new_arc]
+        else:
+            node["profile"] = [new_arc] + [profs[ci] for ci in cons_idx]
+
+    # Pass B: ref.attach (curve_normal / point_on_curve) recovery via RefPlane -> RefPoint -> curve sketch
+    for node in kept_nodes:
+        if node.get("type") != "sketch":
+            continue
+        nid = node["id"]
+        if isinstance(node.get("ref"), dict) and isinstance(node["ref"].get("attach"), dict):
+            continue
+        sf = node_to_feat.get(nid)
+        if sf is None:
+            continue
+        pl = sf.get("plane") or {}
+        if pl.get("support_kind") != "ref_plane":
+            continue
+        frame = node.get("frame")
+        n_sk = _unit_normal(frame)
+        if n_sk is None or not _is_orthonormal(frame):
+            continue
+        support_name = pl.get("support_name")
+        start_feats: list[str] = []
+        if isinstance(support_name, str) and support_name in feat_by_name:
+            start_feats.append(support_name)
+        else:
+            # Geometric fallback: match user RefPlane with identical origin & normal
+            for rf in art_feats:
+                if rf.get("type") != "RefPlane" or not isinstance(rf.get("ref_plane"), dict):
+                    continue
+                rp_info = rf["ref_plane"]
+                ro, rn = rp_info.get("origin"), rp_info.get("normal")
+                if not (isinstance(ro, list) and len(ro) == 3 and isinstance(rn, list) and len(rn) == 3):
+                    continue
+                od = math.sqrt(sum((float(frame["origin"][i]) - float(ro[i])) ** 2 for i in range(3)))
+                nd = abs(_dot3(n_sk, [float(rn[0]), float(rn[1]), float(rn[2])]))
+                if od <= 1e-4 and nd >= 0.999:
+                    start_feats.append(rf["name"])
+                    break
+        if not start_feats:
+            continue
+
+        # Bounded BFS (depth <= 4) up RefPlane parents to locate RefPoint on an earlier mapped sketch curve
+        queue: list[tuple[str, int]] = [(fn, 0) for fn in start_feats]
+        visited: set[str] = set()
+        found_attach = None
+        while queue and found_attach is None:
+            cur_nm, depth = queue.pop(0)
+            if cur_nm in visited or depth > 4:
+                continue
+            visited.add(cur_nm)
+            cf = feat_by_name.get(cur_nm)
+            if not isinstance(cf, dict):
+                continue
+            if cf.get("type") == "RefPoint" and isinstance(cf.get("ref_point"), dict):
+                rp = cf["ref_point"]
+                p_ref = rp.get("point")
+                rp_parents = rp.get("parent_features") or []
+                curve_id = None
+                for pn in rp_parents:
+                    cand_id = feat_name_to_node_id.get(pn)
+                    if cand_id and node_pos.get(cand_id, 10**9) < node_pos.get(nid, -1):
+                        curve_id = cand_id
+                        break
+                if curve_id and isinstance(p_ref, list) and len(p_ref) == 3:
+                    c_node = node_by_id[curve_id]
+                    # Check explicit percentage dimension on RefPoint first
+                    pct_val = None
+                    for d in (cf.get("dimensions") or []):
+                        if isinstance(d, dict) and isinstance(d.get("value_si"), (int, float)):
+                            dv = float(d["value_si"])
+                            if 0.0 <= dv <= 100.0:
+                                pct_val = dv
+                                break
+                    ev_s = _arc_world_point_and_tangent(c_node, 0.0)
+                    ev_e = _arc_world_point_and_tangent(c_node, 1.0)
+                    at_val: str | float | None = None
+                    ev_at = None
+                    if pct_val is not None:
+                        at_val = round(pct_val / 100.0, 6)
+                        ev_at = _arc_world_point_and_tangent(c_node, float(at_val))
+                    elif ev_s is not None and math.sqrt(sum((float(p_ref[i]) - ev_s[0][i]) ** 2 for i in range(3))) <= 1e-4:
+                        at_val = "start"
+                        ev_at = ev_s
+                    elif ev_e is not None and math.sqrt(sum((float(p_ref[i]) - ev_e[0][i]) ** 2 for i in range(3))) <= 1e-4:
+                        at_val = "end"
+                        ev_at = ev_e
+                    if at_val is not None and ev_at is not None:
+                        wpt, wt = ev_at
+                        dot_nt = abs(_dot3(n_sk, wt))
+                        diff_o = [float(frame["origin"][i]) - wpt[i] for i in range(3)]
+                        dist_o = math.sqrt(_dot3(diff_o, diff_o))
+                        if dot_nt >= 0.995 and dist_o <= 1e-4:
+                            found_attach = {"kind": "curve_normal", "curve": curve_id, "at": at_val}
+                        elif dot_nt <= 0.05:
+                            noff = round(_dot3(diff_o, n_sk), 6)
+                            att_obj: dict[str, Any] = {"kind": "point_on_curve", "curve": curve_id, "at": at_val}
+                            if abs(noff) > 1e-6:
+                                att_obj["normal_offset"] = noff
+                            found_attach = att_obj
+                continue
+            rpl_parents = (cf.get("ref_plane") or {}).get("parent_features") or []
+            for pn in rpl_parents:
+                if pn not in visited:
+                    queue.append((pn, depth + 1))
+
+        if found_attach is not None:
+            node["ref"] = {"attach": found_attach}
+
+
 def tighten_ir_to_profile(
     graph: dict[str, Any],
     *,
@@ -341,13 +724,26 @@ def tighten_ir_to_profile(
                 })
             sketch_info[nid] = (frame if _is_orthonormal(frame) else None, datum, offset)
 
-            # 5a) Circle radius -> diameter
+            # 5a) Circle radius -> diameter; closed spline fallback (profile 1.4)
             if isinstance(node.get("profile"), list):
                 for prim in node["profile"]:
                     if isinstance(prim, dict) and prim.get("kind") == "circle":
                         if prim.get("diameter") is None and isinstance(prim.get("radius"), (int, float)):
                             prim["diameter"] = float(prim["radius"]) * 2.0
                         prim.pop("radius", None)
+                    elif (
+                        profile == "1.4"
+                        and isinstance(prim, dict)
+                        and prim.get("kind") == "spline"
+                        and prim.get("closed") is None
+                        and isinstance(prim.get("points"), list)
+                        and len(prim["points"]) >= 8
+                        and len(prim["points"]) % 2 == 0
+                    ):
+                        pts = prim["points"]
+                        if math.hypot(float(pts[-2]) - float(pts[0]), float(pts[-1]) - float(pts[1])) < 1e-6:
+                            prim["points"] = pts[:-2]
+                            prim["closed"] = True
 
         # 5b) Helix reverse -> reverse_direction
         elif ntype == "helix":
@@ -421,6 +817,40 @@ def tighten_ir_to_profile(
                 })
             else:
                 node.setdefault("closed", False)
+
+        # 5e3b) draft Layer 0 -> Layer 1 (v1.3 / v1.4 RFC-001 canonical fields)
+        elif ntype == "draft" and profile in ("1.3", "1.4"):
+            if "neutral_plane" not in node and isinstance(node.get("plane"), str):
+                p_low = node["plane"].strip().lower()
+                d_map = {"front plane": "front", "top plane": "top", "right plane": "right", "front": "front", "top": "top", "right": "right"}
+                datum_d = d_map.get(p_low)
+                if datum_d is not None:
+                    node["neutral_plane"] = {"datum": datum_d}
+                    if "pull_direction" not in node:
+                        nb = _CANONICAL_FRAMES[datum_d][2]
+                        sign = -1.0 if bool(node.get("reverse")) else 1.0
+                        node["pull_direction"] = [sign * nb[0], sign * nb[1], sign * nb[2]]
+                    node.pop("plane", None)
+                    node.pop("reverse", None)
+            if "angle" not in node and isinstance(node.get("angle_deg"), (int, float)):
+                node["angle"] = round(math.radians(float(node["angle_deg"])), 12)
+                node.pop("angle_deg", None)
+            if isinstance(node.get("faces"), list):
+                norm_faces = []
+                for fc in node["faces"]:
+                    if isinstance(fc, dict):
+                        f_out: dict[str, Any] = {"kind": str(fc.get("kind") or "plane")}
+                        if isinstance(fc.get("near"), list) and len(fc["near"]) == 3:
+                            f_out["near"] = [float(v) for v in fc["near"]]
+                        elif isinstance(fc.get("point"), list) and len(fc["point"]) == 3:
+                            f_out["near"] = [float(v) for v in fc["point"]]
+                        if isinstance(fc.get("dir"), list) and len(fc["dir"]) == 3:
+                            f_out["dir"] = [float(v) for v in fc["dir"]]
+                        elif isinstance(fc.get("normal"), list) and len(fc["normal"]) == 3:
+                            f_out["dir"] = [float(v) for v in fc["normal"]]
+                        norm_faces.append(f_out)
+                if norm_faces:
+                    node["faces"] = norm_faces
 
         # 5e4) cosmetic_thread & hole (v1.4 RFC-003 invariants)
         elif ntype == "cosmetic_thread" and profile == "1.4":
@@ -523,6 +953,10 @@ def tighten_ir_to_profile(
         # Remaining forbidden topology keys & fake zero anchors -> GAP
         _check_forbidden_topo(node, f"nodes.{nid}", nid, gaps)
         _check_zero_anchors(node, f"nodes.{nid}", nid, gaps)
+
+    # 5g) Profile 1.4 best-effort associativity recovery (driving_radius & sketch.ref.attach)
+    if profile == "1.4" and artifact is not None:
+        _recover_v14_sketch_associativity(kept_nodes, artifact)
 
     # 6) Graph-level declarations
     out_graph: dict[str, Any] = {}
