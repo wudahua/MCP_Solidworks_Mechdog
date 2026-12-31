@@ -4685,6 +4685,19 @@ def save_analysis(file_path: str, auto_exit_sketch: bool = True, recursive: bool
         "surface_area_m2": mass_kv.get("surface_area"),
         "cg": {"x": mass_kv.get("cx"), "y": mass_kv.get("cy"), "z": mass_kv.get("cz")},
     }
+    if not mass_kv and geometry.get("output_kind") == "open_sheet":
+        mass["output_kind"] = "open_sheet"
+        mass["volume_m3"] = 0.0
+        mass["surface_area_m2"] = geometry.get("surface_area")
+        acg = geometry.get("area_centroid")
+        if isinstance(acg, list) and len(acg) == 3:
+            mass["area_centroid_m"] = [float(c) for c in acg]
+            mass["cg"] = {"x": float(acg[0]), "y": float(acg[1]), "z": float(acg[2])}
+        osm: dict = {"solid_count": 0}
+        for ok_key in ("boundary_loops", "connected_components", "free_edge_count", "normal_dir", "normal_stations"):
+            if ok_key in geometry:
+                osm[ok_key] = geometry[ok_key]
+        geometry["open_sheet_metrics"] = osm
     if mass_kv.get("mass") is not None:
         mass["mass_kg"] = mass_kv.get("mass")
     if mass_kv.get("density") is not None:

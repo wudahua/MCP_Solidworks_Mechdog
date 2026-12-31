@@ -277,5 +277,167 @@ class TestV0354SurfaceP0Guards(unittest.TestCase):
         self.assertIs(o_node_rev["reversed"], True)
 
 
+class TestV0354OpenSheetP1Metrics(unittest.TestCase):
+    def test_csharp_open_sheet_and_strict_knit_contracts(self) -> None:
+        analyze_cs = (
+            REPO_ROOT
+            / "execution"
+            / "solidworks"
+            / "SolidworksExecution"
+            / "Services"
+            / "SolidWorksService.Analyze.cs"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "ComputeOpenSheetMetrics",
+            "ComputeSingleSheetBodyMetrics",
+            "output_kind=open_sheet",
+            "area_centroid=",
+            "free_edge_count=",
+            "boundary_loops=",
+            "connected_components=",
+            "normal_dir=",
+            "normal_stations=",
+        ):
+            self.assertIn(token, analyze_cs)
+
+        surface_cs = (
+            REPO_ROOT
+            / "execution"
+            / "solidworks"
+            / "SolidworksExecution"
+            / "Services"
+            / "SolidWorksService.Surface.cs"
+        ).read_text(encoding="utf-8")
+        self.assertIn("hasExplicitTightKnitTol", surface_cs)
+        self.assertIn("KNIT_TOLERANCE_EXCEEDED", surface_cs)
+        self.assertIn("knit pre-check rejected", surface_cs)
+
+    def test_evaluate_open_sheet_metrics_semantics(self) -> None:
+        scripts_dir = str(REPO_ROOT / "scripts")
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import evaluate_crosscad_rebuild as ev  # noqa: E402
+
+        baseline = {
+            "output_kind": "open_sheet",
+            "surface_area_m2": 0.0008,
+            "tight_bbox_m": {"min": [-0.02, -0.01, 0.005], "max": [0.02, 0.01, 0.005]},
+            "area_centroid_m": [0.0, 0.0, 0.005],
+            "boundary_loops": 1,
+            "connected_components": 1,
+            "normal_dir": [0.0, 0.0, 1.0],
+        }
+        geom_ok = {
+            "bodies": 0,
+            "surface_bodies": 1,
+            "surface_area": 0.0008,
+            "bbox_min_x": -0.02,
+            "bbox_min_y": -0.01,
+            "bbox_min_z": 0.005,
+            "bbox_max_x": 0.02,
+            "bbox_max_y": 0.01,
+            "bbox_max_z": 0.005,
+            "area_centroid": [0.0, 0.0, 0.005],
+            "boundary_loops": 1,
+            "connected_components": 1,
+            "normal_dir": [0.0, 0.0, 1.0],
+        }
+        res_ok = ev.evaluate_model_metrics(baseline, {}, geom_ok)
+        self.assertEqual(res_ok["output_kind"], "open_sheet")
+        self.assertEqual(res_ok["tier"], "core_strict")
+        self.assertEqual(res_ok["open_sheet_metrics"]["solid_count"], 0)
+        self.assertIs(res_ok["open_sheet_metrics"]["normal_reversed"], False)
+
+        # Fake solid -> fail
+        geom_solid = dict(geom_ok, bodies=1)
+        self.assertEqual(ev.evaluate_open_sheet_metrics(baseline, geom_solid)["tier"], "fail")
+
+        # Reversed normal -> fail + normal_reversed=True
+        geom_rev = dict(geom_ok, normal_dir=[0.0, 0.0, -1.0])
+        res_rev = ev.evaluate_open_sheet_metrics(baseline, geom_rev)
+        self.assertEqual(res_rev["tier"], "fail")
+        self.assertIs(res_rev["open_sheet_metrics"]["normal_reversed"], True)
+
+        # Missing area_centroid -> unknown (never core_strict)
+        geom_no_cg = dict(geom_ok)
+        geom_no_cg.pop("area_centroid")
+        self.assertEqual(ev.evaluate_open_sheet_metrics(baseline, geom_no_cg)["tier"], "unknown")
+
+        # Loop mismatch -> fail
+        geom_bad_loops = dict(geom_ok, boundary_loops=2)
+        self.assertEqual(ev.evaluate_open_sheet_metrics(baseline, geom_bad_loops)["tier"], "fail")
+
+    def test_crosscad_evidence_open_sheet_payload_and_kv_parsing(self) -> None:
+        import tempfile
+        scripts_dir = str(REPO_ROOT / "scripts")
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import crosscad_evidence as ce  # noqa: E402
+
+        class _MockSrv:
+            @staticmethod
+            def _analysis_items(resp: dict) -> list[str]:
+                return resp["items"]
+
+        parsed = ce._parse_kv_items(
+            {"items": ["bodies=0", "surface_area=0.0008", "area_centroid=[0.0,0.0,0.005]", "normal_dir=[0,0,1]"]},
+            _MockSrv,
+        )
+        self.assertEqual(parsed["area_centroid"], [0.0, 0.0, 0.005])
+        self.assertEqual(parsed["normal_dir"], [0, 0, 1])
+
+        actual = ce._actual_baseline_from_sw(
+            {},
+            {
+                "bodies": 0,
+                "surface_bodies": 1,
+                "surface_area": 0.0008,
+                "bbox_min_x": -0.02, "bbox_min_y": -0.01, "bbox_min_z": 0.0,
+                "bbox_max_x": 0.02, "bbox_max_y": 0.01, "bbox_max_z": 0.0,
+                "area_centroid": [0.0, 0.0, 0.0],
+                "boundary_loops": 1,
+                "connected_components": 1,
+                "normal_dir": [0.0, 0.0, 1.0],
+            },
+            include_inertia=False,
+            output_kind="open_sheet",
+        )
+        self.assertEqual(actual["output_kind"], "open_sheet")
+        self.assertEqual(actual["solid_count"], 0)
+        self.assertEqual(actual["area_centroid_m"], [0.0, 0.0, 0.0])
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            fx = root / "fixture.ir.json"
+            fx.write_text('{"units":"meters","nodes":[]}\n', encoding="utf-8")
+            payload = ce.build_evidence_payload(
+                repo_root=root,
+                fixture_rel="fixture.ir.json",
+                source_cad="hand_authored",
+                target_cad_version="SolidWorks 32.4.0",
+                server_version="0.35.3",
+                crosscad_ir_version="1.4.1",
+                verify_mode="final_reload",
+                cmp_result={
+                    "verdict": "PASS_CORE_STRICT",
+                    "metrics": {
+                        "volume_rel": None,
+                        "surface_area_rel": 0.0,
+                        "bbox_abs_m": 0.0,
+                        "cg_dist_m": 0.0,
+                        "principal_inertia_rel": None,
+                        "principal_axis_deg": None,
+                    },
+                },
+                warnings=[],
+                gaps=[],
+                operator="test",
+                output_kind="open_sheet",
+                open_sheet_metrics={"solid_count": 0, "boundary_loops": 1, "connected_components": 1, "max_normal_deg": 0.0, "normal_reversed": False},
+            )
+            self.assertEqual(payload["output_kind"], "open_sheet")
+            self.assertEqual(payload["open_sheet_metrics"]["boundary_loops"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()

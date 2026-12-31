@@ -212,6 +212,8 @@ def build_evidence_payload(
     notes: str = "",
     baseline_sha256: str | None = None,
     assembly_metrics: dict[str, Any] | None = None,
+    output_kind: str | None = None,
+    open_sheet_metrics: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     fpath = repo_root / fixture_rel
     fsha = cc_evidence.sha256_file(fpath)
@@ -248,6 +250,10 @@ def build_evidence_payload(
         "run_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "operator": operator,
     }
+    if output_kind is not None:
+        payload["output_kind"] = output_kind
+    if isinstance(open_sheet_metrics, dict):
+        payload["open_sheet_metrics"] = open_sheet_metrics
     if isinstance(assembly_metrics, dict):
         payload["assembly_metrics"] = assembly_metrics
     return payload
@@ -258,14 +264,51 @@ def _parse_kv_items(resp: Any, server_mod: Any) -> dict[str, Any]:
     for it in server_mod._analysis_items(resp) if isinstance(resp, dict) else []:
         if "=" in it:
             k, v = it.split("=", 1)
+            vs = v.strip()
+            if (vs.startswith("[") and vs.endswith("]")) or (vs.startswith("{") and vs.endswith("}")):
+                try:
+                    out[k] = json.loads(vs)
+                    continue
+                except Exception:
+                    pass
             try:
-                out[k] = float(v)
+                out[k] = float(vs)
             except ValueError:
-                out[k] = v
+                out[k] = vs
     return out
 
 
-def _actual_baseline_from_sw(mp: dict[str, Any], gm: dict[str, Any], include_inertia: bool) -> dict[str, Any]:
+def _actual_baseline_from_sw(
+    mp: dict[str, Any],
+    gm: dict[str, Any],
+    include_inertia: bool,
+    *,
+    output_kind: str = "solid",
+) -> dict[str, Any]:
+    if output_kind == "open_sheet":
+        actual_os: dict[str, Any] = {
+            "output_kind": "open_sheet",
+            "solid_count": int(gm.get("bodies") or 0),
+            "volume_m3": 0.0,
+            "surface_area_m2": gm.get("surface_area"),
+            "tight_bbox_m": {
+                "min": [gm.get("bbox_min_x"), gm.get("bbox_min_y"), gm.get("bbox_min_z")],
+                "max": [gm.get("bbox_max_x"), gm.get("bbox_max_y"), gm.get("bbox_max_z")],
+            },
+        }
+        acg = gm.get("area_centroid")
+        if isinstance(acg, list) and len(acg) == 3:
+            actual_os["area_centroid_m"] = [float(c) for c in acg]
+        if gm.get("boundary_loops") is not None:
+            actual_os["boundary_loops"] = int(gm["boundary_loops"])
+        comps = gm.get("connected_components")
+        if comps is None and gm.get("surface_bodies") is not None:
+            comps = gm["surface_bodies"]
+        if comps is not None:
+            actual_os["connected_components"] = int(comps)
+        if isinstance(gm.get("normal_dir"), list) and len(gm["normal_dir"]) == 3:
+            actual_os["normal_dir"] = [float(c) for c in gm["normal_dir"]]
+        return actual_os
     actual: dict[str, Any] = {
         "volume_m3": mp.get("volume"),
         "surface_area_m2": mp.get("surface_area"),
@@ -367,6 +410,8 @@ def run_live(args: argparse.Namespace) -> int:
             print(f"=== {label}: {rel} ===")
             warnings: list[str] = []
             gaps: list[str] = []
+            out_kind: str | None = None
+            os_metrics: dict[str, Any] | None = None
             saved_path = os.path.join(td_real, f"ev_{label}.SLDPRT")
             try:
                 receipt = server.submit_feature_graph(
@@ -380,20 +425,55 @@ def run_live(args: argparse.Namespace) -> int:
                     server.save_document(file_path=saved_path)
                     server.close_document(close_all=True)
                     server.open_document(file_path=saved_path)
-                mp = _parse_kv_items(server._call_raw("analyze_model", {"analysis_type": "mass_properties", "precision": 12}), server)
                 gm = _parse_kv_items(server._call_raw("analyze_model", {"analysis_type": "geometry"}), server)
-                density = float(mp.get("density") or 1000.0)
+                is_open_sheet = (int(gm.get("bodies") or 0) == 0 and int(gm.get("surface_bodies") or 0) > 0)
+                if is_open_sheet:
+                    out_kind = "open_sheet"
+                    mp = {}
+                    density = 1000.0
+                else:
+                    mp = _parse_kv_items(server._call_raw("analyze_model", {"analysis_type": "mass_properties", "precision": 12}), server)
+                    density = float(mp.get("density") or 1000.0)
                 if bl_path is not None:
                     exp_bl = json.loads(bl_path.read_text(encoding="utf-8-sig"))
                     bl_sha = cc_evidence.sha256_file(bl_path)
                 else:
                     exp_bl = expected_baseline_for(label, density=density)
-                act_bl = _actual_baseline_from_sw(mp, gm, include_inertia=(exp_bl.get("inertia_com_kg_m2") is not None))
-                print(
-                    f"  RAW vol={mp.get('volume')} area={mp.get('surface_area')} "
-                    f"COG_z={mp.get('cz')} bbox_z=[{gm.get('bbox_min_z')}, {gm.get('bbox_max_z')}]"
-                )
-                cmp_res = cc_baseline.compare(exp_bl, act_bl, tier="core_strict")
+                if is_open_sheet:
+                    act_bl = _actual_baseline_from_sw(mp, gm, include_inertia=False, output_kind="open_sheet")
+                    print(
+                        f"  RAW [open_sheet] area={gm.get('surface_area')} "
+                        f"area_centroid={gm.get('area_centroid')} loops={gm.get('boundary_loops')} "
+                        f"comps={gm.get('connected_components')} normal={gm.get('normal_dir')}"
+                    )
+                    cmp_res = cc_baseline.compare(exp_bl, act_bl, tier="core_strict", output_kind="open_sheet")
+                    os_metrics = {"solid_count": int(gm.get("bodies") or 0)}
+                    if gm.get("boundary_loops") is not None:
+                        os_metrics["boundary_loops"] = int(gm["boundary_loops"])
+                    if gm.get("connected_components") is not None:
+                        os_metrics["connected_components"] = int(gm["connected_components"])
+                    if isinstance(exp_bl.get("normal_dir"), list) and isinstance(gm.get("normal_dir"), list):
+                        en = exp_bl["normal_dir"]
+                        an = gm["normal_dir"]
+                        el = math.sqrt(sum(float(c) ** 2 for c in en))
+                        al = math.sqrt(sum(float(c) ** 2 for c in an))
+                        if el > 1e-12 and al > 1e-12:
+                            enn = [float(c) / el for c in en]
+                            ann = [float(c) / al for c in an]
+                            dot_v = sum(enn[i] * ann[i] for i in range(3))
+                            cx = enn[1] * ann[2] - enn[2] * ann[1]
+                            cy = enn[2] * ann[0] - enn[0] * ann[2]
+                            cz = enn[0] * ann[1] - enn[1] * ann[0]
+                            cl = math.sqrt(cx * cx + cy * cy + cz * cz)
+                            os_metrics["max_normal_deg"] = math.degrees(math.atan2(cl, dot_v))
+                            os_metrics["normal_reversed"] = bool(dot_v < 0.0)
+                else:
+                    act_bl = _actual_baseline_from_sw(mp, gm, include_inertia=(exp_bl.get("inertia_com_kg_m2") is not None))
+                    print(
+                        f"  RAW vol={mp.get('volume')} area={mp.get('surface_area')} "
+                        f"COG_z={mp.get('cz')} bbox_z=[{gm.get('bbox_min_z')}, {gm.get('bbox_max_z')}]"
+                    )
+                    cmp_res = cc_baseline.compare(exp_bl, act_bl, tier="core_strict")
                 if task["is_handoff"]:
                     notes = f"Cross-CAD handoff package replay vs {src_cad} baseline.json; {args.verify_mode} verified on {cad_label}."
                 else:
@@ -429,6 +509,8 @@ def run_live(args: argparse.Namespace) -> int:
                 operator=args.operator,
                 notes=notes,
                 baseline_sha256=bl_sha,
+                output_kind=out_kind,
+                open_sheet_metrics=os_metrics,
             )
             stem = label if task["is_handoff"] else pathlib.Path(rel).stem
             ev_name = f"{today}-{stem}-{src_cad}_to_sw.json"

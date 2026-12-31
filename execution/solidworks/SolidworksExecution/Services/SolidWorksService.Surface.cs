@@ -5546,6 +5546,7 @@ namespace SolidworksExecution.Services
                     bool mergeEnt = p?.Value<bool?>("merge_entities") ?? true;
                     bool gapCtrl = p?.Value<bool?>("gap_control") ?? false;
                     double knitTol = p?.Value<double?>("knit_tolerance") ?? 0.0001;
+                    bool hasExplicitTightKnitTol = (p?["knit_tolerance"] != null) && (knitTol < 1.0e-4 - 1e-12);
                     requestedKnitTol = knitTol;
 
                     modelDoc.ClearSelection2(true);
@@ -6036,25 +6037,188 @@ namespace SolidworksExecution.Services
                         };
 
                         double clampedTol = Math.Min(knitTol, 1.0e-4);
+                        double retryTol = hasExplicitTightKnitTol ? clampedTol : 1.0e-4;
+                        double retryGapTol = hasExplicitTightKnitTol ? Math.Min(5.0e-5, clampedTol) : 5.0e-5;
+                        // SW2024 InsertSewRefSurface internally applies a larger minimum merge tolerance (~0.025-0.1 mm)
+                        // and can silently bridge/merge gaps like 0.02 mm even when knitTol=1e-5 m is passed.
+                        // Enforce strict explicit tight tolerances via a pre-knit inter-body free-edge distance check.
+                        if (hasExplicitTightKnitTol && knitSelList.Count >= 2)
+                        {
+                            var bodyEdgeData = new List<Tuple<List<ICurve>, List<double[]>>>();
+                            foreach (var nmPre in knitSelList)
+                            {
+                                var bPre = FindBodyByName(partDoc, nmPre, (int)swBodyType_e.swSheetBody);
+                                if (bPre == null) continue;
+                                var cvsPre = new List<ICurve>();
+                                var ptsPre = new List<double[]>();
+                                try
+                                {
+                                    var edsPre = bPre.GetEdges() as object[];
+                                    if (edsPre != null)
+                                    {
+                                        foreach (var eoPre in edsPre)
+                                        {
+                                            var edPre = eoPre as IEdge;
+                                            if (edPre == null) continue;
+                                            int adjPre = 0;
+                                            try
+                                            {
+                                                var adjArr = edPre.GetTwoAdjacentFaces2() as object[];
+                                                if (adjArr != null)
+                                                    foreach (var aoPre in adjArr)
+                                                        if (aoPre != null) adjPre++;
+                                            }
+                                            catch { }
+                                            if (adjPre > 1) continue;
+                                            ICurve cvPre = null;
+                                            try { cvPre = edPre.GetCurve() as ICurve; } catch { }
+                                            if (cvPre != null) cvsPre.Add(cvPre);
+                                            bool sampled = false;
+                                            try
+                                            {
+                                                double t0 = 0, t1 = 0; bool isCl = false, isPer = false;
+                                                if (cvPre != null && cvPre.GetEndParams(out t0, out t1, out isCl, out isPer))
+                                                {
+                                                    foreach (double frac in new[] { 0.0, 0.25, 0.5, 0.75, 1.0 })
+                                                    {
+                                                        double tt = t0 + frac * (t1 - t0);
+                                                        var evPt = cvPre.Evaluate2(tt, 0) as double[];
+                                                        if (evPt != null && evPt.Length >= 3)
+                                                        {
+                                                            ptsPre.Add(new[] { evPt[0], evPt[1], evPt[2] });
+                                                            sampled = true;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            catch { }
+                                            if (!sampled)
+                                            {
+                                                try
+                                                {
+                                                    var sv = edPre.GetStartVertex() as IVertex;
+                                                    var ev = edPre.GetEndVertex() as IVertex;
+                                                    var p0 = sv?.GetPoint() as double[];
+                                                    var p1 = ev?.GetPoint() as double[];
+                                                    if (p0 != null && p0.Length >= 3) ptsPre.Add(new[] { p0[0], p0[1], p0[2] });
+                                                    if (p1 != null && p1.Length >= 3) ptsPre.Add(new[] { p1[0], p1[1], p1[2] });
+                                                }
+                                                catch { }
+                                            }
+                                        }
+                                    }
+                                }
+                                catch { }
+                                bodyEdgeData.Add(Tuple.Create(cvsPre, ptsPre));
+                            }
+
+                            double minInterBodyGap = double.MaxValue;
+                            for (int bi = 0; bi < bodyEdgeData.Count; bi++)
+                            {
+                                for (int bj = bi + 1; bj < bodyEdgeData.Count; bj++)
+                                {
+                                    var cvsI = bodyEdgeData[bi].Item1;
+                                    var ptsI = bodyEdgeData[bi].Item2;
+                                    var cvsJ = bodyEdgeData[bj].Item1;
+                                    var ptsJ = bodyEdgeData[bj].Item2;
+                                    foreach (var pt in ptsI)
+                                    {
+                                        bool usedCurve = false;
+                                        foreach (var cvJ in cvsJ)
+                                        {
+                                            try
+                                            {
+                                                var cp = cvJ.GetClosestPointOn(pt[0], pt[1], pt[2]) as double[];
+                                                if (cp != null && cp.Length >= 3)
+                                                {
+                                                    double dx = pt[0] - cp[0], dy = pt[1] - cp[1], dz = pt[2] - cp[2];
+                                                    double d = Math.Sqrt(dx * dx + dy * dy + dz * dz);
+                                                    if (d < minInterBodyGap) minInterBodyGap = d;
+                                                    usedCurve = true;
+                                                }
+                                            }
+                                            catch { }
+                                        }
+                                        if (!usedCurve)
+                                        {
+                                            foreach (var ptJ in ptsJ)
+                                            {
+                                                double dx = pt[0] - ptJ[0], dy = pt[1] - ptJ[1], dz = pt[2] - ptJ[2];
+                                                double d = Math.Sqrt(dx * dx + dy * dy + dz * dz);
+                                                if (d < minInterBodyGap) minInterBodyGap = d;
+                                            }
+                                        }
+                                    }
+                                    foreach (var pt in ptsJ)
+                                    {
+                                        bool usedCurve = false;
+                                        foreach (var cvI in cvsI)
+                                        {
+                                            try
+                                            {
+                                                var cp = cvI.GetClosestPointOn(pt[0], pt[1], pt[2]) as double[];
+                                                if (cp != null && cp.Length >= 3)
+                                                {
+                                                    double dx = pt[0] - cp[0], dy = pt[1] - cp[1], dz = pt[2] - cp[2];
+                                                    double d = Math.Sqrt(dx * dx + dy * dy + dz * dz);
+                                                    if (d < minInterBodyGap) minInterBodyGap = d;
+                                                    usedCurve = true;
+                                                }
+                                            }
+                                            catch { }
+                                        }
+                                        if (!usedCurve)
+                                        {
+                                            foreach (var ptI in ptsI)
+                                            {
+                                                double dx = pt[0] - ptI[0], dy = pt[1] - ptI[1], dz = pt[2] - ptI[2];
+                                                double d = Math.Sqrt(dx * dx + dy * dy + dz * dz);
+                                                if (d < minInterBodyGap) minInterBodyGap = d;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (minInterBodyGap < double.MaxValue && minInterBodyGap > clampedTol + 1e-9)
+                            {
+                                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                    "KNIT_TOLERANCE_EXCEEDED",
+                                    $"knit pre-check rejected: minimum inter-body free-edge gap ({minInterBodyGap:G6} m) exceeds explicit knit_tolerance={clampedTol:G6} m; refusing to allow SolidWorks InsertSewRefSurface to widen tolerance.");
+                            }
+                        }
                         createdFeat = featureMgr.InsertSewRefSurface(gapCtrl, trySolid, mergeEnt, clampedTol, clampedTol) as IFeature;
                         if (!knitSucceededAndMerged(createdFeat, lastSheetCnt))
                         {
                             cleanupFailedKnit(createdFeat);
                             createdFeat = null;
-                            if (reselectKnitList(knitSelList) >= 2)
+                            if (hasExplicitTightKnitTol)
                             {
-                                var kf1 = featureMgr.InsertSewRefSurface(false, trySolid, mergeEnt, 1.0e-4, 1.0e-4) as IFeature;
-                                if (knitSucceededAndMerged(kf1, lastSheetCnt)) { createdFeat = kf1; retryStage = "nogap_1e-4"; }
-                                else cleanupFailedKnit(kf1);
+                                // Strict explicit tolerance: never widen beyond clampedTol; at most retry once with gapCtrl=false.
+                                if (gapCtrl && reselectKnitList(knitSelList) >= 2)
+                                {
+                                    var kfStrict = featureMgr.InsertSewRefSurface(false, trySolid, mergeEnt, clampedTol, clampedTol) as IFeature;
+                                    if (knitSucceededAndMerged(kfStrict, lastSheetCnt)) { createdFeat = kfStrict; retryStage = "nogap_strict_tol"; }
+                                    else cleanupFailedKnit(kfStrict);
+                                }
                             }
-                        }
-                        if (createdFeat == null)
-                        {
-                            if (reselectKnitList(knitSelList) >= 2)
+                            else
                             {
-                                var kf2 = featureMgr.InsertSewRefSurface(true, trySolid, mergeEnt, 5.0e-5, 1.0e-4) as IFeature;
-                                if (knitSucceededAndMerged(kf2, lastSheetCnt)) { createdFeat = kf2; retryStage = "gap_5e-5_1e-4"; }
-                                else cleanupFailedKnit(kf2);
+                                if (reselectKnitList(knitSelList) >= 2)
+                                {
+                                    var kf1 = featureMgr.InsertSewRefSurface(false, trySolid, mergeEnt, 1.0e-4, 1.0e-4) as IFeature;
+                                    if (knitSucceededAndMerged(kf1, lastSheetCnt)) { createdFeat = kf1; retryStage = "nogap_1e-4"; }
+                                    else cleanupFailedKnit(kf1);
+                                }
+                                if (createdFeat == null)
+                                {
+                                    if (reselectKnitList(knitSelList) >= 2)
+                                    {
+                                        var kf2 = featureMgr.InsertSewRefSurface(true, trySolid, mergeEnt, 5.0e-5, 1.0e-4) as IFeature;
+                                        if (knitSucceededAndMerged(kf2, lastSheetCnt)) { createdFeat = kf2; retryStage = "gap_5e-5_1e-4"; }
+                                        else cleanupFailedKnit(kf2);
+                                    }
+                                }
                             }
                         }
                         if (createdFeat == null && knitSelList.Count >= 3)
@@ -6098,7 +6262,7 @@ namespace SolidworksExecution.Services
                                 if (createdFeat != null) break;
                                 if (comp.Count < knitSelList.Count && reselectKnitList(comp) >= 2)
                                 {
-                                    var kfc = featureMgr.InsertSewRefSurface(false, trySolid, mergeEnt, 1.0e-4, 1.0e-4) as IFeature;
+                                    var kfc = featureMgr.InsertSewRefSurface(false, trySolid, mergeEnt, retryTol, retryTol) as IFeature;
                                     if (knitSucceededAndMerged(kfc, lastSheetCnt)) { createdFeat = kfc; retryStage = $"cluster({comp.Count})"; break; }
                                     else cleanupFailedKnit(kfc);
                                 }
@@ -6110,7 +6274,7 @@ namespace SolidworksExecution.Services
                                         for (int k = 0; k < comp.Count; k++) if (k != drop) sub.Add(comp[k]);
                                         if (reselectKnitList(sub) >= 2)
                                         {
-                                            var kfs = featureMgr.InsertSewRefSurface(false, trySolid, mergeEnt, 1.0e-4, 1.0e-4) as IFeature;
+                                            var kfs = featureMgr.InsertSewRefSurface(false, trySolid, mergeEnt, retryTol, retryTol) as IFeature;
                                             if (knitSucceededAndMerged(kfs, lastSheetCnt)) { createdFeat = kfs; retryStage = $"loo({sub.Count}/{comp.Count})"; break; }
                                             else cleanupFailedKnit(kfs);
                                         }
@@ -6142,7 +6306,7 @@ namespace SolidworksExecution.Services
                                             var snapBefore = GetBodyNames(partDoc, (int)swBodyType_e.swSheetBody);
                                             if (reselectKnitList(new[] { buObj.Name, bvObj.Name }) == 2)
                                             {
-                                                var kfp = featureMgr.InsertSewRefSurface(false, trySolid, mergeEnt, 1.0e-4, 1.0e-4) as IFeature;
+                                                var kfp = featureMgr.InsertSewRefSurface(false, trySolid, mergeEnt, retryTol, retryTol) as IFeature;
                                                 if (knitSucceededAndMerged(kfp, snapBefore.Count))
                                                 {
                                                     var afterSnap = GetBodyNames(partDoc, (int)swBodyType_e.swSheetBody);
@@ -6222,14 +6386,14 @@ namespace SolidworksExecution.Services
                                             var snapBefore = GetBodyNames(partDoc, (int)swBodyType_e.swSheetBody);
                                             if (reselectKnitList(new[] { buObj.Name, bvObj.Name }) == 2)
                                             {
-                                                var kfp = featureMgr.InsertSewRefSurface(false, trySolid, mergeEnt, 1.0e-4, 1.0e-4) as IFeature;
+                                                var kfp = featureMgr.InsertSewRefSurface(false, trySolid, mergeEnt, retryTol, retryTol) as IFeature;
                                                 if (!knitSucceededAndMerged(kfp, snapBefore.Count))
                                                 {
                                                     cleanupFailedKnit(kfp);
                                                     kfp = null;
                                                     if (knitSw.ElapsedMilliseconds < 90000 && reselectKnitList(new[] { buObj.Name, bvObj.Name }) == 2)
                                                     {
-                                                        kfp = featureMgr.InsertSewRefSurface(true, trySolid, mergeEnt, 5.0e-5, 1.0e-4) as IFeature;
+                                                        kfp = featureMgr.InsertSewRefSurface(true, trySolid, mergeEnt, retryGapTol, retryTol) as IFeature;
                                                         if (!knitSucceededAndMerged(kfp, snapBefore.Count))
                                                         {
                                                             cleanupFailedKnit(kfp);
@@ -6269,6 +6433,12 @@ namespace SolidworksExecution.Services
                         int afterKnitSheets = GetBodyNames(partDoc, (int)swBodyType_e.swSheetBody).Count;
                         ExecLog.Write($"knit: result before={beforeKnitSheets} after={afterKnitSheets} sel={knitSelList.Count} retry={retryStage} feat={(createdFeat == null ? "NULL" : createdFeat.Name)}");
 
+                        if (createdFeat == null && hasExplicitTightKnitTol && knitSelList.Count >= 2)
+                        {
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "KNIT_TOLERANCE_EXCEEDED",
+                                $"knit did not merge any of the {knitSelList.Count} selected surface bodies within explicit knit_tolerance={clampedTol:G6} m; refusing to widen tolerance.");
+                        }
                         if (createdFeat == null)
                         {
                             // Bind cleanly to first surviving live input sheet body (insertion order) so downstream ops resolve.

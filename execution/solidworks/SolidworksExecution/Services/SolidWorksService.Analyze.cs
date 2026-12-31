@@ -67,6 +67,347 @@ namespace SolidworksExecution.Services
             return modelDoc.GetMassProperties2(ref massStatus);
         }
 
+        private static void ComputeSingleSheetBodyMetrics(
+            IBody2 sb,
+            out double totalArea,
+            out double[] areaCentroid,
+            out int freeEdgeCount,
+            out int boundaryLoops,
+            out double[] avgNormal,
+            out JArray normalStations)
+        {
+            totalArea = 0.0;
+            areaCentroid = null;
+            freeEdgeCount = 0;
+            boundaryLoops = 0;
+            avgNormal = null;
+            normalStations = new JArray();
+            if (sb == null) return;
+
+            var stationsRaw = new List<Tuple<double, JObject>>();
+            double cgAreaSum = 0.0, cgX = 0.0, cgY = 0.0, cgZ = 0.0;
+            double nX = 0.0, nY = 0.0, nZ = 0.0;
+
+            try
+            {
+                var faces = sb.GetFaces() as object[];
+                if (faces != null)
+                {
+                    foreach (var fo in faces)
+                    {
+                        var f = fo as IFace2;
+                        if (f == null) continue;
+                        double fArea = 0.0;
+                        try { fArea = f.GetArea(); } catch { }
+                        if (double.IsNaN(fArea) || double.IsInfinity(fArea) || fArea < 0.0) fArea = 0.0;
+                        totalArea += fArea;
+
+                        double[] fCentroid = null;
+                        try
+                        {
+                            var tris = f.GetTessTriangles(true) as float[];
+                            if (tris == null || tris.Length < 9)
+                                tris = f.GetTessTriangles(false) as float[];
+                            if (tris != null && tris.Length >= 9)
+                            {
+                                double taSum = 0.0, cxSum = 0.0, cySum = 0.0, czSum = 0.0;
+                                for (int ti = 0; ti + 8 < tris.Length; ti += 9)
+                                {
+                                    double x0 = tris[ti], y0 = tris[ti + 1], z0 = tris[ti + 2];
+                                    double x1 = tris[ti + 3], y1 = tris[ti + 4], z1 = tris[ti + 5];
+                                    double x2 = tris[ti + 6], y2 = tris[ti + 7], z2 = tris[ti + 8];
+                                    double e1x = x1 - x0, e1y = y1 - y0, e1z = z1 - z0;
+                                    double e2x = x2 - x0, e2y = y2 - y0, e2z = z2 - z0;
+                                    double crx = e1y * e2z - e1z * e2y;
+                                    double cry = e1z * e2x - e1x * e2z;
+                                    double crz = e1x * e2y - e1y * e2x;
+                                    double ta = 0.5 * Math.Sqrt(crx * crx + cry * cry + crz * crz);
+                                    if (ta > 0.0)
+                                    {
+                                        taSum += ta;
+                                        cxSum += ta * (x0 + x1 + x2) / 3.0;
+                                        cySum += ta * (y0 + y1 + y2) / 3.0;
+                                        czSum += ta * (z0 + z1 + z2) / 3.0;
+                                    }
+                                }
+                                if (taSum > 1e-18)
+                                    fCentroid = new[] { cxSum / taSum, cySum / taSum, czSum / taSum };
+                            }
+                        }
+                        catch { }
+
+                        ISurface surf = null;
+                        double[] uvMidPt = null;
+                        double[] unitNorm = null;
+                        try
+                        {
+                            surf = f.GetSurface() as ISurface;
+                            var uvb = f.GetUVBounds() as double[];
+                            if (surf != null && uvb != null && uvb.Length >= 4)
+                            {
+                                double uMid = 0.5 * (uvb[0] + uvb[1]);
+                                double vMid = 0.5 * (uvb[2] + uvb[3]);
+                                var ev = surf.Evaluate(uMid, vMid, 0, 0) as double[];
+                                if (ev != null && ev.Length >= 3)
+                                {
+                                    uvMidPt = new[] { ev[0], ev[1], ev[2] };
+                                    if (ev.Length >= 6)
+                                    {
+                                        double nl = Math.Sqrt(ev[3] * ev[3] + ev[4] * ev[4] + ev[5] * ev[5]);
+                                        if (nl > 1e-12)
+                                        {
+                                            double sgn = f.FaceInSurfaceSense() ? -1.0 : 1.0;
+                                            unitNorm = new[] { sgn * ev[3] / nl, sgn * ev[4] / nl, sgn * ev[5] / nl };
+                                        }
+                                    }
+                                }
+                            }
+                            if (surf != null && surf.IsPlane())
+                            {
+                                var fn = f.Normal as double[];
+                                if (fn != null && fn.Length >= 3)
+                                {
+                                    double nl = Math.Sqrt(fn[0] * fn[0] + fn[1] * fn[1] + fn[2] * fn[2]);
+                                    if (nl > 1e-12)
+                                        unitNorm = new[] { fn[0] / nl, fn[1] / nl, fn[2] / nl };
+                                }
+                            }
+                        }
+                        catch { }
+
+                        if (fCentroid == null)
+                        {
+                            if (uvMidPt != null)
+                            {
+                                fCentroid = uvMidPt;
+                            }
+                            else
+                            {
+                                try
+                                {
+                                    var fbox = f.GetBox() as double[];
+                                    if (fbox != null && fbox.Length >= 6)
+                                        fCentroid = new[] { 0.5 * (fbox[0] + fbox[3]), 0.5 * (fbox[1] + fbox[4]), 0.5 * (fbox[2] + fbox[5]) };
+                                }
+                                catch { }
+                            }
+                        }
+
+                        if (fArea > 0.0 && fCentroid != null)
+                        {
+                            cgAreaSum += fArea;
+                            cgX += fArea * fCentroid[0];
+                            cgY += fArea * fCentroid[1];
+                            cgZ += fArea * fCentroid[2];
+                        }
+                        if (fArea > 1e-15 && unitNorm != null)
+                        {
+                            nX += fArea * unitNorm[0];
+                            nY += fArea * unitNorm[1];
+                            nZ += fArea * unitNorm[2];
+                            var stPt = fCentroid ?? uvMidPt;
+                            if (stPt != null)
+                            {
+                                var st = new JObject
+                                {
+                                    ["point"] = new JArray { R6(stPt[0]), R6(stPt[1]), R6(stPt[2]) },
+                                    ["normal"] = new JArray { R6(unitNorm[0]), R6(unitNorm[1]), R6(unitNorm[2]) },
+                                    ["area"] = R6(fArea),
+                                };
+                                stationsRaw.Add(Tuple.Create(fArea, st));
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            if (cgAreaSum > 1e-18)
+                areaCentroid = new[] { cgX / cgAreaSum, cgY / cgAreaSum, cgZ / cgAreaSum };
+
+            double avgNLen = Math.Sqrt(nX * nX + nY * nY + nZ * nZ);
+            if (avgNLen > 1e-12)
+                avgNormal = new[] { nX / avgNLen, nY / avgNLen, nZ / avgNLen };
+
+            stationsRaw.Sort((a, b) => b.Item1.CompareTo(a.Item1));
+            int stCount = Math.Min(11, stationsRaw.Count);
+            for (int si = 0; si < stCount; si++)
+                normalStations.Add(stationsRaw[si].Item2);
+
+            // Count free (open) boundary edges and connected free-edge loops via quantized vertex graph.
+            try
+            {
+                var edges = sb.GetEdges() as object[];
+                if (edges != null)
+                {
+                    var parent = new Dictionary<string, string>(StringComparer.Ordinal);
+                    Func<string, string> findRoot = (string key) =>
+                    {
+                        string cur = key;
+                        while (parent.ContainsKey(cur) && parent[cur] != cur)
+                            cur = parent[cur];
+                        string k2 = key;
+                        while (parent.ContainsKey(k2) && parent[k2] != cur)
+                        {
+                            string nxt = parent[k2];
+                            parent[k2] = cur;
+                            k2 = nxt;
+                        }
+                        return cur;
+                    };
+                    Action<string, string> unionKeys = (string a, string b) =>
+                    {
+                        if (!parent.ContainsKey(a)) parent[a] = a;
+                        if (!parent.ContainsKey(b)) parent[b] = b;
+                        string ra = findRoot(a), rb = findRoot(b);
+                        if (ra != rb) parent[ra] = rb;
+                    };
+                    Func<double[], string> quantKey = (double[] pt) =>
+                    {
+                        long qx = (long)Math.Round(pt[0] * 1e6);
+                        long qy = (long)Math.Round(pt[1] * 1e6);
+                        long qz = (long)Math.Round(pt[2] * 1e6);
+                        return $"{qx},{qy},{qz}";
+                    };
+
+                    int closedPeriodicSelfLoops = 0;
+                    foreach (var eo in edges)
+                    {
+                        var ed = eo as IEdge;
+                        if (ed == null) continue;
+                        int adjCnt = 0;
+                        try
+                        {
+                            var adj = ed.GetTwoAdjacentFaces2() as object[];
+                            if (adj != null)
+                                foreach (var ao in adj)
+                                    if (ao != null) adjCnt++;
+                        }
+                        catch { }
+                        if (adjCnt > 1) continue;
+
+                        freeEdgeCount++;
+                        double[] p0 = null, p1 = null;
+                        try
+                        {
+                            var sv = ed.GetStartVertex() as IVertex;
+                            var ev = ed.GetEndVertex() as IVertex;
+                            if (sv != null) p0 = sv.GetPoint() as double[];
+                            if (ev != null) p1 = ev.GetPoint() as double[];
+                        }
+                        catch { }
+                        if (p0 == null || p0.Length < 3 || p1 == null || p1.Length < 3)
+                        {
+                            try
+                            {
+                                var cv = ed.GetCurve() as ICurve;
+                                double t0 = 0, t1 = 0;
+                                bool isClosed = false, isPer = false;
+                                if (cv != null && cv.GetEndParams(out t0, out t1, out isClosed, out isPer))
+                                {
+                                    var ev0 = cv.Evaluate2(t0, 0) as double[];
+                                    var ev1 = cv.Evaluate2(t1, 0) as double[];
+                                    if (p0 == null && ev0 != null && ev0.Length >= 3) p0 = new[] { ev0[0], ev0[1], ev0[2] };
+                                    if (p1 == null && ev1 != null && ev1.Length >= 3) p1 = new[] { ev1[0], ev1[1], ev1[2] };
+                                }
+                            }
+                            catch { }
+                        }
+                        if (p0 != null && p0.Length >= 3 && p1 != null && p1.Length >= 3)
+                        {
+                            string k0 = quantKey(p0);
+                            string k1 = quantKey(p1);
+                            if (string.Equals(k0, k1, StringComparison.Ordinal))
+                                closedPeriodicSelfLoops++;
+                            else
+                                unionKeys(k0, k1);
+                        }
+                        else
+                        {
+                            closedPeriodicSelfLoops++;
+                        }
+                    }
+
+                    var roots = new HashSet<string>(StringComparer.Ordinal);
+                    foreach (var k in new List<string>(parent.Keys))
+                        roots.Add(findRoot(k));
+                    boundaryLoops = roots.Count + closedPeriodicSelfLoops;
+                }
+            }
+            catch { }
+        }
+
+        private static void ComputeOpenSheetMetrics(
+            object[] sheetBodies,
+            out double totalArea,
+            out double[] areaCentroid,
+            out int freeEdgeCount,
+            out int boundaryLoops,
+            out double[] avgNormal,
+            out JArray normalStations)
+        {
+            totalArea = 0.0;
+            areaCentroid = null;
+            freeEdgeCount = 0;
+            boundaryLoops = 0;
+            avgNormal = null;
+            normalStations = new JArray();
+            if (sheetBodies == null || sheetBodies.Length == 0) return;
+
+            var stationsRaw = new List<Tuple<double, JObject>>();
+            double cgAreaSum = 0.0, cgX = 0.0, cgY = 0.0, cgZ = 0.0;
+            double nX = 0.0, nY = 0.0, nZ = 0.0;
+
+            foreach (var bo in sheetBodies)
+            {
+                var sb = bo as IBody2;
+                if (sb == null) continue;
+                double bArea;
+                double[] bCg;
+                int bFree, bLoops;
+                double[] bNorm;
+                JArray bSt;
+                ComputeSingleSheetBodyMetrics(sb, out bArea, out bCg, out bFree, out bLoops, out bNorm, out bSt);
+                totalArea += bArea;
+                freeEdgeCount += bFree;
+                boundaryLoops += bLoops;
+                if (bArea > 0.0 && bCg != null)
+                {
+                    cgAreaSum += bArea;
+                    cgX += bArea * bCg[0];
+                    cgY += bArea * bCg[1];
+                    cgZ += bArea * bCg[2];
+                }
+                if (bArea > 1e-15 && bNorm != null)
+                {
+                    nX += bArea * bNorm[0];
+                    nY += bArea * bNorm[1];
+                    nZ += bArea * bNorm[2];
+                }
+                if (bSt != null)
+                {
+                    foreach (var item in bSt)
+                    {
+                        var stObj = item as JObject;
+                        if (stObj == null) continue;
+                        double sa = stObj.Value<double?>("area") ?? 0.0;
+                        stationsRaw.Add(Tuple.Create(sa, stObj));
+                    }
+                }
+            }
+
+            if (cgAreaSum > 1e-18)
+                areaCentroid = new[] { cgX / cgAreaSum, cgY / cgAreaSum, cgZ / cgAreaSum };
+            double avgNLen = Math.Sqrt(nX * nX + nY * nY + nZ * nZ);
+            if (avgNLen > 1e-12)
+                avgNormal = new[] { nX / avgNLen, nY / avgNLen, nZ / avgNLen };
+
+            stationsRaw.Sort((a, b) => b.Item1.CompareTo(a.Item1));
+            int stCount = Math.Min(11, stationsRaw.Count);
+            for (int si = 0; si < stCount; si++)
+                normalStations.Add(stationsRaw[si].Item2);
+        }
+
         // Per-body higher-accuracy volume/area via IMassProperty2 (CreateMassProperty2).
         // SelectedItems uses IBody2[] so interop marshals VT_ARRAY|VT_DISPATCH (an object[]
         // marshals as VT_VARIANT and SolidWorks throws 'memory locked' 0x8002000D).
@@ -357,6 +698,34 @@ namespace SolidworksExecution.Services
                         if (useFastBbox)
                             results.Add($"bbox_approximation_reason={(bboxMode == "conservative" ? "requested_conservative_mode" : "auto_large_part_over_300_faces_pass_bbox_mode_tight_for_exact")}");
                     }
+                    if (bodyCount == 0 && sheetCount > 0)
+                    {
+                        var invOs = System.Globalization.CultureInfo.InvariantCulture;
+                        double osArea;
+                        double[] osCentroid;
+                        int osFreeEdges, osBoundaryLoops;
+                        double[] osNormal;
+                        JArray osStations;
+                        ComputeOpenSheetMetrics(
+                            sheetBodies,
+                            out osArea,
+                            out osCentroid,
+                            out osFreeEdges,
+                            out osBoundaryLoops,
+                            out osNormal,
+                            out osStations);
+                        results.Add("output_kind=open_sheet");
+                        results.Add(string.Format(invOs, "surface_area={0:R}", osArea));
+                        if (osCentroid != null)
+                            results.Add(string.Format(invOs, "area_centroid=[{0:R},{1:R},{2:R}]", osCentroid[0], osCentroid[1], osCentroid[2]));
+                        results.Add($"free_edge_count={osFreeEdges}");
+                        results.Add($"boundary_loops={osBoundaryLoops}");
+                        results.Add($"connected_components={sheetCount}");
+                        if (osNormal != null)
+                            results.Add(string.Format(invOs, "normal_dir=[{0:R},{1:R},{2:R}]", osNormal[0], osNormal[1], osNormal[2]));
+                        if (osStations != null && osStations.Count > 0)
+                            results.Add($"normal_stations={osStations.ToString(Newtonsoft.Json.Formatting.None)}");
+                    }
                     if (isLargePart && gOffset == 0 && gLimit == 0)
                     {
                         results.Add($"face_type_census_skipped=large_part(faces={totalFaces})");
@@ -447,16 +816,26 @@ namespace SolidworksExecution.Services
                             sj["face_count"] = sb.GetFaceCount();
                             sj["edges"] = sb.GetEdgeCount();
                             sj["vertices"] = sb.GetVertexCount();
-                            double sArea = 0.0;
-                            try
-                            {
-                                var sFaces = sb.GetFaces() as object[];
-                                if (sFaces != null)
-                                    foreach (var fo in sFaces)
-                                        if (fo is IFace2 ff) sArea += ff.GetArea();
-                            }
-                            catch { }
+                            double sArea;
+                            double[] sCentroid;
+                            int sFreeEdges, sBoundaryLoops;
+                            double[] sNormal;
+                            JArray sStations;
+                            ComputeSingleSheetBodyMetrics(
+                                sb,
+                                out sArea,
+                                out sCentroid,
+                                out sFreeEdges,
+                                out sBoundaryLoops,
+                                out sNormal,
+                                out sStations);
                             sj["area"] = Math.Round(sArea, 9);
+                            if (sCentroid != null)
+                                sj["area_centroid"] = new JArray { Math.Round(sCentroid[0], 9), Math.Round(sCentroid[1], 9), Math.Round(sCentroid[2], 9) };
+                            sj["free_edges"] = sFreeEdges;
+                            sj["boundary_loops"] = sBoundaryLoops;
+                            if (sNormal != null)
+                                sj["normal_dir"] = new JArray { Math.Round(sNormal[0], 9), Math.Round(sNormal[1], 9), Math.Round(sNormal[2], 9) };
                             sheetArr.Add(sj);
                         }
                     }

@@ -312,14 +312,169 @@ def _extract_mass_values(mass_obj: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def evaluate_open_sheet_metrics(
+    baseline: dict[str, Any],
+    geom_obj: dict[str, Any],
+) -> dict[str, Any]:
+    """Evaluate open-sheet geometry against an SI baseline per CrossCAD-IR PR #110 semantics."""
+    t_strict = TOLERANCES["core_strict"]
+    t_approx = TOLERANCES["approximated"]
+    failures: list[str] = []
+    unknowns: list[str] = []
+
+    solid_count = int(geom_obj.get("bodies") or 0)
+    if solid_count > 0:
+        failures.append(f"open_sheet fake solid: bodies={solid_count} > 0")
+
+    b_area = baseline.get("surface_area_m2")
+    m_area = geom_obj.get("surface_area", geom_obj.get("surface_area_m2"))
+    area_rel: float | None = None
+    if isinstance(b_area, (int, float)) and isinstance(m_area, (int, float)) and abs(float(b_area)) > 1e-18:
+        area_rel = abs(float(m_area) - float(b_area)) / abs(float(b_area))
+    else:
+        unknowns.append("surface_area_m2 missing")
+
+    bbox_max_abs: float | None = None
+    m_min: list[float] | None = None
+    m_max: list[float] | None = None
+    b_min: list[float] | None = None
+    b_max: list[float] | None = None
+    try:
+        b_min, b_max = _extract_bbox(baseline)
+        m_min, m_max = _extract_bbox(geom_obj)
+        bbox_max_abs = max(
+            [abs(m_min[i] - b_min[i]) for i in range(3)]
+            + [abs(m_max[i] - b_max[i]) for i in range(3)]
+        )
+    except ValueError:
+        unknowns.append("tight_bbox_m missing")
+
+    b_cg = baseline.get("area_centroid_m") or baseline.get("center_of_mass_m") or baseline.get("cg_m")
+    m_cg = geom_obj.get("area_centroid") or geom_obj.get("area_centroid_m")
+    cg_dist: float | None = None
+    if isinstance(b_cg, list) and len(b_cg) == 3 and isinstance(m_cg, list) and len(m_cg) == 3:
+        cg_dist = math.sqrt(sum((float(m_cg[i]) - float(b_cg[i])) ** 2 for i in range(3)))
+    else:
+        unknowns.append("area_centroid_m missing")
+
+    m_loops = geom_obj.get("boundary_loops")
+    b_loops = baseline.get("boundary_loops")
+    if b_loops is not None:
+        if m_loops is None:
+            unknowns.append("boundary_loops missing")
+        elif int(m_loops) != int(b_loops):
+            failures.append(f"boundary_loops={m_loops} != expected {b_loops}")
+
+    m_comps = geom_obj.get("connected_components")
+    if m_comps is None and geom_obj.get("surface_bodies") is not None:
+        m_comps = int(geom_obj["surface_bodies"])
+    b_comps = baseline.get("connected_components")
+    if b_comps is not None:
+        if m_comps is None:
+            unknowns.append("connected_components missing")
+        elif int(m_comps) != int(b_comps):
+            failures.append(f"connected_components={m_comps} != expected {b_comps}")
+
+    max_normal_deg: float | None = None
+    normal_reversed = False
+    signed_shift_abs_m: float | None = None
+    b_norm = baseline.get("normal_dir")
+    m_norm = geom_obj.get("normal_dir")
+    if b_norm is not None:
+        if not (isinstance(m_norm, list) and len(m_norm) == 3):
+            unknowns.append("normal_dir missing")
+        elif not (isinstance(b_norm, list) and len(b_norm) == 3):
+            unknowns.append("expected normal_dir invalid")
+        else:
+            bl = math.sqrt(sum(float(c) * float(c) for c in b_norm))
+            ml = math.sqrt(sum(float(c) * float(c) for c in m_norm))
+            if bl <= 1e-12 or ml <= 1e-12:
+                failures.append("normal_dir has zero length")
+            else:
+                bn = [float(c) / bl for c in b_norm]
+                mn = [float(c) / ml for c in m_norm]
+                dot_v = sum(bn[i] * mn[i] for i in range(3))
+                cx = bn[1] * mn[2] - bn[2] * mn[1]
+                cy = bn[2] * mn[0] - bn[0] * mn[2]
+                cz = bn[0] * mn[1] - bn[1] * mn[0]
+                cross_l = math.sqrt(cx * cx + cy * cy + cz * cz)
+                max_normal_deg = math.degrees(math.atan2(cross_l, dot_v))
+                if dot_v < 0.0:
+                    normal_reversed = True
+                    failures.append(f"normal reversed (angle={max_normal_deg:.4f} deg)")
+                if "signed_shift_m" in baseline and isinstance(baseline.get("signed_shift_m"), (int, float)):
+                    exp_s = float(baseline["signed_shift_m"])
+                    if isinstance(m_cg, list) and len(m_cg) == 3 and isinstance(baseline.get("source_centroid_m"), list) and len(baseline["source_centroid_m"]) == 3:
+                        src_c = baseline["source_centroid_m"]
+                        act_s = sum((float(m_cg[i]) - float(src_c[i])) * bn[i] for i in range(3))
+                        signed_shift_abs_m = abs(act_s - exp_s)
+                    elif isinstance(geom_obj.get("signed_shift_m"), (int, float)):
+                        signed_shift_abs_m = abs(float(geom_obj["signed_shift_m"]) - exp_s)
+
+    open_sheet_metrics: dict[str, Any] = {"solid_count": solid_count}
+    if m_loops is not None:
+        open_sheet_metrics["boundary_loops"] = int(m_loops)
+    if m_comps is not None:
+        open_sheet_metrics["connected_components"] = int(m_comps)
+    if max_normal_deg is not None:
+        open_sheet_metrics["max_normal_deg"] = max_normal_deg
+        open_sheet_metrics["normal_reversed"] = normal_reversed
+    if signed_shift_abs_m is not None:
+        open_sheet_metrics["signed_shift_abs_m"] = signed_shift_abs_m
+
+    if failures:
+        tier = "fail"
+    elif unknowns:
+        tier = "unknown"
+    else:
+        assert area_rel is not None and bbox_max_abs is not None and cg_dist is not None
+        strict_ok = (
+            area_rel <= t_strict["area_rel"]
+            and bbox_max_abs <= t_strict["bbox_abs_m"]
+            and cg_dist <= t_strict["cg_dist_m"]
+            and (max_normal_deg is None or max_normal_deg <= 0.5)
+            and (signed_shift_abs_m is None or signed_shift_abs_m <= t_strict["cg_dist_m"])
+        )
+        approx_ok = (
+            area_rel <= t_approx["area_rel"]
+            and bbox_max_abs <= t_approx["bbox_abs_m"]
+            and cg_dist <= t_approx["cg_dist_m"]
+            and (max_normal_deg is None or max_normal_deg <= 2.0)
+            and (signed_shift_abs_m is None or signed_shift_abs_m <= t_approx["cg_dist_m"])
+        )
+        tier = "core_strict" if strict_ok else ("approximated" if approx_ok else "fail")
+
+    return {
+        "output_kind": "open_sheet",
+        "surface_area_m2": float(m_area) if isinstance(m_area, (int, float)) else None,
+        "baseline_surface_area_m2": float(b_area) if isinstance(b_area, (int, float)) else None,
+        "area_rel_error": area_rel,
+        "bbox_min_m": m_min,
+        "bbox_max_m": m_max,
+        "baseline_bbox_min_m": b_min,
+        "baseline_bbox_max_m": b_max,
+        "bbox_max_abs_error_m": bbox_max_abs,
+        "area_centroid_m": [float(c) for c in m_cg] if isinstance(m_cg, list) and len(m_cg) == 3 else None,
+        "baseline_area_centroid_m": [float(c) for c in b_cg] if isinstance(b_cg, list) and len(b_cg) == 3 else None,
+        "cg_dist_m": cg_dist,
+        "open_sheet_metrics": open_sheet_metrics,
+        "failures": failures,
+        "unknowns": unknowns,
+        "tier": tier,
+    }
+
+
 def evaluate_model_metrics(
     baseline: dict[str, Any],
     mass_obj: dict[str, Any],
     geom_obj: dict[str, Any],
     *,
     is_assembly: bool = False,
+    output_kind: str | None = None,
 ) -> dict[str, Any]:
     """Compare measured SolidWorks mass_properties + tight geometry against Creo baseline."""
+    if output_kind == "open_sheet" or (output_kind is None and baseline.get("output_kind") == "open_sheet"):
+        return evaluate_open_sheet_metrics(baseline, geom_obj)
     b_vol = float(baseline["volume_m3"])
     b_area = float(baseline["surface_area_m2"])
     b_cg = [float(x) for x in (baseline.get("cg_m") or baseline.get("center_of_mass_m") or baseline["cg"])]
