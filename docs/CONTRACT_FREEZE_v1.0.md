@@ -1,7 +1,7 @@
 # MCP_Solidworks_Mechdog v1.0 契约冻结清单
 
-> 基线版本：`v0.34.0`（2026-12-28，面向 `v1.0.0` 正式冻结）  
-> 权威校验源：`execution/solidworks/contracts/tool-schemas.json`、`adapters/claude/server.py`、`compiler/solidworks/pycompiler/ir_schema.py`（受 `test_schema_contract.py` 与 61 项离线门禁强制守护）
+> 基线版本：`v0.35.3`（2026-12-31，面向 `v1.0.0` 正式冻结）  
+> 权威校验源：`execution/solidworks/contracts/tool-schemas.json`、`adapters/claude/server.py`、`compiler/solidworks/pycompiler/ir_schema.py`（受 `test_schema_contract.py` 与 68 项离线门禁 + CrossCAD-IR L1 `58/58` 强制守护）
 
 ---
 
@@ -55,24 +55,25 @@
 
 ---
 
-## 3. Feature Graph IR 与 CrossCAD-IR v1.2 对齐规范
+## 3. Feature Graph IR 与 CrossCAD-IR v1.4.1 对齐规范
 
 ### 3.1 外部与交换协议支持
 
 | 协议 / Schema | 状态 | 说明 |
 | --- | --- | --- |
-| `crosscad-ir/1.2` | **默认导出 & 完整支持** | 必须显式声明 `extrude_direction_basis`（推荐 `"sketch_frame"`）；严格禁用 Layer 1 拓扑下标与伪造零锚点 |
-| `crosscad-ir/1.1` / `1.0` | **兼容导入** | 自动规范化至内部编译表示 |
+| `crosscad-ir/1.4` | **默认导出 & 完整支持** | `Profile 1.4.0` 40 节点 `frozen`（含 `cosmetic_thread`、`hole.thread`、`hole.points[]`、`driving_radius`、`sketch.ref.attach`）；`crosscad-ir@v1.4.1` 合入 FreeCAD 第 4 CAD 枚举；`server_info.crosscad.profiles_supported: ["1.4", "1.3", "1.2", "1.1", "1.0"]` |
+| `crosscad-ir/1.3` / `1.2` / `1.1` / `1.0` | **兼容导入 / 按需导出** | 自动规范化至内部编译表示；`1.2+` 必须显式声明 `extrude_direction_basis`（推荐 `"sketch_frame"`），严格禁用 Layer 1 拓扑下标与伪造零锚点 |
 | `crosscad-package/1` | **完整支持** | 支持 `entry` / `root` / `ir_file` 解包、`parts/*.ir.json` `doc_registry` 闭包与 `baseline.json` 对照 |
 | `crosscad-evidence/1` | **完整支持** | L3 实机证据校验（`final_reload` 强制门禁，CRLF→LF 归一化 SHA-256；含 PR #38 可选 `assembly_metrics` 扩展） |
+| `crosscad-edit-trial/1` | **完整支持** | 兼容 `/0`：L4 无状态/原位参数改参回执协议 |
 | `creo-analysis/1` | **兼容导入** | 支持多文档包解包与 `source.doc_key` 引用 |
-| `creo-ir/1.0` | **已移除（拒收）** | Fail-closed 报错引导升级至 `crosscad-ir/1.2` |
+| `creo-ir/1.0` | **已移除（拒收）** | Fail-closed 报错引导升级至 `crosscad-ir/1.4` |
 
 ### 3.2 `ir_schema.py` 核心词表统计
 
 | 词表集合 | 数量 | 代表值 |
 | --- | ---: | --- |
-| `NODE_TYPES` | 53 | 含 48 个 `FEATURE_PRODUCERS` + `sketch`、`sketch_3d`、`helix`、`component`、`mate` |
+| `NODE_TYPES` | 55 | 含 50 个 `FEATURE_PRODUCERS`（较 `v0.34.0` 新增 `scale`、`cosmetic_thread`）+ `sketch`、`sketch_3d`、`helix`、`component`、`mate` |
 | `SURFACE_PRODUCERS` | 20 | `surface_extrude`、`surface_revolve`、`surface_loft`、`surface_sweep`、`surface_boundary`、`surface_fill`、`surface_offset`、`surface_extend`、`surface_planar`、`trim_surface`、`untrim_surface`、`knit_surface`、`split_line`、`delete_face`、`var_fillet` 等 |
 | `BODY_PRODUCERS` | 6 | `box`, `extrude`, `revolve`, `sweep`, `split_body`, `move_copy_body` |
 | `ASSEMBLY_NODE_TYPES` | 4 | `component`, `mate`, `component_pattern`, `belt_chain` |
@@ -101,6 +102,10 @@
 - **`cylinder` 锚点双阶段解析**：优先 Pass 1 柱面点匹配（`|dist(near, axis) - R| <= tol`）；未命中时进入 Pass 2 严格唯一轴心点匹配（`dist(near, axis) <= tol` + 轴向 bbox 包络校验），多同轴异径面仍 fail-closed 返回 `REFERENCE_AMBIGUOUS`。
 - **`assembly_metrics` 对齐（PR #38，`v0.34.0`）**：`evaluate_crosscad_rebuild.py` 提供 `to_crosscad_evidence_assembly_metrics()`，输出规范键 `component_pose_errors` / `constraint_summary` / `part_sha256_map` 并接入 `crosscad_evidence.build_evidence_payload()`。
 - **原点 `datum_plane` 法向推导与嵌套子装配 ID 映射（PR #40，`v0.34.0`）**：`ir_schema.py` 支持从原点 `datum_plane` 锚点单位法向 `dir` 推导 `front`/`top`/`right`；`compiler.py` 在子装配缓存中记录 `{child_ir_node_id: runtime_Name2}` 并自动翻译跨层级引用。
+- **`Profile 1.4` 关联与螺纹原语（`v0.34.6`–`v0.35.2`）**：支持 `cosmetic_thread` / `hole.thread` / `hole.points[]` / `driving_radius` / `sketch.ref.attach` 与 `lock_arc_polar` / `anchor_to_ref_point`，并完成 `SolidWorksService.Analyze.cs`、`thin_ir_mapper.py` 与 `crosscad_export.py` 自动化逆向导出关联闭包（盲端缺 `start_face` 严格 fail-closed）。
+- **异密度主惯量 $I/\rho$ 归一化（`v0.34.6` / `v0.35.2`）**：`compare_parts` `strict_extended` 与 `scripts/evaluate_crosscad_rebuild.py` 在存在正密度时自动按 $I/\rho$ 归一比对主惯量，消除跨 CAD 不同默认密度导致的误报。
+- **混合树 `BaseBody`/`MBimport` fail-closed 与 `downstream_ir_draft` 诊断**：主判定严守 `ir.graph = null` / `verification.status = "failed"`；`_IGNORED_TYPES` 与 `_is_ignored_feature_type` 兼容 SW2026 系统文件夹（`FeatSurfaceBodyFolder`、`FeatSolidBodyFolder`、`RefAxisFtrFolder`、`RefPlaneFtrFolder`、`FeatGraphicsBodyFolder`、`ProfileFtrFolder`、`CurveFtrFolder` 及保守 `*BodyFolder` / `*FtrFolder` 后缀），且草稿生成失败时显式写入 `downstream_ir_draft_error`（严禁静默吞异常）。
+- **`CrossCAD-IR v1.4.1` 四核 Phase 6（`v0.35.3`）**：[PR #108](https://github.com/wudahua/CrossCAD-IR/pull/108)（已合入 `13a1d03`）完成 `freecad -> solidworks` 2/2 L3 `final_reload` `PASS_CORE_STRICT` + 真跨端无状态 L4（`freecad_assoc_curved_bracket_v14` `arc_radius 65 → 75 mm`，`task_satisfied`）。
 
 ---
 
@@ -118,4 +123,4 @@
 2. **Minor（`1.x.0`）**：允许新增可选参数、新增工具、新增 IR 节点或扩展词表，保持向后兼容。
 3. **弃用周期（Deprecation Policy）**：任何待移除或重命名的公开工具/参数/字段，必须先标记 `deprecated` 并在 `CHANGELOG`/工具描述中说明替代项，**至少保留 1 个完整 minor 版本周期**后方可在下一个 Major（`2.0.0`）移除。
 4. **Major（`2.0.0`）**：仅在发生不兼容的 Schema、工具签名或协议重构时递增。
-5. **契约守护**：所有公开工具、资源、模板与 IR 词表变更必须同步更新 `execution/solidworks/contracts/tool-schemas.json` 并通过 `test_schema_contract.py` 与 `scripts/crosscad_offline_gate.py`（61/61）。
+5. **契约守护**：所有公开工具、资源、模板与 IR 词表变更必须同步更新 `execution/solidworks/contracts/tool-schemas.json` 并通过 `test_schema_contract.py` 与 `scripts/crosscad_offline_gate.py`（68/68，含 CrossCAD-IR L1 `58/58`）。

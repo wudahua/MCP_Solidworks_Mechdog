@@ -113,6 +113,132 @@ class TestV0355FromOffsetHybridAndDiag(unittest.TestCase):
         types = [n["type"] for n in draft["graph"]["nodes"]]
         self.assertEqual(types, ["__PLACEHOLDER_IMPORTED_BODY__", "sketch", "extrude"])
 
+    def test_n3_sw2026_system_folders_emit_downstream_ir_draft_and_clean_skeleton(self) -> None:
+        features = {
+            "features": [
+                {"name": "注释视图1", "type": "AnnotationViewFeat"},
+                {"name": "配置表", "type": "NativeConfigurationTableFeature"},
+                {"name": "曲面实体1", "type": "FeatSurfaceBodyFolder"},
+                {"name": "实体1", "type": "FeatSolidBodyFolder"},
+                {"name": "轴1", "type": "RefAxisFtrFolder"},
+                {"name": "基准面1", "type": "RefPlaneFtrFolder"},
+                {"name": "图形实体1", "type": "FeatGraphicsBodyFolder"},
+                {"name": "草图文件夹1", "type": "ProfileFtrFolder"},
+                {"name": "曲线1", "type": "CurveFtrFolder"},
+                {"name": "自定义容器", "type": "CustomTestFtrFolder"},
+                {"name": "f_import_464394.STEP<1>", "type": "MBimport"},
+                {
+                    "name": "草图1",
+                    "type": "ProfileFeature",
+                    "sketch": {"plane": {"ref": "Front Plane", "offset": 0.0}},
+                },
+                {
+                    "name": "凸台-拉伸1",
+                    "type": "Extrusion",
+                    "extrude": {"operation": "boss", "end": "blind", "depth": 0.005},
+                    "parent_sketch": "草图1",
+                },
+            ]
+        }
+
+        def _fake_sketch(_name: str) -> dict:
+            return {
+                "plane": {
+                    "ref": "Front Plane",
+                    "offset": 0.0,
+                    "frame": {"origin": [0, 0, 0], "xdir": [1, 0, 0], "ydir": [0, 1, 0]},
+                },
+                "sketch": {
+                    "segments": [
+                        {"kind": "line", "x1": -0.005, "y1": -0.005, "x2": 0.005, "y2": -0.005},
+                        {"kind": "line", "x1": 0.005, "y1": -0.005, "x2": 0.005, "y2": 0.005},
+                        {"kind": "line", "x1": 0.005, "y1": 0.005, "x2": -0.005, "y2": 0.005},
+                        {"kind": "line", "x1": -0.005, "y1": 0.005, "x2": -0.005, "y2": -0.005},
+                    ]
+                },
+            }
+
+        res = thin_ir_mapper.build_auto_ir(features, _fake_sketch, lambda _g: [])
+        self.assertIsNone(res["graph"])
+        self.assertEqual(res["verification"]["status"], "failed")
+        detail = res["verification"]["detail"]
+        self.assertNotIn("downstream_ir_draft_error", detail)
+        draft = detail.get("downstream_ir_draft")
+        self.assertIsInstance(draft, dict)
+        self.assertEqual(draft["status"], "DRAFT_REQUIRES_BASEBODY_REPLACEMENT")
+        self.assertEqual(draft["placeholder_node_ids"], ["n1"])
+        self.assertEqual(
+            [n["type"] for n in draft["graph"]["nodes"]],
+            ["__PLACEHOLDER_IMPORTED_BODY__", "sketch", "extrude"],
+        )
+        skel = detail["partial_skeleton"]
+        self.assertEqual(skel["gaps_by_type"], {"MBimport": 1})
+        self.assertEqual(skel["geometric_features_total"], 2)
+        self.assertEqual(skel["mapped_count"], 1)
+        self.assertEqual(skel["gap_count"], 1)
+
+    def test_n3_sw2026_hybrid_with_downstream_fillet_emits_draft(self) -> None:
+        features = {
+            "features": [
+                {"name": "曲面实体1", "type": "FeatSurfaceBodyFolder"},
+                {"name": "实体1", "type": "FeatSolidBodyFolder"},
+                {"name": "f_import_464394.STEP<1>", "type": "MBimport"},
+                {
+                    "name": "圆角1",
+                    "type": "Fillet",
+                    "fillet": {
+                        "radius": 0.002,
+                        "edges": [
+                            {"midpoint": [0.02, 0.0, 0.02], "kind": "line", "length": 0.03}
+                        ],
+                    },
+                },
+            ]
+        }
+
+        res = thin_ir_mapper.build_auto_ir(features, lambda _n: {}, lambda _g: [])
+        self.assertIsNone(res["graph"])
+        self.assertEqual(res["verification"]["status"], "failed")
+        detail = res["verification"]["detail"]
+        self.assertNotIn("downstream_ir_draft_error", detail)
+        draft = detail.get("downstream_ir_draft")
+        self.assertIsInstance(draft, dict)
+        self.assertEqual(draft["status"], "DRAFT_REQUIRES_BASEBODY_REPLACEMENT")
+        self.assertEqual(draft["placeholder_node_ids"], ["n1"])
+        self.assertEqual(
+            [n["type"] for n in draft["graph"]["nodes"]],
+            ["__PLACEHOLDER_IMPORTED_BODY__", "fillet"],
+        )
+
+    def test_n3_downstream_ir_draft_surfaces_error_instead_of_swallowing(self) -> None:
+        features = {
+            "features": [
+                {"name": "f_import_464394.STEP<1>", "type": "MBimport"},
+                {"name": "神秘特征1", "type": "UnknownFutureFeature"},
+                {
+                    "name": "草图1",
+                    "type": "ProfileFeature",
+                    "sketch": {"plane": {"ref": "Front Plane", "offset": 0.0}},
+                },
+                {
+                    "name": "凸台-拉伸1",
+                    "type": "Extrusion",
+                    "extrude": {"operation": "boss", "end": "blind", "depth": 0.005},
+                    "parent_sketch": "草图1",
+                },
+            ]
+        }
+
+        res = thin_ir_mapper.build_auto_ir(features, lambda _n: {}, lambda _g: [])
+        self.assertIsNone(res["graph"])
+        self.assertEqual(res["verification"]["status"], "failed")
+        detail = res["verification"]["detail"]
+        self.assertNotIn("downstream_ir_draft", detail)
+        err = detail.get("downstream_ir_draft_error")
+        self.assertIsInstance(err, dict)
+        self.assertEqual(err["reason"], "VOCABULARY_GAP")
+        self.assertIn("UnknownFutureFeature", err["message"])
+
     def test_n6_server_info_cold_start_connection_state(self) -> None:
         with mock.patch.object(server, "get_health", side_effect=RuntimeError("not started")):
             info = json.loads(server.server_info())

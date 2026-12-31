@@ -60,7 +60,30 @@ _IGNORED_TYPES = frozenset({
     "FlatPattern",
     "SketchBitmap",
     "SketchBlockDef",
+    # SW 2026 3D Interconnect system folder / container types
+    "FeatSurfaceBodyFolder",
+    "FeatSolidBodyFolder",
+    "RefAxisFtrFolder",
+    "RefPlaneFtrFolder",
+    "FeatGraphicsBodyFolder",
+    "ProfileFtrFolder",
+    "CurveFtrFolder",
 })
+
+
+def _is_ignored_feature_type(feature_type: str) -> bool:
+    """Return True for non-geometric SolidWorks system/folder/reference tree records.
+
+    Covers explicit `_IGNORED_TYPES` plus conservative `*BodyFolder` / `*FtrFolder`
+    container suffixes observed in SW 2026 3D Interconnect feature trees.
+    """
+    if not feature_type:
+        return False
+    return (
+        feature_type in _IGNORED_TYPES
+        or feature_type.endswith("BodyFolder")
+        or feature_type.endswith("FtrFolder")
+    )
 _DATUMS = {
     "Front Plane": "front",
     "Top Plane": "top",
@@ -208,8 +231,16 @@ def _build_hybrid_failure_enrichment(
                     "node_count": len(draft_graph.get("nodes") or []),
                     "graph": draft_graph,
                 }
-        except Exception:
-            pass
+        except ThinIrMappingError as exc:
+            enrichment["downstream_ir_draft_error"] = {
+                "reason": exc.reason,
+                "message": str(exc),
+            }
+        except Exception as exc:
+            enrichment["downstream_ir_draft_error"] = {
+                "reason": type(exc).__name__,
+                "message": str(exc),
+            }
 
     next_steps: list[str] = []
     if imported_features:
@@ -371,7 +402,7 @@ def map_thin_graph(
                 raise ThinIrMappingError("RESOLVER_GAP", "feature entry is not an object")
             feature_name = feature.get("name") or "<unnamed>"
             feature_type = feature.get("type") or "<missing>"
-            if feature_type in _IGNORED_TYPES:
+            if _is_ignored_feature_type(feature_type):
                 continue
             if feature_name in dead_ref_names:
                 skipped_dead_reference_features.append(f"{feature_name} ({feature_type})")
@@ -3239,7 +3270,7 @@ def build_partial_ir_skeleton(source_features: list) -> dict:
             continue
         fname = feat.get("name") or "<unnamed>"
         ftype = feat.get("type") or "<missing>"
-        if ftype in _IGNORED_TYPES:
+        if _is_ignored_feature_type(ftype):
             skipped_system += 1
             continue
         if fname in dead_ref_names:

@@ -79,6 +79,13 @@ _BOILERPLATE_FEATURE_TYPES = frozenset({
     "LightSource",
     "AmbientLight",
     "DirectionLight",
+    "FeatSurfaceBodyFolder",
+    "FeatSolidBodyFolder",
+    "RefAxisFtrFolder",
+    "RefPlaneFtrFolder",
+    "FeatGraphicsBodyFolder",
+    "ProfileFtrFolder",
+    "CurveFtrFolder",
 })
 
 _DEFAULT_CONFIG_ALIASES = frozenset({"default", "默认", "по умолчанию"})
