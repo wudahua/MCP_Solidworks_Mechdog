@@ -1531,6 +1531,16 @@ namespace SolidworksExecution.Services
                     bool maintainTangency = p?.Value<bool?>("maintain_tangency") ?? false;
                     string startTanStr = (p?.Value<string>("start_tangency") ?? "none").Trim().ToLowerInvariant();
                     string endTanStr = (p?.Value<string>("end_tangency") ?? "none").Trim().ToLowerInvariant();
+                    var solidLoftUnsupportedFaceTan = new HashSet<string>(StringComparer.Ordinal)
+                    {
+                        "tangent", "g1", "tangency_to_face", "curvature", "g2", "curvature_to_face"
+                    };
+                    if (solidLoftUnsupportedFaceTan.Contains(startTanStr) || solidLoftUnsupportedFaceTan.Contains(endTanStr))
+                    {
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "GAP_EXT_PRECONDITION_FAILED",
+                            $"extrude_feature(loft) does not support face G1/G2 continuity (start_tangency='{startTanStr}', end_tangency='{endTanStr}'); refusing to silently downgrade to swTangencyNone.");
+                    }
                     short startDefCode = startTanStr == "normal_to_profile" ? (short)1 : (startTanStr == "default" ? (short)6 : (short)0);
                     short endDefCode = endTanStr == "normal_to_profile" ? (short)1 : (endTanStr == "default" ? (short)6 : (short)0);
                     bool useDefModify = (startDefCode == 6 || endDefCode == 6);

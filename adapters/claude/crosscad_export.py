@@ -807,16 +807,91 @@ def tighten_ir_to_profile(
                     "message": f"Profile {profile} surface_revolve requires explicit non-degenerate 2D axis {{x1, y1, x2, y2}}.",
                 })
 
-        # 5e3) surface_offset (v1.3/v1.4): must be open sheet body (closed=false)
-        elif ntype == "surface_offset" and profile in ("1.3", "1.4"):
-            if node.get("closed") is True:
+        # 5e3) surface_offset: canonical 'reversed' boolean (migrate non-conflicting legacy 'reverse');
+        # v1.3/v1.4 must be open sheet body (closed=false)
+        elif ntype == "surface_offset":
+            if "reverse" in node:
+                rev_alias = node.get("reverse")
+                if not isinstance(rev_alias, bool):
+                    gaps.append({
+                        "code": "CROSSCAD_PROFILE_INVALID",
+                        "node_id": nid,
+                        "message": f"surface_offset.reverse must be a boolean (got {rev_alias!r}).",
+                    })
+                elif (
+                    "reversed" in node
+                    and isinstance(node.get("reversed"), bool)
+                    and node["reversed"] != rev_alias
+                ):
+                    gaps.append({
+                        "code": "CROSSCAD_PROFILE_INVALID",
+                        "node_id": nid,
+                        "message": (
+                            f"Conflicting surface_offset direction keys: "
+                            f"reversed={node['reversed']!r} vs reverse={rev_alias!r}."
+                        ),
+                    })
+                else:
+                    node["reversed"] = bool(node.pop("reverse"))
+            node["reversed"] = bool(node.get("reversed", False))
+            if profile in ("1.3", "1.4"):
+                if node.get("closed") is True:
+                    gaps.append({
+                        "code": "CROSSCAD_PROFILE_INVALID",
+                        "node_id": nid,
+                        "message": f"Profile {profile} surface_offset requires open sheet body (closed=false).",
+                    })
+                else:
+                    node.setdefault("closed", False)
+
+        # 5e3a) thicken: always export explicit side (SW default 'side1') to prevent cross-CAD divergence
+        elif ntype == "thicken":
+            side = node.get("side")
+            if side is None:
+                node["side"] = "side1"
+            elif side not in ("side1", "side2", "both"):
                 gaps.append({
                     "code": "CROSSCAD_PROFILE_INVALID",
                     "node_id": nid,
-                    "message": f"Profile {profile} surface_offset requires open sheet body (closed=false).",
+                    "message": f"thicken.side must be one of ['side1', 'side2', 'both'] (got {side!r}).",
                 })
-            else:
-                node.setdefault("closed", False)
+
+        # 5e3a2) loft / surface_loft / surface_fill: fail closed on uncalibrated cross-CAD G1/G2 continuity
+        elif ntype in ("loft", "surface_loft", "surface_fill"):
+            _cont_keys = (
+                "continuity",
+                "start_continuity",
+                "end_continuity",
+                "boundary_continuity",
+                "tangency",
+                "start_tangency",
+                "end_tangency",
+            )
+            _trivial_cont = {"", "none", "free", "g0", "position"}
+
+            def _has_uncal_cont(val: Any) -> bool:
+                if val is None or val is False:
+                    return False
+                if val is True:
+                    return True
+                if isinstance(val, str):
+                    return val.strip().lower() not in _trivial_cont
+                if isinstance(val, list):
+                    return any(_has_uncal_cont(x) for x in val)
+                if isinstance(val, dict):
+                    return any(_has_uncal_cont(v) for v in val.values())
+                return True
+
+            for ckey in _cont_keys:
+                if ckey in node and _has_uncal_cont(node[ckey]):
+                    gaps.append({
+                        "code": "GAP_EXT_PRECONDITION_FAILED",
+                        "node_id": nid,
+                        "message": (
+                            f"Profile {profile} has not calibrated cross-CAD G1/G2 continuity "
+                            f"on '{ntype}.{ckey}' ({node[ckey]!r}); fail closed instead of downgrading."
+                        ),
+                    })
 
         # 5e3b) draft Layer 0 -> Layer 1 (v1.3 / v1.4 RFC-001 canonical fields)
         elif ntype == "draft" and profile in ("1.3", "1.4"):

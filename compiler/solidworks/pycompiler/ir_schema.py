@@ -650,6 +650,32 @@ def normalize_crosscad_ir(graph):
     return out
 
 
+_CROSSCAD_CONTINUITY_KEYS = (
+    "continuity",
+    "start_continuity",
+    "end_continuity",
+    "boundary_continuity",
+    "tangency",
+    "start_tangency",
+    "end_tangency",
+)
+_TRIVIAL_CONTINUITY_VALUES = frozenset({"", "none", "free", "g0", "position"})
+
+
+def _requests_uncalibrated_continuity(val):
+    if val is None or val is False:
+        return False
+    if val is True:
+        return True
+    if isinstance(val, str):
+        return val.strip().lower() not in _TRIVIAL_CONTINUITY_VALUES
+    if isinstance(val, list):
+        return any(_requests_uncalibrated_continuity(x) for x in val)
+    if isinstance(val, dict):
+        return any(_requests_uncalibrated_continuity(v) for v in val.values())
+    return True
+
+
 def validate(graph, *, require_sketch_frame=False, doc_registry=None):
     """Return a list of human-readable error strings ([] == structurally valid)."""
     if not isinstance(graph, dict):
@@ -675,7 +701,42 @@ def validate(graph, *, require_sketch_frame=False, doc_registry=None):
                 % (raw_sv, sorted(SUPPORTED_EXTERNAL_SCHEMAS))
             )
 
-    is_crosscad_v13 = (raw_sv == "crosscad-ir/1.3")
+    is_crosscad_raw = isinstance(raw_sv, str) and raw_sv.startswith("crosscad-ir/")
+    is_crosscad_v13 = raw_sv in ("crosscad-ir/1.3", "crosscad-ir/1.4")
+    # Validate raw CrossCAD-IR surface guardrails before normalization masks invalid inputs.
+    if is_crosscad_raw and isinstance(graph.get("nodes"), list):
+        for _ri, _rn in enumerate(graph["nodes"]):
+            if not isinstance(_rn, dict):
+                continue
+            _rt = _rn.get("type")
+            _rlbl = "nodes[%d] (%s '%s')" % (_ri, _rt, _rn.get("id"))
+            if _rt == "surface_offset" and "reverse" in _rn:
+                _rev_alias = _rn.get("reverse")
+                if not isinstance(_rev_alias, bool):
+                    errors.append(
+                        "%s: CROSSCAD_PROFILE_INVALID — surface_offset.reverse must be a boolean (got %r)."
+                        % (_rlbl, _rev_alias)
+                    )
+                elif "reversed" in _rn and isinstance(_rn.get("reversed"), bool) and _rn["reversed"] != _rev_alias:
+                    errors.append(
+                        "%s: CROSSCAD_PROFILE_INVALID — Conflicting surface_offset direction keys: "
+                        "reversed=%r disagrees with legacy reverse=%r."
+                        % (_rlbl, _rn["reversed"], _rev_alias)
+                    )
+                elif is_crosscad_v13:
+                    errors.append(
+                        "%s: CROSSCAD_PROFILE_INVALID — Profile 1.3/1.4 surface_offset forbids legacy 'reverse'; "
+                        "use canonical 'reversed'."
+                        % _rlbl
+                    )
+            elif _rt in ("loft", "surface_loft", "surface_fill"):
+                for _ck in _CROSSCAD_CONTINUITY_KEYS:
+                    if _ck in _rn and _requests_uncalibrated_continuity(_rn[_ck]):
+                        errors.append(
+                            "%s: GAP_EXT_PRECONDITION_FAILED — Layer 1 '%s.%s' requests uncalibrated cross-CAD "
+                            "G1/G2 continuity (%r); fail-closed rather than silently downgrading."
+                            % (_rlbl, _rt, _ck, _rn[_ck])
+                        )
     # Validate Profile 1.3 strict node rules on RAW fields before normalization masks invalid inputs.
     if is_crosscad_v13 and isinstance(graph.get("nodes"), list):
         for _ri, _rn in enumerate(graph["nodes"]):
@@ -742,7 +803,7 @@ def validate(graph, *, require_sketch_frame=False, doc_registry=None):
 
     graph = normalize_crosscad_ir(graph)
     is_crosscad = isinstance(raw_sv, str) and raw_sv.startswith("crosscad-ir/")
-    is_crosscad_v12 = raw_sv in ("crosscad-ir/1.2", "crosscad-ir/1.3")
+    is_crosscad_v12 = raw_sv in ("crosscad-ir/1.2", "crosscad-ir/1.3", "crosscad-ir/1.4")
 
     if graph.get("units") != "meters":
         errors.append("units must be 'meters' (got %r)." % graph.get("units"))

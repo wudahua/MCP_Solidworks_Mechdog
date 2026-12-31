@@ -1315,11 +1315,30 @@ namespace SolidworksExecution.Services
                     bool maintainTangency = p?.Value<bool?>("maintain_tangency") ?? false;
                     string startTanStr = (p?.Value<string>("start_tangency") ?? "none").Trim().ToLowerInvariant();
                     string endTanStr = (p?.Value<string>("end_tangency") ?? "none").Trim().ToLowerInvariant();
+                    var loftUnsupportedValues = new HashSet<string>(StringComparer.Ordinal) { "curvature", "g2", "curvature_to_face", "default" };
+                    var loftSupportedValues = new HashSet<string>(StringComparer.Ordinal)
+                    {
+                        "", "none", "g0", "free", "position",
+                        "normal_to_profile", "direction_vector",
+                        "tangent", "g1", "all_faces", "tangency_to_face"
+                    };
+                    if (loftUnsupportedValues.Contains(startTanStr) || loftUnsupportedValues.Contains(endTanStr))
+                    {
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "GAP_EXT_PRECONDITION_FAILED",
+                            $"surface_feature(loft) does not support G2/curvature/default continuity via InsertLoftRefSurface2 (start_tangency='{startTanStr}', end_tangency='{endTanStr}'); refusing to silently downgrade.");
+                    }
+                    if (!loftSupportedValues.Contains(startTanStr) || !loftSupportedValues.Contains(endTanStr))
+                    {
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "INVALID_PARAMETER",
+                            $"surface_feature(loft) received unrecognized tangency value (start_tangency='{startTanStr}', end_tangency='{endTanStr}').");
+                    }
                     Func<string, short> mapLoftTan = s =>
                     {
                         if (s == "normal_to_profile") return (short)swTangencyType_e.swTangencyNormalToProfile;
                         if (s == "direction_vector") return (short)swTangencyType_e.swTangencyDirectionVector;
-                        if (s == "tangent" || s == "g1" || s == "all_faces" || s == "curvature" || s == "g2")
+                        if (s == "tangent" || s == "g1" || s == "all_faces" || s == "tangency_to_face")
                             return (short)swTangencyType_e.swTangencyAllFaces;
                         return (short)swTangencyType_e.swTangencyNone;
                     };
@@ -3479,25 +3498,51 @@ namespace SolidworksExecution.Services
                     double endTanLen = p?.Value<double?>("end_tangent_length") ?? 1.0;
                     double startDraftRad = (p?.Value<double?>("start_draft_angle_deg") ?? 0.0) * Math.PI / 180.0;
                     double endDraftRad = (p?.Value<double?>("end_draft_angle_deg") ?? 0.0) * Math.PI / 180.0;
+                    var boundarySupportedValues = new HashSet<string>(StringComparer.Ordinal)
+                    {
+                        "", "none", "g0", "free", "position",
+                        "normal_to_profile", "direction_vector",
+                        "tangent", "g1", "tangency_to_face",
+                        "curvature", "g2", "curvature_to_face"
+                    };
+                    if (!boundarySupportedValues.Contains(startTanStr) || !boundarySupportedValues.Contains(endTanStr))
+                    {
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "INVALID_PARAMETER",
+                            $"surface_feature(boundary) received unrecognized tangency value (start_tangency='{startTanStr}', end_tangency='{endTanStr}').");
+                    }
                     Func<string, short> mapBoundTan = s =>
                     {
                         if (s == "normal_to_profile") return (short)swBoundaryBossTangencyType_e.swBoundaryBossTangency_NormalToProfile;
                         if (s == "direction_vector") return (short)swBoundaryBossTangencyType_e.swBoundaryBossTangency_DirectionVector;
-                        if (s == "tangent" || s == "g1") return (short)swBoundaryBossTangencyType_e.swBoundaryBossTangency_TangencyToFace;
-                        if (s == "curvature" || s == "g2") return (short)swBoundaryBossTangencyType_e.swBoundaryBossTangency_CurvatureToFace;
+                        if (s == "tangent" || s == "g1" || s == "tangency_to_face") return (short)swBoundaryBossTangencyType_e.swBoundaryBossTangency_TangencyToFace;
+                        if (s == "curvature" || s == "g2" || s == "curvature_to_face") return (short)swBoundaryBossTangencyType_e.swBoundaryBossTangency_CurvatureToFace;
                         return (short)swBoundaryBossTangencyType_e.swBoundaryBossTangency_None;
                     };
                     short bStartTan = mapBoundTan(startTanStr);
                     short bEndTan = mapBoundTan(endTanStr);
+                    bool hasExplicitBoundaryContinuity = (bStartTan != 0 || bEndTan != 0);
                     if (bStartTan != 0)
                     {
                         try { featureMgr.SetNetBlendCurveData(0, 0, bStartTan, startDraftRad, startTanLen, false); }
-                        catch (Exception exTan) { ExecLog.Write($"boundary: SetNetBlendCurveData(start={startTanStr}) warning: {exTan.Message}"); }
+                        catch (Exception exTan)
+                        {
+                            ExecLog.Write($"boundary: SetNetBlendCurveData(start={startTanStr}) error: {exTan.Message}");
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "GAP_EXT_PRECONDITION_FAILED",
+                                $"surface_feature(boundary) SetNetBlendCurveData(start='{startTanStr}', code={bStartTan}) failed: {exTan.Message}");
+                        }
                     }
                     if (bEndTan != 0)
                     {
                         try { featureMgr.SetNetBlendCurveData(0, (short)(totalDir1 - 1), bEndTan, endDraftRad, endTanLen, false); }
-                        catch (Exception exTan) { ExecLog.Write($"boundary: SetNetBlendCurveData(end={endTanStr}) warning: {exTan.Message}"); }
+                        catch (Exception exTan)
+                        {
+                            ExecLog.Write($"boundary: SetNetBlendCurveData(end={endTanStr}) error: {exTan.Message}");
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "GAP_EXT_PRECONDITION_FAILED",
+                                $"surface_feature(boundary) SetNetBlendCurveData(end='{endTanStr}', code={bEndTan}) failed: {exTan.Message}");
+                        }
                     }
 
                     // Safe non-crashing NetBlend surface call (all unused enum/thickness params = 0);
@@ -3548,6 +3593,12 @@ namespace SolidworksExecution.Services
                         IFeature afterNb = GetLastTopLevelFeature(modelDoc);
                         if (isValidNewBoundaryFeat(afterNb))
                             createdFeat = afterNb;
+                    }
+                    if (createdFeat == null && hasExplicitBoundaryContinuity)
+                    {
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "GAP_EXT_PRECONDITION_FAILED",
+                            $"surface_feature(boundary) InsertNetBlend2 failed under explicit continuity constraints (start_tangency='{startTanStr}', end_tangency='{endTanStr}'); refusing to silently fall back to InsertLoftRefSurface2.");
                     }
                     // v0.35.0: When >=3 Direction-1 profile sketches (including mixed 3D + 2D sketches, e.g. PS5 n54 cheek
                     // Boundary-Surface8) were listed in feature-creation order instead of monotonic spatial cross-section

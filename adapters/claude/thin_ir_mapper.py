@@ -1556,8 +1556,7 @@ def _surface_offset_node(feature: dict, block: dict, feature_name_to_id: dict[st
         node["surface"] = sid
     if f_anchors:
         node["face_anchors"] = f_anchors
-    if block.get("flip") is True:
-        node["reversed"] = True
+    node["reversed"] = bool(block.get("flip") is True)
     return node
 
 
@@ -2311,8 +2310,7 @@ def _thicken_node(feature: dict, block: dict, feature_name_to_id: dict[str, str]
     if not sid:
         raise ThinIrMappingError("RESOLVER_GAP", f"{name}: thicken lacks mapped parent surface node (parents={pfs})")
     node = {"type": "thicken", "surface": sid, "thickness": float(th)}
-    if block.get("side") in ("side1", "side2", "both"):
-        node["side"] = block["side"]
+    node["side"] = block["side"] if block.get("side") in ("side1", "side2", "both") else "side1"
     if block.get("fill_volume") is True:
         node["fill_volume"] = True
     if block.get("merge_result") is False:
