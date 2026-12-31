@@ -288,6 +288,10 @@ COMMANDS: list[tuple[str, list[str]]] = [
         "surface_p0_p1_guards_v0354",
         [str(ROOT / "adapters/claude/tests/test_v0354_surface_p0_guards.py")],
     ),
+    (
+        "sw2026_watering_can_fixes_v0355",
+        [str(ROOT / "adapters/claude/tests/test_v0355_sw2026_watering_can_fixes.py")],
+    ),
 ]
 
 

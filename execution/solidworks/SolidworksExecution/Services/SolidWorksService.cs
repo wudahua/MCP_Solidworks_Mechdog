@@ -1178,6 +1178,135 @@ namespace SolidworksExecution.Services
             return clicked;
         }
 
+        // v0.35.5 (P7): PID-based modal error dialog guard for COM surface operations (e.g. PreTrimSurface /
+        // PostTrimSurface). Immune to SW2026 Afx:... vs SW2024 wndclass_desktop main window class differences.
+        // STRICT safety exclusion: never clicks Save prompts or any dialog offering Yes/IDYES=6.
+        private static List<string> ModalErrorGuardInvoke(System.Action action)
+        {
+            var dismissed = new List<string>();
+            var sync = new object();
+            using (var stopEvt = new System.Threading.ManualResetEventSlim(false))
+            {
+                var th = new System.Threading.Thread(() =>
+                {
+                    var sw = System.Diagnostics.Stopwatch.StartNew();
+                    while (!stopEvt.IsSet && sw.ElapsedMilliseconds < 120000)
+                    {
+                        try
+                        {
+                            var local = new List<string>();
+                            int n = ModalErrorGuardScanAndDismissOnce(local);
+                            if (n > 0) { lock (sync) { dismissed.AddRange(local); } }
+                        }
+                        catch { }
+                        stopEvt.Wait(200);
+                    }
+                });
+                th.IsBackground = true;
+                th.Start();
+                try { action(); }
+                finally
+                {
+                    stopEvt.Set();
+                    try { th.Join(2000); } catch { }
+                }
+            }
+            lock (sync) { return new List<string>(dismissed); }
+        }
+
+        private static int ModalErrorGuardScanAndDismissOnce(List<string> dismissed)
+        {
+            int count = 0;
+            try
+            {
+                var pids = new HashSet<int>(Process.GetProcessesByName("SLDWORKS").Select(p => p.Id));
+                if (pids.Count == 0) return 0;
+                var dlgHandles = new List<IntPtr>();
+                CloseGuardEnumProc topCb = (hWnd, lParam) =>
+                {
+                    try
+                    {
+                        if (!CloseGuardIsWindowVisible(hWnd)) return true;
+                        uint pid;
+                        CloseGuardGetWindowThreadProcessId(hWnd, out pid);
+                        if (!pids.Contains((int)pid)) return true;
+                        var cls = new System.Text.StringBuilder(64);
+                        CloseGuardGetClassName(hWnd, cls, cls.Capacity);
+                        if (cls.ToString() == "#32770") dlgHandles.Add(hWnd);
+                    }
+                    catch { }
+                    return true;
+                };
+                CloseGuardEnumWindows(topCb, IntPtr.Zero);
+                GC.KeepAlive(topCb);
+
+                foreach (var d in dlgHandles)
+                {
+                    var titleBuf = new System.Text.StringBuilder(256);
+                    try { CloseGuardGetWindowText(d, titleBuf, titleBuf.Capacity); } catch { }
+                    string title = (titleBuf.ToString() ?? "").Trim();
+                    var statics = new List<string>();
+                    var safeBtns = new List<IntPtr>();
+                    bool hasYesBtn = false;
+                    CloseGuardEnumProc childCb = (ch, lParam) =>
+                    {
+                        try
+                        {
+                            var cls = new System.Text.StringBuilder(64);
+                            CloseGuardGetClassName(ch, cls, cls.Capacity);
+                            var txt = new System.Text.StringBuilder(512);
+                            CloseGuardGetWindowText(ch, txt, txt.Capacity);
+                            string s = (txt.ToString() ?? "").Trim();
+                            if (cls.ToString() == "Static" && !string.IsNullOrEmpty(s))
+                            {
+                                statics.Add(s);
+                            }
+                            else if (cls.ToString() == "Button")
+                            {
+                                int id = CloseGuardGetDlgCtrlID(ch);
+                                if (id == 6 || s.StartsWith("是") || s.StartsWith("Yes", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    hasYesBtn = true;
+                                }
+                                else if (id == 1 || id == 2
+                                    || s.StartsWith("确定")
+                                    || s.StartsWith("OK", StringComparison.OrdinalIgnoreCase)
+                                    || s.StartsWith("关闭")
+                                    || s.StartsWith("Close", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    safeBtns.Add(ch);
+                                }
+                            }
+                        }
+                        catch { }
+                        return true;
+                    };
+                    CloseGuardEnumChildWindows(d, childCb, IntPtr.Zero);
+                    GC.KeepAlive(childCb);
+
+                    string joined = string.Join(" | ", statics);
+                    bool isSave = joined.Contains("保存改变") || joined.Contains("保存更改")
+                        || joined.Contains("Save changes") || joined.Contains("是否保存");
+                    if (isSave || hasYesBtn) continue;
+
+                    IntPtr outRes;
+                    bool closed = false;
+                    if (safeBtns.Count > 0)
+                        closed = CloseGuardSendMessageTimeout(safeBtns[0], 0x00F5, IntPtr.Zero, IntPtr.Zero, 0x0002, 1500, out outRes);
+                    if (!closed)
+                        closed = CloseGuardSendMessageTimeout(d, 0x0010, IntPtr.Zero, IntPtr.Zero, 0x0002, 1500, out outRes);
+                    if (closed)
+                    {
+                        count++;
+                        if (joined.Length > 400) joined = joined.Substring(0, 400);
+                        dismissed?.Add($"[{title}] {joined}");
+                    }
+                }
+            }
+            catch { }
+            return count;
+        }
+
         private delegate bool CloseGuardEnumProc(IntPtr hWnd, IntPtr lParam);
         [DllImport("user32.dll", EntryPoint = "EnumWindows")] private static extern bool CloseGuardEnumWindows(CloseGuardEnumProc lpEnumFunc, IntPtr lParam);
         [DllImport("user32.dll", EntryPoint = "EnumChildWindows")] private static extern bool CloseGuardEnumChildWindows(IntPtr hWndParent, CloseGuardEnumProc lpEnumFunc, IntPtr lParam);

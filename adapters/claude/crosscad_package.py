@@ -30,6 +30,19 @@ from pycompiler import ir_schema  # noqa: E402
 PACKAGE_SCHEMA_VERSION = "crosscad-package/1"
 IR_SCHEMA_VERSION = "crosscad-ir/1.0"
 
+
+def _read_repo_version() -> str:
+    """Read repo VERSION file so emitted package manifests never carry a stale generator version."""
+    vpath = os.path.join(_REPO_ROOT, "VERSION")
+    try:
+        with open(vpath, "r", encoding="utf-8") as fh:
+            ver = fh.read().strip()
+            if ver:
+                return ver
+    except OSError:
+        pass
+    return "0.35.4"
+
 # §6.1 tier classification for compatibility.json preflight report
 NODE_TIERS: dict[str, str] = {
     "sketch": "Core",
@@ -216,7 +229,7 @@ def export_crosscad_package(
     parts: list[dict[str, Any]] | None = None,
     assemblies: list[dict[str, Any]] | None = None,
     source_version: str = "",
-    generator_version: str = "0.29.0",
+    generator_version: str = "",
     profile: str = "1.0",
     allow_partial: bool = False,
     strict_profile: bool = False,
@@ -237,6 +250,7 @@ def export_crosscad_package(
     out_root = os.path.abspath(output_dir)
     os.makedirs(out_root, exist_ok=True)
     target_ir_schema = f"crosscad-ir/{profile}"
+    gen_ver = (generator_version or "").strip() or _read_repo_version()
     use_tightener = bool(strict_profile or profile in ("1.1", "1.2", "1.3", "1.4"))
     skipped_parts: list[dict[str, Any]] = []
 
@@ -327,7 +341,7 @@ def export_crosscad_package(
         ir_graph = copy.deepcopy(item.get("ir") or ((art.get("ir") or {}).get("graph") if art else None))
         if not isinstance(ir_graph, dict) or not ir_graph.get("nodes"):
             raise ValueError(f"Assembly '{src_name}' has no executable IR graph to export.")
-        ir_graph["schema_version"] = IR_SCHEMA_VERSION
+        ir_graph["schema_version"] = target_ir_schema
         ir_graph["units"] = "meters"
         ir_graph["document_type"] = "assembly"
 
@@ -375,12 +389,12 @@ def export_crosscad_package(
 
     manifest = {
         "package_schema": PACKAGE_SCHEMA_VERSION,
-        "ir_schema": IR_SCHEMA_VERSION,
+        "ir_schema": target_ir_schema,
         "source_cad": "solidworks",
         "source_version": source_version,
         "units": "meters",
         "generated_utc": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "generator": f"MCP_Solidworks_Mechdog/{generator_version}",
+        "generator": f"MCP_Solidworks_Mechdog/{gen_ver}",
         "parts": part_records,
         "assemblies": asm_records,
         "build_order": build_order,

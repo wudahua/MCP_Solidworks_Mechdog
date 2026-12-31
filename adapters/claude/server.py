@@ -4740,31 +4740,46 @@ def save_analysis(file_path: str, auto_exit_sketch: bool = True, recursive: bool
              or os.path.splitext(f)[0].lower().startswith(stem + " "))
     )
 
-    # v0.9.17: Extract material name from MaterialFolder feature + density from mass_properties.
-    mat_name = None
-    if isinstance(features, dict) and isinstance(features.get("features"), list):
+    # v0.35.5 (P4): Prefer authoritative GetMaterialPropertyName2 from mass_properties, falling back to MaterialFolder.
+    def _clean_material_name(raw_val: object) -> str | None:
+        raw_m = str(raw_val or "").strip()
+        if not raw_m:
+            return None
+        low_m = raw_m.lower()
+        if any(tok in low_m for tok in ("<not specified>", "<未指定>", "not specified", "未指定")):
+            return None
+        return raw_m
+
+    mat_name = _clean_material_name(mass_kv.get("material_name"))
+    mat_source = "GetMaterialPropertyName2+mass_properties" if mat_name is not None else "mass_properties_density"
+    if mat_name is None and isinstance(features, dict) and isinstance(features.get("features"), list):
         for fitem in features["features"]:
             if isinstance(fitem, dict) and fitem.get("type") == "MaterialFolder":
-                raw_m = str(fitem.get("name") or "").strip()
-                low_m = raw_m.lower()
-                if raw_m and not any(tok in low_m for tok in ("<not specified>", "<未指定>", "not specified", "未指定")):
-                    mat_name = raw_m
+                cand = _clean_material_name(fitem.get("name"))
+                if cand is not None:
+                    mat_name = cand
+                    mat_source = "MaterialFolder+mass_properties"
                 break
+    mat_db = str(mass_kv.get("material_database") or "").strip() or None
     recipe_material = None
     if mat_name is not None or mass.get("density_kg_m3") is not None:
         recipe_material = {
             "name": mat_name,
+            "assigned": bool(mat_name),
             "density_kg_m3": mass.get("density_kg_m3"),
-            "source": "MaterialFolder+mass_properties" if mat_name else "mass_properties_density",
+            "source": mat_source,
         }
+        if mat_db:
+            recipe_material["database"] = mat_db
 
+    features_extracted = isinstance(features, dict) and isinstance(features.get("features"), list)
     recipe_obj = {
         "features": features,
         "mass_properties": mass,
         "geometry": geometry,
         "bbox": bbox_dict,
         "material": recipe_material,
-        "equations": [],
+        "equations": merged_equations,
     }
     vs_state = (verify_resp.get("cadState") or {}) if isinstance(verify_resp, dict) else {}
 
@@ -4810,12 +4825,12 @@ def save_analysis(file_path: str, auto_exit_sketch: bool = True, recursive: bool
             "geometry": _op_meta(geometry_resp),
         },
         "field_status": {
-            "features": "EXTRACTED" if isinstance(features, dict) and isinstance(features.get("features"), list) else "FAILED",
+            "features": "EXTRACTED" if features_extracted else "FAILED",
             "mass_properties": "EXTRACTED" if mass.get("volume_m3") is not None and mass.get("surface_area_m2") is not None else "UNKNOWN",
             "geometry": "EXTRACTED" if geometry.get("bodies") is not None else "UNKNOWN",
             "bounding_box": "EXTRACTED" if bbox_dict is not None else "NOT_EXTRACTED",
             "material": "EXTRACTED" if recipe_material is not None else "NOT_EXTRACTED",
-            "equations": "NOT_EXTRACTED",
+            "equations": "EXTRACTED" if features_extracted else "NOT_EXTRACTED",
         },
         "snapshot_sha256": snap_digest,
     }
@@ -4836,7 +4851,7 @@ def save_analysis(file_path: str, auto_exit_sketch: bool = True, recursive: bool
         "parameters": parameters,
         "ir": auto_ir,
         "relationships": {"drawings": drawings, "category": None, "cluster_signals": {}},
-        "notes": notes + (["material/equations extraction pending refinement"] if bbox_dict is not None else ["bbox/material/equations extraction pending refinement (A2 live pass)"]),
+        "notes": notes + ([] if bbox_dict is not None else ["bbox extraction unavailable"]),
     }
 
     out_dir = _artifact_dir_for(folder)
@@ -5065,6 +5080,7 @@ def rebuild_from_ir(
     discard_on_failure: bool = False,
     allow_unverified: bool = True,
     sync_material_density: bool = False,
+    allow_partial: bool = False,
 ) -> str:
     """Rebuild a part from its analysis artifact's Feature Graph IR — the verification half of
     the round-trip ("the LLM proposes, the round-trip decides", IR-ADR-006). Reads
@@ -5074,6 +5090,10 @@ def rebuild_from_ir(
     fresh_document (default True): open a NEW blank part first — the normal round-trip flow
         (rebuild fresh, then compare_parts against the original). Pass False only if you have
         already prepared the target document yourself.
+
+    allow_partial (default False): keeps rebuild strictly fail-closed when `ir.graph` is null;
+        when True, executes `ir.verification.detail.partial_graph` (if present and schema-valid)
+        and appends explicit `WARNING=PARTIAL_GRAPH_EXECUTED` with gap count and reason.
 
     The rebuild reproduces the part AS-ANALYZED. If the source file changed since the artifact
     was written (hash mismatch) the result carries source_stale=true — re-run save_analysis and
@@ -5143,13 +5163,31 @@ def rebuild_from_ir(
     ir = artifact.get("ir") or {}
     graph = ir.get("graph")
     ir_ver_status = (ir.get("verification") or {}).get("status") or ir.get("status") or "unverified"
+    executed_partial = False
+    partial_gap_count = 0
+    partial_reason = ""
     if not isinstance(graph, dict) or not graph.get("nodes"):
-        status = (ir.get("verification") or {}).get("status")
-        reason = ((ir.get("verification") or {}).get("detail") or {}).get("reason")
-        _fail(f"FAILED | NO_IR_GRAPH | the artifact carries no executable ir.graph"
-              f"{f' (verification: {status} | {reason})' if status else ''} — inspect "
-              f"ir.verification.detail; graphs outside the deterministic thin slice still require "
-              f"the AI/IR pass per cad-planner/recipe.md")
+        ver = ir.get("verification") or {}
+        det = ver.get("detail") or {}
+        status = ver.get("status")
+        reason = det.get("reason")
+        pgraph = det.get("partial_graph")
+        if allow_partial and isinstance(pgraph, dict) and pgraph.get("nodes"):
+            graph = pgraph
+            executed_partial = True
+            partial_gap_count = len((det.get("partial_skeleton") or {}).get("gaps") or det.get("missing") or [])
+            partial_reason = str(reason or "PARTIAL_GRAPH")
+            val_errs = _ir_validation_errors(graph)
+            if val_errs:
+                _fail("FAILED | VALIDATION_FAILED | " + "; ".join(val_errs) + " | partial_graph validation failed; no execution performed")
+        else:
+            partial_hint = ""
+            if isinstance(pgraph, dict) and pgraph.get("nodes"):
+                partial_hint = f" | partial_graph_nodes={len(pgraph['nodes'])} (pass allow_partial=True to execute mapped prefix)"
+            _fail(f"FAILED | NO_IR_GRAPH | the artifact carries no executable ir.graph"
+                  f"{f' (verification: {status} | {reason})' if status else ''}{partial_hint} — inspect "
+                  f"ir.verification.detail; graphs outside the deterministic thin slice still require "
+                  f"the AI/IR pass per cad-planner/recipe.md")
     if not allow_unverified and ir_ver_status != "verified":
         _fail(f"FAILED | UNVERIFIED_IR_BLOCKED | ir_verification_status={ir_ver_status} (pass allow_unverified=True to override)")
 
@@ -5196,7 +5234,9 @@ def rebuild_from_ir(
         _fail(text)
     unver_warn = " | WARNING=UNVERIFIED_IR" if ir_ver_status != "verified" else ""
     partial_warn = ""
-    if ir_ver_status == "partial" or ((ir.get("verification") or {}).get("detail") or {}).get("partial_nodes"):
+    if executed_partial:
+        partial_warn = f" | WARNING=PARTIAL_GRAPH_EXECUTED | partial_gaps={partial_gap_count} | partial_reason={partial_reason}"
+    elif ir_ver_status == "partial" or ((ir.get("verification") or {}).get("detail") or {}).get("partial_nodes"):
         partial_warn = " | WARNING=PARTIAL_GRAPH_EXECUTED"
     return text + f" | artifact={os.path.basename(path)} | ir_verification_status={ir_ver_status}{unver_warn}{partial_warn}{source_stale}"
 

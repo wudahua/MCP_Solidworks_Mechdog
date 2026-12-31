@@ -7857,11 +7857,20 @@ namespace SolidworksExecution.Services
 
                     var preSheetBodies = partDoc?.GetBodies2((int)swBodyType_e.swSheetBody, true) as object[];
                     ExecLog.Write($"trim: calling PreTrimSurface(mutual={mutual}, keep={keepPicked}, removeParam={removePickedParam}, visSheets={(preSheetBodies?.Length ?? 0)})");
-                    bool preOk = featureMgr.PreTrimSurface(mutual, false, false, removePickedParam);
+                    bool preOk = false;
+                    var preDismissed = ModalErrorGuardInvoke(() =>
+                    {
+                        preOk = featureMgr.PreTrimSurface(mutual, false, false, removePickedParam);
+                    });
+                    if (preDismissed.Count > 0)
+                        ExecLog.Write($"trim: PreTrimSurface dismissed modal_dialogs=[{string.Join("; ", preDismissed)}]");
                     ExecLog.Write($"trim: PreTrimSurface(mutual={mutual}, removeParam={removePickedParam}) -> {preOk}");
                     if (!preOk)
+                    {
+                        string dlgSuffix = preDismissed.Count > 0 ? $" modal_dialogs=[{string.Join("; ", preDismissed)}]" : "";
                         return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                            "SURFACE_FINISH_FAILED", "PreTrimSurface returned false. Verify trim_tool intersects the target surface.");
+                            "SURFACE_FINISH_FAILED", $"PreTrimSurface returned false. Verify trim_tool intersects the target surface.{dlgSuffix}");
+                    }
 
                     // Collect temporary pre-trimmed piece bodies produced by PreTrimSurface.
                     var prePieces = new List<IBody2>();
@@ -7941,6 +7950,7 @@ namespace SolidworksExecution.Services
                         }
                         var selectedBodies = new List<IBody2>();
                         var selectedFaces = new List<IFace2>();
+                        var selectedInteriorPts = new List<double[]>();
                         var selectedPickBaselineDists = new List<double>();
                         foreach (var tok in ptsArr)
                         {
@@ -7954,6 +7964,7 @@ namespace SolidworksExecution.Services
 
                             bool selPiece = false;
                             double pickBaselineDist = double.MaxValue;
+                            double[] interiorPt = new[] { px, py, pz };
                             if (prePieces.Count > 0)
                             {
                                 double bestDist = double.MaxValue;
@@ -8071,6 +8082,8 @@ namespace SolidworksExecution.Services
                                 }
                                 ExecLog.Write($"trim: winner bestDist={bestDist:G5} bestFaceArea={bestArea:G5} winnerFaces={(bestBody?.GetFaceCount() ?? -1)}");
                                 pickBaselineDist = bestDist;
+                                if (bestFace != null)
+                                    interiorPt = ComputeFaceInteriorPoint(bestFace) ?? new[] { px, py, pz };
                                 if (bestBody != null)
                                 {
                                     // Deduplicate: multiple pick_points on the same connected pre-trimmed IBody2
@@ -8087,6 +8100,9 @@ namespace SolidworksExecution.Services
                                         selPiece = bestBody.Select2(true, trimSd);
                                         if (!selPiece && bestFace != null)
                                             selPiece = ((IEntity)bestFace).Select4(true, trimSd);
+                                        if (!selPiece)
+                                            selPiece = modelDoc.Extension.SelectByID2(
+                                                "", "SURFACEBODY", interiorPt[0], interiorPt[1], interiorPt[2], true, 2, null, 0);
                                         if (selPiece)
                                         {
                                             selectedBodies.Add(bestBody);
@@ -8110,6 +8126,7 @@ namespace SolidworksExecution.Services
                                     "FACE_NOT_FOUND", $"No pre-trimmed surface piece found at pick_point ({px}, {py}, {pz}).");
                             }
                             pickedCount++;
+                            selectedInteriorPts.Add(interiorPt);
                             selectedPickBaselineDists.Add(pickBaselineDist);
                         }
                         if (pickedCount == 0 && prePieces.Count == 0)
@@ -8118,7 +8135,14 @@ namespace SolidworksExecution.Services
                             createdFeat = null; // Let Fallback 4/5 (SplitLine+DeleteFace[+Knit]) attempt the trim!
                         }
                         else
-                        createdFeat = featureMgr.PostTrimSurface(sewSurface) as IFeature;
+                        {
+                            var postDismissed = ModalErrorGuardInvoke(() =>
+                            {
+                                createdFeat = featureMgr.PostTrimSurface(sewSurface) as IFeature;
+                            });
+                            if (postDismissed.Count > 0)
+                                ExecLog.Write($"trim: PostTrimSurface dismissed modal_dialogs=[{string.Join("; ", postDismissed)}]");
+                        }
                         // Fallback 1: face-entity selection at mark=2 (used by some closed-loop / surface-on-surface trims).
                         if (createdFeat == null && selectedFaces.Count > 0)
                         {
@@ -8126,6 +8150,27 @@ namespace SolidworksExecution.Services
                                 (selectedFaces[fi] as IEntity)?.Select4(true, trimSd);
                             createdFeat = featureMgr.PostTrimSurface(sewSurface) as IFeature;
                             ExecLog.Write($"trim: PostTrimSurface fallback1 (mark=2 faces) -> {(createdFeat == null ? "NULL" : createdFeat.Name)}");
+                        }
+                        // Fallback 1b (v0.35.5 / P6): SW2026 temporary GetPreTrimmedBodies may refuse Select2; pick interior point as SURFACEBODY mark=2.
+                        if (createdFeat == null && selectedInteriorPts.Count > 0)
+                        {
+                            int sbpHits = 0;
+                            for (int ii = 0; ii < selectedInteriorPts.Count; ii++)
+                            {
+                                var ip = selectedInteriorPts[ii];
+                                if (modelDoc.Extension.SelectByID2("", "SURFACEBODY", ip[0], ip[1], ip[2], true, 2, null, 0))
+                                    sbpHits++;
+                            }
+                            if (sbpHits > 0)
+                            {
+                                var fb1bDismissed = ModalErrorGuardInvoke(() =>
+                                {
+                                    createdFeat = featureMgr.PostTrimSurface(sewSurface) as IFeature;
+                                });
+                                if (fb1bDismissed.Count > 0)
+                                    ExecLog.Write($"trim: PostTrimSurface fallback1b dismissed modal_dialogs=[{string.Join("; ", fb1bDismissed)}]");
+                            }
+                            ExecLog.Write($"trim: PostTrimSurface fallback1b (SURFACEBODY interior pick mark=2, hits={sbpHits}) -> {(createdFeat == null ? "NULL" : createdFeat.Name)}");
                         }
                         // Fallback 2: ONLY pre-trimmed bodies selected (mark=0).
                         if (createdFeat == null && selectedBodies.Count > 0)
@@ -13756,6 +13801,62 @@ namespace SolidworksExecution.Services
                 return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                     "COM_ERROR", $"SurfaceFinishFeature failed: {ex.Message}");
             }
+        }
+
+        // v0.35.5 (P6): Compute a strictly-interior 3D point on a trimmed face using the largest
+        // tessellation triangle centroid projected via GetClosestPointOn (fallback: UV midpoint).
+        private static double[] ComputeFaceInteriorPoint(IFace2 face)
+        {
+            if (face == null) return null;
+            try
+            {
+                var tris = face.GetTessTriangles(true) as float[];
+                if (tris != null && tris.Length >= 9)
+                {
+                    double bestA2 = -1.0;
+                    double bx = 0, by = 0, bz = 0;
+                    for (int ti = 0; ti + 8 < tris.Length; ti += 9)
+                    {
+                        double x0 = tris[ti], y0 = tris[ti + 1], z0 = tris[ti + 2];
+                        double x1 = tris[ti + 3], y1 = tris[ti + 4], z1 = tris[ti + 5];
+                        double x2 = tris[ti + 6], y2 = tris[ti + 7], z2 = tris[ti + 8];
+                        double ux = x1 - x0, uy = y1 - y0, uz = z1 - z0;
+                        double vx = x2 - x0, vy = y2 - y0, vz = z2 - z0;
+                        double cx = uy * vz - uz * vy;
+                        double cy = uz * vx - ux * vz;
+                        double cz = ux * vy - uy * vx;
+                        double a2 = cx * cx + cy * cy + cz * cz;
+                        if (a2 > bestA2)
+                        {
+                            bestA2 = a2;
+                            bx = (x0 + x1 + x2) / 3.0;
+                            by = (y0 + y1 + y2) / 3.0;
+                            bz = (z0 + z1 + z2) / 3.0;
+                        }
+                    }
+                    if (bestA2 > 1e-18)
+                    {
+                        var cp = face.GetClosestPointOn(bx, by, bz) as double[];
+                        if (cp != null && cp.Length >= 3)
+                            return new[] { cp[0], cp[1], cp[2] };
+                        return new[] { bx, by, bz };
+                    }
+                }
+            }
+            catch { }
+            try
+            {
+                var sf = face.IGetSurface();
+                var uv = face.GetUVBounds() as double[];
+                if (sf != null && uv != null && uv.Length >= 4)
+                {
+                    var ev = sf.Evaluate(0.5 * (uv[0] + uv[1]), 0.5 * (uv[2] + uv[3]), 0, 0) as double[];
+                    if (ev != null && ev.Length >= 3)
+                        return new[] { ev[0], ev[1], ev[2] };
+                }
+            }
+            catch { }
+            return null;
         }
 
         // Viewport-independent face pick at (px, py, pz) on sheet bodies via face-normal SelectByRay.

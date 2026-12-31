@@ -595,6 +595,23 @@ namespace SolidworksExecution.Services
                             results.Add($"density_normalized={(Math.Abs(effDensity - 1.0) < 1e-12 ? "true" : "false")}");
                         }
                     }
+                    if (modelDoc is IPartDoc partMatDoc)
+                    {
+                        try
+                        {
+                            string matDb = "";
+                            string matName = partMatDoc.GetMaterialPropertyName2("", out matDb) ?? "";
+                            bool matAssigned = !string.IsNullOrWhiteSpace(matName);
+                            results.Add($"material_assigned={(matAssigned ? "true" : "false")}");
+                            if (matAssigned)
+                            {
+                                results.Add($"material_name={matName.Trim()}");
+                                if (!string.IsNullOrWhiteSpace(matDb))
+                                    results.Add($"material_database={matDb.Trim()}");
+                            }
+                        }
+                        catch { }
+                    }
                     if (props.Length >= 12)
                     {
                         double ixx = props[6] * densityScale;
@@ -1589,7 +1606,7 @@ namespace SolidworksExecution.Services
                 }
             }
 
-            if (type == "CirPattern" || type == "LPattern")
+            if (type == "CirPattern" || type == "LPattern" || type == "APattern")
                 TryReadPattern(feat, type, modelDoc, fj);
             else if (type == "SM3dBend")
                 TryReadSketchedBend(feat, modelDoc, fj);
@@ -3683,9 +3700,21 @@ namespace SolidworksExecution.Services
                                 var edgeCounts = new Dictionary<string, int>();
                                 var edgeJsonByKey = new Dictionary<string, JObject>();
                                 var edgeOrder = new List<string>();
+                                var surfTypes = new JArray();
+                                double totalLoftArea = 0.0;
                                 foreach (var fo in loftFaces)
                                 {
                                     var f2 = fo as IFace2;
+                                    if (f2 != null)
+                                    {
+                                        try
+                                        {
+                                            var sf = f2.IGetSurface();
+                                            if (sf != null) surfTypes.Add(SurfaceKindFromIdentity(sf.Identity()));
+                                        }
+                                        catch { }
+                                        try { totalLoftArea += f2.GetArea(); } catch { }
+                                    }
                                     var fedges = f2?.GetEdges() as object[];
                                     if (fedges == null) continue;
                                     foreach (var eo in fedges)
@@ -3712,6 +3741,9 @@ namespace SolidworksExecution.Services
                                         bEdges.Add(edgeJsonByKey[key]);
                                 }
                                 if (bEdges.Count > 0) lj0["boundary_edges"] = bEdges;
+                                lj0["face_count"] = loftFaces.Length;
+                                if (surfTypes.Count > 0) lj0["face_surface_types"] = surfTypes;
+                                if (totalLoftArea > 0.0) lj0["surface_area_m2"] = R6(totalLoftArea);
                             }
                         }
                         finally
@@ -7060,7 +7092,7 @@ namespace SolidworksExecution.Services
                         }
                     }
                 }
-                else
+                else if (type == "LPattern")
                 {
                     var ld = def as ILinearPatternFeatureData;
                     if (ld != null)
@@ -7213,6 +7245,98 @@ namespace SolidworksExecution.Services
                             }
                             if (lp["features"] != null) fj["linear_pattern"] = lp;
                         }
+                    }
+                }
+                else if (type == "APattern")
+                {
+                    var fp = def as IFillPatternFeatureData;
+                    if (fp != null)
+                    {
+                        var fpj = new JObject();
+                        try { fpj["layout_type"] = fp.PatternLayoutType; } catch { }
+                        try { fpj["spacing_type"] = fp.LayoutSpacingType; } catch { }
+                        try { fpj["instance_spacing"] = R6(fp.InstanceSpacing); } catch { }
+                        try { fpj["loop_spacing"] = R6(fp.LoopSpacing); } catch { }
+                        try { fpj["margins"] = R6(fp.Margins); } catch { }
+                        try { fpj["stagger_angle_deg"] = R6(fp.StaggerAngle * 180.0 / Math.PI); } catch { }
+                        try { fpj["polygon_sides"] = fp.PatternLayoutPolygonSides; } catch { }
+                        try { fpj["geometry_pattern"] = fp.GeometryPattern; } catch { }
+                        try { fpj["features_to_pattern_type"] = fp.FeaturesToPatternType; } catch { }
+                        try { fpj["seed_cut_type"] = fp.CreateSeedCutType; } catch { }
+                        try { fpj["no_of_instances"] = fp.NoOfInstances; } catch { }
+                        try
+                        {
+                            double diam = fp.Diameter;
+                            if (diam > 0.0) fpj["seed_cut_diameter"] = R6(diam);
+                        }
+                        catch { }
+                        bool acc = false;
+                        try { acc = modelDoc != null && !_skipAccessSelections && fp.AccessSelections(modelDoc as ModelDoc2, null); } catch { }
+                        try
+                        {
+                            try
+                            {
+                                var pfeats = fp.PatternFeatureArray as object[];
+                                if (pfeats != null && pfeats.Length > 0)
+                                {
+                                    var farr = new JArray();
+                                    foreach (var o in pfeats)
+                                    {
+                                        if (o is IFeature pf && !string.IsNullOrEmpty(pf.Name))
+                                            farr.Add(pf.Name);
+                                    }
+                                    if (farr.Count > 0) fpj["features"] = farr;
+                                }
+                            }
+                            catch { }
+                            try
+                            {
+                                var pbodies = fp.PatternBodyArray as object[];
+                                if (pbodies != null && pbodies.Length > 0)
+                                {
+                                    var barr = new JArray();
+                                    foreach (var o in pbodies)
+                                    {
+                                        if (o is IBody2 pb && !string.IsNullOrEmpty(pb.Name))
+                                            barr.Add(pb.Name);
+                                    }
+                                    if (barr.Count > 0) fpj["bodies"] = barr;
+                                }
+                            }
+                            catch { }
+                            try
+                            {
+                                var bounds = fp.PatternFillBoundaryArray as object[];
+                                if (bounds != null) fpj["boundary_count"] = bounds.Length;
+                            }
+                            catch { }
+                            try
+                            {
+                                var skipped = fp.SkippedItemArray as int[];
+                                if (skipped == null && fp.SkippedItemArray is object[] skipObj)
+                                {
+                                    var sarr = new JArray();
+                                    foreach (var so in skipObj)
+                                    {
+                                        try { sarr.Add(System.Convert.ToInt32(so)); } catch { }
+                                    }
+                                    if (sarr.Count > 0) fpj["skipped_instances"] = sarr;
+                                }
+                                else if (skipped != null && skipped.Length > 0)
+                                {
+                                    var sarr = new JArray();
+                                    foreach (var si in skipped) sarr.Add(si);
+                                    fpj["skipped_instances"] = sarr;
+                                }
+                            }
+                            catch { }
+                        }
+                        catch { }
+                        finally
+                        {
+                            if (acc) { try { fp.ReleaseSelectionAccess(); } catch { } }
+                        }
+                        fj["fill_pattern"] = fpj;
                     }
                 }
             }

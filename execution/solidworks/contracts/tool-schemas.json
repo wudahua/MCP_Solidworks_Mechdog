@@ -860,7 +860,8 @@
         "resume": "boolean (optional, default false — resume from checkpoint_path in the active document, skipping already-completed nodes after verifying graph hash)",
         "discard_on_failure": "boolean (optional, default false — when fresh_document=true and compilation fails, automatically close and discard the newly opened unsaved document to avoid partial geometry / naming pollution)",
         "allow_unverified": "boolean (optional, default true — when false, fail-closed with UNVERIFIED_IR_BLOCKED if ir.verification.status != 'verified'; receipt always includes ir_verification_status)",
-        "sync_material_density": "boolean (optional, default false — when true and ir.graph.material lacks density_kg_m3, injects positive density from artifact material/mass_properties/mass before rebuilding)"
+        "sync_material_density": "boolean (optional, default false — when true and ir.graph.material lacks density_kg_m3, injects positive density from artifact material/mass_properties/mass before rebuilding)",
+        "allow_partial": "boolean (optional, default false — keep fail-closed when ir.graph is null; when true, validate and execute ir.verification.detail.partial_graph with WARNING=PARTIAL_GRAPH_EXECUTED and gap count)"
       }
     },
     "output": "The compiler's per-node summary string: COMPLETED n/n nodes (+ artifact name, + source_stale flag when the source file changed since analysis) or FAILED with the feature-level error and how far it got (partial geometry may remain — CAD ops are not transactional)."
