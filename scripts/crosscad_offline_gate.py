@@ -284,6 +284,10 @@ COMMANDS: list[tuple[str, list[str]]] = [
         "export_v14_and_evaluator_v0352",
         [str(ROOT / "adapters/claude/tests/test_v0352_export_v14_and_evaluator.py")],
     ),
+    (
+        "surface_p0_p1_guards_v0354",
+        [str(ROOT / "adapters/claude/tests/test_v0354_surface_p0_guards.py")],
+    ),
 ]
 
 
