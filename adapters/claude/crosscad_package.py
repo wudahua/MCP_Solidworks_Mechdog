@@ -130,6 +130,10 @@ def extract_baseline_from_artifact(artifact: dict) -> dict:
     raw_bbox_method = geom.get("bbox_method") or bbox.get("bbox_method")
     if raw_bbox_method == "extreme_point_tight":
         bbox_basis = "solidworks_GetExtremePoint_tight"
+    elif raw_bbox_method == "component_extreme_point_world_tight":
+        bbox_basis = "solidworks_GetExtremePoint_world_tight"
+    elif raw_bbox_method == "hybrid_extreme_point_with_box_fallback":
+        bbox_basis = "solidworks_hybrid_extreme_point_with_box_fallback"
     elif raw_bbox_method == "body_box_conservative":
         bbox_basis = "solidworks_GetBodyBox_conservative"
     else:

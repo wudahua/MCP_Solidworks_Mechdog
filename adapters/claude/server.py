@@ -4971,6 +4971,28 @@ def _save_assembly_analysis(src: str, sha: str, *, recursive: bool = False, _vis
         mass_kv = _kv_dict(_analysis_items(_call_raw("analyze_model", {"analysis_type": "mass_properties", "name": ""})))
     except RuntimeError as ex:
         notes.append(f"mass_properties unavailable: {ex}")
+    asm_geometry = None
+    asm_bbox = None
+    try:
+        geo_resp = _call_raw(
+            "analyze_assembly",
+            {"analysis_type": "geometry", "bbox_mode": "tight", "precision": 9},
+        )
+        if geo_resp.get("status") == "COMPLETED":
+            geo_items = _analysis_items(geo_resp)
+            if geo_items:
+                parsed_geo = json.loads(geo_items[0])
+                if isinstance(parsed_geo, dict):
+                    asm_geometry = parsed_geo
+                    bbox_keys = ("min_x", "min_y", "min_z", "max_x", "max_y", "max_z", "dx", "dy", "dz")
+                    if all(isinstance(asm_geometry.get(f"bbox_{k}"), (int, float)) for k in bbox_keys):
+                        asm_bbox = {k: asm_geometry[f"bbox_{k}"] for k in bbox_keys}
+                        asm_geometry["bounding_box"] = asm_bbox
+        else:
+            err_geo = geo_resp.get("error") or {}
+            notes.append(f"assembly geometry unavailable: {err_geo.get('code')}: {err_geo.get('message')}")
+    except Exception as ex:  # noqa: BLE001
+        notes.append(f"assembly geometry unavailable: {ex}")
     try:
         components = json.loads(comp_items[0]) if comp_items else {}
     except (ValueError, TypeError) as ex:
@@ -5058,6 +5080,8 @@ def _save_assembly_analysis(src: str, sha: str, *, recursive: bool = False, _vis
             "components": components,
             "mates": mates,
             "mass_properties": mass_obj,
+            "geometry": asm_geometry,
+            "bbox": asm_bbox,
         },
         "parameters": [],
         "ir": None,
