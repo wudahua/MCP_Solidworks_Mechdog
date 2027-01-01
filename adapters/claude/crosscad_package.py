@@ -16,6 +16,7 @@ import copy
 import datetime
 import hashlib
 import json
+import math
 import os
 import re
 import sys
@@ -223,6 +224,99 @@ def classify_ir_compatibility(graph: dict) -> dict:
     return {"tier_counts": counts, "gaps": gaps}
 
 
+def _verify_assembly_origin_anchors(
+    asm_graph: dict[str, Any],
+    exported_part_irs: dict[str, dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Verify genuine [0, 0, 0] mate anchors against exported part sketch geometry before stamping origin_anchor_verified."""
+    verified: list[dict[str, Any]] = []
+    comp_to_pk: dict[str, str] = {}
+    for node in asm_graph.get("nodes") or []:
+        if not isinstance(node, dict) or node.get("type") != "component":
+            continue
+        cid = str(node.get("id") or "")
+        src = node.get("source") if isinstance(node.get("source"), dict) else {}
+        pk = str(src.get("part_key") or "").strip()
+        if cid and pk:
+            comp_to_pk[cid] = pk
+
+    def _is_centered_circle_or_arc(part_ir: dict[str, Any], req_r: float | None) -> float | None:
+        for pnode in part_ir.get("nodes") or []:
+            if not isinstance(pnode, dict) or pnode.get("type") != "sketch":
+                continue
+            frame = pnode.get("frame") if isinstance(pnode.get("frame"), dict) else {}
+            orig = frame.get("origin") if isinstance(frame.get("origin"), list) and len(frame.get("origin")) >= 3 else [0.0, 0.0, 0.0]
+            xdir = frame.get("xdir") if isinstance(frame.get("xdir"), list) and len(frame.get("xdir")) >= 3 else [1.0, 0.0, 0.0]
+            ydir = frame.get("ydir") if isinstance(frame.get("ydir"), list) and len(frame.get("ydir")) >= 3 else [0.0, 1.0, 0.0]
+            for prim in pnode.get("profile") or []:
+                if not isinstance(prim, dict) or prim.get("kind") not in ("circle", "arc"):
+                    continue
+                cx = prim.get("cx")
+                cy = prim.get("cy")
+                if not (isinstance(cx, (int, float)) and isinstance(cy, (int, float))):
+                    continue
+                pr: float | None = None
+                if isinstance(prim.get("diameter"), (int, float)) and float(prim["diameter"]) > 0:
+                    pr = float(prim["diameter"]) / 2.0
+                elif isinstance(prim.get("radius"), (int, float)) and float(prim["radius"]) > 0:
+                    pr = float(prim["radius"])
+                elif isinstance(prim.get("x1"), (int, float)) and isinstance(prim.get("y1"), (int, float)):
+                    pr = math.hypot(float(prim["x1"]) - float(cx), float(prim["y1"]) - float(cy))
+                if pr is None or pr <= 0:
+                    continue
+                p3x = float(orig[0]) + float(cx) * float(xdir[0]) + float(cy) * float(ydir[0])
+                p3y = float(orig[1]) + float(cx) * float(xdir[1]) + float(cy) * float(ydir[1])
+                p3z = float(orig[2]) + float(cx) * float(xdir[2]) + float(cy) * float(ydir[2])
+                axis_dist = min(math.hypot(p3x, p3y), math.hypot(p3x, p3z), math.hypot(p3y, p3z))
+                if axis_dist < 1e-6 and (req_r is None or abs(pr - req_r) < 1e-5):
+                    return pr
+        return None
+
+    for node in asm_graph.get("nodes") or []:
+        if not isinstance(node, dict) or node.get("type") != "mate":
+            continue
+        for side in node.get("sides") or []:
+            if not isinstance(side, dict):
+                continue
+            anchor = side.get("anchor")
+            if not isinstance(anchor, dict) or anchor.get("origin_anchor_verified") is True:
+                continue
+            near = anchor.get("near")
+            if not (isinstance(near, list) and len(near) == 3 and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in near)):
+                continue
+            if math.sqrt(float(near[0]) ** 2 + float(near[1]) ** 2 + float(near[2]) ** 2) >= 1e-9:
+                continue
+            comp_id = str(side.get("component") or "")
+            pkey = comp_to_pk.get(comp_id)
+            part_ir = exported_part_irs.get(pkey) if pkey else None
+            if not isinstance(part_ir, dict):
+                continue
+            akind = str(anchor.get("kind") or "")
+            if akind == "origin":
+                anchor["origin_anchor_verified"] = True
+                verified.append({
+                    "mate_id": str(node.get("id") or ""),
+                    "component": comp_id,
+                    "part_key": pkey,
+                    "kind": akind,
+                    "evidence": "explicit_origin_kind",
+                })
+            elif akind in ("cylinder", "circle", "cone"):
+                req_r = float(anchor["radius"]) if isinstance(anchor.get("radius"), (int, float)) and float(anchor["radius"]) > 0 else None
+                matched_r = _is_centered_circle_or_arc(part_ir, req_r)
+                if matched_r is not None:
+                    anchor["origin_anchor_verified"] = True
+                    verified.append({
+                        "mate_id": str(node.get("id") or ""),
+                        "component": comp_id,
+                        "part_key": pkey,
+                        "kind": akind,
+                        "radius": matched_r,
+                        "evidence": "part_sketch_centered_circle_or_arc",
+                    })
+    return verified
+
+
 def export_crosscad_package(
     output_dir: str,
     *,
@@ -253,6 +347,8 @@ def export_crosscad_package(
     gen_ver = (generator_version or "").strip() or _read_repo_version()
     use_tightener = bool(strict_profile or profile in ("1.1", "1.2", "1.3", "1.4"))
     skipped_parts: list[dict[str, Any]] = []
+    skipped_assemblies: list[dict[str, Any]] = []
+    exported_part_irs: dict[str, dict[str, Any]] = {}
 
     used_keys: set[str] = set()
     part_records: list[dict[str, Any]] = []
@@ -315,6 +411,7 @@ def export_crosscad_package(
         _atomic_write_json(os.path.join(out_root, bl_rel), baseline)
 
         compat_parts[pkey] = classify_ir_compatibility(ir_graph)
+        exported_part_irs[pkey] = ir_graph
         part_records.append({
             "part_key": pkey,
             "source_name": src_name,
@@ -341,9 +438,7 @@ def export_crosscad_package(
         ir_graph = copy.deepcopy(item.get("ir") or ((art.get("ir") or {}).get("graph") if art else None))
         if not isinstance(ir_graph, dict) or not ir_graph.get("nodes"):
             raise ValueError(f"Assembly '{src_name}' has no executable IR graph to export.")
-        ir_graph["schema_version"] = target_ir_schema
-        ir_graph["units"] = "meters"
-        ir_graph["document_type"] = "assembly"
+        ir_graph.setdefault("document_type", "assembly")
 
         # Rewrite every component.source.path to package-relative part_key reference (zero absolute paths!)
         for node in ir_graph.get("nodes") or []:
@@ -370,6 +465,32 @@ def export_crosscad_package(
                     src["part_key"] = known_pk
                     src["path"] = f"parts/{known_pk}.ir.json"
 
+        verified_origin = _verify_assembly_origin_anchors(ir_graph, exported_part_irs)
+        if use_tightener:
+            from . import crosscad_export
+            exp = crosscad_export.tighten_ir_to_profile(
+                ir_graph, profile=profile, artifact=art, allow_partial=allow_partial
+            )
+            if not exp["ok"]:
+                compat_asms[akey] = {
+                    "status": "SKIPPED_INVALID",
+                    "gaps": exp["gaps"],
+                    "errors": exp["errors"],
+                    "warnings": exp["warnings"],
+                }
+                skipped_assemblies.append({
+                    "asm_key": akey,
+                    "source_name": src_name,
+                    "gaps": exp["gaps"],
+                    "errors": exp["errors"],
+                })
+                continue
+            ir_graph = exp["ir"]
+        else:
+            ir_graph["schema_version"] = target_ir_schema
+            ir_graph["units"] = "meters"
+            ir_graph["document_type"] = "assembly"
+
         baseline = copy.deepcopy(item.get("baseline")) if isinstance(item.get("baseline"), dict) else (
             extract_baseline_from_artifact(art) if art else {}
         )
@@ -378,7 +499,10 @@ def export_crosscad_package(
         _atomic_write_json(os.path.join(out_root, ir_rel), ir_graph)
         _atomic_write_json(os.path.join(out_root, bl_rel), baseline)
 
-        compat_asms[akey] = classify_ir_compatibility(ir_graph)
+        asm_compat = classify_ir_compatibility(ir_graph)
+        if verified_origin:
+            asm_compat["verified_origin_anchors"] = verified_origin
+        compat_asms[akey] = asm_compat
         asm_records.append({
             "asm_key": akey,
             "source_name": src_name,
@@ -420,11 +544,12 @@ def export_crosscad_package(
     _atomic_write_json(os.path.join(out_root, "hashes.json"), dict(sorted(hashes.items())))
 
     return {
-        "status": "EXPORTED" if not skipped_parts else "PARTIAL_EXPORT",
+        "status": "EXPORTED" if (not skipped_parts and not skipped_assemblies) else "PARTIAL_EXPORT",
         "output_dir": out_root,
         "parts_count": len(part_records),
         "skipped_parts_count": len(skipped_parts),
         "assemblies_count": len(asm_records),
+        "skipped_assemblies_count": len(skipped_assemblies),
         "file_count": len(hashes) + 1,
         "profile": profile,
     }

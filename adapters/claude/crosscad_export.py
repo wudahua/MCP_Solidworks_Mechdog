@@ -631,12 +631,63 @@ def _recover_v14_sketch_associativity(
             node["ref"] = {"attach": found_attach}
 
 
+def _audit_sketch_profile_gaps(
+    profile: list[Any],
+    node_id: str,
+    *,
+    gap_max_m: float = 1e-4,
+    short_seg_max_m: float = 1e-4,
+) -> list[str]:
+    """Non-mutating scan for micro endpoint gaps and tiny segments inside a sketch profile."""
+    if not isinstance(profile, list):
+        return []
+    pts: list[tuple[int, float, float]] = []
+    short_count = 0
+    for idx, prim in enumerate(profile):
+        if not isinstance(prim, dict):
+            continue
+        kind = str(prim.get("kind") or "")
+        x1, y1, x2, y2 = prim.get("x1"), prim.get("y1"), prim.get("x2"), prim.get("y2")
+        if all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (x1, y1, x2, y2)):
+            fx1, fy1, fx2, fy2 = float(x1), float(y1), float(x2), float(y2)
+            if kind == "line":
+                seg_len = math.hypot(fx2 - fx1, fy2 - fy1)
+                if 0.0 < seg_len < short_seg_max_m:
+                    short_count += 1
+            if kind in ("line", "arc"):
+                pts.append((idx, fx1, fy1))
+                pts.append((idx, fx2, fy2))
+
+    near_count = 0
+    min_gap: float | None = None
+    for i in range(len(pts)):
+        si, xi, yi = pts[i]
+        for j in range(i + 1, len(pts)):
+            sj, xj, yj = pts[j]
+            if si == sj:
+                continue
+            d = math.hypot(xi - xj, yi - yj)
+            if 1e-9 < d < gap_max_m:
+                near_count += 1
+                if min_gap is None or d < min_gap:
+                    min_gap = d
+
+    if near_count == 0 and short_count == 0:
+        return []
+    min_gap_str = f"{min_gap:.3e}" if min_gap is not None else "n/a"
+    return [
+        f"SKETCH_MICRO_GAP_OR_SHORT_SEGMENT: sketch '{node_id}' has near_pairs={near_count} "
+        f"(min_gap_m={min_gap_str}), short_segments={short_count} (< {short_seg_max_m:.1e} m)"
+    ]
+
+
 def tighten_ir_to_profile(
     graph: dict[str, Any],
     *,
     profile: str = "1.2",
     artifact: dict[str, Any] | None = None,
     allow_partial: bool = False,
+    strict_intent: bool = True,
 ) -> dict[str, Any]:
     """Tighten a SolidWorks Layer 0 Feature Graph IR to a validated CrossCAD-IR Layer 1 graph."""
     if profile not in ("1.0", "1.1", "1.2", "1.3", "1.4"):
@@ -661,6 +712,13 @@ def tighten_ir_to_profile(
     errors: list[dict[str, Any]] = []
     warnings: list[str] = []
     omitted_nodes: list[dict[str, Any]] = []
+
+    # Snapshot original root IDs before in-place ID sanitization
+    src_roots = [
+        str(n.get("id") or f"n_{idx}")
+        for idx, n in enumerate(src["nodes"])
+        if isinstance(n, dict) and str(n.get("id") or f"n_{idx}").strip()
+    ]
 
     # 1) Filter nodes by profile & sanitize IDs
     kept_nodes: list[dict[str, Any]] = []
@@ -723,6 +781,10 @@ def tighten_ir_to_profile(
                     "message": f"Sketch '{nid}' has no explicit or derivable orthonormal frame.",
                 })
             sketch_info[nid] = (frame if _is_orthonormal(frame) else None, datum, offset)
+
+            # Non-mutating micro-gap / short-segment diagnostic on source sketch coordinates
+            if isinstance(node.get("profile"), list):
+                warnings.extend(_audit_sketch_profile_gaps(node["profile"], nid))
 
             # 5a) Circle radius -> diameter; closed spline fallback (profile 1.4)
             if isinstance(node.get("profile"), list):
@@ -928,6 +990,12 @@ def tighten_ir_to_profile(
                     node["faces"] = norm_faces
 
         # 5e4) cosmetic_thread & hole (v1.4 RFC-003 invariants)
+        elif ntype == "component":
+            tf = node.get("transform")
+            if isinstance(tf, list) and len(tf) == 12:
+                if all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in tf):
+                    node["transform"] = [float(v) for v in tf] + [1.0]
+
         elif ntype == "cosmetic_thread" and profile == "1.4":
             if isinstance(node.get("start_face_index"), int) and "start_face" not in node and faces_by_i:
                 sfinfo = faces_by_i.get(node["start_face_index"])
@@ -1076,7 +1144,17 @@ def tighten_ir_to_profile(
             "omitted_nodes": omitted_nodes,
         }
 
-    # 7) Self-check via crosscad_ir.validate() when installed
+    # 7) Self-check via crosscad_ir.verify_export() (v1.4.3+) or validate() fallback
+    export_verify_report: dict[str, Any] | None = None
+    rev_id_map = {new_id: orig_id for orig_id, new_id in id_map.items()}
+    exp_roots = [rev_id_map.get(n["id"], n["id"]) for n in kept_nodes]
+    acc_gap_roots = [str(o.get("id") or "") for o in omitted_nodes if str(o.get("id") or "").strip()]
+    source_summary = {
+        "source_roots": src_roots,
+        "exported_roots": exp_roots,
+        "accounted_gap_roots": acc_gap_roots,
+    }
+
     def _validate_local_v13() -> dict[str, Any] | None:
         import os
         import sys
@@ -1102,45 +1180,101 @@ def tighten_ir_to_profile(
 
     try:
         import crosscad_ir
-        try:
-            rep = crosscad_ir.validate(out_graph, profile=profile)
-        except (FileNotFoundError, KeyError, ValueError):
-            if profile not in ("1.3", "1.4"):
-                raise
-            local_fail = _validate_local_v13()
-            if local_fail is not None:
-                return local_fail
-        else:
-            if not rep.ok:
-                only_unsupported_sv = (
-                    profile in ("1.3", "1.4")
-                    and bool(rep.errors)
-                    and all(
-                        (e.get("code") if isinstance(e, dict) else getattr(e, "code", None))
-                        == "UNSUPPORTED_SCHEMA_VERSION"
-                        for e in rep.errors
-                    )
+        if hasattr(crosscad_ir, "verify_export"):
+            try:
+                vrep = crosscad_ir.verify_export(
+                    out_graph,
+                    profile=profile,
+                    source_summary=source_summary,
+                    strict_intent=strict_intent,
                 )
-                if only_unsupported_sv:
-                    local_fail = _validate_local_v13()
-                    if local_fail is not None:
-                        return local_fail
-                else:
-                    return {
-                        "ok": False,
-                        "profile": profile,
-                        "ir": None,
-                        "gaps": list(rep.gaps),
-                        "errors": list(rep.errors),
-                        "warnings": warnings + [w.get("message", str(w)) if isinstance(w, dict) else str(w) for w in rep.warnings],
-                        "omitted_nodes": omitted_nodes,
-                    }
+            except (FileNotFoundError, KeyError, ValueError):
+                if profile not in ("1.3", "1.4"):
+                    raise
+                local_fail = _validate_local_v13()
+                if local_fail is not None:
+                    return local_fail
             else:
-                warnings.extend(w.get("message", str(w)) if isinstance(w, dict) else str(w) for w in rep.warnings)
+                export_verify_report = vrep
+                if not vrep.get("ok"):
+                    val_dict = vrep.get("validation") or {}
+                    val_errs = list(val_dict.get("errors") or [])
+                    val_gaps = list(val_dict.get("gaps") or [])
+                    only_unsupported_sv = (
+                        profile in ("1.3", "1.4")
+                        and bool(val_errs)
+                        and all(
+                            (e.get("code") if isinstance(e, dict) else getattr(e, "code", None))
+                            == "UNSUPPORTED_SCHEMA_VERSION"
+                            for e in val_errs
+                        )
+                    )
+                    if only_unsupported_sv:
+                        local_fail = _validate_local_v13()
+                        if local_fail is not None:
+                            return local_fail
+                    else:
+                        return {
+                            "ok": False,
+                            "profile": profile,
+                            "ir": None,
+                            "gaps": val_gaps,
+                            "errors": val_errs or [
+                                {"code": vrep.get("code"), "message": e}
+                                for e in (vrep.get("errors") or [])
+                            ],
+                            "warnings": warnings + [
+                                w.get("message", str(w)) if isinstance(w, dict) else str(w)
+                                for w in (vrep.get("warnings") or [])
+                            ],
+                            "omitted_nodes": omitted_nodes,
+                            "export_verify": vrep,
+                        }
+                else:
+                    warnings.extend(
+                        w.get("message", str(w)) if isinstance(w, dict) else str(w)
+                        for w in (vrep.get("warnings") or [])
+                    )
+        else:
+            try:
+                rep = crosscad_ir.validate(out_graph, profile=profile)
+            except (FileNotFoundError, KeyError, ValueError):
+                if profile not in ("1.3", "1.4"):
+                    raise
+                local_fail = _validate_local_v13()
+                if local_fail is not None:
+                    return local_fail
+            else:
+                if not rep.ok:
+                    only_unsupported_sv = (
+                        profile in ("1.3", "1.4")
+                        and bool(rep.errors)
+                        and all(
+                            (e.get("code") if isinstance(e, dict) else getattr(e, "code", None))
+                            == "UNSUPPORTED_SCHEMA_VERSION"
+                            for e in rep.errors
+                        )
+                    )
+                    if only_unsupported_sv:
+                        local_fail = _validate_local_v13()
+                        if local_fail is not None:
+                            return local_fail
+                    else:
+                        return {
+                            "ok": False,
+                            "profile": profile,
+                            "ir": None,
+                            "gaps": list(rep.gaps),
+                            "errors": list(rep.errors),
+                            "warnings": warnings + [w.get("message", str(w)) if isinstance(w, dict) else str(w) for w in rep.warnings],
+                            "omitted_nodes": omitted_nodes,
+                        }
+                else:
+                    warnings.extend(w.get("message", str(w)) if isinstance(w, dict) else str(w) for w in rep.warnings)
     except ImportError:
         warnings.append("crosscad_ir package not installed; skipped Layer 1 self-check.")
 
-    return {
+    res: dict[str, Any] = {
         "ok": True,
         "profile": profile,
         "ir": out_graph,
@@ -1149,3 +1283,6 @@ def tighten_ir_to_profile(
         "warnings": warnings,
         "omitted_nodes": omitted_nodes,
     }
+    if export_verify_report is not None:
+        res["export_verify"] = export_verify_report
+    return res

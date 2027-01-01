@@ -292,6 +292,10 @@ COMMANDS: list[tuple[str, list[str]]] = [
         "sw2026_watering_can_fixes_v0355",
         [str(ROOT / "adapters/claude/tests/test_v0355_sw2026_watering_can_fixes.py")],
     ),
+    (
+        "phase8_step1_v143_and_pkg_asm_v0360",
+        [str(ROOT / "adapters/claude/tests/test_v0360_phase8_step1_v143_and_pkg_asm.py")],
+    ),
 ]
 
 
