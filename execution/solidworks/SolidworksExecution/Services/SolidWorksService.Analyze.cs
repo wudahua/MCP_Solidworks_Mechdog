@@ -956,7 +956,8 @@ namespace SolidworksExecution.Services
 
                     var sObj = new JObject();
                     sObj["name"] = sketchFeat.Name;
-                    sObj["sketch"] = ReadSketch(theSketch, true); // FULL geometry, rounded
+                    var emittedSegs = new List<ISketchSegment>();
+                    sObj["sketch"] = ReadSketch(theSketch, true, emittedSegs); // FULL geometry, rounded
                     var pl = ReadSketchPlane(theSketch);
                     if (pl != null) sObj["plane"] = pl;
                     // v0.9.14: Explicit sketch solve status, constraint count, and dimensions list.
@@ -990,6 +991,14 @@ namespace SolidworksExecution.Services
                         }
                         sObj["dimension_count"] = dimsArr.Count;
                         sObj["dimensions"] = dimsArr;
+                        try
+                        {
+                            bool is3dSk = false;
+                            try { is3dSk = theSketch.Is3D(); } catch { }
+                            if (!is3dSk && emittedSegs.Count > 0)
+                                ExtractSketchDesignIntent(sketchFeat, theSketch, emittedSegs, skStatus == "fully_defined", sObj);
+                        }
+                        catch { }
                     }
                     catch { }
                     results.Add(sObj.ToString(Newtonsoft.Json.Formatting.None));
@@ -6442,6 +6451,11 @@ namespace SolidworksExecution.Services
         // full=true (the 'sketch' detail mode): every segment's geometry (rounded), for an exact rebuild.
         private JObject ReadSketch(ISketch sketch, bool full)
         {
+            return ReadSketch(sketch, full, null);
+        }
+
+        private JObject ReadSketch(ISketch sketch, bool full, List<ISketchSegment> outEmittedSegments)
+        {
             var sj = new JObject();
             bool is3d = false;
             try { is3d = sketch.Is3D(); } catch { }
@@ -6474,6 +6488,7 @@ namespace SolidworksExecution.Services
                     {
                         ej["index"] = segArr.Count;
                         segArr.Add(ej);
+                        outEmittedSegments?.Add(seg);
                     }
                 }
             }
@@ -6528,6 +6543,579 @@ namespace SolidworksExecution.Services
                 };
             }
             return sj;
+        }
+
+        private static string SketchIdKey(object idObj)
+        {
+            try
+            {
+                if (idObj is int[] ia && ia.Length >= 2) return $"{ia[0]}:{ia[1]}";
+                if (idObj is Array arr && arr.Length >= 2) return $"{arr.GetValue(0)}:{arr.GetValue(1)}";
+            }
+            catch { }
+            return null;
+        }
+
+        // Phase 8 Step 8.2: Extract exact 2D sketch geometric relations & driving dimensions mapped to
+        // stable 1-based segment eids (e1..eN) aligned with `outEmittedSegments`. External / unsupported
+        // anchors (e.g. Convert Entities IEdge/IFace2 or Virtual Sharp ATINTERSECT) are never approximated;
+        // they are counted explicitly in `dropped_external_relations` / `dropped_unsupported_anchors`.
+        private void ExtractSketchDesignIntent(
+            IFeature sketchFeat,
+            ISketch theSketch,
+            List<ISketchSegment> emittedSegments,
+            bool isFullyDefined,
+            JObject sObj)
+        {
+            var segIdToIdx = new Dictionary<string, int>(StringComparer.Ordinal);
+            var segKinds = new List<string>(emittedSegments.Count);
+            var ptIdToRefs = new Dictionary<string, List<Tuple<int, string>>>(StringComparer.Ordinal);
+            var ptCoords = new List<Tuple<int, string, double, double>>();
+            var segGeoms = new List<double[]>(emittedSegments.Count); // [x1,y1,x2,y2,cx,cy,r]
+
+            Action<ISketchPoint, int, string> registerPt = (pt, sidx, role) =>
+            {
+                if (pt == null) return;
+                string pk = null;
+                try { pk = SketchIdKey(pt.GetID()); } catch { }
+                if (!string.IsNullOrEmpty(pk))
+                {
+                    if (!ptIdToRefs.TryGetValue(pk, out var list))
+                    {
+                        list = new List<Tuple<int, string>>();
+                        ptIdToRefs[pk] = list;
+                    }
+                    list.Add(Tuple.Create(sidx, role));
+                }
+                try { ptCoords.Add(Tuple.Create(sidx, role, pt.X, pt.Y)); } catch { }
+            };
+
+            for (int i = 0; i < emittedSegments.Count; i++)
+            {
+                var seg = emittedSegments[i];
+                try
+                {
+                    string sk = SketchIdKey(seg.GetID());
+                    if (!string.IsNullOrEmpty(sk)) segIdToIdx[sk] = i;
+                }
+                catch { }
+                int st = -1;
+                try { st = seg.GetType(); } catch { }
+                double[] g = new double[7];
+                if (st == 0 && seg is ISketchLine ln)
+                {
+                    segKinds.Add("line");
+                    var a = ln.IGetStartPoint2();
+                    var b = ln.IGetEndPoint2();
+                    registerPt(a, i, "start");
+                    registerPt(b, i, "end");
+                    if (a != null) { g[0] = a.X; g[1] = a.Y; }
+                    if (b != null) { g[2] = b.X; g[3] = b.Y; }
+                }
+                else if (st == 1 && seg is ISketchArc ar)
+                {
+                    var cp = ar.IGetCenterPoint2();
+                    var sp = ar.IGetStartPoint2();
+                    var ep = ar.IGetEndPoint2();
+                    bool fullCircle = sp != null && ep != null
+                        && Math.Abs(sp.X - ep.X) < 1e-9 && Math.Abs(sp.Y - ep.Y) < 1e-9;
+                    segKinds.Add(fullCircle ? "circle" : "arc");
+                    registerPt(cp, i, "center");
+                    if (!fullCircle)
+                    {
+                        registerPt(sp, i, "start");
+                        registerPt(ep, i, "end");
+                    }
+                    if (cp != null) { g[4] = cp.X; g[5] = cp.Y; }
+                    if (sp != null) { g[0] = sp.X; g[1] = sp.Y; }
+                    if (ep != null) { g[2] = ep.X; g[3] = ep.Y; }
+                    try { g[6] = ar.GetRadius(); } catch { }
+                }
+                else
+                {
+                    segKinds.Add(st == 2 ? "ellipse" : (st == 3 ? "spline" : "other"));
+                }
+                segGeoms.Add(g);
+            }
+
+            Func<object, int, bool, Tuple<JObject, bool, double, double>> resolveEnt = (rawObj, entType, preferCenter) =>
+            {
+                object obj = rawObj is System.Runtime.InteropServices.DispatchWrapper dw ? dw.WrappedObject : rawObj;
+                if (obj == null) return Tuple.Create<JObject, bool, double, double>(null, false, 0.0, 0.0);
+
+                // External 3D topology entities -> strictly external
+                if (obj is IEdge || obj is IFace2 || obj is IVertex || obj is IRefPlane || obj is IRefAxis || obj is IRefPoint)
+                    return Tuple.Create<JObject, bool, double, double>(null, true, 0.0, 0.0);
+
+                if (obj is ISketchSegment segObj)
+                {
+                    string sk = null;
+                    try { sk = SketchIdKey(segObj.GetID()); } catch { }
+                    if (!string.IsNullOrEmpty(sk) && segIdToIdx.TryGetValue(sk, out int idx))
+                    {
+                        var gg = segGeoms[idx];
+                        double mx = segKinds[idx] == "line" ? 0.5 * (gg[0] + gg[2]) : gg[4];
+                        double my = segKinds[idx] == "line" ? 0.5 * (gg[1] + gg[3]) : gg[5];
+                        return Tuple.Create(new JObject { ["eid"] = $"e{idx + 1}", ["point"] = "whole" }, false, mx, my);
+                    }
+                    for (int ri = 0; ri < emittedSegments.Count; ri++)
+                    {
+                        if (ReferenceEquals(emittedSegments[ri], segObj))
+                        {
+                            var gg = segGeoms[ri];
+                            double mx = segKinds[ri] == "line" ? 0.5 * (gg[0] + gg[2]) : gg[4];
+                            double my = segKinds[ri] == "line" ? 0.5 * (gg[1] + gg[3]) : gg[5];
+                            return Tuple.Create(new JObject { ["eid"] = $"e{ri + 1}", ["point"] = "whole" }, false, mx, my);
+                        }
+                    }
+                    return Tuple.Create<JObject, bool, double, double>(null, true, 0.0, 0.0);
+                }
+
+                if (obj is ISketchPoint ptObj)
+                {
+                    string pk = null;
+                    try { pk = SketchIdKey(ptObj.GetID()); } catch { }
+                    double px = 0.0, py = 0.0;
+                    try { px = ptObj.X; py = ptObj.Y; } catch { }
+                    if (!string.IsNullOrEmpty(pk) && ptIdToRefs.TryGetValue(pk, out var hits) && hits.Count > 0)
+                    {
+                        Tuple<int, string> chosen = hits[0];
+                        if (preferCenter)
+                        {
+                            foreach (var h in hits)
+                                if (h.Item2 == "center") { chosen = h; break; }
+                        }
+                        return Tuple.Create(
+                            new JObject { ["eid"] = $"e{chosen.Item1 + 1}", ["point"] = chosen.Item2 },
+                            false, px, py);
+                    }
+                    // Check if point belongs to the sketch origin (not owned by any segment)
+                    if (Math.Abs(px) < 1e-9 && Math.Abs(py) < 1e-9)
+                    {
+                        return Tuple.Create(new JObject { ["eid"] = "@origin", ["point"] = "center" }, false, 0.0, 0.0);
+                    }
+                    // Nearest endpoint/center fallback within strict 1e-7 m ONLY if point lies on a segment of THIS sketch
+                    double bestD = 1e-7;
+                    Tuple<int, string> bestH = null;
+                    foreach (var pc in ptCoords)
+                    {
+                        double d = Math.Sqrt((pc.Item3 - px) * (pc.Item3 - px) + (pc.Item4 - py) * (pc.Item4 - py));
+                        if (d < bestD || (bestH != null && preferCenter && pc.Item2 == "center" && d < 1e-7))
+                        {
+                            bestD = d;
+                            bestH = Tuple.Create(pc.Item1, pc.Item2);
+                        }
+                    }
+                    if (bestH != null)
+                        return Tuple.Create(new JObject { ["eid"] = $"e{bestH.Item1 + 1}", ["point"] = bestH.Item2 }, false, px, py);
+                    return Tuple.Create<JObject, bool, double, double>(null, true, px, py);
+                }
+
+                // Sub-sketch or unknown external entity
+                return Tuple.Create<JObject, bool, double, double>(null, true, 0.0, 0.0);
+            };
+
+            Func<JObject, string> refKindOf = (r) =>
+            {
+                string eid = r.Value<string>("eid") ?? "";
+                if (eid == "@origin") return "origin";
+                if (eid.StartsWith("e") && int.TryParse(eid.Substring(1), out int e1) && e1 >= 1 && e1 <= segKinds.Count)
+                    return segKinds[e1 - 1];
+                return "unknown";
+            };
+
+            // 1) Traverse geometric relations
+            var relationsOut = new JArray();
+            int sourceGeomConstraints = 0;
+            int droppedExternal = 0;
+            int droppedUnsupportedAnchors = 0;
+            var dimRelationCodes = new HashSet<int> { 1, 2, 3, 15, 41, 43, 44, 84 };
+            var externalRelationCodes = new HashSet<int> { 16, 32, 40, 56, 63 };
+
+            object[] rels = null;
+            try { rels = theSketch.RelationManager?.GetRelations(0) as object[]; } catch { }
+            if (rels != null)
+            {
+                foreach (var ro in rels)
+                {
+                    var rel = ro as ISketchRelation;
+                    if (rel == null) continue;
+                    bool suppressed = false;
+                    try { suppressed = rel.Suppressed; } catch { }
+                    if (suppressed) continue;
+
+                    int rt = 0;
+                    try { rt = rel.GetRelationType(); } catch { continue; }
+                    if (dimRelationCodes.Contains(rt)) continue;
+                    sourceGeomConstraints++;
+
+                    if (externalRelationCodes.Contains(rt))
+                    {
+                        droppedExternal++;
+                        continue;
+                    }
+                    if (rt == 13) // swConstraintType_ATINTERSECT (Virtual Sharp)
+                    {
+                        droppedExternal++;
+                        droppedUnsupportedAnchors++;
+                        continue;
+                    }
+
+                    string cname = null;
+                    switch (rt)
+                    {
+                        case 4: case 25: cname = "horizontal"; break;
+                        case 5: case 26: cname = "vertical"; break;
+                        case 6: cname = "tangent"; break;
+                        case 7: cname = "parallel"; break;
+                        case 8: cname = "perpendicular"; break;
+                        case 9: case 42: cname = "coincident"; break;
+                        case 10: case 28: cname = "concentric"; break;
+                        case 11: cname = "symmetric"; break;
+                        case 12: cname = "midpoint"; break;
+                        case 14: cname = "equal"; break;
+                        case 17: cname = "fix"; break;
+                        case 27: cname = "collinear"; break;
+                        default:
+                            droppedExternal++;
+                            droppedUnsupportedAnchors++;
+                            continue;
+                    }
+
+                    object[] ents = null;
+                    int[] entTypes = null;
+                    try { ents = rel.GetEntities() as object[]; } catch { }
+                    try { entTypes = rel.GetEntitiesType() as int[]; } catch { }
+                    if (ents == null || ents.Length == 0)
+                    {
+                        droppedExternal++;
+                        droppedUnsupportedAnchors++;
+                        continue;
+                    }
+
+                    var resolvedRefs = new List<JObject>();
+                    bool bad = false;
+                    bool isExt = false;
+                    for (int ei = 0; ei < ents.Length; ei++)
+                    {
+                        int et = (entTypes != null && ei < entTypes.Length) ? entTypes[ei] : 0;
+                        object eoRaw = ents[ei] is System.Runtime.InteropServices.DispatchWrapper dwE ? dwE.WrappedObject : ents[ei];
+                        // Special case: two merged points in a coincident relation sharing the same GetID
+                        if (cname == "coincident" && eoRaw is ISketchPoint ptShared && ents.Length == 2)
+                        {
+                            string pks = null;
+                            try { pks = SketchIdKey(ptShared.GetID()); } catch { }
+                            if (!string.IsNullOrEmpty(pks) && ptIdToRefs.TryGetValue(pks, out var shHits) && shHits.Count >= 2 && resolvedRefs.Count == 1)
+                            {
+                                string prevEid = resolvedRefs[0].Value<string>("eid");
+                                string prevPt = resolvedRefs[0].Value<string>("point");
+                                foreach (var h in shHits)
+                                {
+                                    string he = $"e{h.Item1 + 1}";
+                                    if (he != prevEid || h.Item2 != prevPt)
+                                    {
+                                        resolvedRefs.Add(new JObject { ["eid"] = he, ["point"] = h.Item2 });
+                                        break;
+                                    }
+                                }
+                                if (resolvedRefs.Count == 2) continue;
+                            }
+                        }
+                        bool prefCtr = (cname == "concentric");
+                        var rr = resolveEnt(eoRaw, et, prefCtr);
+                        if (rr.Item1 == null)
+                        {
+                            bad = true;
+                            if (rr.Item2) isExt = true;
+                            break;
+                        }
+                        resolvedRefs.Add(rr.Item1);
+                    }
+                    if (bad)
+                    {
+                        droppedExternal++;
+                        if (!isExt) droppedUnsupportedAnchors++;
+                        continue;
+                    }
+
+                    // Expand single-point coincident relation on merged vertex (common SW representation)
+                    if (cname == "coincident" && resolvedRefs.Count == 1)
+                    {
+                        object e0 = ents[0] is System.Runtime.InteropServices.DispatchWrapper dw0 ? dw0.WrappedObject : ents[0];
+                        if (e0 is ISketchPoint p0)
+                        {
+                            string pk0 = null;
+                            try { pk0 = SketchIdKey(p0.GetID()); } catch { }
+                            if (!string.IsNullOrEmpty(pk0) && ptIdToRefs.TryGetValue(pk0, out var mHits) && mHits.Count >= 2)
+                            {
+                                resolvedRefs.Clear();
+                                resolvedRefs.Add(new JObject { ["eid"] = $"e{mHits[0].Item1 + 1}", ["point"] = mHits[0].Item2 });
+                                resolvedRefs.Add(new JObject { ["eid"] = $"e{mHits[1].Item1 + 1}", ["point"] = mHits[1].Item2 });
+                            }
+                            else if (Math.Abs(p0.X) < 1e-9 && Math.Abs(p0.Y) < 1e-9)
+                            {
+                                resolvedRefs.Add(new JObject { ["eid"] = "@origin", ["point"] = "center" });
+                            }
+                            else
+                            {
+                                droppedExternal++;
+                                droppedUnsupportedAnchors++;
+                                continue;
+                            }
+                        }
+                    }
+
+                    // Disambiguate point_on vs coincident, equal_length vs equal_radius, and reorder symmetric/midpoint
+                    if (cname == "coincident" && resolvedRefs.Count == 2)
+                    {
+                        bool p0w = resolvedRefs[0].Value<string>("point") == "whole";
+                        bool p1w = resolvedRefs[1].Value<string>("point") == "whole";
+                        if (p0w != p1w)
+                        {
+                            cname = "point_on";
+                            if (p0w) { var tmp = resolvedRefs[0]; resolvedRefs[0] = resolvedRefs[1]; resolvedRefs[1] = tmp; }
+                        }
+                    }
+                    else if (cname == "equal" && resolvedRefs.Count >= 2)
+                    {
+                        bool allLines = true, allArcs = true;
+                        foreach (var r in resolvedRefs)
+                        {
+                            string rk = refKindOf(r);
+                            if (rk != "line") allLines = false;
+                            if (rk != "arc" && rk != "circle") allArcs = false;
+                        }
+                        if (allLines) cname = "equal_length";
+                        else if (allArcs) cname = "equal_radius";
+                    }
+                    else if (cname == "symmetric" && resolvedRefs.Count == 3)
+                    {
+                        // Put the symmetry axis line (`whole` line) at index 2
+                        int axIdx = -1;
+                        for (int ri = 0; ri < 3; ri++)
+                            if (resolvedRefs[ri].Value<string>("point") == "whole" && refKindOf(resolvedRefs[ri]) == "line")
+                                axIdx = ri;
+                        if (axIdx >= 0 && axIdx != 2)
+                        {
+                            var axRef = resolvedRefs[axIdx];
+                            resolvedRefs.RemoveAt(axIdx);
+                            resolvedRefs.Add(axRef);
+                        }
+                    }
+                    else if (cname == "midpoint" && resolvedRefs.Count == 2)
+                    {
+                        if (resolvedRefs[0].Value<string>("point") == "whole" && resolvedRefs[1].Value<string>("point") != "whole")
+                        {
+                            var tmp = resolvedRefs[0]; resolvedRefs[0] = resolvedRefs[1]; resolvedRefs[1] = tmp;
+                        }
+                    }
+
+                    var refsArr = new JArray();
+                    foreach (var r in resolvedRefs) refsArr.Add(r);
+                    relationsOut.Add(new JObject
+                    {
+                        ["type"] = cname,
+                        ["refs"] = refsArr,
+                        ["sw_type"] = rt,
+                    });
+                }
+            }
+
+            // 2) Traverse driving display dimensions
+            var drivingDimsOut = new JArray();
+            int sourceDrivingDims = 0;
+            IMathTransform m2s = null;
+            IMathUtility mu = null;
+            try { m2s = theSketch.ModelToSketchTransform; mu = _solidWorks?.IGetMathUtility(); } catch { }
+
+            var ddCur = sketchFeat.GetFirstDisplayDimension() as IDisplayDimension;
+            int dg = 0;
+            while (ddCur != null && dg++ < 500)
+            {
+                try
+                {
+                    bool isRef = false;
+                    try { isRef = ddCur.IsReferenceDim(); } catch { }
+                    var swd = ddCur.GetDimension2(0) as SolidWorks.Interop.sldworks.IDimension;
+                    if (swd != null)
+                    {
+                        int dState = 2;
+                        try { dState = swd.DrivenState; } catch { }
+                        double val = 0.0;
+                        try { val = swd.SystemValue; } catch { }
+                        if (!isRef && dState != 1 && val > 0.0 && !double.IsNaN(val) && !double.IsInfinity(val))
+                        {
+                            sourceDrivingDims++;
+                            int swDType = 0;
+                            try { swDType = ddCur.Type2; } catch { }
+                            var ann = ddCur.GetAnnotation() as IAnnotation;
+                            object[] attEnts = null;
+                            int[] attTypes = null;
+                            try { attEnts = ann?.GetAttachedEntities3() as object[]; } catch { }
+                            if (attEnts == null) { try { attEnts = ann?.GetAttachedEntities() as object[]; } catch { } }
+                            try { attTypes = ann?.GetAttachedEntityTypes() as int[]; } catch { }
+
+                            double posX = 0.0, posY = 0.0;
+                            bool hasPos = false;
+                            try
+                            {
+                                var pos3 = ann?.GetPosition() as double[];
+                                if (pos3 != null && pos3.Length >= 3)
+                                {
+                                    if (m2s != null && mu != null)
+                                    {
+                                        var mp = mu.CreatePoint(new double[] { pos3[0], pos3[1], pos3[2] }) as IMathPoint;
+                                        var sp2 = mp?.MultiplyTransform(m2s) as IMathPoint;
+                                        var pa = sp2?.ArrayData as double[];
+                                        if (pa != null && pa.Length >= 2) { posX = pa[0]; posY = pa[1]; hasPos = true; }
+                                    }
+                                    if (!hasPos) { posX = pos3[0]; posY = pos3[1]; hasPos = true; }
+                                }
+                            }
+                            catch { }
+
+                            if (attEnts == null || attEnts.Length == 0)
+                            {
+                                droppedExternal++;
+                                droppedUnsupportedAnchors++;
+                            }
+                            else
+                            {
+                                var dRefs = new List<JObject>();
+                                var dPts = new List<Tuple<double, double>>();
+                                bool dBad = false, dExt = false;
+                                for (int ai = 0; ai < attEnts.Length; ai++)
+                                {
+                                    int at = (attTypes != null && ai < attTypes.Length) ? attTypes[ai] : 0;
+                                    var rr = resolveEnt(attEnts[ai], at, true);
+                                    if (rr.Item1 == null)
+                                    {
+                                        dBad = true;
+                                        if (rr.Item2) dExt = true;
+                                        break;
+                                    }
+                                    dRefs.Add(rr.Item1);
+                                    dPts.Add(Tuple.Create(rr.Item3, rr.Item4));
+                                }
+                                if (dBad)
+                                {
+                                    droppedExternal++;
+                                    if (!dExt) droppedUnsupportedAnchors++;
+                                }
+                                else
+                                {
+                                    if (dRefs.Count == 2 && (swDType == 2 || swDType == 11 || swDType == 12 || swDType == 14 || swDType == 15))
+                                    {
+                                        for (int ri = 0; ri < 2; ri++)
+                                        {
+                                            string rk = refKindOf(dRefs[ri]);
+                                            if (dRefs[ri].Value<string>("point") == "whole" && (rk == "circle" || rk == "arc"))
+                                                dRefs[ri]["point"] = "center";
+                                        }
+                                    }
+
+                                    string dTypeOut = null;
+                                    string unit = "m";
+                                    if (swDType == 5) dTypeOut = "radius";
+                                    else if (swDType == 6) dTypeOut = "diameter";
+                                    else if (swDType == 3) { dTypeOut = "angle"; unit = "rad"; }
+                                    else if (swDType == 11)
+                                    {
+                                        if (dRefs.Count == 1 && refKindOf(dRefs[0]) == "line" && dRefs[0].Value<string>("point") == "whole")
+                                            dTypeOut = "length";
+                                        else if (dRefs.Count == 2)
+                                        {
+                                            bool r0wl = dRefs[0].Value<string>("point") == "whole" && refKindOf(dRefs[0]) == "line";
+                                            bool r1wl = dRefs[1].Value<string>("point") == "whole" && refKindOf(dRefs[1]) == "line";
+                                            dTypeOut = (r0wl || r1wl) ? "line_distance" : "horizontal_distance";
+                                        }
+                                    }
+                                    else if (swDType == 12)
+                                    {
+                                        if (dRefs.Count == 1 && refKindOf(dRefs[0]) == "line" && dRefs[0].Value<string>("point") == "whole")
+                                            dTypeOut = "length";
+                                        else if (dRefs.Count == 2)
+                                        {
+                                            bool r0wl = dRefs[0].Value<string>("point") == "whole" && refKindOf(dRefs[0]) == "line";
+                                            bool r1wl = dRefs[1].Value<string>("point") == "whole" && refKindOf(dRefs[1]) == "line";
+                                            dTypeOut = (r0wl || r1wl) ? "line_distance" : "vertical_distance";
+                                        }
+                                    }
+                                    else if (swDType == 2 || swDType == 14 || swDType == 15)
+                                    {
+                                        if (dRefs.Count == 1)
+                                        {
+                                            string rk = refKindOf(dRefs[0]);
+                                            if (rk == "line" && dRefs[0].Value<string>("point") == "whole")
+                                                dTypeOut = "length";
+                                            else if (rk == "circle" || rk == "arc")
+                                            {
+                                                int e1 = int.Parse(dRefs[0].Value<string>("eid").Substring(1)) - 1;
+                                                double r = segGeoms[e1][6];
+                                                dTypeOut = Math.Abs(val - 2.0 * r) < 1e-4 ? "diameter" : "radius";
+                                            }
+                                        }
+                                        else if (dRefs.Count == 2)
+                                        {
+                                            bool r0wl = dRefs[0].Value<string>("point") == "whole" && refKindOf(dRefs[0]) == "line";
+                                            bool r1wl = dRefs[1].Value<string>("point") == "whole" && refKindOf(dRefs[1]) == "line";
+                                            if (r0wl || r1wl)
+                                            {
+                                                dTypeOut = "line_distance";
+                                            }
+                                            else
+                                            {
+                                                double dx = Math.Abs(dPts[0].Item1 - dPts[1].Item1);
+                                                double dy = Math.Abs(dPts[0].Item2 - dPts[1].Item2);
+                                                if (Math.Abs(val - dx) <= 1e-5 && dy > 1e-5) dTypeOut = "horizontal_distance";
+                                                else if (Math.Abs(val - dy) <= 1e-5 && dx > 1e-5) dTypeOut = "vertical_distance";
+                                                else dTypeOut = "distance";
+                                            }
+                                        }
+                                    }
+
+                                    if (dTypeOut == null)
+                                    {
+                                        droppedExternal++;
+                                        droppedUnsupportedAnchors++;
+                                    }
+                                    else
+                                    {
+                                        var dRefsArr = new JArray();
+                                        foreach (var r in dRefs) dRefsArr.Add(r);
+                                        var dj = new JObject
+                                        {
+                                            ["type"] = dTypeOut,
+                                            ["value"] = R6(val),
+                                            ["unit"] = unit,
+                                            ["name"] = swd.FullName ?? "",
+                                            ["refs"] = dRefsArr,
+                                            ["driving"] = true,
+                                        };
+                                        if (hasPos) dj["position"] = new JArray { R6(posX), R6(posY) };
+                                        drivingDimsOut.Add(dj);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                catch { }
+                ddCur = sketchFeat.GetNextDisplayDimension(ddCur) as IDisplayDimension;
+            }
+
+            sObj["relations"] = relationsOut;
+            sObj["driving_dimensions"] = drivingDimsOut;
+            sObj["intent_extraction_summary"] = new JObject
+            {
+                ["source_is_fully_defined"] = isFullyDefined,
+                ["source_constraint_count"] = sourceGeomConstraints,
+                ["source_dimension_count"] = sourceDrivingDims,
+                ["extracted_constraint_count"] = relationsOut.Count,
+                ["extracted_dimension_count"] = drivingDimsOut.Count,
+                ["dropped_external_relations"] = droppedExternal,
+                ["dropped_unsupported_anchors"] = droppedUnsupportedAnchors,
+            };
         }
 
         // Read ONE sketch segment's geometry into a JObject. Shared by analyze_model (ReadSketch) and

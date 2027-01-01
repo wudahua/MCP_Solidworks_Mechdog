@@ -180,7 +180,7 @@
       "operation_id": "string (required, unique idempotency key)",
       "state_version": "integer (required, must match current execution state)",
       "params": {
-        "constraint_type": "string (required: 'horizontal', 'vertical', 'fix', 'fix_center', 'lock_arc_polar', 'anchor_to_ref_point', 'coincident', 'pierce', 'parallel', 'perpendicular', 'tangent', 'equal', 'midpoint', 'concentric', 'collinear', 'fully_define', 'auto_dimension')",
+        "constraint_type": "string (required: 'horizontal', 'vertical', 'fix', 'fix_center', 'lock_arc_polar', 'anchor_to_ref_point', 'coincident', 'pierce', 'parallel', 'perpendicular', 'tangent', 'equal', 'midpoint', 'concentric', 'collinear', 'fully_define', 'auto_dimension', 'apply_sketch_intent')",
         "px1": "number (optional when entity_index1>=0 or fully_define/auto_dimension — X coordinate in 2D sketch meters)",
         "py1": "number (optional when entity_index1>=0 or fully_define/auto_dimension — Y coordinate in 2D sketch meters)",
         "px2": "number (optional — X coordinate on second entity in 2D sketch meters)",
@@ -192,7 +192,8 @@
         "entity_name1": "string (optional — named entity such as a DATUMPOINT for anchor_to_ref_point)",
         "entity_name2": "string (optional — named second entity)",
         "lock_center": "boolean (optional, default true — lock_arc_polar center fix)",
-        "lock_angles": "boolean (optional, default true — lock_arc_polar polar rays)"
+        "lock_angles": "boolean (optional, default true — lock_arc_polar polar rays)",
+        "intent_json": "string (optional — JSON payload {eids, constraints, dimensions, rollback_tol_m} for apply_sketch_intent sandbox)"
       }
     },
     "output": "→ see execution-response.json (reports sketch_status, and for fully_define/auto_dimension also fully_define_status and constraint_count)"

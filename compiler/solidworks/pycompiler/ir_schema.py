@@ -212,7 +212,7 @@ THREAD_PLACEMENTS = frozenset(("external", "internal"))
 THREAD_HANDEDNESS = frozenset(("right", "left"))
 SKETCH_ATTACH_KINDS = frozenset(("curve_normal", "point_on_curve"))
 ATTACH_CURVE_PRODUCERS = frozenset(("sketch", "sketch_3d", "helix"))
-SKETCH_MODES = frozenset(("frozen", "auto_dimension", "fully_defined"))
+SKETCH_MODES = frozenset(("frozen", "auto_dimension", "fully_defined", "hybrid", "design_intent", "geometry_first", "profile_only"))
 
 
 def apply_ir_patch(graph, patch_obj, part_key=""):
@@ -587,6 +587,7 @@ def normalize_crosscad_ir(graph):
                 node.get("fully_define") is True
                 or node.get("auto_dimension") is True
                 or node.get("apply_constraints") is True
+                or node.get("sketch_mode") in ("hybrid", "design_intent")
             ):
                 dims = node.get("dimensions")
                 consts = node.get("constraints")

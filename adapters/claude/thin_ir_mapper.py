@@ -2722,8 +2722,367 @@ def _sketch_node(feature: dict, node_id: str, read_sketch) -> dict:
             "RESOLVER_GAP", f"{name}: non-canonical sketch support {plane.get('ref')!r}")
 
     profile = [_profile_primitive(segment, name) for segment in segments]
-    return {"id": node_id, "type": "sketch", "ref": ref,
-            "frame": copy.deepcopy(frame), "profile": profile}
+    node_out = {
+        "id": node_id,
+        "type": "sketch",
+        "ref": ref,
+        "frame": copy.deepcopy(frame),
+        "profile": profile,
+    }
+    intent_raw = detail.get("intent_extraction_summary")
+    rels_raw = detail.get("relations")
+    dims_raw = detail.get("driving_dimensions")
+    if isinstance(intent_raw, dict) or isinstance(rels_raw, list) or isinstance(dims_raw, list):
+        _attach_sketch_design_intent(node_out, detail)
+    return node_out
+
+
+_PHASE8_LINEAR_TOL_M = 1e-5
+_PHASE8_ANGLE_TOL_RAD = 1e-4
+_PHASE8_CONSTRAINT_TYPES = frozenset({
+    "coincident", "tangent", "horizontal", "vertical", "parallel", "perpendicular",
+    "equal_length", "equal_radius", "equal", "concentric", "collinear",
+    "midpoint", "point_on", "symmetric", "fix",
+})
+_PHASE8_DIM_TYPES = frozenset({
+    "length", "radius", "diameter", "distance",
+    "horizontal_distance", "vertical_distance", "line_distance", "angle",
+})
+_PHASE8_POINT_ROLES = frozenset({
+    "whole", "start", "end", "center", "mid",
+    "left_tangent", "right_tangent", "top_tangent", "bottom_tangent",
+})
+
+
+def _p8_line_geom(prim: dict):
+    if not isinstance(prim, dict) or prim.get("kind") != "line":
+        return None
+    try:
+        x1, y1, x2, y2 = float(prim["x1"]), float(prim["y1"]), float(prim["x2"]), float(prim["y2"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    dx, dy = x2 - x1, y2 - y1
+    ln = math.hypot(dx, dy)
+    if ln <= 1e-12:
+        return None
+    return (x1, y1, x2, y2, dx / ln, dy / ln, ln)
+
+
+def _p8_circle_geom(prim: dict):
+    if not isinstance(prim, dict) or prim.get("kind") not in ("circle", "arc"):
+        return None
+    try:
+        cx, cy = float(prim["cx"]), float(prim["cy"])
+        if prim.get("kind") == "circle":
+            r = float(prim["diameter"]) / 2.0 if prim.get("diameter") is not None else float(prim["radius"])
+        else:
+            if prim.get("radius") is not None:
+                r = float(prim["radius"])
+            else:
+                r = math.hypot(float(prim["x1"]) - cx, float(prim["y1"]) - cy)
+    except (KeyError, TypeError, ValueError):
+        return None
+    if r <= 0.0:
+        return None
+    return (cx, cy, r)
+
+
+def _p8_point_2d(prim: dict | None, role: str, *, is_origin: bool = False):
+    if is_origin:
+        return (0.0, 0.0)
+    if not isinstance(prim, dict):
+        return None
+    kind = prim.get("kind")
+    try:
+        if role == "start" and kind in ("line", "arc"):
+            return (float(prim["x1"]), float(prim["y1"]))
+        if role == "end" and kind in ("line", "arc"):
+            return (float(prim["x2"]), float(prim["y2"]))
+        if role == "center" and kind in ("circle", "arc", "ellipse"):
+            return (float(prim["cx"]), float(prim["cy"]))
+        if role == "mid" and kind == "line":
+            return (0.5 * (float(prim["x1"]) + float(prim["x2"])), 0.5 * (float(prim["y1"]) + float(prim["y2"])))
+    except (KeyError, TypeError, ValueError):
+        return None
+    return None
+
+
+def _p8_point_to_line_dist(pt: tuple[float, float], lg) -> float:
+    return abs((pt[0] - lg[0]) * lg[5] - (pt[1] - lg[1]) * lg[4])
+
+
+def _p8_constraint_consistent(ctype: str, resolved: list[tuple[bool, dict | None, str]]) -> bool:
+    """Mirror CrossCAD-IR v1.4.3 SKETCH_INTENT_DRIFT checks (frozen 1e-5 m / 1e-4 rad)."""
+    tol = _PHASE8_LINEAR_TOL_M
+    atol = _PHASE8_ANGLE_TOL_RAD
+    if ctype == "horizontal":
+        if len(resolved) == 1:
+            lg = _p8_line_geom(resolved[0][1])
+            return lg is not None and abs(lg[3] - lg[1]) <= tol
+        if len(resolved) == 2:
+            p1 = _p8_point_2d(resolved[0][1], resolved[0][2], is_origin=resolved[0][0])
+            p2 = _p8_point_2d(resolved[1][1], resolved[1][2], is_origin=resolved[1][0])
+            return p1 is not None and p2 is not None and abs(p2[1] - p1[1]) <= tol
+        return False
+    if ctype == "vertical":
+        if len(resolved) == 1:
+            lg = _p8_line_geom(resolved[0][1])
+            return lg is not None and abs(lg[2] - lg[0]) <= tol
+        if len(resolved) == 2:
+            p1 = _p8_point_2d(resolved[0][1], resolved[0][2], is_origin=resolved[0][0])
+            p2 = _p8_point_2d(resolved[1][1], resolved[1][2], is_origin=resolved[1][0])
+            return p1 is not None and p2 is not None and abs(p2[0] - p1[0]) <= tol
+        return False
+    if ctype == "coincident":
+        if len(resolved) != 2:
+            return False
+        p1 = _p8_point_2d(resolved[0][1], resolved[0][2], is_origin=resolved[0][0])
+        p2 = _p8_point_2d(resolved[1][1], resolved[1][2], is_origin=resolved[1][0])
+        return p1 is not None and p2 is not None and math.hypot(p1[0] - p2[0], p1[1] - p2[1]) <= tol
+    if ctype == "point_on":
+        if len(resolved) != 2:
+            return False
+        pt = _p8_point_2d(resolved[0][1], resolved[0][2], is_origin=resolved[0][0])
+        lg = _p8_line_geom(resolved[1][1])
+        cg = _p8_circle_geom(resolved[1][1])
+        if pt is None:
+            return False
+        if lg is not None:
+            return _p8_point_to_line_dist(pt, lg) <= tol
+        if cg is not None:
+            return abs(math.hypot(pt[0] - cg[0], pt[1] - cg[1]) - cg[2]) <= tol
+        return False
+    if ctype == "concentric":
+        if len(resolved) != 2:
+            return False
+        c1 = _p8_point_2d(resolved[0][1], "center" if resolved[0][2] == "whole" else resolved[0][2], is_origin=resolved[0][0])
+        c2 = _p8_point_2d(resolved[1][1], "center" if resolved[1][2] == "whole" else resolved[1][2], is_origin=resolved[1][0])
+        return c1 is not None and c2 is not None and math.hypot(c1[0] - c2[0], c1[1] - c2[1]) <= tol
+    if ctype == "parallel":
+        if len(resolved) != 2:
+            return False
+        l1, l2 = _p8_line_geom(resolved[0][1]), _p8_line_geom(resolved[1][1])
+        return l1 is not None and l2 is not None and abs(l1[4] * l2[5] - l1[5] * l2[4]) <= atol
+    if ctype == "perpendicular":
+        if len(resolved) != 2:
+            return False
+        l1, l2 = _p8_line_geom(resolved[0][1]), _p8_line_geom(resolved[1][1])
+        return l1 is not None and l2 is not None and abs(l1[4] * l2[4] + l1[5] * l2[5]) <= atol
+    if ctype == "collinear":
+        if len(resolved) != 2:
+            return False
+        l1, l2 = _p8_line_geom(resolved[0][1]), _p8_line_geom(resolved[1][1])
+        return (
+            l1 is not None and l2 is not None
+            and abs(l1[4] * l2[5] - l1[5] * l2[4]) <= atol
+            and _p8_point_to_line_dist((l2[0], l2[1]), l1) <= tol
+        )
+    if ctype == "midpoint":
+        if len(resolved) != 2:
+            return False
+        pt = _p8_point_2d(resolved[0][1], resolved[0][2], is_origin=resolved[0][0])
+        lg = _p8_line_geom(resolved[1][1])
+        if pt is None or lg is None:
+            return False
+        mx, my = 0.5 * (lg[0] + lg[2]), 0.5 * (lg[1] + lg[3])
+        return math.hypot(pt[0] - mx, pt[1] - my) <= tol
+    if ctype == "equal_length":
+        if len(resolved) < 2:
+            return False
+        lgs = [_p8_line_geom(r[1]) for r in resolved]
+        return all(g is not None for g in lgs) and (max(g[6] for g in lgs) - min(g[6] for g in lgs)) <= tol
+    if ctype == "equal_radius":
+        if len(resolved) < 2:
+            return False
+        cgs = [_p8_circle_geom(r[1]) for r in resolved]
+        return all(g is not None for g in cgs) and (max(g[2] for g in cgs) - min(g[2] for g in cgs)) <= tol
+    if ctype == "tangent":
+        if len(resolved) != 2:
+            return False
+        l1, l2 = _p8_line_geom(resolved[0][1]), _p8_line_geom(resolved[1][1])
+        c1, c2 = _p8_circle_geom(resolved[0][1]), _p8_circle_geom(resolved[1][1])
+        if l1 is not None and c2 is not None:
+            return abs(_p8_point_to_line_dist((c2[0], c2[1]), l1) - c2[2]) <= tol
+        if c1 is not None and l2 is not None:
+            return abs(_p8_point_to_line_dist((c1[0], c1[1]), l2) - c1[2]) <= tol
+        if c1 is not None and c2 is not None:
+            cd = math.hypot(c1[0] - c2[0], c1[1] - c2[1])
+            return min(abs(cd - (c1[2] + c2[2])), abs(cd - abs(c1[2] - c2[2]))) <= tol
+        return False
+    if ctype == "symmetric":
+        if len(resolved) != 3:
+            return False
+        ax = _p8_line_geom(resolved[2][1])
+        p1 = _p8_point_2d(resolved[0][1], resolved[0][2], is_origin=resolved[0][0])
+        p2 = _p8_point_2d(resolved[1][1], resolved[1][2], is_origin=resolved[1][0])
+        if ax is None or p1 is None or p2 is None:
+            return False
+        vx, vy = p1[0] - ax[0], p1[1] - ax[1]
+        proj = vx * ax[4] + vy * ax[5]
+        fx, fy = ax[0] + proj * ax[4], ax[1] + proj * ax[5]
+        return math.hypot(2.0 * fx - p1[0] - p2[0], 2.0 * fy - p1[1] - p2[1]) <= tol
+    if ctype == "fix":
+        return len(resolved) >= 1
+    return True
+
+
+def _p8_dim_consistent(dtype: str, fval: float, resolved: list[tuple[bool, dict | None, str]]) -> bool:
+    tol = _PHASE8_LINEAR_TOL_M
+    atol = _PHASE8_ANGLE_TOL_RAD
+    if dtype == "length" and len(resolved) == 1:
+        lg = _p8_line_geom(resolved[0][1])
+        return lg is not None and abs(lg[6] - fval) <= tol
+    if dtype == "radius" and len(resolved) == 1:
+        cg = _p8_circle_geom(resolved[0][1])
+        return cg is not None and abs(cg[2] - fval) <= tol
+    if dtype == "diameter" and len(resolved) == 1:
+        cg = _p8_circle_geom(resolved[0][1])
+        return cg is not None and abs(2.0 * cg[2] - fval) <= tol
+    if dtype in ("distance", "horizontal_distance", "vertical_distance") and len(resolved) == 2:
+        r0_wl = (not resolved[0][0]) and isinstance(resolved[0][1], dict) and resolved[0][1].get("kind") == "line" and resolved[0][2] == "whole"
+        r1_wl = (not resolved[1][0]) and isinstance(resolved[1][1], dict) and resolved[1][1].get("kind") == "line" and resolved[1][2] == "whole"
+        if r0_wl or r1_wl:
+            return False
+        p1 = _p8_point_2d(resolved[0][1], resolved[0][2], is_origin=resolved[0][0])
+        p2 = _p8_point_2d(resolved[1][1], resolved[1][2], is_origin=resolved[1][0])
+        if p1 is None or p2 is None:
+            return False
+        if dtype == "distance":
+            m = math.hypot(p1[0] - p2[0], p1[1] - p2[1])
+        elif dtype == "horizontal_distance":
+            m = abs(p1[0] - p2[0])
+        else:
+            m = abs(p1[1] - p2[1])
+        return abs(m - fval) <= tol
+    if dtype == "line_distance" and len(resolved) == 2:
+        l1, l2 = _p8_line_geom(resolved[0][1]), _p8_line_geom(resolved[1][1])
+        if l1 is not None and l2 is not None:
+            if abs(l1[4] * l2[5] - l1[5] * l2[4]) > atol:
+                return False
+            return abs(_p8_point_to_line_dist((l2[0], l2[1]), l1) - fval) <= tol
+        lg = l1 if l1 is not None else l2
+        pr = resolved[1] if l1 is not None else resolved[0]
+        pt = _p8_point_2d(pr[1], pr[2], is_origin=pr[0])
+        return lg is not None and pt is not None and abs(_p8_point_to_line_dist(pt, lg) - fval) <= tol
+    if dtype == "angle" and len(resolved) == 2:
+        l1, l2 = _p8_line_geom(resolved[0][1]), _p8_line_geom(resolved[1][1])
+        if l1 is None or l2 is None:
+            return False
+        dot = max(-1.0, min(1.0, l1[4] * l2[4] + l1[5] * l2[5]))
+        ang = math.acos(dot)
+        return abs(ang - fval) <= atol or abs((math.pi - ang) - fval) <= atol
+    return False
+
+
+def _attach_sketch_design_intent(node_out: dict, detail: dict) -> None:
+    """Attach Phase 8 v1.4.3 eid/constraints/dimensions/intent_summary with frozen 1e-5 m / 1e-4 rad drift guard."""
+    profile = node_out.get("profile") or []
+    by_eid: dict[str, dict] = {}
+    for idx, prim in enumerate(profile):
+        if isinstance(prim, dict):
+            eid = str(prim.get("eid") or f"e{idx + 1}")
+            prim["eid"] = eid
+            by_eid[eid] = prim
+
+    def _resolve_refs(refs_raw) -> list[tuple[bool, dict | None, str]] | None:
+        if not isinstance(refs_raw, list) or not refs_raw:
+            return None
+        out = []
+        for r in refs_raw:
+            if not isinstance(r, dict):
+                return None
+            eid = str(r.get("eid") or "")
+            role = str(r.get("point") or "whole")
+            if role not in _PHASE8_POINT_ROLES:
+                return None
+            if eid == "@origin":
+                out.append((True, None, role))
+            elif eid in by_eid:
+                out.append((False, by_eid[eid], role))
+            else:
+                return None
+        return out
+
+    ext_sum = detail.get("intent_extraction_summary") if isinstance(detail.get("intent_extraction_summary"), dict) else {}
+    src_c = int(ext_sum.get("source_constraint_count") if ext_sum.get("source_constraint_count") is not None else len(detail.get("relations") or []))
+    src_d = int(ext_sum.get("source_dimension_count") if ext_sum.get("source_dimension_count") is not None else len(detail.get("driving_dimensions") or []))
+    dropped_ext = int(ext_sum.get("dropped_external_relations") or 0)
+    dropped_unsup = int(ext_sum.get("dropped_unsupported_anchors") or 0)
+    dropped_dc = 0
+    dropped_dd = 0
+
+    out_constraints: list[dict] = []
+    for rel in (detail.get("relations") or []):
+        if not isinstance(rel, dict):
+            dropped_dc += 1
+            continue
+        ctype = str(rel.get("type") or "").strip().lower()
+        refs = rel.get("refs")
+        if ctype not in _PHASE8_CONSTRAINT_TYPES:
+            dropped_dc += 1
+            continue
+        resolved = _resolve_refs(refs)
+        if resolved is None or not _p8_constraint_consistent(ctype, resolved):
+            dropped_dc += 1
+            continue
+        out_constraints.append({
+            "type": ctype,
+            "refs": [copy.deepcopy(r) for r in refs],
+        })
+
+    out_dims: list[dict] = []
+    for dim in (detail.get("driving_dimensions") or []):
+        if not isinstance(dim, dict):
+            dropped_dd += 1
+            continue
+        dtype = str(dim.get("type") or "").strip().lower()
+        unit = str(dim.get("unit") or ("rad" if dtype == "angle" else "m"))
+        val = dim.get("value")
+        refs = dim.get("refs")
+        if dtype not in _PHASE8_DIM_TYPES or not isinstance(val, (int, float)) or float(val) <= 0.0:
+            dropped_dd += 1
+            continue
+        if (dtype == "angle" and unit != "rad") or (dtype != "angle" and unit != "m"):
+            dropped_dd += 1
+            continue
+        resolved = _resolve_refs(refs)
+        if resolved is None or not _p8_dim_consistent(dtype, float(val), resolved):
+            dropped_dd += 1
+            continue
+        d_entry: dict = {
+            "type": dtype,
+            "value": float(val),
+            "unit": unit,
+            "refs": [copy.deepcopy(r) for r in refs],
+            "driving": True,
+        }
+        if isinstance(dim.get("name"), str) and dim["name"]:
+            d_entry["name"] = dim["name"]
+        pos = dim.get("position")
+        if isinstance(pos, list) and len(pos) >= 2 and all(isinstance(v, (int, float)) for v in pos[:2]):
+            d_entry["position"] = [float(pos[0]), float(pos[1])]
+        out_dims.append(d_entry)
+
+    # Preserve exact accounting: src_d <= n_d + drop_dd + drop_ext
+    summary = {
+        "source_is_fully_defined": bool(ext_sum.get("source_is_fully_defined", detail.get("is_fully_defined", False))),
+        "source_constraint_count": src_c,
+        "source_dimension_count": src_d,
+        "exported_constraint_count": len(out_constraints),
+        "exported_dimension_count": len(out_dims),
+        "dropped_external_relations": dropped_ext,
+        "dropped_drift_constraints": dropped_dc,
+        "dropped_drift_dimensions": dropped_dd,
+    }
+    if dropped_unsup > 0:
+        summary["dropped_unsupported_anchors"] = dropped_unsup
+
+    node_out["sketch_mode"] = "hybrid"
+    if out_constraints:
+        node_out["constraints"] = out_constraints
+    if out_dims:
+        node_out["dimensions"] = out_dims
+    node_out["intent_summary"] = summary
 
 
 def _profile_primitive(segment, sketch_name: str) -> dict:

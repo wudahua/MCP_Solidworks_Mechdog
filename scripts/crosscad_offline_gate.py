@@ -296,6 +296,10 @@ COMMANDS: list[tuple[str, list[str]]] = [
         "phase8_step1_v143_and_pkg_asm_v0360",
         [str(ROOT / "adapters/claude/tests/test_v0360_phase8_step1_v143_and_pkg_asm.py")],
     ),
+    (
+        "phase8_step82_sketch_intent_v0360",
+        [str(ROOT / "adapters/claude/tests/test_v0360_phase8_step82_sketch_intent.py")],
+    ),
 ]
 
 

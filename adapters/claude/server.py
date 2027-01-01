@@ -981,7 +981,7 @@ def add_sketch_constraint(
         "horizontal", "vertical", "fix", "fix_center", "lock_arc_polar", "anchor_to_ref_point",
         "coincident", "pierce", "parallel",
         "perpendicular", "tangent", "equal", "midpoint",
-        "concentric", "collinear", "fully_define", "auto_dimension",
+        "concentric", "collinear", "fully_define", "auto_dimension", "apply_sketch_intent",
     ],
     px1: float = 0.0,
     py1: float = 0.0,
@@ -995,6 +995,7 @@ def add_sketch_constraint(
     entity_name2: str = "",
     lock_center: bool = True,
     lock_angles: bool = True,
+    intent_json: str = "",
 ) -> str:
     """Apply a geometric constraint or native solver pass to the active sketch (works across Front/Top/Right/offset/face planes).
     constraint_type:
@@ -1029,6 +1030,8 @@ def add_sketch_constraint(
     if constraint_type == "lock_arc_polar":
         params["lock_center"] = bool(lock_center)
         params["lock_angles"] = bool(lock_angles)
+    if intent_json:
+        params["intent_json"] = intent_json
     return _call("add_sketch_constraint", params)
 
 

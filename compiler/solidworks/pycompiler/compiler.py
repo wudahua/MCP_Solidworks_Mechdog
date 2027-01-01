@@ -47,6 +47,7 @@ class CompileResult(object):
         self.warnings = []
         self.applied_patches = []
         self.bypassed_sketch_constraints = []
+        self.design_intent_metrics = None
         self.checkpoint_path = None
         self.resume_from_node = None
         self.error = None                  # {code, message, [node_id, node_type, step]}
@@ -70,6 +71,8 @@ class CompileResult(object):
             out["applied_patches"] = self.applied_patches
         if self.bypassed_sketch_constraints:
             out["bypassed_sketch_constraints"] = self.bypassed_sketch_constraints
+        if self.design_intent_metrics:
+            out["design_intent_metrics"] = self.design_intent_metrics
         return out
 
     def summary(self):
@@ -84,8 +87,22 @@ class CompileResult(object):
         else:
             warn_part = ""
         if self.status == "COMPLETED":
-            return ("COMPLETED | IR built %d/%d nodes | exec_calls=%d%s%s | elapsed=%.2fs%s"
-                    % (self.nodes_completed, self.nodes_total, self.exec_calls, doc_part, patch_part, self.elapsed_s, warn_part))
+            intent_part = ""
+            if isinstance(self.design_intent_metrics, dict) and self.design_intent_metrics.get("sketches_with_intent", 0) > 0:
+                dim_m = self.design_intent_metrics
+                intent_part = (
+                    " | intent=c:%d/%d,d:%d/%d,fd:%d/%d"
+                    % (
+                        dim_m.get("constraints_retained", 0),
+                        dim_m.get("constraints_attempted", 0),
+                        dim_m.get("dimensions_retained", 0),
+                        dim_m.get("dimensions_attempted", 0),
+                        dim_m.get("fully_defined_sketches", 0),
+                        dim_m.get("sketches_with_intent", 0),
+                    )
+                )
+            return ("COMPLETED | IR built %d/%d nodes | exec_calls=%d%s%s%s | elapsed=%.2fs%s"
+                    % (self.nodes_completed, self.nodes_total, self.exec_calls, doc_part, patch_part, intent_part, self.elapsed_s, warn_part))
         err = self.error or {}
         if err.get("code") == "VALIDATION_FAILED":
             return "FAILED | VALIDATION_FAILED | %s | no execution performed" % err.get("message")
@@ -2482,7 +2499,7 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                                 rec["frame_info"] = measured
                 # v0.13.2: Propagate sketch_status / is_fully_defined from fully_define / auto_dimension
                 # so submit_feature_graph never silently hides an under_defined sketch in fully_defined mode.
-                if op.tool == "add_sketch_constraint" and (op.params or {}).get("constraint_type") in ("fully_define", "auto_dimension"):
+                if op.tool == "add_sketch_constraint" and (op.params or {}).get("constraint_type") in ("fully_define", "auto_dimension", "apply_sketch_intent"):
                     f_list = ((resp.get("cadState") or {}).get("features")) or []
                     for item in f_list:
                         if not isinstance(item, str):
@@ -2491,6 +2508,40 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                             rec["sketch_status"] = item.split("=", 1)[1]
                         elif item.startswith("is_fully_defined="):
                             rec["is_fully_defined"] = (item.split("=", 1)[1].lower() == "true")
+                        elif item.startswith("design_intent_metrics="):
+                            try:
+                                sk_m = json.loads(item.split("=", 1)[1])
+                                if isinstance(sk_m, dict):
+                                    rec["design_intent_metrics"] = sk_m
+                                    agg = result.design_intent_metrics
+                                    if agg is None:
+                                        agg = {
+                                            "sketches_with_intent": 0,
+                                            "fully_defined_sketches": 0,
+                                            "constraints_attempted": 0,
+                                            "constraints_retained": 0,
+                                            "constraints_rolled_back": 0,
+                                            "dimensions_attempted": 0,
+                                            "dimensions_retained": 0,
+                                            "dimensions_rolled_back": 0,
+                                            "auxiliary_added": 0,
+                                        }
+                                        result.design_intent_metrics = agg
+                                    agg["sketches_with_intent"] += 1
+                                    if sk_m.get("is_fully_defined") is True:
+                                        agg["fully_defined_sketches"] += 1
+                                    for mk in (
+                                        "constraints_attempted",
+                                        "constraints_retained",
+                                        "constraints_rolled_back",
+                                        "dimensions_attempted",
+                                        "dimensions_retained",
+                                        "dimensions_rolled_back",
+                                        "auxiliary_added",
+                                    ):
+                                        agg[mk] += int(sk_m.get(mk) or 0)
+                            except Exception:
+                                pass
                         elif item.startswith("WARNING="):
                             warn_msg = f"node {nid}: {item}"
                             result.warnings.append(warn_msg)
@@ -2678,6 +2729,13 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
                 for pr in (node.get("profile") or [])
             )
             _has_attach_ref = isinstance((node.get("ref") or {}).get("attach"), dict)
+            _has_phase8_intent = (
+                node.get("sketch_mode") in ("hybrid", "design_intent")
+                or any(
+                    o.tool == "add_sketch_constraint" and (o.params or {}).get("constraint_type") == "apply_sketch_intent"
+                    for o in ops_list
+                )
+            )
             if (
                 is_crosscad_ir_schema(graph_schema_version)
                 and not auto_dimension_sketches
@@ -2686,6 +2744,7 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
                 and node.get("auto_dimension") is not True
                 and not _has_driving_arc
                 and not _has_attach_ref
+                and not _has_phase8_intent
             ):
                 filtered = [o for o in ops_list if o.tool not in ("add_sketch_constraint", "add_dimension")]
                 skipped_cnt = len(ops_list) - len(filtered)

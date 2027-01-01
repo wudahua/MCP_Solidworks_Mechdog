@@ -245,45 +245,66 @@ def lower_sketch(node, face_index=None, auto_dimension_default=False, fully_defi
                 if po.tool == "add_sketch_entity":
                     po.params["merge_endpoints"] = True
         ops.extend(profile_ops)
-    # v0.9.14: Explicit sketch constraints & dimensions + auto_dimension / fully_define authoring modes.
-    for con in node.get("constraints") or []:
-        if not isinstance(con, dict) or not con.get("type"):
-            continue
-        cparams = {"constraint_type": str(con["type"])}
-        if con.get("entity_index") is not None:
-            cparams["entity_index1"] = int(con["entity_index"])
-        elif con.get("entity_index1") is not None:
-            cparams["entity_index1"] = int(con["entity_index1"])
-        if con.get("entity_index2") is not None:
-            cparams["entity_index2"] = int(con["entity_index2"])
-        if con.get("px1") is not None:
-            cparams["px1"] = float(con["px1"])
-        if con.get("py1") is not None:
-            cparams["py1"] = float(con["py1"])
-        if con.get("px2") is not None:
-            cparams["px2"] = float(con["px2"])
-        if con.get("py2") is not None:
-            cparams["py2"] = float(con["py2"])
-        ops.append(Op("add_sketch_constraint", cparams, "constraint %s" % cparams["constraint_type"]))
-    for dim in node.get("dimensions") or []:
-        if not isinstance(dim, dict):
-            continue
-        dparams = {}
-        if dim.get("entity_index") is not None:
-            dparams["entity_index"] = int(dim["entity_index"])
-        if dim.get("entity_index2") is not None:
-            dparams["entity_index2"] = int(dim["entity_index2"])
-        if dim.get("px") is not None:
-            dparams["px"] = float(dim["px"])
-        if dim.get("py") is not None:
-            dparams["py"] = float(dim["py"])
-        if dim.get("value") is not None:
-            dparams["value"] = float(dim["value"])
-        if dim.get("label_offset_x") is not None:
-            dparams["label_offset_x"] = float(dim["label_offset_x"])
-        if dim.get("label_offset_y") is not None:
-            dparams["label_offset_y"] = float(dim["label_offset_y"])
-        ops.append(Op("add_dimension", dparams, "dimension"))
+    # v0.9.14 + Phase 8 Step 8.2: Phase 8 refs-based sketch design intent uses the single-item 1e-6 m
+    # rollback sandbox (`apply_sketch_intent`); legacy entity_index items keep their existing ops.
+    raw_constraints = [c for c in (node.get("constraints") or []) if isinstance(c, dict) and c.get("type")]
+    raw_dims = [d for d in (node.get("dimensions") or []) if isinstance(d, dict)]
+    has_phase8_intent = (
+        any(isinstance(c.get("refs"), list) and c["refs"] for c in raw_constraints)
+        or any(isinstance(d.get("refs"), list) and d["refs"] for d in raw_dims)
+    )
+    if has_phase8_intent and node.get("sketch_mode") != "profile_only":
+        eids = [
+            str(prim.get("eid") or ("e%d" % (pidx + 1)))
+            for pidx, prim in enumerate(node.get("profile") or [])
+            if isinstance(prim, dict)
+        ]
+        payload = {
+            "eids": eids,
+            "constraints": [c for c in raw_constraints if isinstance(c.get("refs"), list) and c["refs"]],
+            "dimensions": [d for d in raw_dims if isinstance(d.get("refs"), list) and d["refs"]],
+            "rollback_tol_m": 1e-6,
+        }
+        ops.append(Op(
+            "add_sketch_constraint",
+            {"constraint_type": "apply_sketch_intent", "intent_json": json.dumps(payload, ensure_ascii=False)},
+            "apply sketch design intent (%d constraints, %d dims)" % (len(payload["constraints"]), len(payload["dimensions"])),
+        ))
+    else:
+        for con in raw_constraints:
+            cparams = {"constraint_type": str(con["type"])}
+            if con.get("entity_index") is not None:
+                cparams["entity_index1"] = int(con["entity_index"])
+            elif con.get("entity_index1") is not None:
+                cparams["entity_index1"] = int(con["entity_index1"])
+            if con.get("entity_index2") is not None:
+                cparams["entity_index2"] = int(con["entity_index2"])
+            if con.get("px1") is not None:
+                cparams["px1"] = float(con["px1"])
+            if con.get("py1") is not None:
+                cparams["py1"] = float(con["py1"])
+            if con.get("px2") is not None:
+                cparams["px2"] = float(con["px2"])
+            if con.get("py2") is not None:
+                cparams["py2"] = float(con["py2"])
+            ops.append(Op("add_sketch_constraint", cparams, "constraint %s" % cparams["constraint_type"]))
+        for dim in raw_dims:
+            dparams = {}
+            if dim.get("entity_index") is not None:
+                dparams["entity_index"] = int(dim["entity_index"])
+            if dim.get("entity_index2") is not None:
+                dparams["entity_index2"] = int(dim["entity_index2"])
+            if dim.get("px") is not None:
+                dparams["px"] = float(dim["px"])
+            if dim.get("py") is not None:
+                dparams["py"] = float(dim["py"])
+            if dim.get("value") is not None:
+                dparams["value"] = float(dim["value"])
+            if dim.get("label_offset_x") is not None:
+                dparams["label_offset_x"] = float(dim["label_offset_x"])
+            if dim.get("label_offset_y") is not None:
+                dparams["label_offset_y"] = float(dim["label_offset_y"])
+            ops.append(Op("add_dimension", dparams, "dimension"))
     # RFC-003 (Profile 1.4.0) P0-A5-2: anchor attached sketch geometry to its upstream DATUMPOINT.
     if isinstance(attach, dict) and attach_curve_name:
         ops.append(Op(

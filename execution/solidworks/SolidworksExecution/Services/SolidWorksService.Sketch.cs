@@ -1484,6 +1484,481 @@ namespace SolidworksExecution.Services
             }
         }
 
+        private static string IntentSketchIdKey(object idObj)
+        {
+            try
+            {
+                if (idObj is int[] ia && ia.Length >= 2) return $"{ia[0]}:{ia[1]}";
+                if (idObj is Array arr && arr.Length >= 2) return $"{arr.GetValue(0)}:{arr.GetValue(1)}";
+            }
+            catch { }
+            return null;
+        }
+
+        private static Dictionary<string, double[]> SnapshotSketchPointCoords(ISketch sk)
+        {
+            var map = new Dictionary<string, double[]>(StringComparer.Ordinal);
+            try
+            {
+                var pts = sk.GetSketchPoints2() as object[];
+                if (pts == null) return map;
+                foreach (var po in pts)
+                {
+                    if (!(po is ISketchPoint pt)) continue;
+                    string k = IntentSketchIdKey(pt.GetID());
+                    if (!string.IsNullOrEmpty(k))
+                        map[k] = new[] { pt.X, pt.Y };
+                }
+            }
+            catch { }
+            return map;
+        }
+
+        private static double MaxSketchPointDisplacement(Dictionary<string, double[]> before, ISketch sk)
+        {
+            double maxD = 0.0;
+            try
+            {
+                var pts = sk.GetSketchPoints2() as object[];
+                if (pts == null) return 0.0;
+                foreach (var po in pts)
+                {
+                    if (!(po is ISketchPoint pt)) continue;
+                    string k = IntentSketchIdKey(pt.GetID());
+                    if (string.IsNullOrEmpty(k) || !before.TryGetValue(k, out var bxy)) continue;
+                    double dx = pt.X - bxy[0], dy = pt.Y - bxy[1];
+                    double d = Math.Sqrt(dx * dx + dy * dy);
+                    if (d > maxD) maxD = d;
+                }
+            }
+            catch { }
+            return maxD;
+        }
+
+        private ISketchPoint FindSketchOriginPoint(IModelDoc2 modelDoc)
+        {
+            try
+            {
+                var f = modelDoc.FirstFeature() as IFeature;
+                int g = 0;
+                string originName = null;
+                while (f != null && g++ < 200)
+                {
+                    if (string.Equals(f.GetTypeName2(), "OriginProfileFeature", StringComparison.OrdinalIgnoreCase))
+                    {
+                        originName = f.Name;
+                        break;
+                    }
+                    f = f.GetNextFeature() as IFeature;
+                }
+                modelDoc.ClearSelection2(true);
+                bool got = false;
+                if (!string.IsNullOrEmpty(originName))
+                {
+                    got = modelDoc.Extension.SelectByID2($"Point1@{originName}", "EXTSKETCHPOINT", 0, 0, 0, false, 0, null, 0)
+                       || modelDoc.Extension.SelectByID2($"点1@{originName}", "EXTSKETCHPOINT", 0, 0, 0, false, 0, null, 0);
+                }
+                if (!got) got = modelDoc.Extension.SelectByID2("", "EXTSKETCHPOINT", 0, 0, 0, false, 0, null, 0);
+                if (got)
+                {
+                    var sm = modelDoc.SelectionManager as ISelectionMgr;
+                    var pt = sm?.GetSelectedObject6(1, -1) as ISketchPoint;
+                    modelDoc.ClearSelection2(true);
+                    return pt;
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        private static bool SelectIntentRef(
+            Dictionary<string, ISketchSegment> eidMap,
+            ISketchPoint originPt,
+            JObject refObj,
+            bool append,
+            out double rx,
+            out double ry)
+        {
+            rx = 0.0;
+            ry = 0.0;
+            if (refObj == null) return false;
+            string eid = refObj.Value<string>("eid") ?? "";
+            string role = (refObj.Value<string>("point") ?? "whole").Trim().ToLowerInvariant();
+            if (eid == "@origin")
+            {
+                if (originPt == null) return false;
+                return originPt.Select4(append, null);
+            }
+            if (!eidMap.TryGetValue(eid, out var seg) || seg == null) return false;
+
+            if (role == "whole" || role == "mid")
+            {
+                if (seg is ISketchLine ln)
+                {
+                    var a = ln.IGetStartPoint2();
+                    var b = ln.IGetEndPoint2();
+                    if (a != null && b != null) { rx = 0.5 * (a.X + b.X); ry = 0.5 * (a.Y + b.Y); }
+                }
+                else if (seg is ISketchArc ar)
+                {
+                    var c = ar.IGetCenterPoint2();
+                    if (c != null) { rx = c.X; ry = c.Y; }
+                }
+                return seg.Select4(append, null);
+            }
+
+            ISketchPoint pt = null;
+            if (seg is ISketchLine ln2)
+            {
+                if (role == "start") pt = ln2.GetStartPoint2() as ISketchPoint;
+                else if (role == "end") pt = ln2.GetEndPoint2() as ISketchPoint;
+            }
+            else if (seg is ISketchArc ar2)
+            {
+                if (role == "center") pt = ar2.GetCenterPoint2() as ISketchPoint;
+                else if (role == "start") pt = ar2.GetStartPoint2() as ISketchPoint;
+                else if (role == "end") pt = ar2.GetEndPoint2() as ISketchPoint;
+            }
+            if (pt == null) return false;
+            rx = pt.X;
+            ry = pt.Y;
+            return pt.Select4(append, null);
+        }
+
+        private static int IntentConstraintPriority(string ctype)
+        {
+            switch (ctype)
+            {
+                case "coincident":
+                case "point_on": return 0;
+                case "horizontal":
+                case "vertical": return 1;
+                case "tangent":
+                case "parallel":
+                case "perpendicular": return 2;
+                case "fix": return 4;
+                default: return 3;
+            }
+        }
+
+        private ExecutionResponse ApplySketchIntentSandboxed(
+            ToolRequest request,
+            IModelDoc2 modelDoc,
+            ISketch activeSketch,
+            string activeSketchName,
+            string intentJson)
+        {
+            if (string.IsNullOrWhiteSpace(intentJson))
+                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                    "MISSING_PARAMETER", "apply_sketch_intent requires non-empty intent_json.");
+
+            JObject intentObj;
+            try { intentObj = JObject.Parse(intentJson); }
+            catch (Exception ex)
+            {
+                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                    "INVALID_PARAMETER", $"intent_json is invalid JSON: {ex.Message}");
+            }
+
+            // Frozen governance safety threshold: NEVER allow widening above 1e-6 m.
+            const double FrozenMaxDispM = 1e-6;
+            double reqTol = intentObj.Value<double?>("rollback_tol_m") ?? FrozenMaxDispM;
+            double tolM = Math.Min(FrozenMaxDispM, Math.Max(1e-9, reqTol));
+
+            var liveSegsRaw = activeSketch.GetSketchSegments() as object[];
+            var liveSegs = new List<ISketchSegment>();
+            if (liveSegsRaw != null)
+            {
+                foreach (var o in liveSegsRaw)
+                    if (o is ISketchSegment s) liveSegs.Add(s);
+            }
+
+            var eidMap = new Dictionary<string, ISketchSegment>(StringComparer.Ordinal);
+            var eidsArr = intentObj["eids"] as JArray;
+            if (eidsArr != null)
+            {
+                for (int i = 0; i < eidsArr.Count && i < liveSegs.Count; i++)
+                {
+                    string eid = eidsArr[i]?.Value<string>() ?? "";
+                    if (!string.IsNullOrEmpty(eid)) eidMap[eid] = liveSegs[i];
+                }
+            }
+            var originPt = FindSketchOriginPoint(modelDoc);
+
+            var constraints = new List<JObject>();
+            if (intentObj["constraints"] is JArray cArr)
+            {
+                foreach (var tok in cArr)
+                    if (tok is JObject co) constraints.Add(co);
+            }
+            constraints.Sort((a, b) =>
+                IntentConstraintPriority((a.Value<string>("type") ?? "").ToLowerInvariant())
+                    .CompareTo(IntentConstraintPriority((b.Value<string>("type") ?? "").ToLowerInvariant())));
+
+            int cAttempted = 0, cRetained = 0, cRolledBack = 0;
+            var warnings = new List<string>();
+            var rm = activeSketch.RelationManager;
+
+            foreach (var con in constraints)
+            {
+                string ct = (con.Value<string>("type") ?? "").Trim().ToLowerInvariant();
+                var refs = con["refs"] as JArray;
+                if (string.IsNullOrEmpty(ct) || refs == null || refs.Count == 0) continue;
+                cAttempted++;
+
+                bool allPts = true;
+                foreach (var rt in refs)
+                {
+                    string pr = (rt as JObject)?.Value<string>("point") ?? "whole";
+                    if (pr == "whole") { allPts = false; break; }
+                }
+
+                string swCode = null;
+                switch (ct)
+                {
+                    case "coincident":
+                    case "point_on": swCode = "sgCOINCIDENT"; break;
+                    case "horizontal": swCode = (refs.Count == 2 && allPts) ? "sgHORIZONTALPOINTS2D" : "sgHORIZONTAL2D"; break;
+                    case "vertical": swCode = (refs.Count == 2 && allPts) ? "sgVERTICALPOINTS2D" : "sgVERTICAL2D"; break;
+                    case "tangent": swCode = "sgTANGENT"; break;
+                    case "parallel": swCode = "sgPARALLEL"; break;
+                    case "perpendicular": swCode = "sgPERPENDICULAR"; break;
+                    case "concentric": swCode = "sgCONCENTRIC"; break;
+                    case "collinear": swCode = "sgCOLINEAR"; break;
+                    case "midpoint": swCode = "sgATMIDDLE"; break;
+                    case "symmetric": swCode = "sgSYMMETRIC"; break;
+                    case "equal_length":
+                    case "equal_radius":
+                    case "equal": swCode = "sgSAMELENGTH"; break;
+                    case "fix": swCode = "sgFIXED"; break;
+                    default:
+                        cRolledBack++;
+                        continue;
+                }
+
+                var beforePts = SnapshotSketchPointCoords(activeSketch);
+                var beforeRels = new HashSet<object>();
+                try
+                {
+                    var br = rm?.GetRelations(0) as object[];
+                    if (br != null) foreach (var o in br) beforeRels.Add(o);
+                }
+                catch { }
+                int beforeCount = beforeRels.Count;
+
+                modelDoc.ClearSelection2(true);
+                bool selOk = true;
+                for (int ri = 0; ri < refs.Count; ri++)
+                {
+                    double rx, ry;
+                    if (!SelectIntentRef(eidMap, originPt, refs[ri] as JObject, ri > 0, out rx, out ry))
+                    {
+                        selOk = false;
+                        break;
+                    }
+                }
+                if (!selOk)
+                {
+                    cRolledBack++;
+                    warnings.Add($"WARNING=CONSTRAINT_ROLLED_BACK(type={ct},reason=select_failed)");
+                    continue;
+                }
+
+                try { modelDoc.SketchAddConstraints(swCode); }
+                catch { }
+                modelDoc.ClearSelection2(true);
+
+                var afterRels = new List<ISketchRelation>();
+                try
+                {
+                    var ar = rm?.GetRelations(0) as object[];
+                    if (ar != null)
+                        foreach (var o in ar)
+                            if (o is ISketchRelation sr && !beforeRels.Contains(o))
+                                afterRels.Add(sr);
+                }
+                catch { }
+                int afterCount = 0;
+                try { afterCount = rm?.GetRelationsCount(0) ?? 0; } catch { }
+                string stAfter = SketchConstrainedStatusName(activeSketch);
+                double maxDisp = MaxSketchPointDisplacement(beforePts, activeSketch);
+
+                bool badAfter = stAfter == "over_defined" || stAfter == "no_solution" || stAfter == "invalid_solution" || maxDisp > tolM;
+                if (badAfter)
+                {
+                    foreach (var nr in afterRels)
+                    {
+                        try { if (nr is SketchRelation srDel) rm?.DeleteRelation(srDel); } catch { }
+                    }
+                    cRolledBack++;
+                    warnings.Add($"WARNING=CONSTRAINT_ROLLED_BACK(type={ct},status={stAfter},disp={maxDisp:G4})");
+                }
+                else if (afterCount > beforeCount || afterRels.Count > 0)
+                {
+                    cRetained++;
+                }
+                else
+                {
+                    cRolledBack++;
+                }
+            }
+
+            // 2) Driving dimensions inside single-item rollback sandbox
+            int dAttempted = 0, dRetained = 0, dRolledBack = 0;
+            var sketchFeat = activeSketch as IFeature;
+            bool prevInputDimVal = _solidWorks.GetUserPreferenceToggle(
+                (int)swUserPreferenceToggle_e.swInputDimValOnCreate);
+            _solidWorks.SetUserPreferenceToggle(
+                (int)swUserPreferenceToggle_e.swInputDimValOnCreate, false);
+            try
+            {
+                if (intentObj["dimensions"] is JArray dArr)
+                {
+                    foreach (var tok in dArr)
+                    {
+                        if (!(tok is JObject dim)) continue;
+                        string dt = (dim.Value<string>("type") ?? "").Trim().ToLowerInvariant();
+                        double val = dim.Value<double?>("value") ?? 0.0;
+                        var refs = dim["refs"] as JArray;
+                        if (val <= 0.0 || refs == null || refs.Count == 0) continue;
+                        dAttempted++;
+
+                        var beforePts = SnapshotSketchPointCoords(activeSketch);
+                        modelDoc.ClearSelection2(true);
+                        bool selOk = true;
+                        double sumX = 0.0, sumY = 0.0;
+                        for (int ri = 0; ri < refs.Count; ri++)
+                        {
+                            double rx, ry;
+                            if (!SelectIntentRef(eidMap, originPt, refs[ri] as JObject, ri > 0, out rx, out ry))
+                            {
+                                selOk = false;
+                                break;
+                            }
+                            sumX += rx;
+                            sumY += ry;
+                        }
+                        if (!selOk)
+                        {
+                            dRolledBack++;
+                            warnings.Add($"WARNING=DIMENSION_ROLLED_BACK(type={dt},reason=select_failed)");
+                            continue;
+                        }
+
+                        double lx = sumX / refs.Count + 0.008;
+                        double ly = sumY / refs.Count + 0.008;
+                        if (dim["position"] is JArray posArr && posArr.Count >= 2)
+                        {
+                            lx = posArr[0].Value<double>();
+                            ly = posArr[1].Value<double>();
+                        }
+                        var lm = SketchToModelPoint(activeSketch, lx, ly);
+
+                        IDisplayDimension createdDd = null;
+                        try
+                        {
+                            if (dt == "horizontal_distance")
+                                createdDd = modelDoc.AddHorizontalDimension2(lm[0], lm[1], lm[2]) as IDisplayDimension;
+                            else if (dt == "vertical_distance")
+                                createdDd = modelDoc.AddVerticalDimension2(lm[0], lm[1], lm[2]) as IDisplayDimension;
+                            else
+                                createdDd = modelDoc.AddDimension2(lm[0], lm[1], lm[2]) as IDisplayDimension;
+                        }
+                        catch { }
+
+                        if (createdDd == null)
+                        {
+                            dRolledBack++;
+                            warnings.Add($"WARNING=DIMENSION_ROLLED_BACK(type={dt},reason=create_null)");
+                            continue;
+                        }
+
+                        var swDim = createdDd.GetDimension2(0) as SolidWorks.Interop.sldworks.IDimension;
+                        if (swDim != null)
+                        {
+                            double targetVal = val;
+                            if (dt == "diameter" && Math.Abs(swDim.SystemValue * 2.0 - val) < 1e-5)
+                                targetVal = val * 0.5;
+                            else if (dt == "radius" && Math.Abs(swDim.SystemValue - 2.0 * val) < 1e-5)
+                                targetVal = val * 2.0;
+                            if (Math.Abs(swDim.SystemValue - targetVal) > 1e-9)
+                            {
+                                try { swDim.SystemValue = targetVal; } catch { }
+                            }
+                        }
+
+                        string stAfter = SketchConstrainedStatusName(activeSketch);
+                        double maxDisp = MaxSketchPointDisplacement(beforePts, activeSketch);
+                        if (stAfter == "over_defined" || stAfter == "no_solution" || stAfter == "invalid_solution" || maxDisp > tolM)
+                        {
+                            try
+                            {
+                                modelDoc.ClearSelection2(true);
+                                var ann = createdDd.GetAnnotation() as IAnnotation;
+                                bool delSel = ann != null && ann.Select3(false, null);
+                                if (!delSel && swDim != null && !string.IsNullOrEmpty(swDim.FullName))
+                                    delSel = modelDoc.Extension.SelectByID2(swDim.FullName, "DIMENSION", 0, 0, 0, false, 0, null, 0);
+                                if (delSel) modelDoc.EditDelete();
+                            }
+                            catch { }
+                            dRolledBack++;
+                            warnings.Add($"WARNING=DIMENSION_ROLLED_BACK(type={dt},status={stAfter},disp={maxDisp:G4})");
+                        }
+                        else
+                        {
+                            dRetained++;
+                        }
+                        modelDoc.ClearSelection2(true);
+                    }
+                }
+            }
+            finally
+            {
+                _solidWorks.SetUserPreferenceToggle(
+                    (int)swUserPreferenceToggle_e.swInputDimValOnCreate, prevInputDimVal);
+            }
+
+            string finalStatus = SketchConstrainedStatusName(activeSketch);
+            var metrics = new JObject
+            {
+                ["sketch_status"] = finalStatus,
+                ["is_fully_defined"] = finalStatus == "fully_defined",
+                ["constraints_attempted"] = cAttempted,
+                ["constraints_retained"] = cRetained,
+                ["constraints_rolled_back"] = cRolledBack,
+                ["dimensions_attempted"] = dAttempted,
+                ["dimensions_retained"] = dRetained,
+                ["dimensions_rolled_back"] = dRolledBack,
+                ["auxiliary_added"] = 0,
+            };
+            var featOut = new List<string>
+            {
+                $"sketch_status={finalStatus}",
+                $"is_fully_defined={(finalStatus == "fully_defined").ToString().ToLowerInvariant()}",
+                $"design_intent_metrics={metrics.ToString(Newtonsoft.Json.Formatting.None)}",
+            };
+            featOut.AddRange(warnings);
+            var resp = new ExecutionResponse
+            {
+                OperationId = request.OperationId,
+                Status = "COMPLETED",
+                Verified = true,
+                StateVersion = _guard.GetCurrentStateVersion() + 1,
+                CadState = new CadState
+                {
+                    StateVersion = _guard.GetCurrentStateVersion() + 1,
+                    ActiveDocument = modelDoc.GetTitle(),
+                    DocumentType = "PART",
+                    ActiveSketch = activeSketchName,
+                    Features = featOut,
+                    Dimensions = new List<string>(),
+                },
+                Error = null,
+            };
+            _guard.RegisterCompleted(request.OperationId, resp);
+            return resp;
+        }
+
         public ExecutionResponse AddSketchConstraint(ToolRequest request)
         {
             if (_guard.IsDuplicate(request.OperationId))
@@ -1518,6 +1993,12 @@ namespace SolidworksExecution.Services
 
                 string activeSketchName = (activeSketch as IFeature)?.Name ?? "Sketch";
                 string ctNorm = constraintType.Trim().ToLowerInvariant();
+
+                // Phase 8 Step 8.2: Two-stage sandboxed design-intent applier (single-item 1e-6 m rollback).
+                if (ctNorm == "apply_sketch_intent")
+                {
+                    return ApplySketchIntentSandboxed(request, modelDoc, activeSketch, activeSketchName, p?.Value<string>("intent_json") ?? "");
+                }
 
                 // v0.9.14: Native SolidWorks FullyDefineSketch / AutoDimension across Front/Top/Right/offset planes.
                 if (ctNorm == "fully_define" || ctNorm == "auto_dimension")
