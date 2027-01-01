@@ -207,6 +207,52 @@ def test_resource_surface_in_sync():
     assert not errors, "MCP resource drift detected:\n  - " + "\n  - ".join(errors)
 
 
+def find_prompt_drift():
+    """Verify the built-in MCP prompt surface and single-source-of-truth SOP rendering."""
+    errors = []
+    prompts = asyncio.run(server.mcp.list_prompts())
+    prompt_names = {p.name for p in prompts}
+    if "reverse_engineer_sop" not in prompt_names:
+        errors.append("prompt 'reverse_engineer_sop' is missing from server.mcp.list_prompts()")
+        return errors
+
+    res = asyncio.run(
+        server.mcp.get_prompt(
+            "reverse_engineer_sop",
+            {"source_path": "demo.SLDASM", "tier": "strict", "replay_clean": "true"},
+        )
+    )
+    rendered = "\n".join(
+        getattr(getattr(m, "content", None), "text", "") for m in (getattr(res, "messages", None) or [])
+    )
+    for token in (
+        "demo.SLDASM",
+        "`strict`",
+        "`true`",
+        "零默认豁免",
+        "<= 20",
+        "10 个关键件",
+        "final_reload",
+        "CrossCAD-IR",
+        "Layer 1",
+        "verify_export",
+    ):
+        if token not in rendered:
+            errors.append(f"prompt 'reverse_engineer_sop' missing expected token '{token}'")
+
+    recipe_text = server.get_recipe(section="acceptance_sop")
+    expected_text = server._recipe_section_text("acceptance_sop")
+    if recipe_text != expected_text:
+        errors.append("get_recipe(section='acceptance_sop') diverged from _recipe_section_text('acceptance_sop')")
+    return errors
+
+
+def test_prompt_surface_in_sync():
+    """pytest entry point for the built-in MCP prompt surface."""
+    errors = find_prompt_drift()
+    assert not errors, "MCP prompt drift detected:\n  - " + "\n  - ".join(errors)
+
+
 def find_doc_drift():
     """Lightweight description/index-mapping assertions for critical LLM-facing tool metadata (v0.8.5)."""
     errors = []
@@ -245,7 +291,9 @@ def find_doc_drift():
         "surface_finish_feature": ("split_type", "silhouette"),
         "add_sketch_constraint": ("apply_sketch_intent", "intent_json", "design_intent_metrics"),
         "analyze_model": ("eid", "relations", "driving_dimensions", "intent_extraction_summary"),
-        "rebuild_from_ir": (".analysis.json",),
+        "rebuild_from_ir": (".analysis.json", "acceptance_sop"),
+        "save_analysis": ("acceptance_sop",),
+        "get_recipe": ("acceptance_sop",),
     }
     for tname, tokens in doc_expectations.items():
         tdoc = (tools.get(tname).description or "") if tools.get(tname) else ""
@@ -330,7 +378,7 @@ def find_payload_drift():
 
 
 if __name__ == "__main__":
-    errs = (find_drift() + find_resource_drift() + find_drawing_api_drift()
+    errs = (find_drift() + find_resource_drift() + find_prompt_drift() + find_drawing_api_drift()
             + find_version_drift() + find_doc_drift() + find_payload_drift())
     if errs:
         print("CONTRACT DRIFT DETECTED:")
@@ -340,6 +388,7 @@ if __name__ == "__main__":
     counts = _adapter_tools()
     n_res = len(asyncio.run(server.mcp.list_resources()))
     n_tmpl = len(asyncio.run(server.mcp.list_resource_templates()))
+    n_prm = len(asyncio.run(server.mcp.list_prompts()))
     print(f"OK - {len(counts)} tools in sync (server.py <-> tool-schemas.json); "
-          f"{n_res} resources + {n_tmpl} template in sync; VERSION={server.MECHDOG_VERSION} in sync")
+          f"{n_res} resources + {n_tmpl} template + {n_prm} prompt in sync; VERSION={server.MECHDOG_VERSION} in sync")
     sys.exit(0)

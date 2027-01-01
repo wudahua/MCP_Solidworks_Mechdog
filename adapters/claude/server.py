@@ -3582,6 +3582,7 @@ _CAD_PLANNER_DIR = os.path.normpath(os.path.join(
 _RECIPE_SECTIONS = (
     "contract", "canonicalization", "forward", "mapping", "mapping_part",
     "mapping_sheet_metal", "mapping_assembly", "verification", "reverse", "coverage",
+    "acceptance_sop",
 )
 
 
@@ -3711,7 +3712,7 @@ def _feature_graph_schema_text(profile: str = "all") -> str:
 def get_recipe(
     section: Literal["index", "contract", "canonicalization", "forward", "mapping",
                      "mapping_part", "mapping_sheet_metal", "mapping_assembly", "verification",
-                     "reverse", "coverage", "feature_graph_schema",
+                     "reverse", "coverage", "acceptance_sop", "feature_graph_schema",
                      "analysis_artifact_schema"] = "index",
     profile: Literal["all", "part"] = "all",
 ) -> str:
@@ -3739,6 +3740,8 @@ def get_recipe(
         (default) is the whole registry.
     section='analysis_artifact_schema': the persistent analysis-artifact contract JSON
         (identity/hash, recipe, parameters, ir block + the formal 'verified' definition).
+    section='acceptance_sop': the full SOLIDWORKS reverse-engineering, editability,
+        final_reload, and mandatory CrossCAD-IR Layer 1 acceptance SOP (single source of truth).
     The same rules are also published as `recipe://usage/*` MCP resources; use whichever your
     host actually lets you reach. Read-only; does NOT touch SolidWorks or state_version."""
     if section == "feature_graph_schema":
@@ -3786,7 +3789,10 @@ def _recipe_index() -> str:
         "- Independent acceptance: `validate_part_reconstruction(baseline_path=...)` (Mode B\n"
         "  external `baseline.json`, 4-tier `crosscad_verdict` + principal inertia/axes).\n"
         "- D7 note: `move_copy_body` takes standard `(rot_x_deg, rot_y_deg, rot_z_deg)` (C# handles\n"
-        "  SolidWorks `InsertMoveCopyBody2`'s internal `(RotZ, RotY, RotX)` parameter quirk)."
+        "  SolidWorks `InsertMoveCopyBody2`'s internal `(RotZ, RotY, RotX)` parameter quirk).\n\n"
+        "Full SOLIDWORKS reverse-engineering & CrossCAD-IR acceptance SOP:\n"
+        "- Read `recipe://usage/acceptance_sop` (or `get_recipe(section=\"acceptance_sop\")`), or invoke\n"
+        "  MCP prompt `reverse_engineer_sop`."
     )
 
 
@@ -3827,6 +3833,38 @@ _register_recipe_sections()
                           "are the discoverable form; this only catches a slug read off the index.")
 def _recipe_section_alias(section: str) -> str:
     return _recipe_section_text(section)
+
+
+@mcp.prompt(
+    name="reverse_engineer_sop",
+    title="SOLIDWORKS 逆向重建与 CrossCAD-IR 交付规范",
+    description=(
+        "SOLIDWORKS .SLDPRT/.SLDASM 原生参数化逆向、重建、可编辑性/final_reload 验收与 "
+        "CrossCAD-IR Layer 1 强绑导出完整工作流（默认档/严格档）。"
+    ),
+)
+def _reverse_engineer_sop_prompt(
+    source_path: str = "",
+    tier: Literal["default", "strict"] = "default",
+    replay_clean: bool = False,
+    allow_com_fallback: bool = False,
+) -> str:
+    norm_tier = str(tier or "default").strip().lower()
+    if norm_tier not in ("default", "strict"):
+        raise ValueError(f"tier must be 'default' or 'strict', got {tier!r}")
+    target_line = (
+        f"- `source_path`: `{source_path.strip()}`\n"
+        if source_path and source_path.strip()
+        else "- `source_path`: （由本次对话指定目标 `.SLDPRT` / `.SLDASM` 路径）\n"
+    )
+    header = (
+        "### 本次逆向任务已锁定开关（严禁看到结果后修改）\n"
+        f"{target_line}"
+        f"- `tier`: `{norm_tier}`\n"
+        f"- `replay_clean`: `{str(bool(replay_clean)).lower()}`\n"
+        f"- `allow_com_fallback`: `{str(bool(allow_com_fallback)).lower()}`\n\n"
+    )
+    return header + _recipe_section_text("acceptance_sop")
 
 
 _SUBSKILLS_DIR = os.path.normpath(
@@ -4510,8 +4548,9 @@ def save_analysis(file_path: str, auto_exit_sketch: bool = True, recursive: bool
     every geometric feature is covered; ordinary blind/through-all/mid-plane extrudes may serve
     as prerequisites. Unsupported features/references/directions produce graph=null plus
     verification.detail, never a partial graph. Other parts keep ir=null for the AI/IR pass
-    (`recipe://usage/index`). The part is left
-    OPEN and ACTIVE for follow-up work.
+    (`recipe://usage/index`). For full reverse-engineering acceptance tasks, read
+    `recipe://usage/acceptance_sop` (or `get_recipe(section="acceptance_sop")`) first.
+    The part is left OPEN and ACTIVE for follow-up work.
 
     file_path: absolute path of the .SLDPRT part OR .SLDASM assembly to analyze (drawing
         artifacts arrive with later pipeline steps). An assembly artifact's recipe holds the
@@ -5138,7 +5177,8 @@ def rebuild_from_ir(
     far it got — partial geometry may remain; CAD ops are not transactional). Afterwards, verify
     with compare_parts and only then label the artifact's ir.verification. If you are GENERATING
     the ir.graph yourself, read the MCP resource `recipe://usage/index` first — it indexes the
-    mapping/canonicalization rules the compiler expects."""
+    mapping/canonicalization rules the compiler expects. For full reverse-engineering acceptance
+    tasks, read `recipe://usage/acceptance_sop` (or `get_recipe(section="acceptance_sop")`)."""
     global _state_version
     path = os.path.abspath(artifact_path)
     if not os.path.isfile(path):

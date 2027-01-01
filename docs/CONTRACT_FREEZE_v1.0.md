@@ -27,11 +27,11 @@
 
 ---
 
-## 2. MCP 资源与模板契约（14 静态资源 + 2 模板）
+## 2. MCP 资源、模板与内置 Prompt 契约（15 静态资源 + 2 模板 + 1 Prompt）
 
-### 2.1 静态资源（14 个）
+### 2.1 静态资源（15 个）
 
-- **IR 配方索引与分节（11 个）**：
+- **IR 配方索引与分节（12 个）**：
   - `recipe://usage/index`
   - `recipe://usage/contract`
   - `recipe://usage/canonicalization`
@@ -43,6 +43,7 @@
   - `recipe://usage/verification`
   - `recipe://usage/reverse`
   - `recipe://usage/coverage`
+  - `recipe://usage/acceptance_sop`
 - **子技能索引（1 个）**：`recipe://subskill/index`
 - **Schema 契约（2 个）**：
   - `schema://feature-graph`
@@ -52,6 +53,10 @@
 
 - `recipe://usage/{section}`
 - `recipe://subskill/{name}`
+
+### 2.3 内置 MCP Prompt（1 个）
+
+- `reverse_engineer_sop(source_path, tier, replay_clean, allow_com_fallback)`：薄壳读取 `recipe://usage/acceptance_sop`（单一事实来源），锁定 `tier`（`default`|`strict`）、`replay_clean` 与 `allow_com_fallback` 开关，输出完整 SOLIDWORKS 原生参数化逆向、可编辑性、`final_reload` 与强绑 `CrossCAD-IR` Layer 1 导出验收工作流。
 
 ---
 
