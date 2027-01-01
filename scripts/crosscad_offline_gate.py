@@ -312,6 +312,10 @@ COMMANDS: list[tuple[str, list[str]]] = [
         "v0363_phase85_v144_leak_guards_and_sw_fixes",
         [str(ROOT / "adapters/claude/tests/test_v0363_phase85_v144_leak_guards_and_sw_fixes.py")],
     ),
+    (
+        "v0364_tracked_skateboard_fixes",
+        [str(ROOT / "adapters/claude/tests/test_v0364_tracked_skateboard_fixes.py")],
+    ),
 ]
 
 

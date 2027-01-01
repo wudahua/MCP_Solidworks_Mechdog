@@ -1706,6 +1706,7 @@ namespace SolidworksExecution.Services
             TryReadConvertToSheetMetal(feat, fj);
             TryReadSplitBody(feat, fj);
             TryReadScale(feat, type, modelDoc, fj);
+            TryReadRefAxis(feat, type, fj);
             TryReadStageS5Features(feat, type, modelDoc, fj);
             TryReadPlanarUntrimDraft(feat, modelDoc, type, fj);
 
@@ -3398,6 +3399,29 @@ namespace SolidworksExecution.Services
             return null;
         }
 
+        private void TryReadRefAxis(IFeature feat, string type, JObject fj)
+        {
+            if (type != "RefAxis") return;
+            try
+            {
+                var ra = feat.GetSpecificFeature2() as IRefAxis;
+                var rps = ra?.GetRefAxisParams() as double[];
+                if (rps == null || rps.Length < 6) return;
+                double dx = rps[3] - rps[0], dy = rps[4] - rps[1], dz = rps[5] - rps[2];
+                double mag = Math.Sqrt(dx * dx + dy * dy + dz * dz);
+                if (mag < 1e-12) return;
+                double ux = dx / mag, uy = dy / mag, uz = dz / mag;
+                fj["ref_axis"] = new JObject
+                {
+                    ["origin"] = new JArray(R6(rps[0]), R6(rps[1]), R6(rps[2])),
+                    ["end"] = new JArray(R6(rps[3]), R6(rps[4]), R6(rps[5])),
+                    ["direction"] = new JArray(R6(ux), R6(uy), R6(uz)),
+                    ["parent_features"] = ParentFeatureNames(feat),
+                };
+            }
+            catch { }
+        }
+
         private void TryReadSweep(IFeature feat, IModelDoc2 modelDoc, JObject fj)
         {
             try
@@ -3421,6 +3445,42 @@ namespace SolidworksExecution.Services
                 }
                 if (def.ThinFeature)
                     sj["thin"] = true;
+                try
+                {
+                    int twistCtrl = def.TwistControlType;
+                    double twistAngle = 0.0;
+                    try { twistAngle = def.GetTwistAngle(); } catch { }
+                    bool revTwist = false;
+                    try { revTwist = def.D1ReverseTwistDir; } catch { }
+                    string twistCtrlName = null;
+                    if (twistCtrl == (int)swTwistControlType_e.swTwistControlKeepNormalConstant)
+                    {
+                        sj["keep_normal_constant"] = true;
+                        twistCtrlName = "keep_normal_constant";
+                    }
+                    else if (twistCtrl == (int)swTwistControlType_e.swTwistControlConstantTwistAlongPath)
+                    {
+                        twistCtrlName = "constant_twist_along_path";
+                    }
+                    else if (twistCtrl == (int)swTwistControlType_e.swTwistControlNormalConstantTwistAlongPath)
+                    {
+                        twistCtrlName = "normal_constant_twist_along_path";
+                    }
+                    if (!string.IsNullOrEmpty(twistCtrlName))
+                        sj["twist_control_type"] = twistCtrlName;
+                    if (twistCtrl == (int)swTwistControlType_e.swTwistControlConstantTwistAlongPath
+                        || twistCtrl == (int)swTwistControlType_e.swTwistControlNormalConstantTwistAlongPath
+                        || Math.Abs(twistAngle) > 1e-9)
+                    {
+                        sj["twist_angle"] = Math.Round(twistAngle, 9);
+                        sj["twist_angle_deg"] = Math.Round(twistAngle * 180.0 / Math.PI, 6);
+                        sj["twist_verified"] = true;
+                        if (revTwist) sj["twist_reverse"] = true;
+                        if (sj["twist_control_type"] == null)
+                            sj["twist_control_type"] = "constant_twist_along_path";
+                    }
+                }
+                catch { }
                 // Profile/Path/GuideCurves on ISweepFeatureData are only reliably populated while
                 // selection access is held (reading without AccessSelections left path_sketch empty
                 // after save/reload). Release in finally, mirroring TryReadMirror discipline.

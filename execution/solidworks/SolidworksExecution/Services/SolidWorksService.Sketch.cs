@@ -408,7 +408,7 @@ namespace SolidworksExecution.Services
                         double r2 = Math.Sqrt((x2.Value - arcCx) * (x2.Value - arcCx) + (y2.Value - arcCy) * (y2.Value - arcCy));
                         double dx = x2.Value - x1.Value, dy = y2.Value - y1.Value;
                         double len2 = dx * dx + dy * dy;
-                        if (len2 > 1e-18 && Math.Abs(r1 - r2) > 1e-12 && Math.Abs(r1 - r2) <= 1e-4)
+                        if (len2 > 1e-18 && Math.Abs(r1 - r2) > 1e-8 && Math.Abs(r1 - r2) <= 1e-4)
                         {
                             double mx = 0.5 * (x1.Value + x2.Value), my = 0.5 * (y1.Value + y2.Value);
                             double t = ((arcCx - mx) * (-dy) + (arcCy - my) * dx) / len2;
@@ -972,8 +972,10 @@ namespace SolidworksExecution.Services
                 ISketchSegment createdSeg;
                 object[] createdSegs;
                 string coreErr;
-                // v0.18.4 (P0-2): When merge_endpoints=true (e.g. curve_pattern / sweep multi-segment path sketches),
-                // disable AddToDB so SolidWorks automatically merges coincident endpoints into a continuous chain.
+                // v0.18.4 (P0-2) + v0.36.4 (P1): ALWAYS keep AddToDB=true and inference OFF during creation
+                // even when merge_endpoints=true! Previously AddToDB=false let viewport pixel-snap collapse
+                // sub-0.2mm arcs (Belt3-27/Belt4-28) and shift lines (Belt1-23). Endpoints are merged
+                // deterministically below via sgMERGEPOINTS (fallback sgCOINCIDENT) at 1e-6 m tolerance.
                 bool mergeEndpoints = p?.Value<bool?>("merge_endpoints") ?? false;
                 var smAll = modelDoc.SketchManager;
                 bool prevAddToDbAll = smAll.AddToDB;
@@ -982,23 +984,20 @@ namespace SolidworksExecution.Services
                 bool prevInferenceModeAll = smAll.InferenceMode;
                 bool prevInferFromModelAll = false;
                 bool hadInferFromModelAll = false;
-                smAll.AddToDB = !mergeEndpoints;
+                smAll.AddToDB = true;
                 smAll.DisplayWhenAdded = false;
-                if (!mergeEndpoints)
+                if (_solidWorks != null)
                 {
-                    if (_solidWorks != null)
+                    try
                     {
-                        try
-                        {
-                            prevInferFromModelAll = _solidWorks.GetUserPreferenceToggle((int)swUserPreferenceToggle_e.swSketchInferFromModel);
-                            _solidWorks.SetUserPreferenceToggle((int)swUserPreferenceToggle_e.swSketchInferFromModel, false);
-                            hadInferFromModelAll = true;
-                        }
-                        catch { }
+                        prevInferFromModelAll = _solidWorks.GetUserPreferenceToggle((int)swUserPreferenceToggle_e.swSketchInferFromModel);
+                        _solidWorks.SetUserPreferenceToggle((int)swUserPreferenceToggle_e.swSketchInferFromModel, false);
+                        hadInferFromModelAll = true;
                     }
-                    try { smAll.AutoInference = false; } catch { }
-                    try { smAll.InferenceMode = false; } catch { }
+                    catch { }
                 }
+                try { smAll.AutoInference = false; } catch { }
+                try { smAll.InferenceMode = false; } catch { }
                 try
                 {
                     coreErr = CreateSketchEntityCore(modelDoc, p, entityType,
@@ -1006,14 +1005,11 @@ namespace SolidworksExecution.Services
                 }
                 finally
                 {
-                    if (!mergeEndpoints)
+                    try { smAll.InferenceMode = prevInferenceModeAll; } catch { }
+                    try { smAll.AutoInference = prevAutoInferenceAll; } catch { }
+                    if (hadInferFromModelAll && _solidWorks != null)
                     {
-                        try { smAll.InferenceMode = prevInferenceModeAll; } catch { }
-                        try { smAll.AutoInference = prevAutoInferenceAll; } catch { }
-                        if (hadInferFromModelAll && _solidWorks != null)
-                        {
-                            try { _solidWorks.SetUserPreferenceToggle((int)swUserPreferenceToggle_e.swSketchInferFromModel, prevInferFromModelAll); } catch { }
-                        }
+                        try { _solidWorks.SetUserPreferenceToggle((int)swUserPreferenceToggle_e.swSketchInferFromModel, prevInferFromModelAll); } catch { }
                     }
                     smAll.DisplayWhenAdded = prevDisplayWhenAddedAll;
                     smAll.AddToDB = prevAddToDbAll;
@@ -1059,7 +1055,17 @@ namespace SolidworksExecution.Services
                                             {
                                                 modelDoc.ClearSelection2(true);
                                                 if (np.Select4(false, null) && ep.Select4(true, null))
-                                                    modelDoc.SketchAddConstraints("sgCOINCIDENT");
+                                                {
+                                                    modelDoc.SketchAddConstraints("sgMERGEPOINTS");
+                                                    bool stillDistinct = true;
+                                                    try { stillDistinct = !ReferenceEquals(np, ep); } catch { }
+                                                    if (stillDistinct)
+                                                    {
+                                                        modelDoc.ClearSelection2(true);
+                                                        if (np.Select4(false, null) && ep.Select4(true, null))
+                                                            modelDoc.SketchAddConstraints("sgCOINCIDENT");
+                                                    }
+                                                }
                                                 modelDoc.ClearSelection2(true);
                                                 matched = true;
                                                 break;

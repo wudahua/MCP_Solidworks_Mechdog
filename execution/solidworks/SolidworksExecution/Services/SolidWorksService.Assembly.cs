@@ -580,6 +580,68 @@ namespace SolidworksExecution.Services
                                         prms = Array.ConvertAll(oa, o => (double)o);
                                     if (prms != null)
                                     {
+                                        string kindStr = ej["kind"]?.Value<string>() ?? "";
+                                        object refObj = null;
+                                        try { refObj = me.Reference; } catch { }
+                                        if (refObj is IRefPlane)
+                                        {
+                                            ej["is_datum_plane"] = true;
+                                        }
+                                        else if (refObj is IFace2 mFace && prms.Length >= 6 && (kindStr == "plane" || kindStr == "cylinder"))
+                                        {
+                                            try
+                                            {
+                                                var fBox = mFace.GetBox() as double[];
+                                                if (fBox != null && fBox.Length >= 6)
+                                                {
+                                                    double mx = 0.5 * (fBox[0] + fBox[3]);
+                                                    double my = 0.5 * (fBox[1] + fBox[4]);
+                                                    double mz = 0.5 * (fBox[2] + fBox[5]);
+                                                    var cp = mFace.GetClosestPointOn(mx, my, mz) as double[];
+                                                    if (cp != null && cp.Length >= 3)
+                                                    {
+                                                        double[] cand = new[] { cp[0], cp[1], cp[2] };
+                                                        Func<double[], bool> fitsMate = (double[] pt) =>
+                                                        {
+                                                            double ddx = pt[0] - prms[0], ddy = pt[1] - prms[1], ddz = pt[2] - prms[2];
+                                                            double nx = prms[3], ny = prms[4], nz = prms[5];
+                                                            double nLen = Math.Sqrt(nx * nx + ny * ny + nz * nz);
+                                                            if (nLen < 1e-12) return false;
+                                                            nx /= nLen; ny /= nLen; nz /= nLen;
+                                                            if (kindStr == "plane")
+                                                                return Math.Abs(ddx * nx + ddy * ny + ddz * nz) <= 1e-4;
+                                                            double proj = ddx * nx + ddy * ny + ddz * nz;
+                                                            double rx = ddx - proj * nx, ry = ddy - proj * ny, rz = ddz - proj * nz;
+                                                            double rDist = Math.Sqrt(rx * rx + ry * ry + rz * rz);
+                                                            double targetR = prms.Length >= 7 ? prms[6] : 0.0;
+                                                            return targetR > 0.0 ? Math.Abs(rDist - targetR) <= 1e-4 : rDist <= 1e-4;
+                                                        };
+                                                        bool matched = fitsMate(cand);
+                                                        if (!matched && rc != null && rc.Transform2 != null)
+                                                        {
+                                                            var td = rc.Transform2.ArrayData as double[];
+                                                            if (td != null && td.Length >= 13)
+                                                            {
+                                                                double sc = td[12] != 0.0 ? td[12] : 1.0;
+                                                                double wx = sc * (td[0] * cp[0] + td[3] * cp[1] + td[6] * cp[2]) + td[9];
+                                                                double wy = sc * (td[1] * cp[0] + td[4] * cp[1] + td[7] * cp[2]) + td[10];
+                                                                double wz = sc * (td[2] * cp[0] + td[5] * cp[1] + td[8] * cp[2]) + td[11];
+                                                                cand = new[] { wx, wy, wz };
+                                                                matched = fitsMate(cand);
+                                                            }
+                                                        }
+                                                        if (matched)
+                                                        {
+                                                            prms[0] = cand[0];
+                                                            prms[1] = cand[1];
+                                                            prms[2] = cand[2];
+                                                            ej["params_source"] = "face_closest_point";
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            catch { }
+                                        }
                                         var pa = new JArray();
                                         foreach (var v in prms) pa.Add(Math.Round(v, 9));
                                         ej["params"] = pa;

@@ -1076,10 +1076,99 @@ def tighten_ir_to_profile(
             if "reverse" in node and "reverse_direction" not in node:
                 node["reverse_direction"] = bool(node["reverse"])
 
-        # 5b2) revolve: always emit explicit operation (Profile 1.3 PR #49 errata)
+        # 5b2) revolve: always emit explicit operation (Profile 1.3 PR #49 errata); guard revolve_type (P4)
         elif ntype == "revolve":
             if "operation" not in node or node.get("operation") is None:
                 node["operation"] = "boss"
+            if "revolve_type" in node:
+                rt = str(node.get("revolve_type") or "").strip().lower()
+                if rt in ("", "one_direction"):
+                    node.pop("revolve_type", None)
+                    warnings.append(f"stripped redundant revolve.revolve_type='{rt or 'one_direction'}' on '{nid}'.")
+                else:
+                    gaps.append({
+                        "code": "GAP_UNSUPPORTED_SUBMODE",
+                        "node_id": nid,
+                        "path": f"nodes.{nid}.revolve_type",
+                        "message": f"Profile {profile} does not declare revolve.revolve_type='{rt}'.",
+                    })
+
+        # 5b3) sweep / surface_sweep: fail closed on twisted sweep instead of silently dropping twist (P3)
+        elif ntype in ("sweep", "surface_sweep"):
+            tc = str(node.get("twist_ctrl") or node.get("twist_control_type") or "").strip().lower()
+            has_non_zero_twist = False
+            for tk in ("twist_angle", "twist_angle_deg", "twist_turns"):
+                tv = node.get(tk)
+                if isinstance(tv, (int, float)) and not isinstance(tv, bool) and abs(float(tv)) > 1e-9:
+                    has_non_zero_twist = True
+                    break
+            if (tc and tc not in ("follow_path", "keep_normal_constant")) or has_non_zero_twist:
+                gaps.append({
+                    "code": "GAP_UNSUPPORTED_SUBMODE",
+                    "node_id": nid,
+                    "path": f"nodes.{nid}.twist_angle",
+                    "message": (
+                        f"Profile {profile} does not calibrate twisted {ntype} "
+                        "(twist_ctrl/twist_angle); fail closed instead of dropping twist semantics."
+                    ),
+                })
+
+        # 5b4) pattern submode / vendor field hygiene (P4)
+        elif ntype == "curve_pattern":
+            for gk in ("tangent_to_curve", "offset_curve", "flip"):
+                if gk in node:
+                    gv = node.get(gk)
+                    if gv is False or gv is None:
+                        node.pop(gk, None)
+                        warnings.append(f"stripped default curve_pattern.{gk}={gv!r} on '{nid}'.")
+                    else:
+                        gaps.append({
+                            "code": "GAP_UNSUPPORTED_SUBMODE",
+                            "node_id": nid,
+                            "path": f"nodes.{nid}.{gk}",
+                            "message": (
+                                f"Profile {profile} does not declare curve_pattern.{gk}=true; "
+                                "fail closed instead of silently dropping geometric pattern semantics."
+                            ),
+                        })
+            if "geometry_pattern" in node:
+                gp = node.pop("geometry_pattern")
+                if gp is True:
+                    node.setdefault("extensions", {}).setdefault("solidworks", {})["geometry_pattern"] = True
+                    warnings.append(f"moved curve_pattern.geometry_pattern=true to extensions.solidworks on '{nid}'.")
+                else:
+                    warnings.append(f"stripped default curve_pattern.geometry_pattern={gp!r} on '{nid}'.")
+
+        elif ntype in ("circular_pattern", "linear_pattern"):
+            if "geometry_pattern" in node:
+                gp = node.pop("geometry_pattern")
+                if gp is True:
+                    node.setdefault("extensions", {}).setdefault("solidworks", {})["geometry_pattern"] = True
+                    warnings.append(f"moved {ntype}.geometry_pattern=true to extensions.solidworks on '{nid}'.")
+                else:
+                    warnings.append(f"stripped default {ntype}.geometry_pattern={gp!r} on '{nid}'.")
+            if ntype == "linear_pattern" and "flip" in node:
+                fv = node.get("flip")
+                if fv is False or fv is None:
+                    node.pop("flip", None)
+                    warnings.append(f"stripped default linear_pattern.flip={fv!r} on '{nid}'.")
+                else:
+                    dv = node.get("direction")
+                    if (
+                        isinstance(dv, list)
+                        and len(dv) == 3
+                        and all(isinstance(c, (int, float)) and not isinstance(c, bool) for c in dv)
+                    ):
+                        node["direction"] = [-float(c) for c in dv]
+                        node.pop("flip", None)
+                        warnings.append(f"folded linear_pattern.flip=true into negated direction on '{nid}'.")
+                    else:
+                        gaps.append({
+                            "code": "GAP_UNSUPPORTED_SUBMODE",
+                            "node_id": nid,
+                            "path": f"nodes.{nid}.flip",
+                            "message": f"Profile {profile} cannot fold linear_pattern.flip=true for direction={dv!r}.",
+                        })
 
         # 5c) Preserve SW Layer 0 box default (+Y top) explicitly so Layer 1 default (+Z front) never rotates it
         elif ntype == "box":
@@ -1318,8 +1407,15 @@ def tighten_ir_to_profile(
                         "message": "Profile 1.4 hole.points must be a non-empty list of finite [x, y, z] coordinates.",
                     })
 
-        # 5f) extrude: fail-closed uncalibrated submodes & convert canonical_datum zero-offset flipped frames -> sketch_frame
+        # 5f) extrude: fail-closed uncalibrated submodes & convert canonical_datum flipped frames -> sketch_frame
         elif ntype == "extrude":
+            if "thin_thickness2" in node or str(node.get("thin_type") or "").strip().lower() == "two_direction":
+                gaps.append({
+                    "code": "GAP_UNSUPPORTED_SUBMODE",
+                    "node_id": nid,
+                    "path": f"nodes.{nid}.thin_thickness2",
+                    "message": f"Profile {profile} does not declare extrude.thin_thickness2 (two_direction thin wall).",
+                })
             if node.get("flip_side_to_cut") is True:
                 gaps.append({
                     "code": "GAP_UNSUPPORTED_SUBMODE",
@@ -1345,7 +1441,11 @@ def tighten_ir_to_profile(
                 sinfo = sketch_info.get(sk_id) if isinstance(sk_id, str) else None
                 if sinfo is not None:
                     s_frame, s_datum, s_off = sinfo
-                    if s_frame is not None and s_datum in _CANONICAL_FRAMES and abs(s_off) <= 1e-9:
+                    if (
+                        s_frame is not None
+                        and s_datum in _CANONICAL_FRAMES
+                        and (abs(s_off) <= 1e-9 or src.get("auto_generated") is True)
+                    ):
                         n_fr = _unit_normal(s_frame)
                         n_can = _CANONICAL_FRAMES[s_datum][2]
                         if n_fr is not None:

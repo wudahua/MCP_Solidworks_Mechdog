@@ -5137,6 +5137,161 @@ def save_analysis(file_path: str, auto_exit_sketch: bool = True, recursive: bool
             f"drawings_linked={len(drawings)} | hash=sha256:{sha[:12]}" + partial_summary + ir_summary)
 
 
+def _inv_row_major_transform(tf: list, pt: list[float], is_dir: bool = False) -> list[float]:
+    """Transform an assembly-space point or direction into component-local coordinates."""
+    if not (isinstance(tf, list) and len(tf) >= 12):
+        return [float(pt[0]), float(pt[1]), float(pt[2])]
+    sc = float(tf[12]) if len(tf) >= 13 and abs(float(tf[12])) > 1e-12 else 1.0
+    if is_dir:
+        vx, vy, vz = float(pt[0]), float(pt[1]), float(pt[2])
+    else:
+        vx = (float(pt[0]) - float(tf[9])) / sc
+        vy = (float(pt[1]) - float(tf[10])) / sc
+        vz = (float(pt[2]) - float(tf[11])) / sc
+    # R^T * v for row-major R = [tf[0..2]; tf[3..5]; tf[6..8]]
+    lx = float(tf[0]) * vx + float(tf[3]) * vy + float(tf[6]) * vz
+    ly = float(tf[1]) * vx + float(tf[4]) * vy + float(tf[7]) * vz
+    lz = float(tf[2]) * vx + float(tf[5]) * vy + float(tf[8]) * vz
+    if is_dir:
+        mag = math.sqrt(lx * lx + ly * ly + lz * lz)
+        if mag > 1e-12:
+            lx, ly, lz = lx / mag, ly / mag, lz / mag
+    return [round(lx, 9), round(ly, 9), round(lz, 9)]
+
+
+def _build_assembly_ir_from_recipe(
+    components: dict,
+    mates: dict,
+    part_files: list[dict],
+) -> dict | None:
+    """Build an unverified Layer-0 assembly IR graph directly from save_analysis recipe data (P6)."""
+    comp_list = (components or {}).get("components") if isinstance(components, dict) else None
+    if not isinstance(comp_list, list) or not comp_list:
+        return None
+    try:
+        import crosscad_package as _ccp  # noqa: PLC0415
+    except ImportError:
+        from adapters.claude import crosscad_package as _ccp  # noqa: PLC0415
+    nodes: list[dict] = []
+    comp_id_by_name: dict[str, str] = {}
+    comp_tf_by_name: dict[str, list] = {}
+    hash_by_path: dict[str, str] = {}
+    for pf in part_files or []:
+        if isinstance(pf, dict) and pf.get("path") and pf.get("hash"):
+            hash_by_path[os.path.normcase(os.path.abspath(pf["path"]))] = str(pf["hash"])
+
+    for idx, comp in enumerate(comp_list, start=1):
+        if not isinstance(comp, dict) or not comp.get("name"):
+            continue
+        cname = str(comp["name"])
+        cid = f"c{idx}"
+        cpath = str(comp.get("path") or "")
+        stem = os.path.splitext(os.path.basename(cpath))[0] if cpath else cname.rsplit("-", 1)[0]
+        pkey = _ccp.sanitize_part_key(stem, fallback=f"part_{idx}")
+        src_obj: dict = {"part_key": pkey}
+        if cpath:
+            src_obj["path"] = f"parts/{pkey}.ir.json"
+            hval = hash_by_path.get(os.path.normcase(os.path.abspath(cpath)))
+            if hval:
+                src_obj["hash"] = hval
+        cnode: dict = {
+            "id": cid,
+            "type": "component",
+            "source": src_obj,
+            "fixed": bool(comp.get("fixed", False)),
+        }
+        tf = comp.get("transform")
+        if isinstance(tf, list) and len(tf) >= 12:
+            tf13 = [float(v) for v in tf[:12]] + [float(tf[12]) if len(tf) >= 13 else 1.0]
+            cnode["transform"] = tf13
+            comp_tf_by_name[cname] = tf13
+        comp_id_by_name[cname] = cid
+        nodes.append(cnode)
+
+    if not nodes:
+        return None
+
+    omitted_mates: list[dict] = []
+    mate_list = (mates or {}).get("mates") if isinstance(mates, dict) else None
+    for midx, mate in enumerate(mate_list or [], start=1):
+        if not isinstance(mate, dict):
+            continue
+        mname = str(mate.get("name") or f"mate_{midx}")
+        mtype = str(mate.get("type") or "").strip().lower()
+        if str(mate.get("derived_from") or "").strip().lower() == "belt":
+            omitted_mates.append({"name": mname, "type": mtype, "reason": "derived_from_belt"})
+            continue
+        if not mtype or mtype in ("unknown", "limit_distance", "limit_angle", "cam", "path", "rack_pinion", "slot"):
+            omitted_mates.append({"name": mname, "type": mtype, "reason": "unsupported_mate_type"})
+            continue
+        sides: list[dict] = []
+        bad_side = False
+        for ent in mate.get("entities") or []:
+            if not isinstance(ent, dict):
+                continue
+            rc_name = ent.get("component")
+            if rc_name is None:
+                # Assembly-level datum plane/axis reference
+                prms = ent.get("params")
+                anc: dict = {"kind": str(ent.get("kind") or "datum_plane")}
+                if isinstance(prms, list) and len(prms) >= 3:
+                    anc["near"] = [float(prms[0]), float(prms[1]), float(prms[2])]
+                if isinstance(prms, list) and len(prms) >= 6:
+                    anc["dir"] = [float(prms[3]), float(prms[4]), float(prms[5])]
+                if ent.get("is_datum_plane") is True:
+                    anc["kind"] = "datum_plane"
+                    anc["origin_anchor_verified"] = True
+                sides.append({"component": None, "anchor": anc})
+                continue
+            rc_str = str(rc_name)
+            cid = comp_id_by_name.get(rc_str)
+            if not cid:
+                bad_side = True
+                break
+            tf = comp_tf_by_name.get(rc_str)
+            prms = ent.get("params")
+            ekind = str(ent.get("kind") or "plane").lower()
+            anc = {"kind": ekind}
+            if isinstance(prms, list) and len(prms) >= 3:
+                local_near = _inv_row_major_transform(tf, prms[:3], is_dir=False) if tf else [float(prms[0]), float(prms[1]), float(prms[2])]
+                anc["near"] = local_near
+                if ent.get("is_datum_plane") is True and math.sqrt(sum(c * c for c in local_near)) < 1e-9:
+                    anc["kind"] = "datum_plane"
+                    anc["origin_anchor_verified"] = True
+            if isinstance(prms, list) and len(prms) >= 6:
+                anc["dir"] = _inv_row_major_transform(tf, prms[3:6], is_dir=True) if tf else [float(prms[3]), float(prms[4]), float(prms[5])]
+            if ekind in ("cylinder", "circle", "cone") and isinstance(prms, list) and len(prms) >= 7 and float(prms[6]) > 0.0:
+                anc["radius"] = float(prms[6])
+            sides.append({"component": cid, "anchor": anc})
+        if bad_side or len(sides) < 2:
+            omitted_mates.append({"name": mname, "type": mtype, "reason": "unresolvable_mate_sides"})
+            continue
+        mnode: dict = {
+            "id": f"m{midx}",
+            "type": "mate",
+            "mate_type": mtype,
+            "sides": sides,
+        }
+        if mate.get("alignment"):
+            mnode["alignment"] = str(mate["alignment"])
+        if mate.get("value") is not None:
+            mnode["value"] = float(mate["value"])
+        nodes.append(mnode)
+
+    graph = {
+        "schema_version": "0.8.0-mechdog-draft",
+        "document_type": "assembly",
+        "units": "meters",
+        "auto_generated": True,
+        "nodes": nodes,
+    }
+    return {
+        "status": "unverified",
+        "graph": graph,
+        "omitted_mates": omitted_mates,
+    }
+
+
 def _save_assembly_analysis(src: str, sha: str, *, recursive: bool = False, _visited: set | None = None) -> str:
     """The .SLDASM branch of save_analysis (Phase B + v0.5.3): components (tree order, full transforms)
     + mates (creation order, enum types, entity anchors) + assembly mass properties (graceful null if
@@ -5294,6 +5449,8 @@ def _save_assembly_analysis(src: str, sha: str, *, recursive: bool = False, _vis
             if isinstance(_comp, dict) and "transform" in _comp:
                 _comp["rotation_order"] = "row_major"
 
+    asm_ir_block = _build_assembly_ir_from_recipe(components, mates, part_files)
+
     artifact = {
         "identity": {
             "source_path": src,
@@ -5313,7 +5470,7 @@ def _save_assembly_analysis(src: str, sha: str, *, recursive: bool = False, _vis
             "bbox": asm_bbox,
         },
         "parameters": [],
-        "ir": None,
+        "ir": asm_ir_block,
         "relationships": relationships,
         "notes": notes,
     }

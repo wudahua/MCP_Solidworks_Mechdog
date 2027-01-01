@@ -407,9 +407,15 @@ def map_thin_graph(
     # v0.9.8: Collect HoleWzd names so absorbed child placement sketches (2D ProfileFeature or
     # 3DProfileFeature with in_folder == hole_name) are not treated as orphan sketches.
     hole_wizard_names: set[str] = set()
+    ref_axes_by_name: dict[str, dict[str, Any]] = {}
     for _f in source_features:
-        if isinstance(_f, dict) and _f.get("type") == "HoleWzd" and isinstance(_f.get("name"), str):
-            hole_wizard_names.add(_f["name"])
+        if not isinstance(_f, dict):
+            continue
+        _fn = _f.get("name")
+        if _f.get("type") == "HoleWzd" and isinstance(_fn, str):
+            hole_wizard_names.add(_fn)
+        if _f.get("type") == "RefAxis" and isinstance(_fn, str) and isinstance(_f.get("ref_axis"), dict):
+            ref_axes_by_name[_fn] = _f["ref_axis"]
 
     dead_ref_names = _find_dead_imported_surface_features(source_features)
     skipped_suppressed_features: list[str] = []
@@ -519,14 +525,26 @@ def map_thin_graph(
                 consumer["id"] = cid
                 consumer["sketch"] = sketch_id
                 if consumer["type"] == "revolve":
-                    ax = _revolve_axis(sketch_node, feature_name, revolve_block=revolve)
-                    if isinstance(ax, str):
+                    ax = _revolve_axis(
+                        sketch_node,
+                        feature_name,
+                        revolve_block=revolve,
+                        ref_axes_by_name=ref_axes_by_name,
+                    )
+                    if isinstance(ax, dict) and "datums" in ax:
+                        consumer["axis_ref"] = ax
+                    elif isinstance(ax, str):
                         consumer["axis_ref"] = ax
                     else:
                         consumer["axis"] = ax
                 elif consumer["type"] == "surface_revolve":
-                    ax = _revolve_axis(sketch_node, feature_name, revolve_block=surface_revolve)
-                    if isinstance(ax, dict):
+                    ax = _revolve_axis(
+                        sketch_node,
+                        feature_name,
+                        revolve_block=surface_revolve,
+                        ref_axes_by_name=ref_axes_by_name,
+                    )
+                    if isinstance(ax, dict) and all(k in ax for k in ("x1", "y1", "x2", "y2")):
                         consumer["axis"] = ax
                 nodes.append(consumer)
                 feature_name_to_id[feature_name] = cid
@@ -2015,16 +2033,43 @@ def _solid_sweep_node(feature: dict, block: dict, ensure_curve_id, unrecovered=N
         node["merge_tangent_faces"] = True
     if block.get("keep_normal_constant") is True:
         node["keep_normal_constant"] = True
-    if isinstance(block.get("twist_angle_deg"), (int, float)) and not isinstance(block.get("twist_angle_deg"), bool):
+    twist_rad = None
+    preserve_twist_deg = None
+    if isinstance(block.get("twist_angle"), (int, float)) and not isinstance(block.get("twist_angle"), bool):
+        if abs(float(block["twist_angle"])) > 1e-9:
+            twist_rad = float(block["twist_angle"])
+    elif isinstance(block.get("twist_angle_deg"), (int, float)) and not isinstance(block.get("twist_angle_deg"), bool):
         if abs(float(block["twist_angle_deg"])) > 1e-6:
-            if not (block.get("twist_verified") is True or block.get("twist_control_type")):
-                raise ThinIrMappingError("VOCABULARY_GAP", f"{name}: twisted sweep not auto-mapped without verified twist params")
-            node["twist_angle_deg"] = float(block["twist_angle_deg"])
+            preserve_twist_deg = float(block["twist_angle_deg"])
+            twist_rad = math.radians(preserve_twist_deg)
     elif isinstance(block.get("twist_turns"), (int, float)) and not isinstance(block.get("twist_turns"), bool):
         if abs(float(block["twist_turns"])) > 1e-6:
-            if not (block.get("twist_verified") is True or block.get("twist_control_type")):
-                raise ThinIrMappingError("VOCABULARY_GAP", f"{name}: twisted sweep not auto-mapped without verified twist params")
-            node["twist_turns"] = float(block["twist_turns"])
+            twist_rad = float(block["twist_turns"]) * 2.0 * math.pi
+    if twist_rad is not None:
+        if not (block.get("twist_verified") is True or block.get("twist_control_type")):
+            raise ThinIrMappingError("VOCABULARY_GAP", f"{name}: twisted sweep not auto-mapped without verified twist params")
+        if block.get("twist_reverse") is True and twist_rad > 0:
+            twist_rad = -twist_rad
+            if preserve_twist_deg is not None:
+                preserve_twist_deg = -preserve_twist_deg
+        node["twist_ctrl"] = str(block.get("twist_control_type") or "constant_twist_along_path")
+        node["twist_angle"] = round(twist_rad, 9)
+        if preserve_twist_deg is not None:
+            node["twist_angle_deg"] = preserve_twist_deg
+    elif block.get("twist_control_type") in ("constant_twist_along_path", "normal_constant_twist_along_path"):
+        raise ThinIrMappingError("VOCABULARY_GAP", f"{name}: twisted sweep missing twist_angle")
+    else:
+        # Guard legacy artifacts whose ISweepFeatureData read omitted twist fields while keeping a large D4 twist dimension
+        for _d in feature.get("dimensions") or []:
+            if not isinstance(_d, dict):
+                continue
+            _dn = str(_d.get("name") or "")
+            _dv = _d.get("value_si")
+            if _dn.upper().startswith("D4@") and isinstance(_dv, (int, float)) and abs(float(_dv)) > 0.5:
+                raise ThinIrMappingError(
+                    "VOCABULARY_GAP",
+                    f"{name}: sweep carries uncaptured twist-like dimension '{_dn}'={_dv!r} without verified twist metadata",
+                )
 
     lost = []
     if block.get("maintain_tangency") is True:
@@ -3189,7 +3234,58 @@ def _profile_primitive(segment, sketch_name: str) -> dict:
     return primitive
 
 
-def _revolve_axis(sketch_node: dict, feature_name: str, revolve_block: dict = None):
+def _resolve_named_ref_axis(axis_name: str, sketch_node: dict, ref_axes_by_name: dict | None):
+    """Resolve a localized/named RefAxis into canonical {datums:[d1,d2]} or 2D sketch {x1,y1,x2,y2}."""
+    if not isinstance(ref_axes_by_name, dict) or axis_name not in ref_axes_by_name:
+        return axis_name
+    ra = ref_axes_by_name[axis_name]
+    o = ra.get("origin")
+    d = ra.get("direction")
+    if not (isinstance(o, list) and len(o) >= 3 and isinstance(d, list) and len(d) >= 3):
+        return axis_name
+    ox, oy, oz = float(o[0]), float(o[1]), float(o[2])
+    dx, dy, dz = float(d[0]), float(d[1]), float(d[2])
+    mag = (dx * dx + dy * dy + dz * dz) ** 0.5
+    if mag < 1e-12:
+        return axis_name
+    dx, dy, dz = dx / mag, dy / mag, dz / mag
+    # Distance from world origin to the axis line: ||o x d||
+    cx = oy * dz - oz * dy
+    cy = oz * dx - ox * dz
+    cz = ox * dy - oy * dx
+    dist_origin = (cx * cx + cy * cy + cz * cz) ** 0.5
+    if dist_origin <= 1e-4:
+        if abs(dx) >= 1.0 - 1e-4:
+            return {"datums": ["top", "front"]}
+        if abs(dy) >= 1.0 - 1e-4:
+            return {"datums": ["front", "right"]}
+        if abs(dz) >= 1.0 - 1e-4:
+            return {"datums": ["top", "right"]}
+    fr = sketch_node.get("frame")
+    if isinstance(fr, dict) and all(isinstance(fr.get(k), list) and len(fr[k]) >= 3 for k in ("origin", "xdir", "ydir")):
+        fo, fx, fy = fr["origin"], fr["xdir"], fr["ydir"]
+        nx = fx[1] * fy[2] - fx[2] * fy[1]
+        ny = fx[2] * fy[0] - fx[0] * fy[2]
+        nz = fx[0] * fy[1] - fx[1] * fy[0]
+        nm = (nx * nx + ny * ny + nz * nz) ** 0.5
+        if nm > 1e-12:
+            nx, ny, nz = nx / nm, ny / nm, nz / nm
+            off_n = abs((ox - fo[0]) * nx + (oy - fo[1]) * ny + (oz - fo[2]) * nz)
+            dot_n = abs(dx * nx + dy * ny + dz * nz)
+            if off_n <= 1e-4 and dot_n <= 1e-4:
+                def _proj(px: float, py: float, pz: float) -> tuple[float, float]:
+                    vx, vy, vz = px - fo[0], py - fo[1], pz - fo[2]
+                    return (
+                        round(vx * fx[0] + vy * fx[1] + vz * fx[2], 9),
+                        round(vx * fy[0] + vy * fy[1] + vz * fy[2], 9),
+                    )
+                x1, y1 = _proj(ox, oy, oz)
+                x2, y2 = _proj(ox + 0.05 * dx, oy + 0.05 * dy, oz + 0.05 * dz)
+                return {"x1": x1, "y1": y1, "x2": x2, "y2": y2}
+    return axis_name
+
+
+def _revolve_axis(sketch_node: dict, feature_name: str, revolve_block: dict = None, ref_axes_by_name: dict = None):
     # v0.9.16: Prefer authoritative IRevolveFeatureData2.Axis read directly by ReadRevolve
     # (solves sketches with 2+ construction lines like Part1/Part2).
     if isinstance(revolve_block, dict):
@@ -3198,7 +3294,7 @@ def _revolve_axis(sketch_node: dict, feature_name: str, revolve_block: dict = No
             return {k: float(blk_ax[k]) for k in ("x1", "y1", "x2", "y2")}
         blk_ref = revolve_block.get("axis_ref")
         if isinstance(blk_ref, str) and blk_ref.strip():
-            return blk_ref.strip()
+            return _resolve_named_ref_axis(blk_ref.strip(), sketch_node, ref_axes_by_name)
     axes = [primitive for primitive in sketch_node["profile"]
             if primitive.get("kind") == "line" and primitive.get("construction") is True]
     if len(axes) >= 3:
