@@ -42,7 +42,7 @@ def _read_repo_version() -> str:
                 return ver
     except OSError:
         pass
-    return "0.36.3"
+    return "0.36.4"
 
 # §6.1 tier classification for compatibility.json preflight report
 NODE_TIERS: dict[str, str] = {
@@ -325,7 +325,16 @@ def _verify_assembly_origin_anchors(
                     "evidence": "explicit_origin_kind",
                 })
             elif akind in ("cylinder", "circle", "cone"):
-                req_r = float(anchor["radius"]) if isinstance(anchor.get("radius"), (int, float)) and float(anchor["radius"]) > 0 else None
+                dvec = anchor.get("dir")
+                dir_ok = (
+                    isinstance(dvec, list)
+                    and len(dvec) == 3
+                    and all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v)) for v in dvec)
+                    and abs(math.sqrt(sum(float(v) ** 2 for v in dvec)) - 1.0) <= 1e-6
+                )
+                req_r = float(anchor["radius"]) if isinstance(anchor.get("radius"), (int, float)) and not isinstance(anchor.get("radius"), bool) and float(anchor["radius"]) > 0 else None
+                if not dir_ok or req_r is None:
+                    continue
                 matched_r = _is_centered_circle_or_arc(part_ir, req_r)
                 if matched_r is not None:
                     anchor["origin_anchor_verified"] = True
@@ -553,8 +562,34 @@ def export_crosscad_package(
         _atomic_write_json(bl_abs, baseline)
 
         asm_compat = classify_ir_compatibility(ir_graph)
-        if omitted_for_asm:
+        # P6.3: Explicitly disclose omitted mates (incl. derived_from="belt") and belt_chain nodes
+        omitted_mates_art: list[dict[str, Any]] = []
+        if isinstance(art, dict):
+            raw_om = (art.get("ir") or {}).get("omitted_mates") if isinstance(art.get("ir"), dict) else None
+            seen_om_names: set[str] = set()
+            if isinstance(raw_om, list):
+                for om in raw_om:
+                    if isinstance(om, dict):
+                        om_nm = str(om.get("name") or "")
+                        seen_om_names.add(om_nm)
+                        omitted_mates_art.append(dict(om))
+            raw_recipe_mates = ((art.get("recipe") or {}).get("mates") or {}).get("mates") if isinstance(art.get("recipe"), dict) else None
+            if isinstance(raw_recipe_mates, list):
+                for rm in raw_recipe_mates:
+                    if not isinstance(rm, dict):
+                        continue
+                    if str(rm.get("derived_from") or "").strip().lower() == "belt":
+                        rm_nm = str(rm.get("name") or "")
+                        if rm_nm not in seen_om_names:
+                            seen_om_names.add(rm_nm)
+                            omitted_mates_art.append({
+                                "name": rm_nm,
+                                "type": str(rm.get("type") or "gear").strip().lower(),
+                                "reason": "derived_from_belt",
+                            })
+        if omitted_for_asm or omitted_mates_art:
             asm_compat["partial"] = True
+        if omitted_for_asm:
             asm_compat["omitted_nodes"] = omitted_for_asm
             asm_compat["tier_counts"]["GAP-v1"] = asm_compat["tier_counts"].get("GAP-v1", 0) + len(omitted_for_asm)
             for om in omitted_for_asm:
@@ -562,6 +597,18 @@ def export_crosscad_package(
                     "node_id": str(om.get("id") or ""),
                     "type": str(om.get("type") or ""),
                     "reason": str(om.get("reason") or "GAP_UNSUPPORTED_NODE_V1"),
+                    "omitted": True,
+                }
+                asm_compat["gaps"].append(gap_entry)
+                all_pkg_gaps.append({"scope": akey, **gap_entry})
+        if omitted_mates_art:
+            asm_compat["omitted_mates"] = omitted_mates_art
+            asm_compat["tier_counts"]["GAP-v1"] = asm_compat["tier_counts"].get("GAP-v1", 0) + len(omitted_mates_art)
+            for om in omitted_mates_art:
+                gap_entry = {
+                    "node_id": str(om.get("name") or ""),
+                    "type": str(om.get("type") or "mate"),
+                    "reason": str(om.get("reason") or "omitted_mate"),
                     "omitted": True,
                 }
                 asm_compat["gaps"].append(gap_entry)

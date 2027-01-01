@@ -48,11 +48,11 @@ class TestV0361ContractAndMutualTrimGuards(unittest.TestCase):
         self.assertIn('"export_default": "1.2"', server_src)
         self.assertNotIn("**默认导出 & 完整支持**", cf_text)
         self.assertIn("默认导出 `1.2`", cf_text)
-        self.assertIn("75/75", cf_text)
-        self.assertIn("CrossCAD-IR@v1.4.4", readme)
+        self.assertIn("76/76", cf_text)
+        self.assertIn("CrossCAD-IR@v1.4.5", readme)
         self.assertNotIn("CrossCAD-IR@v1.4.0", readme.split("## 3 步快速上手")[1].split("## 参与开发与许可证")[0].split("- **`v0.35.0`")[0])
         self.assertNotIn("适用版本：`v0.34.0`", hb)
-        self.assertIn("75/75 PASS", hb)
+        self.assertIn("76/76 PASS", hb)
 
     def test_save_assembly_analysis_and_crosscad_package_world_tight_bbox(self):
         captured_calls = []

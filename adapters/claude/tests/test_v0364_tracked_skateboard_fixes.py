@@ -15,10 +15,16 @@ for p in (str(REPO), str(ADAPTER_DIR)):
     if p not in sys.path:
         sys.path.insert(0, p)
 
-from adapters.claude import crosscad_export, server, thin_ir_mapper  # noqa: E402
+import crosscad_ir  # noqa: E402
+from adapters.claude import crosscad_export, crosscad_package, server, thin_ir_mapper  # noqa: E402
 
 
 class TestV0364TrackedSkateboardFixes(unittest.TestCase):
+    def test_v145_version_and_requirements_locked(self):
+        self.assertEqual(crosscad_ir.__version__, "1.4.5")
+        req = (REPO / "requirements.txt").read_text(encoding="utf-8")
+        self.assertIn("CrossCAD-IR@v1.4.5", req)
+
     def test_p1_sketch_cs_keeps_addtodb_true_and_arc_presnap_threshold(self):
         src = (
             REPO
@@ -221,7 +227,8 @@ class TestV0364TrackedSkateboardFixes(unittest.TestCase):
         self.assertIn("nodes.n3.tangent_to_curve", paths)
         self.assertIn("nodes.n3.offset_curve", paths)
 
-        # 3) Fail-closed on extrude.thin_thickness2 / two_direction
+        # 3) Extrude thin_thickness2 aligned with CrossCAD-IR @v1.4.5:
+        #    positive two_direction passes with UNCALIBRATED_EXTRUDE_SUBMODE warning; missing/invalid fails closed.
         g_thin = {
             "schema_version": "0.8.0-mechdog-draft",
             "units": "meters",
@@ -243,8 +250,72 @@ class TestV0364TrackedSkateboardFixes(unittest.TestCase):
             ],
         }
         rt = crosscad_export.tighten_ir_to_profile(g_thin, profile="1.4", strict_intent=True)
-        self.assertFalse(rt["ok"])
-        self.assertTrue(any(g.get("path") == "nodes.n2.thin_thickness2" for g in rt["gaps"]))
+        self.assertTrue(rt["ok"], rt)
+        self.assertEqual(rt["ir"]["nodes"][1]["thin_thickness2"], 0.003)
+        self.assertTrue(
+            any("UNCALIBRATED" in w or "thin" in w.lower() for w in rt["warnings"]),
+            rt["warnings"],
+        )
+        g_thin_bad = json.loads(json.dumps(g_thin))
+        g_thin_bad["nodes"][1].pop("thin_thickness2")
+        rt_bad = crosscad_export.tighten_ir_to_profile(g_thin_bad, profile="1.4", strict_intent=True)
+        self.assertFalse(rt_bad["ok"])
+
+        # 4) @v1.4.5 extra guards: align_to_curve, revolve_type='blind', sweep orientation & 1e-12 threshold
+        g_align_true = {
+            "schema_version": "0.8.0-mechdog-draft",
+            "units": "meters",
+            "nodes": [
+                g_clean["nodes"][0],
+                {"id": "n2", "type": "extrude", "sketch": "n1", "operation": "boss", "end": "blind", "depth": 0.01, "reversed": False},
+                {"id": "n3", "type": "curve_pattern", "curve": "n1", "feature": "n2", "count": 4, "equal_spacing": True, "align_to_curve": True},
+            ],
+        }
+        ra_t = crosscad_export.tighten_ir_to_profile(g_align_true, profile="1.4", strict_intent=True)
+        self.assertFalse(ra_t["ok"])
+        self.assertTrue(any(g.get("path") == "nodes.n3.align_to_curve" for g in ra_t["gaps"]))
+
+        g_align_false = json.loads(json.dumps(g_align_true))
+        g_align_false["nodes"][2]["align_to_curve"] = False
+        ra_f = crosscad_export.tighten_ir_to_profile(g_align_false, profile="1.4", strict_intent=True)
+        self.assertTrue(ra_f["ok"], ra_f)
+        self.assertNotIn("align_to_curve", ra_f["ir"]["nodes"][2])
+
+        g_rev_blind = json.loads(json.dumps(g_clean))
+        g_rev_blind["nodes"][1]["revolve_type"] = "blind"
+        g_rev_blind["nodes"] = g_rev_blind["nodes"][:2]
+        rr_b = crosscad_export.tighten_ir_to_profile(g_rev_blind, profile="1.4", strict_intent=True)
+        self.assertTrue(rr_b["ok"], rr_b)
+        self.assertNotIn("revolve_type", rr_b["ir"]["nodes"][1])
+
+        for bad_sweep_extra, expect_path in (
+            ({"orientation": "twist_along_path"}, "nodes.n3.orientation"),
+            ({"twist_angle": 1e-11}, "nodes.n3.twist_angle"),
+        ):
+            g_sw = {
+                "schema_version": "0.8.0-mechdog-draft",
+                "units": "meters",
+                "nodes": [
+                    {
+                        "id": "n1",
+                        "type": "sketch",
+                        "ref": {"datum": "front"},
+                        "frame": {"origin": [0.0, 0.0, 0.0], "xdir": [1.0, 0.0, 0.0], "ydir": [0.0, 1.0, 0.0]},
+                        "profile": [{"kind": "line", "x1": 0.0, "y1": 0.0, "x2": 0.0, "y2": 0.05}],
+                    },
+                    {
+                        "id": "n2",
+                        "type": "sketch",
+                        "ref": {"datum": "top"},
+                        "frame": {"origin": [0.0, 0.0, 0.0], "xdir": [1.0, 0.0, 0.0], "ydir": [0.0, 0.0, -1.0]},
+                        "profile": [{"kind": "circle", "cx": 0.01, "cy": 0.0, "diameter": 0.004}],
+                    },
+                    {"id": "n3", "type": "sweep", "sketch": "n2", "path": "n1", **bad_sweep_extra},
+                ],
+            }
+            rsw = crosscad_export.tighten_ir_to_profile(g_sw, profile="1.4", strict_intent=True)
+            self.assertFalse(rsw["ok"])
+            self.assertTrue(any(g.get("path") == expect_path for g in rsw["gaps"]), (bad_sweep_extra, rsw["gaps"]))
 
     def test_p6_assembly_readmates_and_auto_ir_block(self):
         asm_src = (
@@ -366,6 +437,190 @@ class TestV0364TrackedSkateboardFixes(unittest.TestCase):
             {"AxisOff": {"origin": [0.02, 0.0, 0.0], "direction": [0.0, 1.0, 0.0]}},
         )
         self.assertEqual(ax_2d, {"x1": 0.02, "y1": 0.0, "x2": 0.02, "y2": 0.05})
+
+        # Floating-point overshoot 360.000000000001 on CirPattern2 clamps cleanly to 360.0
+        cp = thin_ir_mapper._circular_pattern_node(
+            {"name": "CirPattern2"},
+            {
+                "count": 40,
+                "angle_deg": 360.000000000001,
+                "axis_datums": ["top", "right"],
+                "features": ["Cut-Extrude1"],
+                "equal_spacing": True,
+            },
+            {"Cut-Extrude1": "n2"},
+        )
+        self.assertEqual(cp["angle_deg"], 360.0)
+
+    def test_p63_package_exports_omitted_belt_mate_gaps_and_no_ambiguous_origin(self):
+        part_ir = {
+            "schema_version": "0.8.0-mechdog-draft",
+            "units": "meters",
+            "nodes": [
+                {
+                    "id": "n1",
+                    "type": "sketch",
+                    "ref": {"datum": "front"},
+                    "frame": {"origin": [0.0, 0.0, 0.0], "xdir": [1.0, 0.0, 0.0], "ydir": [0.0, 1.0, 0.0]},
+                    "profile": [{"kind": "circle", "cx": 0.0, "cy": 0.0, "diameter": 0.04}],
+                },
+                {"id": "n2", "type": "extrude", "sketch": "n1", "operation": "boss", "end": "blind", "depth": 0.01, "reversed": False},
+            ],
+        }
+        asm_artifact = {
+            "identity": {"source_path": r"C:\tmp\scooter.SLDASM", "source_filename": "scooter.SLDASM"},
+            "recipe": {
+                "mates": {
+                    "mates": [
+                        {"name": "BeltGear1", "type": "gear", "derived_from": "belt"},
+                    ]
+                }
+            },
+            "ir": {
+                "status": "unverified",
+                "graph": {
+                    "schema_version": "0.8.0-mechdog-draft",
+                    "document_type": "assembly",
+                    "units": "meters",
+                    "auto_generated": True,
+                    "nodes": [
+                        {
+                            "id": "c1",
+                            "type": "component",
+                            "source": {"part_key": "part_a", "path": "parts/part_a.ir.json"},
+                            "fixed": True,
+                            "transform": [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1],
+                        },
+                        {
+                            "id": "c2",
+                            "type": "component",
+                            "source": {"part_key": "part_a", "path": "parts/part_a.ir.json"},
+                            "fixed": False,
+                            "transform": [1, 0, 0, 0, 1, 0, 0, 0, 1, 0.2, 0, 0, 1],
+                        },
+                        {
+                            "id": "m1",
+                            "type": "mate",
+                            "mate_type": "coincident",
+                            "alignment": "aligned",
+                            "sides": [
+                                {"component": "c1", "anchor": {"kind": "datum_plane", "near": [0.0, 0.0, 0.0], "dir": [0.0, 0.0, 1.0], "origin_anchor_verified": True}},
+                                {"component": "c2", "anchor": {"kind": "plane", "near": [0.01, 0.01, 0.0], "dir": [0.0, 0.0, 1.0]}},
+                            ],
+                        },
+                    ],
+                },
+                "omitted_mates": [{"name": "BeltGear1", "type": "gear", "reason": "derived_from_belt"}],
+            },
+        }
+        with tempfile.TemporaryDirectory() as td:
+            art_path = pathlib.Path(td) / "scooter.analysis.json"
+            art_path.write_text(json.dumps(asm_artifact), encoding="utf-8")
+            out_dir2 = pathlib.Path(td) / "pkg2"
+            res2 = crosscad_package.export_crosscad_package(
+                str(out_dir2),
+                parts=[{"source_name": "part_a.SLDPRT", "part_key": "part_a", "ir": part_ir, "baseline": {}}],
+                assemblies=[{"artifact_path": str(art_path), "part_key": "scooter"}],
+                profile="1.4",
+                strict_profile=True,
+                allow_partial=True,
+            )
+            self.assertEqual(res2["status"], "EXPORTED")
+            compat = json.loads((out_dir2 / "compatibility.json").read_text(encoding="utf-8"))
+            manifest = json.loads((out_dir2 / "manifest.json").read_text(encoding="utf-8"))
+            asm_c = compat["assemblies"]["scooter"]
+            self.assertTrue(asm_c["partial"])
+            self.assertTrue(any(g.get("reason") == "derived_from_belt" and g.get("node_id") == "BeltGear1" for g in asm_c["gaps"]))
+            self.assertTrue(any(g.get("reason") == "derived_from_belt" and g.get("scope") == "scooter" for g in manifest["gaps"]))
+            asm_ir = json.loads((out_dir2 / "assemblies" / "scooter.ir.json").read_text(encoding="utf-8"))
+            vrep = crosscad_ir.verify_export(asm_ir, profile="1.4", strict_fields=True)
+            self.assertTrue(vrep["ok"], vrep)
+            warn_codes = {w.get("code") for w in (vrep.get("warnings") or []) if isinstance(w, dict)}
+            self.assertNotIn("ORIGIN_ANCHOR_AMBIGUOUS", warn_codes)
+
+    def test_item2_fillet_smooth_seam_filter_and_tangent_chain_dedup(self):
+        analyze_src = (
+            REPO
+            / "execution"
+            / "solidworks"
+            / "SolidworksExecution"
+            / "Services"
+            / "SolidWorksService.Analyze.cs"
+        ).read_text(encoding="utf-8")
+        self.assertIn("TryIsSmoothTangentSeam", analyze_src)
+        self.assertIn('flj["filtered_smooth_seam_count"]', analyze_src)
+        self.assertIn('flj["deduped_tangent_chain_count"]', analyze_src)
+
+        # Stadium-slot ('link'-like): 4 vertical smooth seams + 2x4 tangent outer loops + 4 hole circles = 16 edges
+        L = 0.03
+        R = 0.00325
+        H = 0.0015
+        art_edges = []
+        idx = 1
+
+        def _add_art(kind, sp, ep, mid):
+            nonlocal idx
+            art_edges.append({"i": idx, "kind": kind, "start": sp, "end": ep, "mid": mid})
+            idx += 1
+
+        # Bottom outer loop (z=0): 2 lines + 2 arcs
+        _add_art("line", [-L, -R, 0.0], [L, -R, 0.0], [0.0, -R, 0.0])
+        _add_art("arc", [L, -R, 0.0], [L, R, 0.0], [L + R, 0.0, 0.0])
+        _add_art("line", [L, R, 0.0], [-L, R, 0.0], [0.0, R, 0.0])
+        _add_art("arc", [-L, R, 0.0], [-L, -R, 0.0], [-L - R, 0.0, 0.0])
+        # Top outer loop (z=H): 2 lines + 2 arcs (intentionally flip 1 line to test orientation-invariant join)
+        _add_art("line", [-L, -R, H], [L, -R, H], [0.0, -R, H])
+        _add_art("arc", [L, -R, H], [L, R, H], [L + R, 0.0, H])
+        _add_art("line", [-L, R, H], [L, R, H], [0.0, R, H])
+        _add_art("arc", [-L, R, H], [-L, -R, H], [-L - R, 0.0, H])
+
+        seam_edges = [
+            {"near": [sx, sy, H / 2.0], "kind": "line", "dihedral_deg": 180.0}
+            for sx in (-L, L)
+            for sy in (-R, R)
+        ]
+        loop_edges = [{"near": e["mid"], "kind": e["kind"]} for e in art_edges]
+        circle_edges = [
+            {"near": [cx, 0.0, cz], "kind": "circle"}
+            for cx in (-L, L)
+            for cz in (0.0, H)
+        ]
+        all_16 = seam_edges + loop_edges + circle_edges
+        self.assertEqual(len(all_16), 16)
+
+        def _make_graph(prop_tan: bool):
+            return {
+                "schema_version": "0.8.0-mechdog-draft",
+                "units": "meters",
+                "nodes": [
+                    {
+                        "id": "n1",
+                        "type": "sketch",
+                        "ref": {"datum": "front"},
+                        "frame": {"origin": [0.0, 0.0, 0.0], "xdir": [1.0, 0.0, 0.0], "ydir": [0.0, 1.0, 0.0]},
+                        "profile": [{"kind": "circle", "cx": 0.0, "cy": 0.0, "diameter": 0.02}],
+                    },
+                    {"id": "n2", "type": "extrude", "sketch": "n1", "operation": "boss", "end": "blind", "depth": H, "reversed": False},
+                    {
+                        "id": "n3",
+                        "type": "fillet",
+                        "radius": 0.0001,
+                        "propagate_tangent": prop_tan,
+                        "edges": json.loads(json.dumps(all_16)),
+                    },
+                ],
+            }
+
+        art = {"recipe": {"edges": art_edges}}
+        # propagate_tangent=True: 16 -> 6 (4 seams dropped + 2x3 tangent chain duplicates dropped; 4 circles kept)
+        r_true = crosscad_export.tighten_ir_to_profile(_make_graph(True), profile="1.4", artifact=art, strict_intent=True)
+        self.assertTrue(r_true["ok"], r_true)
+        self.assertEqual(len(r_true["ir"]["nodes"][2]["edges"]), 6)
+
+        # propagate_tangent=False: 16 -> 12 (only 4 smooth seams dropped; all 12 sharp edges kept)
+        r_false = crosscad_export.tighten_ir_to_profile(_make_graph(False), profile="1.4", artifact=art, strict_intent=True)
+        self.assertTrue(r_false["ok"], r_false)
+        self.assertEqual(len(r_false["ir"]["nodes"][2]["edges"]), 12)
 
 
 if __name__ == "__main__":

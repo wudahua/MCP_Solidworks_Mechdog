@@ -231,6 +231,212 @@ def _edge_anchor_from_info(info: dict[str, Any]) -> dict[str, Any] | None:
     return anc
 
 
+def _clean_fillet_edges_for_export(
+    node: dict[str, Any],
+    edges_by_i: dict[int, dict[str, Any]],
+    warnings: list[str],
+) -> None:
+    """Filter 180-deg G1 smooth seams & dedup propagate_tangent chains on fillet nodes (Issue #124 #25)."""
+    raw_edges = node.get("edges")
+    if not isinstance(raw_edges, list) or len(raw_edges) <= 1:
+        return
+    nid = str(node.get("id") or "")
+
+    def _is_valid_vec3(v: Any) -> bool:
+        return (
+            isinstance(v, list)
+            and len(v) == 3
+            and all(isinstance(c, (int, float)) and not isinstance(c, bool) and math.isfinite(float(c)) for c in v)
+        )
+
+    def _dist3(a: list[float], b: list[float]) -> float:
+        return math.sqrt((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2)
+
+    def _unit3(v: list[float]) -> list[float] | None:
+        mag = math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
+        if mag <= 1e-12:
+            return None
+        return [v[0] / mag, v[1] / mag, v[2] / mag]
+
+    def _cross3(a: list[float], b: list[float]) -> list[float]:
+        return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+
+    def _dot3(a: list[float], b: list[float]) -> float:
+        return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+    # 1) Filter explicitly marked 180-deg G1 smooth seams (keep at least 1 edge).
+    non_seam: list[Any] = []
+    dropped_seams = 0
+    for anc in raw_edges:
+        if isinstance(anc, dict) and anc.get("anchor_unresolved") is not True:
+            dih = anc.get("dihedral_deg")
+            is_seam = anc.get("smooth_seam") is True or (
+                isinstance(dih, (int, float)) and not isinstance(dih, bool) and float(dih) >= 178.0
+            )
+            if is_seam:
+                dropped_seams += 1
+                continue
+        non_seam.append(anc)
+    if non_seam:
+        edges = non_seam
+    else:
+        edges = list(raw_edges)
+        dropped_seams = 0
+
+    # 2) Deduplicate exact/near-duplicate anchors (<= 1e-5 m with matching kind when both present).
+    deduped_dup: list[Any] = []
+    dropped_dups = 0
+    for anc in edges:
+        if isinstance(anc, dict) and anc.get("anchor_unresolved") is not True and _is_valid_vec3(anc.get("near")):
+            pt = [float(c) for c in anc["near"]]
+            ak = str(anc.get("kind") or "").strip().lower()
+            is_dup = False
+            for kept in deduped_dup:
+                if not (isinstance(kept, dict) and kept.get("anchor_unresolved") is not True and _is_valid_vec3(kept.get("near"))):
+                    continue
+                kk = str(kept.get("kind") or "").strip().lower()
+                if ak and kk and ak != kk:
+                    continue
+                if _dist3(pt, [float(c) for c in kept["near"]]) <= 1e-5:
+                    is_dup = True
+                    break
+            if is_dup:
+                dropped_dups += 1
+                continue
+        deduped_dup.append(anc)
+    edges = deduped_dup
+
+    # 3) Union-Find tangent-chain deduplication when propagate_tangent is enabled.
+    dropped_chain = 0
+    if node.get("propagate_tangent", True) is not False and edges_by_i and len(edges) > 1:
+        art_list = [e for e in edges_by_i.values() if isinstance(e, dict)]
+
+        def _edge_geom(anc: Any) -> tuple[list[float], list[float], list[float], list[float]] | None:
+            if not (isinstance(anc, dict) and anc.get("anchor_unresolved") is not True and _is_valid_vec3(anc.get("near"))):
+                return None
+            pt = [float(c) for c in anc["near"]]
+            ak = str(anc.get("kind") or "").strip().lower()
+            if ak == "circle":
+                return None
+            best_e = None
+            best_d = 2e-4
+            for ae in art_list:
+                aek = str(ae.get("kind") or "").strip().lower()
+                if aek not in ("line", "arc"):
+                    continue
+                if ak and aek and ak != aek:
+                    continue
+                ref_pt = ae.get("mid") if _is_valid_vec3(ae.get("mid")) else (ae.get("start") if _is_valid_vec3(ae.get("start")) else None)
+                if ref_pt is None:
+                    continue
+                d = _dist3(pt, [float(c) for c in ref_pt])
+                if d <= best_d:
+                    best_d = d
+                    best_e = ae
+            if best_e is None:
+                return None
+            sp = best_e.get("start")
+            ep = best_e.get("end")
+            if not (_is_valid_vec3(sp) and _is_valid_vec3(ep)):
+                return None
+            s = [float(c) for c in sp]
+            e = [float(c) for c in ep]
+            if _dist3(s, e) <= 1e-9:
+                return None
+            ek = str(best_e.get("kind") or "").strip().lower()
+            if ek == "line":
+                u = _unit3([e[0] - s[0], e[1] - s[1], e[2] - s[2]])
+                if u is None:
+                    return None
+                return (s, e, u, u)
+            mp = best_e.get("mid")
+            if not _is_valid_vec3(mp):
+                return None
+            m = [float(c) for c in mp]
+            a_v = [s[0] - e[0], s[1] - e[1], s[2] - e[2]]
+            b_v = [m[0] - e[0], m[1] - e[1], m[2] - e[2]]
+            n_c = _cross3(a_v, b_v)
+            n_sq = _dot3(n_c, n_c)
+            if n_sq <= 1e-24:
+                return None
+            a_sq = _dot3(a_v, a_v)
+            b_sq = _dot3(b_v, b_v)
+            num_in = [a_sq * b_v[k] - b_sq * a_v[k] for k in range(3)]
+            off = _cross3(num_in, n_c)
+            center = [e[k] + off[k] / (2.0 * n_sq) for k in range(3)]
+            n_arc = _cross3([m[k] - s[k] for k in range(3)], [e[k] - m[k] for k in range(3)])
+            n_arc_u = _unit3(n_arc)
+            if n_arc_u is None:
+                return None
+            ts = _unit3(_cross3(n_arc_u, [s[k] - center[k] for k in range(3)]))
+            te = _unit3(_cross3(n_arc_u, [e[k] - center[k] for k in range(3)]))
+            if ts is None or te is None:
+                return None
+            return (s, e, ts, te)
+
+        geoms = [_edge_geom(anc) for anc in edges]
+        parent = list(range(len(edges)))
+
+        def _find(x: int) -> int:
+            while parent[x] != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
+
+        def _union(x: int, y: int) -> None:
+            rx, ry = _find(x), _find(y)
+            if rx != ry:
+                if rx < ry:
+                    parent[ry] = rx
+                else:
+                    parent[rx] = ry
+
+        ep_tol = 1e-5
+        cos_tol = 0.9985
+        for i in range(len(edges)):
+            gi = geoms[i]
+            if gi is None:
+                continue
+            si, ei, tsi, tei = gi
+            for j in range(i + 1, len(edges)):
+                gj = geoms[j]
+                if gj is None:
+                    continue
+                sj, ej, tsj, tej = gj
+                neg_tsi = [-tsi[0], -tsi[1], -tsi[2]]
+                neg_tej = [-tej[0], -tej[1], -tej[2]]
+                if (
+                    (_dist3(ei, sj) <= ep_tol and _dot3(tei, tsj) >= cos_tol)
+                    or (_dist3(ei, ej) <= ep_tol and _dot3(tei, neg_tej) >= cos_tol)
+                    or (_dist3(si, sj) <= ep_tol and _dot3(neg_tsi, tsj) >= cos_tol)
+                    or (_dist3(si, ej) <= ep_tol and _dot3(neg_tsi, neg_tej) >= cos_tol)
+                ):
+                    _union(i, j)
+
+        kept_chain: list[Any] = []
+        seen_roots: set[int] = set()
+        for i, anc in enumerate(edges):
+            if geoms[i] is None:
+                kept_chain.append(anc)
+                continue
+            r = _find(i)
+            if r in seen_roots:
+                dropped_chain += 1
+                continue
+            seen_roots.add(r)
+            kept_chain.append(anc)
+        if kept_chain:
+            edges = kept_chain
+
+    if dropped_seams or dropped_dups or dropped_chain:
+        node["edges"] = edges
+        warnings.append(
+            f"fillet '{nid}' anchor cleanup: filtered_smooth_seams={dropped_seams}, "
+            f"deduped_duplicates={dropped_dups}, deduped_tangent_chains={dropped_chain} "
+            f"({len(raw_edges)} -> {len(edges)})."
+        )
+
+
 def _check_zero_anchors(obj: Any, path: str, nid: str, gaps: list[dict[str, Any]]) -> None:
     if isinstance(obj, dict):
         if "near" in obj and isinstance(obj["near"], list) and len(obj["near"]) == 3:
@@ -1076,13 +1282,13 @@ def tighten_ir_to_profile(
             if "reverse" in node and "reverse_direction" not in node:
                 node["reverse_direction"] = bool(node["reverse"])
 
-        # 5b2) revolve: always emit explicit operation (Profile 1.3 PR #49 errata); guard revolve_type (P4)
+        # 5b2) revolve: always emit explicit operation (Profile 1.3 PR #49 errata); guard revolve_type (P4 / v1.4.5)
         elif ntype == "revolve":
             if "operation" not in node or node.get("operation") is None:
                 node["operation"] = "boss"
             if "revolve_type" in node:
                 rt = str(node.get("revolve_type") or "").strip().lower()
-                if rt in ("", "one_direction"):
+                if rt in ("", "one_direction", "blind"):
                     node.pop("revolve_type", None)
                     warnings.append(f"stripped redundant revolve.revolve_type='{rt or 'one_direction'}' on '{nid}'.")
                 else:
@@ -1093,29 +1299,40 @@ def tighten_ir_to_profile(
                         "message": f"Profile {profile} does not declare revolve.revolve_type='{rt}'.",
                     })
 
-        # 5b3) sweep / surface_sweep: fail closed on twisted sweep instead of silently dropping twist (P3)
+        # 5b3) sweep / surface_sweep: fail closed on twisted sweep instead of silently dropping twist (P3 / v1.4.5)
         elif ntype in ("sweep", "surface_sweep"):
-            tc = str(node.get("twist_ctrl") or node.get("twist_control_type") or "").strip().lower()
+            _trivial_twist_modes = ("", "follow_path", "constant_normal", "keep_normal_constant", "none")
+            has_nontrivial_mode = False
+            bad_mode_key = "twist_ctrl"
+            for mkey in ("twist_ctrl", "twist_control_type", "orientation"):
+                if mkey in node and node.get(mkey) is not None:
+                    mval = str(node.get(mkey) or "").strip().lower()
+                    if mval not in _trivial_twist_modes:
+                        has_nontrivial_mode = True
+                        bad_mode_key = mkey
+                        break
             has_non_zero_twist = False
+            bad_angle_key = "twist_angle"
             for tk in ("twist_angle", "twist_angle_deg", "twist_turns"):
                 tv = node.get(tk)
-                if isinstance(tv, (int, float)) and not isinstance(tv, bool) and abs(float(tv)) > 1e-9:
+                if isinstance(tv, (int, float)) and not isinstance(tv, bool) and abs(float(tv)) > 1e-12:
                     has_non_zero_twist = True
+                    bad_angle_key = tk
                     break
-            if (tc and tc not in ("follow_path", "keep_normal_constant")) or has_non_zero_twist:
+            if has_nontrivial_mode or has_non_zero_twist:
                 gaps.append({
                     "code": "GAP_UNSUPPORTED_SUBMODE",
                     "node_id": nid,
-                    "path": f"nodes.{nid}.twist_angle",
+                    "path": f"nodes.{nid}.{bad_angle_key if has_non_zero_twist else bad_mode_key}",
                     "message": (
                         f"Profile {profile} does not calibrate twisted {ntype} "
-                        "(twist_ctrl/twist_angle); fail closed instead of dropping twist semantics."
+                        "(twist_ctrl/twist_angle/orientation); fail closed instead of dropping twist semantics."
                     ),
                 })
 
-        # 5b4) pattern submode / vendor field hygiene (P4)
+        # 5b4) pattern submode / vendor field hygiene (P4 / v1.4.5)
         elif ntype == "curve_pattern":
-            for gk in ("tangent_to_curve", "offset_curve", "flip"):
+            for gk in ("tangent_to_curve", "align_to_curve", "offset_curve", "flip"):
                 if gk in node:
                     gv = node.get(gk)
                     if gv is False or gv is None:
@@ -1409,13 +1626,6 @@ def tighten_ir_to_profile(
 
         # 5f) extrude: fail-closed uncalibrated submodes & convert canonical_datum flipped frames -> sketch_frame
         elif ntype == "extrude":
-            if "thin_thickness2" in node or str(node.get("thin_type") or "").strip().lower() == "two_direction":
-                gaps.append({
-                    "code": "GAP_UNSUPPORTED_SUBMODE",
-                    "node_id": nid,
-                    "path": f"nodes.{nid}.thin_thickness2",
-                    "message": f"Profile {profile} does not declare extrude.thin_thickness2 (two_direction thin wall).",
-                })
             if node.get("flip_side_to_cut") is True:
                 gaps.append({
                     "code": "GAP_UNSUPPORTED_SUBMODE",
@@ -1479,6 +1689,10 @@ def tighten_ir_to_profile(
                 anc = _face_anchor_from_info(finfo) if finfo else None
                 if anc is not None:
                     node["ref"]["face"] = anc
+
+        # Filter 180-deg G1 smooth seams & dedup propagate_tangent chains on fillet nodes
+        if ntype == "fillet":
+            _clean_fillet_edges_for_export(node, edges_by_i, warnings)
 
         # Zero anchors checked immediately; forbidden topo checked after deterministic multi-contour split
         _check_zero_anchors(node, f"nodes.{nid}", nid, gaps)

@@ -5352,6 +5352,72 @@ namespace SolidworksExecution.Services
         // v0.4.0 reverse extractors: MiterFlange, ClosedCorner, ConvertToSheetMetal, SplitBody.
         // v0.8.2: Constant-radius Fillet reverse extraction via ISimpleFilletFeatureData2.
         // AccessSelections rolls back strictly to this single feature and returns the EXACT user-selected
+        private static bool TryIsSmoothTangentSeam(IEdge ed, double[] midPt, out double dihedralDeg)
+        {
+            dihedralDeg = 0.0;
+            if (ed == null || midPt == null || midPt.Length < 3) return false;
+            try
+            {
+                var adj = ed.GetTwoAdjacentFaces2() as object[];
+                if (adj == null || adj.Length < 2) return false;
+                var f0 = adj[0] as IFace2;
+                var f1 = adj[1] as IFace2;
+                if (f0 == null || f1 == null) return false;
+                IntPtr p0 = IntPtr.Zero, p1 = IntPtr.Zero;
+                try
+                {
+                    p0 = Marshal.GetIUnknownForObject(f0);
+                    p1 = Marshal.GetIUnknownForObject(f1);
+                    if (p0 == p1) return false;
+                }
+                catch { }
+                finally
+                {
+                    if (p0 != IntPtr.Zero) Marshal.Release(p0);
+                    if (p1 != IntPtr.Zero) Marshal.Release(p1);
+                }
+                var n0 = FaceNormalAtPoint(f0, midPt[0], midPt[1], midPt[2]);
+                var n1 = FaceNormalAtPoint(f1, midPt[0], midPt[1], midPt[2]);
+                if (n0 == null || n1 == null) return false;
+                double dot = Math.Max(-1.0, Math.Min(1.0, n0[0] * n1[0] + n0[1] * n1[1] + n0[2] * n1[2]));
+                dihedralDeg = 180.0 - Math.Acos(dot) * (180.0 / Math.PI);
+                return dot >= 0.9994;
+            }
+            catch { return false; }
+        }
+
+        private static bool TryGetEdgeEndpointTangents(IEdge ed, double[] sp, double[] ep, out double[] tStart, out double[] tEnd)
+        {
+            tStart = null;
+            tEnd = null;
+            if (ed == null || sp == null || ep == null || sp.Length < 3 || ep.Length < 3) return false;
+            try
+            {
+                var cpd = ed.GetCurveParams3();
+                if (cpd == null) return false;
+                var ev0 = ed.Evaluate2(cpd.UMinValue, 1) as double[];
+                var ev1 = ed.Evaluate2(cpd.UMaxValue, 1) as double[];
+                if (ev0 == null || ev1 == null || ev0.Length < 6 || ev1.Length < 6) return false;
+                var u0 = VecNorm3(new[] { ev0[3], ev0[4], ev0[5] });
+                var u1 = VecNorm3(new[] { ev1[3], ev1[4], ev1[5] });
+                if (u0 == null || u1 == null) return false;
+                double d0ToStart = (ev0[0] - sp[0]) * (ev0[0] - sp[0]) + (ev0[1] - sp[1]) * (ev0[1] - sp[1]) + (ev0[2] - sp[2]) * (ev0[2] - sp[2]);
+                double d0ToEnd = (ev0[0] - ep[0]) * (ev0[0] - ep[0]) + (ev0[1] - ep[1]) * (ev0[1] - ep[1]) + (ev0[2] - ep[2]) * (ev0[2] - ep[2]);
+                if (d0ToStart <= d0ToEnd)
+                {
+                    tStart = u0;
+                    tEnd = u1;
+                }
+                else
+                {
+                    tStart = new[] { -u1[0], -u1[1], -u1[2] };
+                    tEnd = new[] { -u0[0], -u0[1], -u0[2] };
+                }
+                return true;
+            }
+            catch { return false; }
+        }
+
         // pre-fillet IEdge objects (without noisy truncated neighbor edges from topology diffing).
         private void TryReadFillet(IFeature feat, IModelDoc2 modelDoc, JObject fj)
         {
@@ -5432,14 +5498,14 @@ namespace SolidworksExecution.Services
                         // spoke faces/features = 42 total edges) previously dropped faces/loops/features
                         // whenever def.Edges was non-empty.
                         const int maxFilletEdges = 512;
-                        var earr = new JArray();
+                        var collected = new List<Tuple<IEdge, JObject>>();
                         var seenKeys = new HashSet<string>(StringComparer.Ordinal);
                         var seenPtrs = new HashSet<IntPtr>();
                         int srcEdges = 0, srcFaces = 0, srcLoops = 0, srcFeatures = 0;
 
                         Action<IEdge> addEdge = (IEdge ed) =>
                         {
-                            if (ed == null || earr.Count >= maxFilletEdges) return;
+                            if (ed == null || collected.Count >= maxFilletEdges) return;
                             IntPtr ptr = IntPtr.Zero;
                             try
                             {
@@ -5458,7 +5524,7 @@ namespace SolidworksExecution.Services
                                     ? $"{Math.Round((double)mid[0], 5):F5},{Math.Round((double)mid[1], 5):F5},{Math.Round((double)mid[2], 5):F5}"
                                     : "");
                             if (seenKeys.Add(key))
-                                earr.Add(ej);
+                                collected.Add(Tuple.Create(ed, ej));
                         };
 
                         object[] edges = null;
@@ -5575,6 +5641,117 @@ namespace SolidworksExecution.Services
                             }
                         }
 
+                        // v0.36.4 (Issue #124 #25): Filter 180-deg G1 smooth tangent seams (fallback to original if all skipped),
+                        // then deduplicate same tangent-chain anchors when PropagateToTangentFaces is true.
+                        var kept = new List<Tuple<IEdge, JObject>>();
+                        int skippedSmoothSeamCount = 0;
+                        foreach (var item in collected)
+                        {
+                            var ej = item.Item2;
+                            var midArr = ej["mid"] as JArray;
+                            double[] midPt = (midArr != null && midArr.Count >= 3)
+                                ? new[] { (double)midArr[0], (double)midArr[1], (double)midArr[2] }
+                                : null;
+                            double dihDeg;
+                            if (TryIsSmoothTangentSeam(item.Item1, midPt, out dihDeg))
+                            {
+                                skippedSmoothSeamCount++;
+                                continue;
+                            }
+                            kept.Add(item);
+                        }
+                        if (kept.Count == 0 && collected.Count > 0)
+                        {
+                            kept = collected;
+                            skippedSmoothSeamCount = 0;
+                        }
+
+                        int dedupedTangentCount = 0;
+                        bool propTan = false;
+                        try { propTan = def.PropagateToTangentFaces; } catch { }
+                        if (propTan && kept.Count > 1)
+                        {
+                            int n = kept.Count;
+                            var spList = new double[n][];
+                            var epList = new double[n][];
+                            var tsList = new double[n][];
+                            var teList = new double[n][];
+                            var validTan = new bool[n];
+                            for (int i = 0; i < n; i++)
+                            {
+                                var ej = kept[i].Item2;
+                                string ek = ej.Value<string>("kind") ?? "";
+                                double chord = ej.Value<double?>("chord_length") ?? 0.0;
+                                if (ek == "circle" || chord <= 1e-9) continue;
+                                var spA = ej["start"] as JArray;
+                                var epA = ej["end"] as JArray;
+                                if (spA == null || epA == null || spA.Count < 3 || epA.Count < 3) continue;
+                                var sp = new[] { (double)spA[0], (double)spA[1], (double)spA[2] };
+                                var ep = new[] { (double)epA[0], (double)epA[1], (double)epA[2] };
+                                double[] ts, te;
+                                if (TryGetEdgeEndpointTangents(kept[i].Item1, sp, ep, out ts, out te))
+                                {
+                                    spList[i] = sp;
+                                    epList[i] = ep;
+                                    tsList[i] = ts;
+                                    teList[i] = te;
+                                    validTan[i] = true;
+                                }
+                            }
+                            var parent = new int[n];
+                            for (int i = 0; i < n; i++) parent[i] = i;
+                            Func<int, int> findRoot = (int x) =>
+                            {
+                                while (parent[x] != x) { parent[x] = parent[parent[x]]; x = parent[x]; }
+                                return x;
+                            };
+                            Action<int, int> unionNodes = (int x, int y) =>
+                            {
+                                int rx = findRoot(x), ry = findRoot(y);
+                                if (rx != ry) { if (rx < ry) parent[ry] = rx; else parent[rx] = ry; }
+                            };
+                            Func<double[], double[], double> d3 = (double[] a, double[] b) =>
+                                Math.Sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]));
+                            Func<double[], double[], double> dot3 = (double[] a, double[] b) =>
+                                a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+                            const double epTol = 1e-5;
+                            const double cosTol = 0.9985;
+                            for (int i = 0; i < n; i++)
+                            {
+                                if (!validTan[i]) continue;
+                                var ntsI = new[] { -tsList[i][0], -tsList[i][1], -tsList[i][2] };
+                                for (int j = i + 1; j < n; j++)
+                                {
+                                    if (!validTan[j]) continue;
+                                    var nteJ = new[] { -teList[j][0], -teList[j][1], -teList[j][2] };
+                                    bool conn =
+                                        (d3(epList[i], spList[j]) <= epTol && dot3(teList[i], tsList[j]) >= cosTol) ||
+                                        (d3(epList[i], epList[j]) <= epTol && dot3(teList[i], nteJ) >= cosTol) ||
+                                        (d3(spList[i], spList[j]) <= epTol && dot3(ntsI, tsList[j]) >= cosTol) ||
+                                        (d3(spList[i], epList[j]) <= epTol && dot3(ntsI, nteJ) >= cosTol);
+                                    if (conn) unionNodes(i, j);
+                                }
+                            }
+                            var finalKept = new List<Tuple<IEdge, JObject>>();
+                            var seenRoots = new HashSet<int>();
+                            for (int i = 0; i < n; i++)
+                            {
+                                if (!validTan[i]) { finalKept.Add(kept[i]); continue; }
+                                int r = findRoot(i);
+                                if (!seenRoots.Add(r)) { dedupedTangentCount++; continue; }
+                                finalKept.Add(kept[i]);
+                            }
+                            if (finalKept.Count > 0) kept = finalKept;
+                        }
+
+                        var earr = new JArray();
+                        foreach (var item in kept)
+                            earr.Add(item.Item2);
+
+                        if (skippedSmoothSeamCount > 0)
+                            flj["filtered_smooth_seam_count"] = skippedSmoothSeamCount;
+                        if (dedupedTangentCount > 0)
+                            flj["deduped_tangent_chain_count"] = dedupedTangentCount;
                         if (earr.Count > 0)
                         {
                             flj["edge_count"] = earr.Count;

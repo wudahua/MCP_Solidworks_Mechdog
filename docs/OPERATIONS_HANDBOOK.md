@@ -1,6 +1,6 @@
 # MCP_Solidworks_Mechdog 生产运维手册
 
-> 适用版本：`v0.36.3`（面向 `v1.0.0` LTS 收口）  
+> 适用版本：`v0.36.4`（面向 `v1.0.0` LTS 收口）  
 > 目标环境：Windows 10/11 x64 + SolidWorks 2024 / 2025 / 2026 + .NET Framework 4.8 + Python 3.9+
 
 ---
@@ -109,7 +109,7 @@ Get-Content .\SHA256SUMS.txt
 ## 5. 离线门禁与实机冒烟验证流程
 
 ```powershell
-# 1. 全量离线门禁（75/75 PASS，含全量单测、三套契约、AST 未定义全局名扫描与工作树零污染）
+# 1. 全量离线门禁（76/76 PASS，含全量单测、三套契约、AST 未定义全局名扫描与工作树零污染）
 & .\.venv\Scripts\python.exe .\scripts\crosscad_offline_gate.py
 
 # 2. 单独验证 Schema 与工具契约（85 工具 / 15 资源 / 2 模板 / 1 Prompt / VERSION 同步）

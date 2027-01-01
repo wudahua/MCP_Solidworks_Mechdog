@@ -5236,11 +5236,17 @@ def _build_assembly_ir_from_recipe(
                 anc: dict = {"kind": str(ent.get("kind") or "datum_plane")}
                 if isinstance(prms, list) and len(prms) >= 3:
                     anc["near"] = [float(prms[0]), float(prms[1]), float(prms[2])]
+                has_unit_dir = False
                 if isinstance(prms, list) and len(prms) >= 6:
-                    anc["dir"] = [float(prms[3]), float(prms[4]), float(prms[5])]
+                    dvec = [float(prms[3]), float(prms[4]), float(prms[5])]
+                    dlen = math.sqrt(sum(c * c for c in dvec))
+                    if dlen > 1e-12:
+                        anc["dir"] = [round(c / dlen, 9) for c in dvec]
+                        has_unit_dir = True
                 if ent.get("is_datum_plane") is True:
                     anc["kind"] = "datum_plane"
-                    anc["origin_anchor_verified"] = True
+                    if has_unit_dir:
+                        anc["origin_anchor_verified"] = True
                 sides.append({"component": None, "anchor": anc})
                 continue
             rc_str = str(rc_name)
@@ -5252,14 +5258,20 @@ def _build_assembly_ir_from_recipe(
             prms = ent.get("params")
             ekind = str(ent.get("kind") or "plane").lower()
             anc = {"kind": ekind}
+            has_unit_dir = False
+            if isinstance(prms, list) and len(prms) >= 6:
+                dvec = _inv_row_major_transform(tf, prms[3:6], is_dir=True) if tf else [float(prms[3]), float(prms[4]), float(prms[5])]
+                dlen = math.sqrt(sum(c * c for c in dvec))
+                if dlen > 1e-12:
+                    anc["dir"] = [round(c / dlen, 9) for c in dvec]
+                    has_unit_dir = True
             if isinstance(prms, list) and len(prms) >= 3:
                 local_near = _inv_row_major_transform(tf, prms[:3], is_dir=False) if tf else [float(prms[0]), float(prms[1]), float(prms[2])]
                 anc["near"] = local_near
                 if ent.get("is_datum_plane") is True and math.sqrt(sum(c * c for c in local_near)) < 1e-9:
                     anc["kind"] = "datum_plane"
-                    anc["origin_anchor_verified"] = True
-            if isinstance(prms, list) and len(prms) >= 6:
-                anc["dir"] = _inv_row_major_transform(tf, prms[3:6], is_dir=True) if tf else [float(prms[3]), float(prms[4]), float(prms[5])]
+                    if has_unit_dir:
+                        anc["origin_anchor_verified"] = True
             if ekind in ("cylinder", "circle", "cone") and isinstance(prms, list) and len(prms) >= 7 and float(prms[6]) > 0.0:
                 anc["radius"] = float(prms[6])
             sides.append({"component": cid, "anchor": anc})

@@ -1063,7 +1063,9 @@ def _circular_pattern_node(feature: dict, block: dict, feature_name_to_id: dict[
     body_names = block.get("body_names")
     if not isinstance(count, int) or count < 2:
         raise ThinIrMappingError("RESOLVER_GAP", f"{name}: circular_pattern requires integer count >= 2")
-    if not isinstance(angle_deg, (int, float)) or angle_deg <= 0 or angle_deg > 360:
+    if isinstance(angle_deg, (int, float)) and not isinstance(angle_deg, bool) and 360.0 < float(angle_deg) <= 360.0 + 1e-6:
+        angle_deg = 360.0
+    if not isinstance(angle_deg, (int, float)) or isinstance(angle_deg, bool) or angle_deg <= 0 or angle_deg > 360:
         raise ThinIrMappingError("RESOLVER_GAP", f"{name}: circular_pattern requires angle_deg in (0, 360]")
     # v0.26.13: Body circular pattern around an arbitrary/off-origin axis (e.g. PS5 D-pad 4-way buttons):
     # lower directly to move_copy_body(copy=True, num_copies=count-1, rot_origin=..., rot_deg=...).

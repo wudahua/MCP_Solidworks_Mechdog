@@ -112,9 +112,9 @@ def _make_spider_like_graph(*, include_circle: bool = True, include_region_indic
 
 class TestV0363Phase85V144AndSwFixes(unittest.TestCase):
     def test_v144_version_and_requirements_locked(self):
-        self.assertEqual(crosscad_ir.__version__, "1.4.4")
+        self.assertEqual(crosscad_ir.__version__, "1.4.5")
         req = (REPO / "requirements.txt").read_text(encoding="utf-8")
-        self.assertIn("CrossCAD-IR@v1.4.4", req)
+        self.assertIn("CrossCAD-IR@v1.4.5", req)
 
     def test_strip_known_sw_vendor_fields_and_reject_unknown_vendor_field(self):
         g = {
