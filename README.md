@@ -1,8 +1,8 @@
-# MCP_Solidworks_Mechdog 0.35.4
+# MCP_Solidworks_Mechdog 0.35.5
 
-![version](https://img.shields.io/badge/version-0.35.4-blue) ![license](https://img.shields.io/badge/license-AGPL--3.0-green) ![platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey) ![python](https://img.shields.io/badge/python-3.9%2B-blue) ![SolidWorks](https://img.shields.io/badge/SolidWorks-2024%20%2F%202025%20%2F%202026-orange) ![MCP](https://img.shields.io/badge/MCP-stdio-purple)
+![version](https://img.shields.io/badge/version-0.35.5-blue) ![license](https://img.shields.io/badge/license-AGPL--3.0-green) ![platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey) ![python](https://img.shields.io/badge/python-3.9%2B-blue) ![SolidWorks](https://img.shields.io/badge/SolidWorks-2024%20%2F%202025%20%2F%202026-orange) ![MCP](https://img.shields.io/badge/MCP-stdio-purple)
 
-当前正式版 **`v0.35.4`**（2026-12-31，补丁版：**升锁 `CrossCAD-IR v1.4.2`（四核 $K_4$ 全连通）+ 曲面 P0 连续性 Fail-Closed 护栏 + 曲面 P1 开放片体度量与严格缝合预检 + SW2026 混合树 `downstream_ir_draft` 修复**；公开工具 **85** / `search` 发现模式置顶 **5** 工具，14 个资源 + 2 个模板，离线门禁 **69/69 PASS**（含单进程全量 `pytest -q`），L1 **58/58 PASS**，预编译执行层严格 10 文件白名单）。详见 [实机冒烟基线](docs/LIVE_SMOKE_BASELINE.md) · [GitHub Release](https://github.com/wudahua/MCP_Solidworks_Mechdog/releases/tag/v0.35.4)
+当前正式版 **`v0.35.5`**（2027-01-01，补丁版：**SW2026 浇水壶反馈 `P1–P4 / P6–P7` 修复与 SW2024 实机冒烟通过**：新增 `APattern`（`IFillPatternFeatureData`）回读与 `rebuild_from_ir(allow_partial=True)`、强化 `BlendRefSurface` 兜底元数据、修复 `export_crosscad_package` 动态 `ir_schema`/`generator`、接入权威 `GetMaterialPropertyName2` 材料名与真实 `equations` 回读、加固 `trim_surface` 内部点 `SURFACEBODY` 选点与 PID 级模态错误弹窗守护；公开工具 **85** / `search` 发现模式置顶 **5** 工具，14 个资源 + 2 个模板，离线门禁 **70/70 PASS**（含单进程全量 `pytest -q`），L1 **58/58 PASS**，预编译执行层严格 10 文件白名单）。详见 [实机冒烟基线](docs/LIVE_SMOKE_BASELINE.md) · [GitHub Release](https://github.com/wudahua/MCP_Solidworks_Mechdog/releases/tag/v0.35.5)
 
 > 让 AI 客户端通过 MCP，直接在 SolidWorks 里创建与逆向重建**原生可编辑的参数化特征树**——不是死网格，也不是脚本录屏模拟。
 
@@ -35,9 +35,9 @@
 | **工程图、图纸分析与导出** | DXF/DWG 图纸分析（带 `UP/DOWN` 折弯标注钣金展开图直接构建）、工程图视图与标注、STEP/IGES/STL/PDF/DWG/DXF 批量导出：`analyze_drawing`、`export_document`、`batch_export` |
 
 <details>
-<summary>查看详细能力边界矩阵（v0.35.4 稳定基线，点击展开）</summary>
+<summary>查看详细能力边界矩阵（v0.35.5 稳定基线，点击展开）</summary>
 
-| 能力域 | `v0.35.4` 已验证覆盖（SW2024 SP4 / SW2025 SP5 / SW2026 SP0） | 明确边界 / `v1.0.0` 路线图 |
+| 能力域 | `v0.35.5` 已验证覆盖（SW2024 SP4 / SW2025 SP5 / SW2026 SP0） | 明确边界 / `v1.0.0` 路线图 |
 |---|---|---|
 | **实体特征与 STEP 逆向** | 拉伸/切除（全 8 种终止条件 + 原生 `from_offset` + `region_anchors` + 薄壁）、旋转（`boss`/`cut` + 外部基准轴 + 多构造线自动轴回读）、扫描（含 **扭转扫描** `twist_ctrl`/`twist_angle`/`twist_turns`）/放样（对齐 `EXTSKETCHSEGMENT`/`Select4` 连接器防扭曲）、筋（含 `symmetric -> two_sided` 与 `is_norm_to_sketch` 规范化）、异型孔（2D/3D `point+axis`）、常半径/圆锥/完整/变半径圆角（`fillet_policy="verified"` 覆盖证明）、倒角、抽壳、阵列、镜像、分割、组合、移动/复制实体、**`step_to_sldprt` 工业级 L5 反特征识别**（`s01`–`s12` **12/12 100% `PASS_STRICT_EXTENDED`**，含法兰孔圆、45° 锪孔、六角盲腔、薄壁壳与多体回转件） | 复杂装配内修饰圆角/倒角局部无解析面时诚实降级保留核心原生树 |
 | **参数化草图** | 2D/3D 草图（直线/圆/圆弧/3点弧/矩形/椭圆/样条/直槽/弧槽/点 + **B-Spline 控制点/阶数/节点向量精确写入** + **任意固定倾斜基准面 `sketch.ref.plane`**）；跨基准面 `add_dimension` / 原点锚定 `FullyDefineSketch`；多环草图重叠静态预检；`submit_feature_graph(sketch_mode="frozen"|"auto_dimension"|"fully_defined")` | — |
