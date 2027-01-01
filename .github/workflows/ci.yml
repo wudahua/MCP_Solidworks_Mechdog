@@ -25,7 +25,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt pytest
 
-      - name: Run full offline gate (72 checks incl. single-process pytest)
+      - name: Run full offline gate (73 checks incl. single-process pytest)
         run: python scripts/crosscad_offline_gate.py --json-out $env:RUNNER_TEMP\offline_gate_report.json
 
       - name: Checkout CrossCAD-IR fixtures
