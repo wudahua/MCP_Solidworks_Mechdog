@@ -14,6 +14,7 @@ from mcp import types as mcp_types
 from mcp.server import MCPServer
 from mcp.server.caching import CacheHint
 from mcp.server.mcpserver.exceptions import ResourceError, ToolError
+from mcp.shared.exceptions import MCPError
 from atomic_io import atomic_write_text
 from execution_client import call_tool, get_state, get_health, ensure_ready as _ensure_ready, ExecutionLayerError
 from response_mapper import map_response
@@ -195,7 +196,7 @@ def server_info() -> str:
         "version_matrix": {
             "server": MECHDOG_VERSION,
             "ir_schema": "0.8.0-mechdog-draft",
-            "recipe_usage": "0.28.0-mechdog",
+            "recipe_usage": thin_ir_mapper.RECIPE_VERSION,
             "analysis_artifact": ANALYSIS_SCHEMA_VERSION,
         },
         "crosscad": {
@@ -3791,8 +3792,9 @@ def _recipe_index() -> str:
         "- D7 note: `move_copy_body` takes standard `(rot_x_deg, rot_y_deg, rot_z_deg)` (C# handles\n"
         "  SolidWorks `InsertMoveCopyBody2`'s internal `(RotZ, RotY, RotX)` parameter quirk).\n\n"
         "Full SOLIDWORKS reverse-engineering & CrossCAD-IR acceptance SOP:\n"
-        "- Read `recipe://usage/acceptance_sop` (or `get_recipe(section=\"acceptance_sop\")`), or invoke\n"
-        "  MCP prompt `reverse_engineer_sop`."
+        "- Read `recipe://usage/acceptance_sop` (or `get_recipe(section=\"acceptance_sop\")`; in `search` mode\n"
+        "  use `mechdog_call_tool(tool_name=\"get_recipe\", arguments_json='{\"section\":\"acceptance_sop\"}')`),\n"
+        "  or invoke MCP prompt `reverse_engineer_sop`."
     )
 
 
@@ -3835,6 +3837,20 @@ def _recipe_section_alias(section: str) -> str:
     return _recipe_section_text(section)
 
 
+def _parse_prompt_bool(val: Any) -> bool:
+    if isinstance(val, bool):
+        return val
+    s = str(val or "").strip().lower()
+    if s in ("true", "1", "yes", "on"):
+        return True
+    if s in ("false", "0", "no", "off", ""):
+        return False
+    raise MCPError(
+        code=mcp_types.INVALID_PARAMS,
+        message=f"boolean prompt parameter must be true/false, got {val!r}",
+    )
+
+
 @mcp.prompt(
     name="reverse_engineer_sop",
     title="SOLIDWORKS 逆向重建与 CrossCAD-IR 交付规范",
@@ -3845,13 +3861,18 @@ def _recipe_section_alias(section: str) -> str:
 )
 def _reverse_engineer_sop_prompt(
     source_path: str = "",
-    tier: Literal["default", "strict"] = "default",
-    replay_clean: bool = False,
-    allow_com_fallback: bool = False,
+    tier: str = "default",
+    replay_clean: str | bool = False,
+    allow_com_fallback: str | bool = False,
 ) -> str:
     norm_tier = str(tier or "default").strip().lower()
     if norm_tier not in ("default", "strict"):
-        raise ValueError(f"tier must be 'default' or 'strict', got {tier!r}")
+        raise MCPError(
+            code=mcp_types.INVALID_PARAMS,
+            message=f"tier must be 'default' or 'strict', got {tier!r}",
+        )
+    norm_replay = _parse_prompt_bool(replay_clean)
+    norm_com = _parse_prompt_bool(allow_com_fallback)
     target_line = (
         f"- `source_path`: `{source_path.strip()}`\n"
         if source_path and source_path.strip()
@@ -3861,8 +3882,8 @@ def _reverse_engineer_sop_prompt(
         "### 本次逆向任务已锁定开关（严禁看到结果后修改）\n"
         f"{target_line}"
         f"- `tier`: `{norm_tier}`\n"
-        f"- `replay_clean`: `{str(bool(replay_clean)).lower()}`\n"
-        f"- `allow_com_fallback`: `{str(bool(allow_com_fallback)).lower()}`\n\n"
+        f"- `replay_clean`: `{str(norm_replay).lower()}`\n"
+        f"- `allow_com_fallback`: `{str(norm_com).lower()}`\n\n"
     )
     return header + _recipe_section_text("acceptance_sop")
 
@@ -4375,7 +4396,7 @@ def attach_ir(artifact_path: str, graph: str = "", graph_file: str = "", base_di
     artifact["ir"] = {
         "ir_schema_version": graph_obj.get("schema_version"),
         "graph": graph_obj,
-        "generator": {"kind": "ai", "recipe_version": "0.28.0-mechdog"},
+        "generator": {"kind": "ai", "recipe_version": thin_ir_mapper.RECIPE_VERSION},
         "verification": {
             "status": "unverified",
             "method": "rebuild_from_ir + compare_parts/compare_assemblies",
@@ -4549,7 +4570,8 @@ def save_analysis(file_path: str, auto_exit_sketch: bool = True, recursive: bool
     as prerequisites. Unsupported features/references/directions produce graph=null plus
     verification.detail, never a partial graph. Other parts keep ir=null for the AI/IR pass
     (`recipe://usage/index`). For full reverse-engineering acceptance tasks, read
-    `recipe://usage/acceptance_sop` (or `get_recipe(section="acceptance_sop")`) first.
+    `recipe://usage/acceptance_sop` (or `get_recipe(section="acceptance_sop")`; in `search` mode
+    via `mechdog_call_tool(tool_name="get_recipe", arguments_json='{"section":"acceptance_sop"}')`) first.
     The part is left OPEN and ACTIVE for follow-up work.
 
     file_path: absolute path of the .SLDPRT part OR .SLDASM assembly to analyze (drawing
@@ -5178,7 +5200,8 @@ def rebuild_from_ir(
     with compare_parts and only then label the artifact's ir.verification. If you are GENERATING
     the ir.graph yourself, read the MCP resource `recipe://usage/index` first — it indexes the
     mapping/canonicalization rules the compiler expects. For full reverse-engineering acceptance
-    tasks, read `recipe://usage/acceptance_sop` (or `get_recipe(section="acceptance_sop")`)."""
+    tasks, read `recipe://usage/acceptance_sop` (or `get_recipe(section="acceptance_sop")`; in
+    `search` mode via `mechdog_call_tool(tool_name="get_recipe", arguments_json='{"section":"acceptance_sop"}')`)."""
     global _state_version
     path = os.path.abspath(artifact_path)
     if not os.path.isfile(path):

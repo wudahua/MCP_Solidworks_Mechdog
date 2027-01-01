@@ -449,6 +449,21 @@ def apply_discovery_mode(
     if normalize_fn is not None:
         normalize_fn()
 
+    # Enforce strict extra="forbid" on the 3 meta-tools so unknown top-level parameters
+    # (e.g. `arguments` instead of `arguments_json`) are rejected with ToolError instead of
+    # being silently ignored by Pydantic's default extra="ignore".
+    tm = mcp_server._tool_manager
+    for meta_name in META_TOOLS:
+        meta_tool = tm.get_tool(meta_name)
+        if meta_tool is None:
+            continue
+        arg_model = getattr(getattr(meta_tool, "fn_metadata", None), "arg_model", None)
+        if arg_model is not None and hasattr(arg_model, "model_config"):
+            arg_model.model_config = {**arg_model.model_config, "extra": "forbid"}
+            arg_model.model_rebuild(force=True)
+        if isinstance(getattr(meta_tool, "parameters", None), dict):
+            meta_tool.parameters["additionalProperties"] = False
+
     return catalog
 
 

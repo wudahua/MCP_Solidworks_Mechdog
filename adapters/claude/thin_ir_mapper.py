@@ -22,7 +22,26 @@ from typing import Optional
 
 
 IR_SCHEMA_VERSION = "0.8.0-mechdog-draft"
-RECIPE_VERSION = "0.28.0-mechdog"
+
+
+def _load_recipe_version() -> str:
+    """Read authoritative Version from cad-planner/recipe-usage.md (single source of truth)."""
+    import os
+    recipe_path = os.path.normpath(
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "cad-planner", "recipe-usage.md")
+    )
+    try:
+        with open(recipe_path, "r", encoding="utf-8-sig") as fh:
+            head = fh.read(2048)
+        m = re.search(r"Version:\s*([0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9._-]+)?)", head)
+        if m:
+            return m.group(1)
+    except OSError:
+        pass
+    return "0.31.0-mechdog"
+
+
+RECIPE_VERSION = _load_recipe_version()
 
 # Non-geometric template/configuration/folder records observed in the real feature-tree reader.
 _IGNORED_TYPES = frozenset({

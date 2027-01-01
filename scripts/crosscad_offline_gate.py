@@ -304,6 +304,10 @@ COMMANDS: list[tuple[str, list[str]]] = [
         "v0361_contract_and_mutual_trim_guards",
         [str(ROOT / "adapters/claude/tests/test_v0361_contract_and_mutual_trim_guards.py")],
     ),
+    (
+        "v0363_sandbox_rollback_and_contract_sync",
+        [str(ROOT / "adapters/claude/tests/test_v0363_sandbox_rollback_and_contract_sync.py")],
+    ),
 ]
 
 

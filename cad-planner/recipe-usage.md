@@ -653,6 +653,8 @@ list of missing vocabulary from the `failed` details.
 
 调用 `MCP_Solidworks_Mechdog` 对目标 `.SLDPRT` / `.SLDASM` 执行原生参数化逆向、重建、验收与跨端交换包导出。
 
+> **发现模式提示（`MECHDOG_MCP_DISCOVERY=search`）**：若当前客户端未直接暴露 `get_recipe` 工具，请直接读取 `recipe://usage/acceptance_sop` 资源，或经 `mechdog_call_tool(tool_name="get_recipe", arguments_json='{"section":"acceptance_sop"}')` 读取本规范。
+
 ### 任务开关（执行前固定，严禁看到结果后修改）
 - `tier`: `default`（默认档） | `strict`（严格档）——未指定时用 `default`
 - `replay_clean`: `false`（默认） | `true`（正式归档/交付前在干净目录从零重放）

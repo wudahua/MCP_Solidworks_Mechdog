@@ -1507,7 +1507,7 @@ namespace SolidworksExecution.Services
                     if (!(po is ISketchPoint pt)) continue;
                     string k = IntentSketchIdKey(pt.GetID());
                     if (!string.IsNullOrEmpty(k))
-                        map[k] = new[] { pt.X, pt.Y };
+                        map[k] = new[] { pt.X, pt.Y, pt.Z };
                 }
             }
             catch { }
@@ -1525,14 +1525,175 @@ namespace SolidworksExecution.Services
                 {
                     if (!(po is ISketchPoint pt)) continue;
                     string k = IntentSketchIdKey(pt.GetID());
-                    if (string.IsNullOrEmpty(k) || !before.TryGetValue(k, out var bxy)) continue;
-                    double dx = pt.X - bxy[0], dy = pt.Y - bxy[1];
-                    double d = Math.Sqrt(dx * dx + dy * dy);
+                    if (string.IsNullOrEmpty(k) || !before.TryGetValue(k, out var bxyz)) continue;
+                    double dx = pt.X - bxyz[0], dy = pt.Y - bxyz[1], dz = pt.Z - bxyz[2];
+                    double d = Math.Sqrt(dx * dx + dy * dy + dz * dz);
                     if (d > maxD) maxD = d;
                 }
             }
             catch { }
             return maxD;
+        }
+
+        private static string SketchRelationFingerprint(ISketchRelation sr)
+        {
+            int relType = -1;
+            try { relType = sr.GetRelationType(); } catch { }
+            var entityKeys = new List<string>();
+            try
+            {
+                var ents = sr.GetEntities() as object[];
+                var entTypes = sr.GetEntitiesType() as int[];
+                int count = ents != null ? ents.Length : (entTypes != null ? entTypes.Length : 0);
+                for (int i = 0; i < count; i++)
+                {
+                    object e = ents != null && i < ents.Length ? ents[i] : null;
+                    int et = entTypes != null && i < entTypes.Length ? entTypes[i] : -1;
+                    string ek = null;
+                    if (e is ISketchSegment seg)
+                    {
+                        string k = IntentSketchIdKey(seg.GetID());
+                        if (!string.IsNullOrEmpty(k)) ek = "seg:" + k;
+                    }
+                    else if (e is ISketchPoint pt)
+                    {
+                        string k = IntentSketchIdKey(pt.GetID());
+                        if (!string.IsNullOrEmpty(k)) ek = "pt:" + k;
+                    }
+                    else if (e is IFeature feat)
+                    {
+                        string fn = feat.Name;
+                        if (!string.IsNullOrEmpty(fn)) ek = "feat:" + fn;
+                    }
+                    entityKeys.Add(ek ?? ("t:" + et));
+                }
+            }
+            catch { }
+            entityKeys.Sort(StringComparer.Ordinal);
+            return $"{relType}|{string.Join(",", entityKeys)}";
+        }
+
+        private static Dictionary<string, int> SnapshotSketchRelationFingerprints(
+            ISketchRelationManager rm,
+            out int totalCount)
+        {
+            var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+            totalCount = 0;
+            if (rm == null) return counts;
+            try
+            {
+                var rels = rm.GetRelations(0) as object[];
+                if (rels == null) return counts;
+                foreach (var o in rels)
+                {
+                    if (!(o is ISketchRelation sr)) continue;
+                    string fp = SketchRelationFingerprint(sr);
+                    counts[fp] = counts.TryGetValue(fp, out var c) ? c + 1 : 1;
+                    totalCount++;
+                }
+            }
+            catch { }
+            return counts;
+        }
+
+        private static int DeleteNewlyAddedRelations(
+            ISketchRelationManager rm,
+            Dictionary<string, int> beforeCounts)
+        {
+            if (rm == null) return 0;
+            int deleted = 0;
+            try
+            {
+                var ar = rm.GetRelations(0) as object[];
+                if (ar == null || ar.Length == 0) return 0;
+                var fps = new string[ar.Length];
+                var afterCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+                for (int i = 0; i < ar.Length; i++)
+                {
+                    if (!(ar[i] is ISketchRelation sr)) continue;
+                    string fp = SketchRelationFingerprint(sr);
+                    fps[i] = fp;
+                    afterCounts[fp] = afterCounts.TryGetValue(fp, out var c) ? c + 1 : 1;
+                }
+                var extraNeeded = new Dictionary<string, int>(StringComparer.Ordinal);
+                foreach (var kv in afterCounts)
+                {
+                    int bc = beforeCounts != null && beforeCounts.TryGetValue(kv.Key, out var bVal) ? bVal : 0;
+                    if (kv.Value > bc)
+                        extraNeeded[kv.Key] = kv.Value - bc;
+                }
+                if (extraNeeded.Count == 0) return 0;
+                for (int i = ar.Length - 1; i >= 0; i--)
+                {
+                    string fp = fps[i];
+                    if (fp == null) continue;
+                    if (!extraNeeded.TryGetValue(fp, out var need) || need <= 0) continue;
+                    try
+                    {
+                        if (ar[i] is SketchRelation srDel)
+                        {
+                            rm.DeleteRelation(srDel);
+                            deleted++;
+                            extraNeeded[fp] = need - 1;
+                        }
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+            return deleted;
+        }
+
+        private static double RestoreSketchPointCoords(
+            IModelDoc2 modelDoc,
+            ISketch sk,
+            Dictionary<string, double[]> beforePts)
+        {
+            if (beforePts == null || beforePts.Count == 0) return 0.0;
+            bool prevAddToDb = false;
+            bool changedDb = false;
+            try
+            {
+                var skMgr = modelDoc.SketchManager;
+                if (skMgr != null)
+                {
+                    prevAddToDb = skMgr.AddToDB;
+                    skMgr.AddToDB = true;
+                    changedDb = true;
+                }
+                for (int pass = 0; pass < 3; pass++)
+                {
+                    bool anyMoved = false;
+                    var pts = sk.GetSketchPoints2() as object[];
+                    if (pts == null) break;
+                    foreach (var po in pts)
+                    {
+                        if (!(po is ISketchPoint pt)) continue;
+                        string k = IntentSketchIdKey(pt.GetID());
+                        if (string.IsNullOrEmpty(k) || !beforePts.TryGetValue(k, out var bxyz)) continue;
+                        double dx = pt.X - bxyz[0], dy = pt.Y - bxyz[1], dz = pt.Z - bxyz[2];
+                        if (Math.Sqrt(dx * dx + dy * dy + dz * dz) > 1e-11)
+                        {
+                            try
+                            {
+                                pt.SetCoords(bxyz[0], bxyz[1], bxyz[2]);
+                                anyMoved = true;
+                            }
+                            catch { }
+                        }
+                    }
+                    if (!anyMoved) break;
+                }
+            }
+            catch { }
+            finally
+            {
+                if (changedDb)
+                {
+                    try { modelDoc.SketchManager.AddToDB = prevAddToDb; } catch { }
+                }
+            }
+            return MaxSketchPointDisplacement(beforePts, sk);
         }
 
         private ISketchPoint FindSketchOriginPoint(IModelDoc2 modelDoc)
@@ -1737,14 +1898,8 @@ namespace SolidworksExecution.Services
                 }
 
                 var beforePts = SnapshotSketchPointCoords(activeSketch);
-                var beforeRels = new HashSet<object>();
-                try
-                {
-                    var br = rm?.GetRelations(0) as object[];
-                    if (br != null) foreach (var o in br) beforeRels.Add(o);
-                }
-                catch { }
-                int beforeCount = beforeRels.Count;
+                int beforeCount;
+                var beforeRelCounts = SnapshotSketchRelationFingerprints(rm, out beforeCount);
 
                 modelDoc.ClearSelection2(true);
                 bool selOk = true;
@@ -1768,32 +1923,31 @@ namespace SolidworksExecution.Services
                 catch { }
                 modelDoc.ClearSelection2(true);
 
-                var afterRels = new List<ISketchRelation>();
-                try
+                int afterCount;
+                var afterRelCounts = SnapshotSketchRelationFingerprints(rm, out afterCount);
+                bool relAdded = afterCount > beforeCount;
+                if (!relAdded)
                 {
-                    var ar = rm?.GetRelations(0) as object[];
-                    if (ar != null)
-                        foreach (var o in ar)
-                            if (o is ISketchRelation sr && !beforeRels.Contains(o))
-                                afterRels.Add(sr);
+                    foreach (var kv in afterRelCounts)
+                    {
+                        int bc = beforeRelCounts.TryGetValue(kv.Key, out var bVal) ? bVal : 0;
+                        if (kv.Value > bc) { relAdded = true; break; }
+                    }
                 }
-                catch { }
-                int afterCount = 0;
-                try { afterCount = rm?.GetRelationsCount(0) ?? 0; } catch { }
                 string stAfter = SketchConstrainedStatusName(activeSketch);
                 double maxDisp = MaxSketchPointDisplacement(beforePts, activeSketch);
 
                 bool badAfter = stAfter == "over_defined" || stAfter == "no_solution" || stAfter == "invalid_solution" || maxDisp > tolM;
                 if (badAfter)
                 {
-                    foreach (var nr in afterRels)
-                    {
-                        try { if (nr is SketchRelation srDel) rm?.DeleteRelation(srDel); } catch { }
-                    }
+                    DeleteNewlyAddedRelations(rm, beforeRelCounts);
+                    double residual = RestoreSketchPointCoords(modelDoc, activeSketch, beforePts);
                     cRolledBack++;
                     warnings.Add($"WARNING=CONSTRAINT_ROLLED_BACK(type={ct},status={stAfter},disp={maxDisp:G4})");
+                    if (residual > tolM)
+                        warnings.Add($"WARNING=CONSTRAINT_ROLLBACK_RESIDUAL(type={ct},residual={residual:G4})");
                 }
-                else if (afterCount > beforeCount || afterRels.Count > 0)
+                else if (relAdded)
                 {
                     cRetained++;
                 }
@@ -1874,6 +2028,7 @@ namespace SolidworksExecution.Services
                         }
 
                         var swDim = createdDd.GetDimension2(0) as SolidWorks.Interop.sldworks.IDimension;
+                        double origSysVal = swDim != null ? swDim.SystemValue : 0.0;
                         if (swDim != null)
                         {
                             double targetVal = val;
@@ -1893,6 +2048,10 @@ namespace SolidworksExecution.Services
                         {
                             try
                             {
+                                if (swDim != null && Math.Abs(swDim.SystemValue - origSysVal) > 1e-12)
+                                {
+                                    try { swDim.SystemValue = origSysVal; } catch { }
+                                }
                                 modelDoc.ClearSelection2(true);
                                 var ann = createdDd.GetAnnotation() as IAnnotation;
                                 bool delSel = ann != null && ann.Select3(false, null);
@@ -1901,8 +2060,11 @@ namespace SolidworksExecution.Services
                                 if (delSel) modelDoc.EditDelete();
                             }
                             catch { }
+                            double residual = RestoreSketchPointCoords(modelDoc, activeSketch, beforePts);
                             dRolledBack++;
                             warnings.Add($"WARNING=DIMENSION_ROLLED_BACK(type={dt},status={stAfter},disp={maxDisp:G4})");
+                            if (residual > tolM)
+                                warnings.Add($"WARNING=DIMENSION_ROLLBACK_RESIDUAL(type={dt},residual={residual:G4})");
                         }
                         else
                         {

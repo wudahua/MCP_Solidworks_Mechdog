@@ -192,6 +192,26 @@ def find_version_drift():
             readme_txt = fh.read()
         if f"`v{file_ver}`" not in readme_txt:
             errors.append(f"README.md does not mention `v{file_ver}` changelog entry")
+    # Single-source recipe-usage.md Version check (v0.36.3)
+    recipe_path = os.path.join(_REPO_ROOT, "cad-planner", "recipe-usage.md")
+    if os.path.isfile(recipe_path):
+        with open(recipe_path, encoding="utf-8-sig") as fh:
+            rhead = fh.read(2048)
+        rm = re.search(r"Version:\s*([0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9._-]+)?)", rhead)
+        if not rm:
+            errors.append("cad-planner/recipe-usage.md missing 'Version: X.Y.Z-...' header")
+        else:
+            doc_rver = rm.group(1)
+            mapper_rver = getattr(getattr(server, "thin_ir_mapper", None), "RECIPE_VERSION", None)
+            if mapper_rver != doc_rver:
+                errors.append(f"thin_ir_mapper.RECIPE_VERSION={mapper_rver!r} != recipe-usage.md Version={doc_rver!r}")
+            try:
+                srv_info = json.loads(server.server_info())
+                info_rver = (srv_info.get("version_matrix") or {}).get("recipe_usage")
+                if info_rver != doc_rver:
+                    errors.append(f"server_info.version_matrix.recipe_usage={info_rver!r} != recipe-usage.md Version={doc_rver!r}")
+            except Exception as ex:  # noqa: BLE001
+                errors.append(f"server_info() failed during recipe_usage version check: {ex}")
     return errors
 
 

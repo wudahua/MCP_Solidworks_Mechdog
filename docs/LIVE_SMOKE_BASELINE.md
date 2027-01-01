@@ -1,30 +1,31 @@
-# MCP_Solidworks_Mechdog 跨版本 24 项实机冒烟测试基线（`v0.35.0`）
+# MCP_Solidworks_Mechdog 跨版本 24 项实机冒烟测试基线（`v0.36.2`）
 
-本基线对应官方实机冒烟脚本 `scripts/live_smoke_suite.py`（`T1`–`T24` 共 **24 项**）与一键离线门禁脚本 `scripts/crosscad_offline_gate.py`（**67 项**含 R9 工作树零污染校验），用于在 **SolidWorks 2024 SP4 / 2025 SP5 / 2026 SP0** 实机上捕获离线单测无法覆盖的 COM/API 回归。
+本基线对应官方实机冒烟脚本 `scripts/live_smoke_suite.py`（`T1`–`T24` 共 **24 项**）与一键离线门禁脚本 `scripts/crosscad_offline_gate.py`（**74 项**含 R9 工作树零污染校验），用于在 **SolidWorks 2024 SP4 / 2025 SP5 / 2026 SP0** 实机上捕获离线单测无法覆盖的 COM/API 回归。
 
 ## 1. 标准执行命令
 
 ```powershell
-# 1) 一键离线全量门禁（67 项：单测 + 编译器 + 三套契约 + 历代专项 + PR #3/#4/#25 专项 + Profile 1.3/1.4 导出与回放专项 + R9 工作树零污染）
+# 1) 一键离线全量门禁（74 项：单测 + 编译器 + 三套契约 + 历代专项 + PR #3/#4/#25 专项 + Profile 1.3/1.4 导出与回放专项 + Phase 8 与回滚沙箱专项 + R9 工作树零污染）
 .venv\Scripts\python.exe scripts\crosscad_offline_gate.py --json-out offline_gate_report.json
 
 # 2) 确保 SolidWorks 已启动（或允许 ensure_ready 自动冷启动），运行 24 项真机冒烟
-.venv\Scripts\python.exe scripts\live_smoke_suite.py --json-out docs\live-smoke-baseline-v0.35.0-sw2024.json
+.venv\Scripts\python.exe scripts\live_smoke_suite.py --json-out docs\live-smoke-baseline-v0.36.2-sw2024.json
 
 # 仅跑指定用例（例如最新扩充的 T20-T24 护城河项）
 .venv\Scripts\python.exe scripts\live_smoke_suite.py --only T20,T21,T22,T23,T24
 ```
 
-> 离线契约与单测基线（`v0.35.0` + Profile 1.4 导出升级，2026-12-30 全绿）：
-> - `scripts/crosscad_offline_gate.py`：**67 / 67 PASS**（含 `worktree_clean_after_tests`、`test_v0350_profile13_l1_and_replay`、`test_v0351_basebody_reverse_and_guards`、`test_v0357_crosscad_export_v14`、AST 未定义全局名扫描与单进程全量 pytest）
-> - `CrossCAD-IR v1.4.0` L1 黑盒合规：**58 / 58 PASS**（锁定 `crosscad-ir@v1.4.0`，40 节点 `frozen`）
-> - `adapters/claude/tests/test_schema_contract.py`：`VERSION=0.35.0` 与 `find_doc_drift()` 自动枚举门禁全绿
+> 离线契约与单测基线（`v0.36.2` + 沙箱真实回滚与契约同步，2027-01-01 全绿）：
+> - `scripts/crosscad_offline_gate.py`：**74 / 74 PASS**（含 `worktree_clean_after_tests`、`v0361_contract_and_mutual_trim_guards`、`v0363_sandbox_rollback_and_contract_sync`、AST 未定义全局名扫描与单进程全量 pytest）
+> - `CrossCAD-IR v1.4.3` L1 黑盒合规：**58 / 58 PASS**（锁定 `crosscad-ir@v1.4.3`，40 节点 `frozen` + Phase 8 草图设计意图层）
+> - `adapters/claude/tests/test_schema_contract.py`：`85 tools / 15 resources + 2 template + 1 prompt / VERSION / RECIPE_VERSION` 全部同步
+> - SolidWorks 2024 SP4（`32.4.0`）发布 EXE 实机冒烟 `T1`–`T24`：**24 / 24 PASS**
 
 ---
 
 ## 2. 跨版本 24 项冒烟矩阵
 
-| 编号 | 用例名 | 核心覆盖能力 | SW2024 SP4 (`32.4.0`, **`v0.35.0`**) | SW2025 SP5 (`33.5.0`) | SW2026 SP0 (`34.0.0`) | 备注 / 跨版本差异 |
+| 编号 | 用例名 | 核心覆盖能力 | SW2024 SP4 (`32.4.0`, **`v0.36.2`**) | SW2025 SP5 (`33.5.0`) | SW2026 SP0 (`34.0.0`) | 备注 / 跨版本差异 |
 |---|---|---|---|---|---|---|
 | **T1** | `split_body` | `surface_finish_feature(split_body)` 实体分割 | ✅ PASS (`14.08s`, 2 bodies) | 历史验证 PASS | ✅ PASS (`v0.18.3`) | 高精度体积/面积回读 |
 | **T2** | `convert_to_sheet_metal` | `sheet_metal_feature(convert_to_sheet_metal)` 实体转钣金 | ✅ PASS (`7.94s`, 4 bends) | 历史验证 PASS | ✅ PASS (`v0.18.3`) | `v0.5.6` 起已开放 |

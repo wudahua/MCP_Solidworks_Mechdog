@@ -119,4 +119,23 @@
     <None Include="packages.config" />
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
+  <Target Name="GenerateVersionAssemblyInfo" BeforeTargets="CoreCompile">
+    <PropertyGroup>
+      <_VersionFile>$(MSBuildProjectDirectory)\..\..\..\VERSION</_VersionFile>
+      <_RawAppVersion Condition="Exists('$(_VersionFile)')">$([System.IO.File]::ReadAllText('$(_VersionFile)').Trim())</_RawAppVersion>
+      <_RawAppVersion Condition="'$(_RawAppVersion)' == ''">0.0.0</_RawAppVersion>
+      <_VersionInfoFile>$(IntermediateOutputPath)VersionInfo.g.cs</_VersionInfoFile>
+    </PropertyGroup>
+    <ItemGroup>
+      <_VersionInfoLines Include="using System.Reflection%3B" />
+      <_VersionInfoLines Include="[assembly: AssemblyVersion(&quot;$(_RawAppVersion).0&quot;)]" />
+      <_VersionInfoLines Include="[assembly: AssemblyFileVersion(&quot;$(_RawAppVersion).0&quot;)]" />
+      <_VersionInfoLines Include="[assembly: AssemblyInformationalVersion(&quot;$(_RawAppVersion)&quot;)]" />
+    </ItemGroup>
+    <WriteLinesToFile File="$(_VersionInfoFile)" Lines="@(_VersionInfoLines)" Overwrite="true" />
+    <ItemGroup>
+      <Compile Include="$(_VersionInfoFile)" />
+      <FileWrites Include="$(_VersionInfoFile)" />
+    </ItemGroup>
+  </Target>
 </Project>

@@ -55,6 +55,21 @@ namespace SolidworksExecution.Services
             if (_cachedExeSha256 == null) _cachedExeSha256 = "";
             if (_cachedExeBuildTimeUtc == null) _cachedExeBuildTimeUtc = "";
             if (_cachedMcpVersion == null)
+            {
+                try
+                {
+                    var attrs = System.Reflection.Assembly.GetExecutingAssembly()
+                        .GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false);
+                    if (attrs != null && attrs.Length > 0 &&
+                        attrs[0] is System.Reflection.AssemblyInformationalVersionAttribute iva &&
+                        !string.IsNullOrWhiteSpace(iva.InformationalVersion))
+                    {
+                        _cachedMcpVersion = iva.InformationalVersion.Trim();
+                    }
+                }
+                catch { }
+            }
+            if (_cachedMcpVersion == null)
                 _cachedMcpVersion = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version?.ToString() ?? "0.27.2";
         }
 
