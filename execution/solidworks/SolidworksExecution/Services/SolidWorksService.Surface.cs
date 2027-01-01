@@ -6044,12 +6044,12 @@ namespace SolidworksExecution.Services
                         // Enforce strict explicit tight tolerances via a pre-knit inter-body free-edge distance check.
                         if (hasExplicitTightKnitTol && knitSelList.Count >= 2)
                         {
-                            var bodyEdgeData = new List<Tuple<List<ICurve>, List<double[]>>>();
+                            var bodyEdgeData = new List<Tuple<List<IEdge>, List<double[]>>>();
                             foreach (var nmPre in knitSelList)
                             {
                                 var bPre = FindBodyByName(partDoc, nmPre, (int)swBodyType_e.swSheetBody);
                                 if (bPre == null) continue;
-                                var cvsPre = new List<ICurve>();
+                                var edsPreList = new List<IEdge>();
                                 var ptsPre = new List<double[]>();
                                 try
                                 {
@@ -6070,19 +6070,21 @@ namespace SolidworksExecution.Services
                                             }
                                             catch { }
                                             if (adjPre > 1) continue;
-                                            ICurve cvPre = null;
-                                            try { cvPre = edPre.GetCurve() as ICurve; } catch { }
-                                            if (cvPre != null) cvsPre.Add(cvPre);
+                                            edsPreList.Add(edPre);
                                             bool sampled = false;
                                             try
                                             {
-                                                double t0 = 0, t1 = 0; bool isCl = false, isPer = false;
-                                                if (cvPre != null && cvPre.GetEndParams(out t0, out t1, out isCl, out isPer))
+                                                // Sample strictly inside the trimmed edge domain via IEdge.GetCurveParams3()
+                                                // so closed/infinite underlying ICurves never leak out-of-range points.
+                                                var cp3 = edPre.GetCurveParams3() as ICurveParamData;
+                                                if (cp3 != null)
                                                 {
+                                                    double t0 = cp3.UMinValue;
+                                                    double t1 = cp3.UMaxValue;
                                                     foreach (double frac in new[] { 0.0, 0.25, 0.5, 0.75, 1.0 })
                                                     {
                                                         double tt = t0 + frac * (t1 - t0);
-                                                        var evPt = cvPre.Evaluate2(tt, 0) as double[];
+                                                        var evPt = edPre.Evaluate2(tt, 0) as double[];
                                                         if (evPt != null && evPt.Length >= 3)
                                                         {
                                                             ptsPre.Add(new[] { evPt[0], evPt[1], evPt[2] });
@@ -6096,20 +6098,37 @@ namespace SolidworksExecution.Services
                                             {
                                                 try
                                                 {
-                                                    var sv = edPre.GetStartVertex() as IVertex;
-                                                    var ev = edPre.GetEndVertex() as IVertex;
-                                                    var p0 = sv?.GetPoint() as double[];
-                                                    var p1 = ev?.GetPoint() as double[];
-                                                    if (p0 != null && p0.Length >= 3) ptsPre.Add(new[] { p0[0], p0[1], p0[2] });
-                                                    if (p1 != null && p1.Length >= 3) ptsPre.Add(new[] { p1[0], p1[1], p1[2] });
+                                                    ICurve cvPre = edPre.GetCurve() as ICurve;
+                                                    double t0 = 0, t1 = 0; bool isCl = false, isPer = false;
+                                                    if (cvPre != null && cvPre.GetEndParams(out t0, out t1, out isCl, out isPer))
+                                                    {
+                                                        foreach (double frac in new[] { 0.0, 0.25, 0.5, 0.75, 1.0 })
+                                                        {
+                                                            double tt = t0 + frac * (t1 - t0);
+                                                            var evPt = cvPre.Evaluate2(tt, 0) as double[];
+                                                            if (evPt != null && evPt.Length >= 3)
+                                                                ptsPre.Add(new[] { evPt[0], evPt[1], evPt[2] });
+                                                        }
+                                                    }
                                                 }
                                                 catch { }
                                             }
+                                            // Always include exact start/end vertices so seam corners are covered.
+                                            try
+                                            {
+                                                var sv = edPre.GetStartVertex() as IVertex;
+                                                var ev = edPre.GetEndVertex() as IVertex;
+                                                var p0 = sv?.GetPoint() as double[];
+                                                var p1 = ev?.GetPoint() as double[];
+                                                if (p0 != null && p0.Length >= 3) ptsPre.Add(new[] { p0[0], p0[1], p0[2] });
+                                                if (p1 != null && p1.Length >= 3) ptsPre.Add(new[] { p1[0], p1[1], p1[2] });
+                                            }
+                                            catch { }
                                         }
                                     }
                                 }
                                 catch { }
-                                bodyEdgeData.Add(Tuple.Create(cvsPre, ptsPre));
+                                bodyEdgeData.Add(Tuple.Create(edsPreList, ptsPre));
                             }
 
                             double minInterBodyGap = double.MaxValue;
@@ -6117,29 +6136,29 @@ namespace SolidworksExecution.Services
                             {
                                 for (int bj = bi + 1; bj < bodyEdgeData.Count; bj++)
                                 {
-                                    var cvsI = bodyEdgeData[bi].Item1;
+                                    var edsI = bodyEdgeData[bi].Item1;
                                     var ptsI = bodyEdgeData[bi].Item2;
-                                    var cvsJ = bodyEdgeData[bj].Item1;
+                                    var edsJ = bodyEdgeData[bj].Item1;
                                     var ptsJ = bodyEdgeData[bj].Item2;
                                     foreach (var pt in ptsI)
                                     {
-                                        bool usedCurve = false;
-                                        foreach (var cvJ in cvsJ)
+                                        bool usedEdge = false;
+                                        foreach (var edJ in edsJ)
                                         {
                                             try
                                             {
-                                                var cp = cvJ.GetClosestPointOn(pt[0], pt[1], pt[2]) as double[];
+                                                var cp = edJ.GetClosestPointOn(pt[0], pt[1], pt[2]) as double[];
                                                 if (cp != null && cp.Length >= 3)
                                                 {
                                                     double dx = pt[0] - cp[0], dy = pt[1] - cp[1], dz = pt[2] - cp[2];
                                                     double d = Math.Sqrt(dx * dx + dy * dy + dz * dz);
                                                     if (d < minInterBodyGap) minInterBodyGap = d;
-                                                    usedCurve = true;
+                                                    usedEdge = true;
                                                 }
                                             }
                                             catch { }
                                         }
-                                        if (!usedCurve)
+                                        if (!usedEdge)
                                         {
                                             foreach (var ptJ in ptsJ)
                                             {
@@ -6151,23 +6170,23 @@ namespace SolidworksExecution.Services
                                     }
                                     foreach (var pt in ptsJ)
                                     {
-                                        bool usedCurve = false;
-                                        foreach (var cvI in cvsI)
+                                        bool usedEdge = false;
+                                        foreach (var edI in edsI)
                                         {
                                             try
                                             {
-                                                var cp = cvI.GetClosestPointOn(pt[0], pt[1], pt[2]) as double[];
+                                                var cp = edI.GetClosestPointOn(pt[0], pt[1], pt[2]) as double[];
                                                 if (cp != null && cp.Length >= 3)
                                                 {
                                                     double dx = pt[0] - cp[0], dy = pt[1] - cp[1], dz = pt[2] - cp[2];
                                                     double d = Math.Sqrt(dx * dx + dy * dy + dz * dz);
                                                     if (d < minInterBodyGap) minInterBodyGap = d;
-                                                    usedCurve = true;
+                                                    usedEdge = true;
                                                 }
                                             }
                                             catch { }
                                         }
-                                        if (!usedCurve)
+                                        if (!usedEdge)
                                         {
                                             foreach (var ptI in ptsI)
                                             {

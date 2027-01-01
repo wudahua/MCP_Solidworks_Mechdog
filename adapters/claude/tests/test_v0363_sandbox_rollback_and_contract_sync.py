@@ -111,6 +111,21 @@ class TestV0363SandboxRollbackAndContractSync(unittest.TestCase):
                 )
             )
 
+    def test_knit_precheck_uses_trimmed_edge_closest_point(self):
+        surf_src = (
+            REPO
+            / "execution"
+            / "solidworks"
+            / "SolidworksExecution"
+            / "Services"
+            / "SolidWorksService.Surface.cs"
+        ).read_text(encoding="utf-8")
+        self.assertIn("edPre.GetCurveParams3()", surf_src)
+        self.assertIn("edJ.GetClosestPointOn(", surf_src)
+        self.assertIn("edI.GetClosestPointOn(", surf_src)
+        self.assertNotIn("cvJ.GetClosestPointOn(", surf_src)
+        self.assertNotIn("cvI.GetClosestPointOn(", surf_src)
+
 
 if __name__ == "__main__":
     unittest.main()
