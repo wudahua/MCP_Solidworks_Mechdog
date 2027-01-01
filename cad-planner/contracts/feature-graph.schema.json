@@ -407,10 +407,56 @@
         },
         "_common_flag": "any primitive may carry construction: true — created as CONSTRUCTION/reference geometry (mirrors analyze_model's per-segment flag)"
       },
-      "constraints": "array<{ type, entity_index?, entity_index2?, px1?, py1?, px2?, py2? }> (optional, v0.9.14 — explicit geometric constraints applied before extrusion)",
-      "dimensions": "array<{ entity_index?, entity_index2?, px?, py?, value?, label_offset_x?, label_offset_y? }> (optional, v0.9.14 — explicit smart dimensions applied across Front/Top/Right/offset/face planes)",
+      "sketch_mode": "string (optional, v0.36.0 — 'frozen' | 'auto_dimension' | 'fully_defined' | 'hybrid' | 'design_intent' | 'geometry_first' | 'profile_only'; 'hybrid'/'design_intent' preserve Phase 8 refs-based constraints and driving dimensions through the <= 1e-6 m rollback sandbox)",
+      "constraints": "array<{ type, refs?, entity_index?, entity_index2?, px1?, py1?, px2?, py2? }> (optional, v0.9.14 / v0.36.0 — explicit geometric constraints; Phase 8 v1.4.3 uses refs: [{eid:'e1'|'@origin', point:'whole'|'start'|'end'|'center'|'mid'}])",
+      "dimensions": "array<{ type?, unit?, driving?, refs?, position?, entity_index?, entity_index2?, px?, py?, value?, label_offset_x?, label_offset_y? }> (optional, v0.9.14 / v0.36.0 — explicit smart/driving dimensions; Phase 8 v1.4.3 uses refs aligned with profile[].eid)",
+      "intent_summary": "object (optional, v0.36.0 — {source_is_fully_defined, source_constraint_count, source_dimension_count, exported_constraint_count, exported_dimension_count, dropped_external_relations, dropped_drift_constraints, dropped_drift_dimensions, dropped_unsupported_anchors?})",
       "auto_dimension": "boolean (optional, v0.9.14 — run SolidWorks native auto-dimensioning on this sketch; graph-level default: auto_dimension_sketches)",
       "fully_define": "boolean (optional, v0.9.14 — run SolidWorks native FullyDefineSketch (relations + driving dimensions) on this sketch; graph-level default: fully_define_sketches)"
+    },
+    "cosmetic_thread": {
+      "description": "CrossCAD-IR v1.4.0 (Profile 1.4.0) geometry-neutral cosmetic thread metadata node (dV=0, dA=0).",
+      "placement": "string (required — 'external' | 'internal')",
+      "face": "cylinder face anchor object ({near:[x,y,z], kind:'cylinder'} or {face_index:N})",
+      "start_face": "plane face anchor object (required for blind cosmetic_thread with 'depth', optional for 'through': true)",
+      "designation": "string (required — non-empty thread callout, e.g. 'M10x1.5')",
+      "major_diameter": "number > 0 (meters)",
+      "minor_diameter": "number > 0 (optional, strictly less than major_diameter, meters)",
+      "pitch": "number > 0 (meters)",
+      "depth": "number > 0 (meters; mutually exclusive with through: true; requires start_face)",
+      "through": "boolean (mutually exclusive with depth)",
+      "standard": "string (optional)",
+      "handedness": "string (optional — 'right' | 'left')"
+    },
+    "draft": {
+      "description": "Draft angle feature applied to selected planar/curved faces about a neutral plane.",
+      "plane": "string (required — neutral plane name or datum)",
+      "angle_deg": "number (required — 0 < angle_deg < 90)",
+      "face_indices": "array of non-negative integers (required if 'faces' omitted)",
+      "faces": "array of face anchor objects (required if 'face_indices' omitted)"
+    },
+    "scale": {
+      "description": "Uniform or non-uniform scaling feature for solid or surface bodies (v0.34.3+).",
+      "uniform": "boolean (optional, default true)",
+      "about": "string (optional, default 'centroid' — 'centroid' | 'origin' | 'coordinate_system')",
+      "factor": "number > 0 (required when uniform=true)",
+      "scale_x": "number > 0 (required when uniform=false)",
+      "scale_y": "number > 0 (required when uniform=false)",
+      "scale_z": "number > 0 (required when uniform=false)",
+      "bodies": "array of non-empty body/node names (optional — omit to scale all solid bodies, or sheet bodies when no solid exists)",
+      "coordinate_system": "string (required when about='coordinate_system')"
+    },
+    "split_body": {
+      "description": "Split a solid body using one or more datum/reference planes or earlier surface bodies.",
+      "tools": "array of non-empty datum/plane names or earlier surface node ids (required)",
+      "consume_cut_bodies": "boolean (optional)"
+    },
+    "untrim_surface": {
+      "description": "Untrim/extend trimmed surface faces back toward their natural UV boundary.",
+      "surface": "string (optional — earlier surface node id)",
+      "face_indices": "array of non-negative integers (optional)",
+      "faces": "array of face anchor objects (optional)",
+      "distance": "number >= 0 meters (optional — natural extension distance)"
     },
     "extrude": {
       "description": "Solid or thin-wall extrusion of a referenced sketch node. MechDog 0.8.0 adds boss-only up_to_body against a WHOLE target solid body; up_to_surface remains for one face's extended surface. Thin-wall creation/lowering passed the post-v0.1.0 R08 live regression; R09 verifies normalized thin-parameter readback and IR validation/lowering. R10 verifies save_analysis's fail-closed deterministic mapping and fresh rebuild for the covered thin-feature slice; general complete-tree automatic mapping remains outside it.",

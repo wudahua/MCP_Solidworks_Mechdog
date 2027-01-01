@@ -999,6 +999,10 @@ def add_sketch_constraint(
 ) -> str:
     """Apply a geometric constraint or native solver pass to the active sketch (works across Front/Top/Right/offset/face planes).
     constraint_type:
+      - 'apply_sketch_intent': Phase 8 sandboxed batch replay of sketch geometric constraints and driving dimensions
+        using `intent_json='{"eids":["e1",...],"constraints":[{"type":"...","refs":[{"eid":"e1","point":"whole|start|end|center|mid"}]}],"dimensions":[{"type":"...","value":0.01,"refs":[...]}],"rollback_tol_m":1e-6}'`.
+        Applies each item inside a frozen <= 1e-6 m single-item rollback sandbox (deleting any relation/dimension
+        causing over_defined/no_solution/invalid_solution or >1e-6 m vertex drift) and returns `design_intent_metrics`.
       - 'auto_dimension': runs SolidWorks native auto-dimensioning (dimensions only, no extra relations).
         RECOMMENDED for preserving exact imported/rebuilt geometry (e.g. tangent arc chains / splines):
         unlike 'fully_define', it does not add inferred geometric relations that can shift tangent arc joints.
@@ -1007,8 +1011,9 @@ def add_sketch_constraint(
         to the entire spline SKETCHSEGMENT, which causes over_defined).
       - 'fully_define': runs SolidWorks native FullyDefineSketch (adds geometric relations + driving dimensions;
         may subtly shift tangent arc joints when SolidWorks infers extra relations).
-      - 'horizontal', 'vertical', 'fix': single entity (pass entity_index1 >= 0 OR sketch coords px1, py1).
-      - 'coincident', 'parallel', 'perpendicular', 'tangent', 'equal', 'midpoint', 'concentric', 'collinear':
+      - 'horizontal', 'vertical', 'fix', 'fix_center', 'lock_arc_polar', 'anchor_to_ref_point': single entity
+        (pass entity_index1 >= 0, entity_name1, OR sketch coords px1, py1; lock_arc_polar uses lock_center/lock_angles).
+      - 'coincident', 'pierce', 'parallel', 'perpendicular', 'tangent', 'equal', 'midpoint', 'concentric', 'collinear':
         two entities (pass entity_index1/entity_index2 >= 0 OR sketch coords px1/py1 & px2/py2).
     entity_index1/2 (optional, v0.9.14): 0-based segment index from analyze_model(sketch) — view/plane-invariant.
     All coordinates in 2D sketch meters (automatically transformed to 3D model space via ModelToSketchTransform.Inverse)."""
@@ -2271,9 +2276,11 @@ def analyze_model(
         matters wherever features overlap). It does NOT dump every sketch segment's coordinates — that keeps the payload small
         and is enough to understand the part and build dimension/pattern variants. Use this first.
     analysis_type='sketch' (requires name=...): ONE sketch's FULL geometry — every segment's coordinates (rounded
-        to 6 decimals) plus its plane. Use this only when you actually need exact sketch geometry (e.g. to reproduce
-        an irregular profile); get the sketch name from the 'features' read first. name = the sketch feature name,
-        e.g. 'Sketch2'.
+        to 6 decimals, or `precision=12`) plus stable 1-based `eid` (`e1..eN` alongside 0-based `index`), its `plane`,
+        `status` / `is_fully_defined`, and Phase 8 2D design intent (`relations[]` and `driving_dimensions[]` referencing
+        `eid`, plus `intent_extraction_summary` accounting for external/unsupported anchors). Use this when you need
+        exact sketch geometry or want to build `apply_sketch_intent`'s `intent_json`; get the sketch name from the
+        'features' read first. name = the sketch feature name, e.g. 'Sketch2'.
     analysis_type='feature_map': per-feature geometry ATTRIBUTION — deterministically answers "which edges/faces
         did each feature act on?" (e.g. WHICH edge a fillet/chamfer was applied to — never guess an anchor). Walks
         the tree base→end with the rollback bar and diffs the topology between stops INSIDE the tool; returns one
@@ -5085,7 +5092,8 @@ def rebuild_from_ir(
     sync_material_density: bool = False,
     allow_partial: bool = False,
 ) -> str:
-    """Rebuild a part from its analysis artifact's Feature Graph IR — the verification half of
+    """Rebuild a part from its analysis artifact's Feature Graph IR (`artifact_path` MUST be a
+    `.analysis.json` JSON file — never a binary `.SLDPRT`) — the verification half of
     the round-trip ("the LLM proposes, the round-trip decides", IR-ADR-006). Reads
     `<...>.analysis.json`, takes `ir.graph`, and executes it through the SAME deterministic
     pycompiler as the forward door submit_feature_graph (two doors, ONE compiler — never forked).

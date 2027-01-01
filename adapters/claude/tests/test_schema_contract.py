@@ -243,6 +243,9 @@ def find_doc_drift():
         "recognize_features": ("NO_FEATURES_CREATED", "allow_fail_creation"),
         "surface_feature": ("OR 1 Direction-1", "direction2_curves", "profile_edge_indices", "dir2_edge_indices"),
         "surface_finish_feature": ("split_type", "silhouette"),
+        "add_sketch_constraint": ("apply_sketch_intent", "intent_json", "design_intent_metrics"),
+        "analyze_model": ("eid", "relations", "driving_dimensions", "intent_extraction_summary"),
+        "rebuild_from_ir": (".analysis.json",),
     }
     for tname, tokens in doc_expectations.items():
         tdoc = (tools.get(tname).description or "") if tools.get(tname) else ""
@@ -252,6 +255,7 @@ def find_doc_drift():
     # v0.17.3: Auto-derive docstring assertions from JSON schema enum values for surface_feature
     # and surface_finish_feature so newly added operations/feature_types can never drift again.
     for tname, prop_name in (
+        ("add_sketch_constraint", "constraint_type"),
         ("surface_feature", "feature_type"),
         ("surface_finish_feature", "operation"),
         ("surface_finish_feature", "split_type"),
@@ -268,7 +272,7 @@ def find_doc_drift():
     fg_schema_path = os.path.join(_REPO_ROOT, "cad-planner", "contracts", "feature-graph.schema.json")
     with open(fg_schema_path, encoding="utf-8") as fh:
         fg_text = fh.read()
-    for tok in ("full_round", "face_sets", "edge_indices", "region_anchors", "from_offset", "knit_surfaces", "direct_edge_coords", "curve_pattern", "surface_revolve", "OR 1 Direction-1", "control_points", "knots"):
+    for tok in ("full_round", "face_sets", "edge_indices", "region_anchors", "from_offset", "knit_surfaces", "direct_edge_coords", "curve_pattern", "surface_revolve", "OR 1 Direction-1", "control_points", "knots", "intent_summary", "cosmetic_thread", "untrim_surface", "split_body", "draft", "scale"):
         if tok not in fg_text:
             errors.append(f"cad-planner/contracts/feature-graph.schema.json missing '{tok}'")
     return errors

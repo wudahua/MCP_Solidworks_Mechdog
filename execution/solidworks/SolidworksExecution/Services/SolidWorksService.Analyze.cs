@@ -6487,6 +6487,7 @@ namespace SolidworksExecution.Services
                     if (full)
                     {
                         ej["index"] = segArr.Count;
+                        ej["eid"] = $"e{segArr.Count + 1}";
                         segArr.Add(ej);
                         outEmittedSegments?.Add(seg);
                     }

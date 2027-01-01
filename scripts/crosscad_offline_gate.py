@@ -300,6 +300,10 @@ COMMANDS: list[tuple[str, list[str]]] = [
         "phase8_step82_sketch_intent_v0360",
         [str(ROOT / "adapters/claude/tests/test_v0360_phase8_step82_sketch_intent.py")],
     ),
+    (
+        "v0361_contract_and_mutual_trim_guards",
+        [str(ROOT / "adapters/claude/tests/test_v0361_contract_and_mutual_trim_guards.py")],
+    ),
 ]
 
 

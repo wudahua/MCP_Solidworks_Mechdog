@@ -152,9 +152,9 @@ if (-not $msbuild) { throw "MSBuild not found; install Visual Studio 2022 Build 
 
 ---
 
-## CrossCAD 互通字段约定与跨 CAD 规范（`CrossCAD-IR v1.4.0`）
+## CrossCAD 互通字段约定与跨 CAD 规范（`CrossCAD-IR v1.4.3`）
 
-- **支持版本与认证状态**：锁定 `crosscad-ir @ git+https://github.com/wudahua/CrossCAD-IR@v1.4.0`（`Profile 1.4.0` 40 节点已正式 `frozen`，`RFC-002`/`RFC-003` 生效、`crosscad-edit-trial/1` 永久兼容 `/0`），支持导入 `crosscad-ir/1.4`、`1.3`、`1.2`、`1.1`、`1.0`（`server_info.crosscad.profiles_supported: ["1.4", "1.3", "1.2", "1.1", "1.0"]`，默认导出 `1.2`）；在 `wudahua/CrossCAD-IR` 中全仓达成 **L0–L2 ✅（58/58）/ L3 ✅（全矩阵 107 份证据 / 101 条去重矩阵，20 套 `handoff/`，SW 侧 25/25 `PASS_CORE_STRICT`）/ L4 ✅（158/158 份已验真回执，`r2_04_v14` 三端 6/6 `task_satisfied`）**。
+- **支持版本与认证状态**：锁定 `crosscad-ir @ git+https://github.com/wudahua/CrossCAD-IR@v1.4.3`（`Profile 1.4.0` 40 节点已正式 `frozen`，`RFC-002`/`RFC-003` 生效、`crosscad-edit-trial/1` 永久兼容 `/0`），支持导入 `crosscad-ir/1.4`、`1.3`、`1.2`、`1.1`、`1.0`（`server_info.crosscad.profiles_supported: ["1.4", "1.3", "1.2", "1.1", "1.0"]`，默认导出 `1.2`）；在 `wudahua/CrossCAD-IR` 中全仓达成 **L0–L2 ✅（58/58）/ L3 ✅（全矩阵 182 份证据 / 175 条去重矩阵 / 17 链路，29 套 `handoff/`，SW 侧 25/25 `PASS_CORE_STRICT`）/ L4 ✅（229/229 份已验真回执，`phase8_sketch_intent_8bar` SW `2/2 task_satisfied`）**。
 - **Layer 0 → Layer 1 导出收紧（`adapters/claude/crosscad_export.py`）**：
   - 显式输出正交 `sketch.frame`；禁止向交换层写入拓扑下标（`edge_index`/`edge_indices`/`face_index`）及伪造零锚点（`FAKE_ZERO_ANCHOR`）。
   - `box` 省略 `ref` 时在 Layer 1 默认展开为 `front`（XY 平面、`+Z` 拉伸），Layer 0 原生 SW 保持历史 `top`（`+Y`）。

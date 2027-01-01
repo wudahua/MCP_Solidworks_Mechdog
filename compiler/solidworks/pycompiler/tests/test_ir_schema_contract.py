@@ -146,6 +146,24 @@ def find_drift():
         errors.append("ir_schema.ANCHOR_KINDS %s != ANCHOR_KINDS_FACE | ANCHOR_KINDS_EDGE %s — "
                       "the schema advertises the face/edge split, so the union must stay derived "
                       "from it." % (sorted(ir_schema.ANCHOR_KINDS), sorted(union)))
+
+    # v0.36.1: Enforce exact bi-directional coverage between feature_types / assembly_types_v06
+    # and ir_schema.NODE_TYPES so newly added IR nodes always carry model-visible parameter docs.
+    with open(_SCHEMA_PATH, encoding="utf-8") as fh:
+        full_schema = json.load(fh)
+    ft_keys = {k for k in (full_schema.get("feature_types") or {}) if not k.startswith("_")}
+    part_nodes = ir_schema.NODE_TYPES - ir_schema.ASSEMBLY_NODE_TYPES
+    if ft_keys != part_nodes:
+        if part_nodes - ft_keys:
+            errors.append("feature_types missing parameter definitions for NODE_TYPES: %s." % sorted(part_nodes - ft_keys))
+        if ft_keys - part_nodes:
+            errors.append("feature_types documents unknown part node type(s) not in NODE_TYPES: %s." % sorted(ft_keys - part_nodes))
+    at_keys = {k for k in (full_schema.get("assembly_types_v06") or {}) if not k.startswith("_")}
+    if at_keys != ir_schema.ASSEMBLY_NODE_TYPES:
+        if ir_schema.ASSEMBLY_NODE_TYPES - at_keys:
+            errors.append("assembly_types_v06 missing parameter definitions for ASSEMBLY_NODE_TYPES: %s." % sorted(ir_schema.ASSEMBLY_NODE_TYPES - at_keys))
+        if at_keys - ir_schema.ASSEMBLY_NODE_TYPES:
+            errors.append("assembly_types_v06 documents unknown assembly node type(s): %s." % sorted(at_keys - ir_schema.ASSEMBLY_NODE_TYPES))
     return errors
 
 

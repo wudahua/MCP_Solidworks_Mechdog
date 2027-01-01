@@ -7855,6 +7855,91 @@ namespace SolidworksExecution.Services
                         }
                     }
 
+                    // v0.36.1: Fail-closed participant coverage guard for mutual keep trims.
+                    // Prevents silently dropping an unpicked sheet body when pick_points covers fewer than all participants.
+                    if (mutual && hasPickPts && keepPicked && resolvedMutualBodies.Count >= 2 && partDoc != null)
+                    {
+                        var mutCheckPts = new List<double[]>(parsedPickPtsForFilter);
+                        if (mutCheckPts.Count == 0 && !string.IsNullOrWhiteSpace(pickPtsJson))
+                        {
+                            try
+                            {
+                                var paChk = JArray.Parse(pickPtsJson);
+                                foreach (var tokC in paChk)
+                                    if (tokC is JArray ptC && ptC.Count >= 3)
+                                        mutCheckPts.Add(new[] { ptC[0].Value<double>(), ptC[1].Value<double>(), ptC[2].Value<double>() });
+                            }
+                            catch { }
+                        }
+                        var uniqueMutCheck = new List<IBody2>();
+                        var seenMutCheck = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        foreach (var mbChk in resolvedMutualBodies)
+                        {
+                            if (mbChk != null && !string.IsNullOrEmpty(mbChk.Name) && seenMutCheck.Add(mbChk.Name))
+                                uniqueMutCheck.Add(mbChk);
+                        }
+                        if (uniqueMutCheck.Count >= 2 && mutCheckPts.Count > 0)
+                        {
+                            var uncoveredMut = new List<string>();
+                            foreach (var mbChk in uniqueMutCheck)
+                            {
+                                double minDChk = double.MaxValue;
+                                var facesChk = mbChk.GetFaces() as object[];
+                                if (facesChk != null)
+                                {
+                                    foreach (var foChk in facesChk)
+                                    {
+                                        if (!(foChk is IFace2 fChk)) continue;
+                                        foreach (var ptChk in mutCheckPts)
+                                        {
+                                            try
+                                            {
+                                                var cpChk = fChk.GetClosestPointOn(ptChk[0], ptChk[1], ptChk[2]) as double[];
+                                                if (cpChk != null && cpChk.Length >= 3)
+                                                {
+                                                    double dxC = cpChk[0] - ptChk[0], dyC = cpChk[1] - ptChk[1], dzC = cpChk[2] - ptChk[2];
+                                                    double dC = Math.Sqrt(dxC * dxC + dyC * dyC + dzC * dzC);
+                                                    if (dC < minDChk) minDChk = dC;
+                                                }
+                                            }
+                                            catch { }
+                                        }
+                                    }
+                                }
+                                if (minDChk == double.MaxValue)
+                                {
+                                    try
+                                    {
+                                        var bxC = mbChk.GetBodyBox() as double[];
+                                        if (bxC != null && bxC.Length >= 6)
+                                        {
+                                            foreach (var ptChk in mutCheckPts)
+                                            {
+                                                double dxC = Math.Max(0.0, Math.Max(bxC[0] - ptChk[0], ptChk[0] - bxC[3]));
+                                                double dyC = Math.Max(0.0, Math.Max(bxC[1] - ptChk[1], ptChk[1] - bxC[4]));
+                                                double dzC = Math.Max(0.0, Math.Max(bxC[2] - ptChk[2], ptChk[2] - bxC[5]));
+                                                double dC = Math.Sqrt(dxC * dxC + dyC * dyC + dzC * dzC);
+                                                if (dC < minDChk) minDChk = dC;
+                                            }
+                                        }
+                                    }
+                                    catch { }
+                                }
+                                if (minDChk > 0.0015)
+                                    uncoveredMut.Add(mbChk.Name);
+                            }
+                            if (uncoveredMut.Count > 0 || mutCheckPts.Count < uniqueMutCheck.Count)
+                            {
+                                string missDetail = uncoveredMut.Count > 0
+                                    ? $"missing pick_point for: [{string.Join(", ", uncoveredMut)}]"
+                                    : $"only {mutCheckPts.Count} pick_point(s) provided for {uniqueMutCheck.Count} distinct bodies";
+                                return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                    "INVALID_PARAMETER",
+                                    $"trim(mutual=true, keep_or_remove='keep') requires at least one pick_point on each participating surface body; {missDetail}. Pass one pick_point per kept body (got {mutCheckPts.Count} pick_point(s) for {uniqueMutCheck.Count} bodies), or use keep_or_remove='remove' / standard trim (mutual=false).");
+                            }
+                        }
+                    }
+
                     var preSheetBodies = partDoc?.GetBodies2((int)swBodyType_e.swSheetBody, true) as object[];
                     ExecLog.Write($"trim: calling PreTrimSurface(mutual={mutual}, keep={keepPicked}, removeParam={removePickedParam}, visSheets={(preSheetBodies?.Length ?? 0)})");
                     bool preOk = false;
@@ -8129,6 +8214,32 @@ namespace SolidworksExecution.Services
                             selectedInteriorPts.Add(interiorPt);
                             selectedPickBaselineDists.Add(pickBaselineDist);
                         }
+                        // v0.36.1: Collect interior points of unpicked pre-trimmed pieces for mutual post-trim verification.
+                        var unpickedPiecePts = new List<double[]>();
+                        if (mutual && prePieces.Count >= 2)
+                        {
+                            var allPickCoordsPre = new List<double[]>();
+                            foreach (var tokUp in ptsArr)
+                                if (tokUp is JArray ptUp && ptUp.Count >= 3)
+                                    allPickCoordsPre.Add(new[] { ptUp[0].Value<double>(), ptUp[1].Value<double>(), ptUp[2].Value<double>() });
+                            foreach (var upb in prePieces)
+                            {
+                                if (upb == null || selectedBodies.Contains(upb)) continue;
+                                var upFaces = upb.GetFaces() as object[];
+                                if (upFaces == null || upFaces.Length == 0) continue;
+                                var upFace0 = upFaces[0] as IFace2;
+                                var upPt = upFace0 != null ? ComputeFaceInteriorPoint(upFace0) : null;
+                                if (upPt == null) continue;
+                                bool farFromAllPicks = true;
+                                foreach (var pcUp in allPickCoordsPre)
+                                {
+                                    double dxU = upPt[0] - pcUp[0], dyU = upPt[1] - pcUp[1], dzU = upPt[2] - pcUp[2];
+                                    if (Math.Sqrt(dxU * dxU + dyU * dyU + dzU * dzU) <= 0.002)
+                                    { farFromAllPicks = false; break; }
+                                }
+                                if (farFromAllPicks) unpickedPiecePts.Add(upPt);
+                            }
+                        }
                         if (pickedCount == 0 && prePieces.Count == 0)
                         {
                             modelDoc.ClearSelection2(true);
@@ -8189,6 +8300,120 @@ namespace SolidworksExecution.Services
                                 (selectedFaces[fi] as IEntity)?.Select4(fi > 0, null);
                             createdFeat = featureMgr.PostTrimSurface(sewSurface) as IFeature;
                             ExecLog.Write($"trim: PostTrimSurface fallback3 (mark=0 faces only) -> {(createdFeat == null ? "NULL" : createdFeat.Name)}");
+                        }
+                        // v0.36.1: Verify mutual PostTrimSurface actually respected pick_points (SW2024/SW2026 can
+                        // ignore temp-body pick side on mutual trims and always keep the smaller/larger piece).
+                        if (createdFeat != null && mutual && hasPickPts && prePieces.Count >= 2 && partDoc != null)
+                        {
+                            var postVisSheets = new List<IBody2>();
+                            var postVisRaw = partDoc.GetBodies2((int)swBodyType_e.swSheetBody, true) as object[];
+                            if (postVisRaw != null)
+                            {
+                                foreach (var pvo in postVisRaw)
+                                {
+                                    if (pvo is IBody2 pvb && !string.IsNullOrEmpty(pvb.Name) && !tempHiddenTrimBodyNames.Contains(pvb.Name))
+                                        postVisSheets.Add(pvb);
+                                }
+                            }
+                            Func<double, double, double, double> minDistToVisibleSheets = (qxM, qyM, qzM) =>
+                            {
+                                double bestM = double.MaxValue;
+                                foreach (var svb in postVisSheets)
+                                {
+                                    var sfsM = svb.GetFaces() as object[];
+                                    if (sfsM == null) continue;
+                                    foreach (var foM in sfsM)
+                                    {
+                                        if (!(foM is IFace2 sfM)) continue;
+                                        try
+                                        {
+                                            var cpM = sfM.GetClosestPointOn(qxM, qyM, qzM) as double[];
+                                            if (cpM != null && cpM.Length >= 3)
+                                            {
+                                                double dM = Math.Sqrt((cpM[0] - qxM) * (cpM[0] - qxM) + (cpM[1] - qyM) * (cpM[1] - qyM) + (cpM[2] - qzM) * (cpM[2] - qzM));
+                                                if (dM < bestM) bestM = dM;
+                                            }
+                                        }
+                                        catch { }
+                                    }
+                                }
+                                return bestM;
+                            };
+                            bool wrongMutual = false;
+                            string wrongReason = "";
+                            if (postVisSheets.Count == 0)
+                            {
+                                wrongMutual = true;
+                                wrongReason = "no_surviving_sheets";
+                            }
+                            else if (keepPicked)
+                            {
+                                for (int kM = 0; kM < ptsArr.Count; kM++)
+                                {
+                                    var ptKM = ptsArr[kM] as JArray;
+                                    if (ptKM == null || ptKM.Count < 3) continue;
+                                    double dKM = minDistToVisibleSheets(ptKM[0].Value<double>(), ptKM[1].Value<double>(), ptKM[2].Value<double>());
+                                    double preDKM = kM < selectedPickBaselineDists.Count ? selectedPickBaselineDists[kM] : double.MaxValue;
+                                    double limKM = preDKM < double.MaxValue * 0.5 ? Math.Max(0.0015, preDKM + 0.001) : 0.0015;
+                                    if (dKM > limKM)
+                                    { wrongMutual = true; wrongReason = $"picked_point_missing(k={kM},dist={dKM:G4})"; break; }
+                                }
+                                if (!wrongMutual)
+                                {
+                                    foreach (var upM in unpickedPiecePts)
+                                    {
+                                        double dUpM = minDistToVisibleSheets(upM[0], upM[1], upM[2]);
+                                        if (dUpM < 5e-4)
+                                        { wrongMutual = true; wrongReason = $"unpicked_piece_survived(dist={dUpM:G4})"; break; }
+                                    }
+                                }
+                            }
+                            else
+                            {
+                                for (int kM = 0; kM < ptsArr.Count; kM++)
+                                {
+                                    var ptKM = ptsArr[kM] as JArray;
+                                    if (ptKM == null || ptKM.Count < 3) continue;
+                                    double preDKM = kM < selectedPickBaselineDists.Count ? selectedPickBaselineDists[kM] : double.MaxValue;
+                                    if (preDKM < 5e-4)
+                                    {
+                                        double dKM = minDistToVisibleSheets(ptKM[0].Value<double>(), ptKM[1].Value<double>(), ptKM[2].Value<double>());
+                                        if (dKM < 5e-4)
+                                        { wrongMutual = true; wrongReason = $"removed_point_still_present(k={kM},dist={dKM:G4})"; break; }
+                                    }
+                                }
+                                if (!wrongMutual && unpickedPiecePts.Count > 0)
+                                {
+                                    bool anyUnpickedSurv = false;
+                                    foreach (var upM in unpickedPiecePts)
+                                    {
+                                        if (minDistToVisibleSheets(upM[0], upM[1], upM[2]) < 1e-3)
+                                        { anyUnpickedSurv = true; break; }
+                                    }
+                                    if (!anyUnpickedSurv)
+                                    { wrongMutual = true; wrongReason = "all_unpicked_pieces_lost"; }
+                                }
+                            }
+                            if (wrongMutual)
+                            {
+                                ExecLog.Write($"trim: mutual PostTrimSurface failed pick_point verification on '{createdFeat.Name}' (keep={keepPicked}, reason={wrongReason}); rolling back to SplitLine+DeleteFace+Knit");
+                                modelDoc.ClearSelection2(true);
+                                if (createdFeat.Select2(false, 0))
+                                    modelDoc.Extension.DeleteSelection2(0);
+                                modelDoc.EditRebuild3();
+                                // Refresh resolvedMutualBodies from live COM pointers after rollback rebuild!
+                                var refreshedMut = new List<IBody2>();
+                                var seenRef = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                                foreach (var rName in resolvedMutualNames)
+                                {
+                                    if (string.IsNullOrEmpty(rName) || !seenRef.Add(rName)) continue;
+                                    var lbRef = FindBodyByName(partDoc, rName, (int)swBodyType_e.swSheetBody);
+                                    if (lbRef != null) refreshedMut.Add(lbRef);
+                                }
+                                if (refreshedMut.Count >= 2)
+                                    resolvedMutualBodies = refreshedMut;
+                                createdFeat = null;
+                            }
                         }
                         // v0.35.0: Verify PostTrimSurface did not invert keep/remove polarity (observed on SW2024 when
                         // trimming a multi-face B-spline shell with a RefPlane: winner had dist=0.37mm, result had dist=18.5mm).
@@ -10509,7 +10734,7 @@ namespace SolidworksExecution.Services
                         // all-pairs bbox-gated InsertSplitLineIntersect(1) (with per-face retry), delete ONLY newly-split
                         // unwanted sub-faces (preserving axial wafer bands on multi-face extruded tubes), discard un-picked
                         // pure tool bodies (when keepPicked=true), then sew.
-                        if (createdFeat == null && mutual && resolvedMutualBodies.Count >= 2 && resolvedMutualBodies.Count <= 16 && ptsArr.Count >= 2 && partDoc != null)
+                        if (createdFeat == null && mutual && resolvedMutualBodies.Count >= 2 && resolvedMutualBodies.Count <= 16 && (keepPicked ? ptsArr.Count >= 2 : ptsArr.Count >= 1) && partDoc != null)
                         {
                             var uniqueMutual = new List<IBody2>();
                             var seenMutual = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -10659,7 +10884,8 @@ namespace SolidworksExecution.Services
                                         else splitFaces.Add(sf);
                                     }
                                     if (splitFaces.Count < 2) return 0;
-                                    IFace2 keepFace = null;
+                                    var matchedSet = new HashSet<IFace2>();
+                                    IFace2 nearestFace = null;
                                     double minD = double.MaxValue;
                                     foreach (var sf in splitFaces)
                                     {
@@ -10669,18 +10895,25 @@ namespace SolidworksExecution.Services
                                             if (cp != null && cp.Length >= 3)
                                             {
                                                 double d = Math.Sqrt((cp[0] - pc[0]) * (cp[0] - pc[0]) + (cp[1] - pc[1]) * (cp[1] - pc[1]) + (cp[2] - pc[2]) * (cp[2] - pc[2]));
-                                                if (d < minD) { minD = d; keepFace = sf; }
+                                                if (d <= 1e-3) matchedSet.Add(sf);
+                                                if (d < minD) { minD = d; nearestFace = sf; }
                                             }
                                         }
                                     }
-                                    if (keepFace == null) return 0;
-                                    var keepSet = new HashSet<IFace2> { keepFace };
-                                    if (uniqueMutual.Count >= 3 && beforeSigs.Count >= 2)
+                                    if (matchedSet.Count == 0)
+                                    {
+                                        if (keepPicked && nearestFace != null && minD <= 0.005)
+                                            matchedSet.Add(nearestFace);
+                                        else
+                                            return 0;
+                                    }
+                                    var keepSet = matchedSet;
+                                    if (uniqueMutual.Count >= 3 && keepPicked && beforeSigs.Count >= 2 && nearestFace != null)
                                     {
                                         double[] tb = null;
                                         try { tb = tgt.GetBodyBox() as double[]; } catch { }
                                         double[] kb = null;
-                                        try { kb = keepFace.GetBox() as double[]; } catch { }
+                                        try { kb = nearestFace.GetBox() as double[]; } catch { }
                                         if (tb != null && tb.Length >= 6 && kb != null && kb.Length >= 6)
                                         {
                                             double dx = tb[3] - tb[0], dy = tb[4] - tb[1], dz = tb[5] - tb[2];
