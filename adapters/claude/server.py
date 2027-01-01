@@ -106,6 +106,171 @@ def _is_state_mismatch(response: dict) -> bool:
     return (response.get("error") or {}).get("code") == "INVALID_STATE_VERSION"
 
 
+def _parse_analyze_value(raw: str) -> Any:
+    """Parse a single key=value value string from analyze_model into a JSON-native Python value."""
+    text = raw.strip()
+    if text == "":
+        return ""
+    low = text.lower()
+    if low == "true":
+        return True
+    if low == "false":
+        return False
+    if low in ("null", "none"):
+        return None
+    if text[0] in "{[":
+        try:
+            return json.loads(text)
+        except Exception:  # noqa: BLE001
+            pass
+    if text[0] == "(" and text.endswith(")"):
+        parts = [p.strip() for p in text[1:-1].split(",")]
+        nums = []
+        ok_nums = True
+        for part in parts:
+            try:
+                nums.append(float(part.replace(",", ".")))
+            except ValueError:
+                ok_nums = False
+                break
+        if ok_nums and nums:
+            return nums
+    try:
+        is_plain_int = text.isdigit() or (text.startswith("-") and text[1:].isdigit())
+        if is_plain_int:
+            return int(text)
+        num = float(text.replace(",", "."))
+        if math.isfinite(num):
+            return num
+    except ValueError:
+        pass
+    return text
+
+
+def _parse_analyze_features_payload(items: list) -> Any:
+    """Convert raw C# `cadState.features` payload list into a strict JSON-serializable structure."""
+    if not items:
+        return {}
+    if len(items) == 1 and isinstance(items[0], str):
+        s = items[0].strip()
+        if s.startswith(("{", "[")):
+            try:
+                return json.loads(s)
+            except Exception:  # noqa: BLE001
+                pass
+    if all(isinstance(it, str) and "=" in it for it in items):
+        out: dict[str, Any] = {}
+        for it in items:
+            key, _, val = it.partition("=")
+            out[key.strip()] = _parse_analyze_value(val)
+        return out
+    parsed: list[Any] = []
+    for it in items:
+        if isinstance(it, str):
+            s = it.strip()
+            if s.startswith(("{", "[")):
+                try:
+                    parsed.append(json.loads(s))
+                    continue
+                except Exception:  # noqa: BLE001
+                    pass
+        parsed.append(it)
+    return parsed
+
+
+def _format_analyze_model_response(
+    response: dict,
+    analysis_type: str = "",
+    *,
+    extra: dict[str, Any] | None = None,
+) -> str:
+    """Format `analyze_model` responses as strict standard JSON (SW-1)."""
+    if response.get("status") != "COMPLETED":
+        return map_response(response)
+    state = response.get("cadState") or {}
+    payload: dict[str, Any] = {
+        "status": "COMPLETED",
+        "analysis_type": analysis_type,
+        "state_version": response.get("stateVersion"),
+        "document": state.get("activeDocument"),
+        "sketch": state.get("activeSketch"),
+        "data": _parse_analyze_features_payload(list(state.get("features") or [])),
+    }
+    if response.get("result_geometry") is not None:
+        payload["result_geometry"] = response.get("result_geometry")
+    if response.get("verified") is False:
+        payload["verified"] = False
+    if extra:
+        payload.update(extra)
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+
+
+def _compute_assembly_pose_check(
+    graph_obj: dict,
+    component_name_map: dict[str, str],
+    actual_components: list[dict],
+) -> dict[str, Any]:
+    """Compare live `analyze_assembly('components')` transforms against expected IR component transforms."""
+    by_exact: dict[str, dict] = {}
+    by_lower: dict[str, dict] = {}
+    for comp in actual_components:
+        if not isinstance(comp, dict) or not comp.get("name"):
+            continue
+        nm = str(comp["name"])
+        by_exact[nm] = comp
+        by_lower[nm.casefold()] = comp
+
+    checked = 0
+    total_with_tf = 0
+    max_trans_err = 0.0
+    max_rot_err = 0.0
+    mismatches: list[dict[str, Any]] = []
+    for node in graph_obj.get("nodes") or []:
+        if not isinstance(node, dict) or node.get("type") != "component":
+            continue
+        exp_tf = node.get("transform")
+        if not (isinstance(exp_tf, list) and len(exp_tf) >= 12):
+            continue
+        total_with_tf += 1
+        nid = str(node.get("id") or "")
+        rname = component_name_map.get(nid)
+        if not rname:
+            mismatches.append({"node_id": nid, "reason": "missing_runtime_name"})
+            continue
+        act_comp = by_exact.get(rname) or by_lower.get(rname.casefold())
+        if act_comp is None:
+            # Strip trailing -<n> instance suffix fallback only if unique exact match isn't present
+            base_r = rname.rsplit("-", 1)[0].casefold()
+            cands = [c for k, c in by_lower.items() if k == base_r]
+            if len(cands) == 1:
+                act_comp = cands[0]
+        if act_comp is None or not (isinstance(act_comp.get("transform"), list) and len(act_comp["transform"]) >= 12):
+            mismatches.append({"node_id": nid, "component": rname, "reason": "missing_actual_transform"})
+            continue
+        act_tf = act_comp["transform"]
+        rot_err = max(abs(float(act_tf[i]) - float(exp_tf[i])) for i in range(9))
+        trans_err = math.sqrt(sum((float(act_tf[i]) - float(exp_tf[i])) ** 2 for i in range(9, 12)))
+        max_rot_err = max(max_rot_err, rot_err)
+        max_trans_err = max(max_trans_err, trans_err)
+        checked += 1
+        if trans_err > 1e-4 or rot_err > 1e-3:
+            mismatches.append({
+                "node_id": nid,
+                "component": rname,
+                "translation_err_m": round(trans_err, 9),
+                "rotation_err": round(rot_err, 9),
+            })
+    matched = (total_with_tf > 0 and checked == total_with_tf and not mismatches)
+    return {
+        "status": "matched" if matched else ("unavailable" if total_with_tf == 0 else "mismatched"),
+        "checked": checked,
+        "total": total_with_tf,
+        "max_translation_err_m": round(max_trans_err, 9),
+        "max_rotation_err": round(max_rot_err, 9),
+        "mismatches": mismatches[:5],
+    }
+
+
 def _call(tool_name: str, params: dict) -> str:
     """Send a tool call to the execution layer.
 
@@ -122,6 +287,8 @@ def _call(tool_name: str, params: dict) -> str:
         response = call_tool(
             tool_name, _next_operation_id(), _state_version, params)
     _update_state_version(response)
+    if tool_name == "analyze_model":
+        return _format_analyze_model_response(response, str(params.get("analysis_type") or ""))
     return map_response(response)
 
 
@@ -2425,16 +2592,17 @@ def analyze_model(
         params["rollback_budget_s"] = rollback_budget_s
     if analysis_type == "feature_map":
         fm_resp = _call_raw("analyze_model", params)
-        fm_out = map_response(fm_resp)
-        items = _analysis_items(fm_resp)
+        fm_extra: dict[str, Any] = {}
+        items = _analysis_items(fm_resp) if fm_resp.get("status") == "COMPLETED" else []
         if items:
             try:
                 fm_obj = json.loads(items[0])
                 if isinstance(fm_obj, dict) and fm_obj.get("budget_exceeded"):
-                    fm_out += f" | partial=true (budget_exceeded, next_offset={fm_obj.get('next_offset')})"
+                    fm_extra["partial"] = True
+                    fm_extra["next_offset"] = fm_obj.get("next_offset")
             except Exception:  # noqa: BLE001
                 pass
-        return fm_out
+        return _format_analyze_model_response(fm_resp, "feature_map", extra=fm_extra or None)
     return _call("analyze_model", params)
 
 
@@ -7708,6 +7876,38 @@ def _run_graph(graph_obj, fresh_document, *, close_previous: bool = False,
         }
         if nf and len(nf) <= 300:
             summary += " | node_features=" + json.dumps(nf, ensure_ascii=False, separators=(",", ":"))
+        comp_node_ids = {
+            str(n.get("id"))
+            for n in (graph_obj.get("nodes") or [])
+            if isinstance(n, dict) and n.get("type") == "component" and n.get("id")
+        }
+        comp_name_map = {
+            str(e["id"]): str(e.get("component_name") or e.get("feature_name") or e.get("feature"))
+            for e in result.node_log
+            if (
+                isinstance(e, dict)
+                and e.get("id")
+                and (e.get("type") == "component" or str(e["id"]) in comp_node_ids)
+                and (e.get("component_name") or e.get("feature_name") or e.get("feature"))
+            )
+        }
+        if comp_name_map:
+            summary += " | component_name_map=" + json.dumps(comp_name_map, ensure_ascii=False, separators=(",", ":"))
+            if any(
+                isinstance(n, dict) and n.get("type") == "component" and isinstance(n.get("transform"), list) and len(n["transform"]) >= 12
+                for n in (graph_obj.get("nodes") or [])
+            ):
+                try:
+                    aa_resp = _call_raw("analyze_assembly", {"analysis_type": "components"})
+                    aa_items = _analysis_items(aa_resp) if isinstance(aa_resp, dict) and aa_resp.get("status") == "COMPLETED" else []
+                    if aa_items:
+                        aa_obj = json.loads(aa_items[0])
+                        act_comps = aa_obj.get("components") if isinstance(aa_obj, dict) else None
+                        if isinstance(act_comps, list):
+                            pose_chk = _compute_assembly_pose_check(graph_obj, comp_name_map, act_comps)
+                            summary += " | pose_check=" + json.dumps(pose_chk, ensure_ascii=False, separators=(",", ":"))
+                except Exception:  # noqa: BLE001
+                    pass
     _res_err = getattr(result, "error", None)
     unconfirmed = (
         ("operation_id=" in str(_res_err))

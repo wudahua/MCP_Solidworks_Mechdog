@@ -17,7 +17,7 @@
 
 > 离线契约与单测基线（`v0.36.2` + 沙箱真实回滚与契约同步，2027-01-01 全绿）：
 > - `scripts/crosscad_offline_gate.py`：**74 / 74 PASS**（含 `worktree_clean_after_tests`、`v0361_contract_and_mutual_trim_guards`、`v0363_sandbox_rollback_and_contract_sync`、AST 未定义全局名扫描与单进程全量 pytest）
-> - `CrossCAD-IR v1.4.3` L1 黑盒合规：**58 / 58 PASS**（锁定 `crosscad-ir@v1.4.3`，40 节点 `frozen` + Phase 8 草图设计意图层）
+> - `CrossCAD-IR v1.4.4` L1 黑盒合规：**58 / 58 PASS**（锁定 `crosscad-ir@v1.4.4`，40 节点 `frozen` + Phase 8 草图设计意图层 + Phase 8.5 野生防漏门禁）
 > - `adapters/claude/tests/test_schema_contract.py`：`85 tools / 15 resources + 2 template + 1 prompt / VERSION / RECIPE_VERSION` 全部同步
 > - SolidWorks 2024 SP4（`32.4.0`）发布 EXE 实机冒烟 `T1`–`T24`：**24 / 24 PASS**
 

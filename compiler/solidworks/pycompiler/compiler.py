@@ -80,9 +80,33 @@ class CompileResult(object):
         doc_part = (" | document=%s" % self.active_document) if self.active_document else ""
         patch_part = (" | patches=%d" % len(self.applied_patches)) if self.applied_patches else ""
         if self.warnings:
-            shown = "; ".join(self.warnings[:3])
-            if len(self.warnings) > 3:
-                shown += "; +%d more" % (len(self.warnings) - 3)
+            adv_prefixes = (
+                "OVERLAPPING_CONTOURS_EVEN_ODD_ADVISORY",
+                "SINGLE_SIDED_THROUGH_ALL_MULTI_CONTOUR_ADVISORY",
+            )
+            adv_counts: dict[str, int] = {}
+            other_warnings: list[str] = []
+            seen_other: set[str] = set()
+            for w in self.warnings:
+                ws = str(w)
+                matched_prefix = None
+                for pfx in adv_prefixes:
+                    if ws.startswith(pfx):
+                        matched_prefix = pfx
+                        break
+                if matched_prefix is not None:
+                    adv_counts[matched_prefix] = adv_counts.get(matched_prefix, 0) + 1
+                elif ws not in seen_other:
+                    seen_other.add(ws)
+                    other_warnings.append(ws)
+            parts = list(other_warnings[:3])
+            for pfx, cnt in adv_counts.items():
+                parts.append("%s(count=%d, handled=true)" % (pfx, cnt))
+            total_shown = len(other_warnings[:3]) + len(adv_counts)
+            shown = "; ".join(parts)
+            extra_other = len(other_warnings) - 3
+            if extra_other > 0:
+                shown += "; +%d more" % extra_other
             warn_part = " | warnings=%d (%s)" % (len(self.warnings), shown)
         else:
             warn_part = ""
@@ -2117,14 +2141,22 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                                 )
                     _overlaps = _detect_overlapping_sketch_contours(_prof)
                     if _overlaps and not node.get("region_anchors") and not node.get("region_indices"):
-                        rec["overlapping_contours_detected"] = {"overlap_pairs": len(_overlaps)}
+                        rec["overlapping_contours_detected"] = {
+                            "overlap_pairs": len(_overlaps),
+                            "handled": True,
+                            "severity": "info",
+                        }
                         _ow = (
                             "OVERLAPPING_CONTOURS_EVEN_ODD_ADVISORY: node %s sketch '%s' has %d overlapping "
-                            "closed contour pair(s) without explicit region_anchors/region_indices (using default even-odd region)."
+                            "closed contour pair(s) without explicit region_anchors/region_indices "
+                            "(handled=true, using default even-odd region)."
                             % (nid, node.get("sketch"), len(_overlaps))
                         )
-                        rec.setdefault("warnings", []).append(_ow)
-                        result.warnings.append(_ow)
+                        rec_warns = rec.setdefault("warnings", [])
+                        if _ow not in rec_warns:
+                            rec_warns.append(_ow)
+                        if _ow not in result.warnings:
+                            result.warnings.append(_ow)
                     if (
                         (graph.get("schema_version") == "crosscad-ir/1.0" or use_ir_normal)
                         and _end_k in ("blind", "through_all", "up_to_next")
@@ -2209,9 +2241,10 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                             rec["extrude_direction_compensated"] = "FLIPPED_FACE_NORMAL"
                         else:
                             warn = (
-                                f"node {nid}: sketch '{node.get('sketch')}' landed on a face whose normal is "
-                                "anti-parallel to the canonical datum normal; keeping explicit `reversed` verbatim "
-                                "(set graph.auto_generated=true or compensate_flipped_face_normal=true to auto-flip)."
+                                f"INFO: node {nid}: sketch '{node.get('sketch')}' landed on a face whose normal is "
+                                "anti-parallel to the canonical datum normal; keeping explicit 'reversed' verbatim "
+                                "(recommended: set extrude_direction_basis='sketch_frame' in IR, or pass "
+                                "graph.auto_generated=true / compensate_flipped_face_normal=true to auto-flip)."
                             )
                             rec.setdefault("warnings", []).append(warn)
                 def _persist_pending(op_id_val, _op_idx=op_idx, _op_tool=op.tool):

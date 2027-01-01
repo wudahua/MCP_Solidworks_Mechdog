@@ -60,13 +60,13 @@
 
 ---
 
-## 3. Feature Graph IR 与 CrossCAD-IR v1.4.3 对齐规范
+## 3. Feature Graph IR 与 CrossCAD-IR v1.4.4 对齐规范
 
 ### 3.1 外部与交换协议支持
 
 | 协议 / Schema | 状态 | 说明 |
 | --- | --- | --- |
-| `crosscad-ir/1.4` | **完整支持（默认导出 `1.2`）** | `Profile 1.4.0` 40 节点 `frozen`（含 `cosmetic_thread`、`hole.thread`、`hole.points[]`、`driving_radius`、`sketch.ref.attach`）；`crosscad-ir@v1.4.3` 上线 Phase 8 草图设计意图契约（`eid`/`hybrid`/`constraints`/`dimensions`/`intent_summary` 与满配 `verify_export(..., strict_intent=True)`）；`server_info.crosscad.export_default: "1.2"`，显式传 `profile="1.4"` 导出 1.4；`profiles_supported: ["1.4", "1.3", "1.2", "1.1", "1.0"]` |
+| `crosscad-ir/1.4` | **完整支持（默认导出 `1.2`）** | `Profile 1.4.0` 40 节点 `frozen`（含 `cosmetic_thread`、`hole.thread`、`hole.points[]`、`driving_radius`、`sketch.ref.attach`）；`crosscad-ir@v1.4.4` 补齐 Phase 8.5 野生防漏门禁与 `verify_export(..., strict_intent=True, strict_fields=True)`；`server_info.crosscad.export_default: "1.2"`，显式传 `profile="1.4"` 导出 1.4；`profiles_supported: ["1.4", "1.3", "1.2", "1.1", "1.0"]` |
 | `crosscad-ir/1.3` / `1.2` / `1.1` / `1.0` | **兼容导入 / 按需导出** | 自动规范化至内部编译表示；`1.2+` 必须显式声明 `extrude_direction_basis`（推荐 `"sketch_frame"`），严格禁用 Layer 1 拓扑下标与伪造零锚点 |
 | `crosscad-package/1` | **完整支持** | 支持 `entry` / `root` / `ir_file` 解包、`parts/*.ir.json` `doc_registry` 闭包与 `baseline.json` 对照 |
 | `crosscad-evidence/1` | **完整支持** | L3 实机证据校验（`final_reload` 强制门禁，CRLF→LF 归一化 SHA-256；含 PR #38 可选 `assembly_metrics` 扩展） |

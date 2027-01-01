@@ -49,7 +49,7 @@ class TestV0361ContractAndMutualTrimGuards(unittest.TestCase):
         self.assertNotIn("**默认导出 & 完整支持**", cf_text)
         self.assertIn("默认导出 `1.2`", cf_text)
         self.assertIn("74/74", cf_text)
-        self.assertIn("CrossCAD-IR@v1.4.3", readme)
+        self.assertIn("CrossCAD-IR@v1.4.4", readme)
         self.assertNotIn("CrossCAD-IR@v1.4.0", readme.split("## 3 步快速上手")[1].split("## 参与开发与许可证")[0].split("- **`v0.35.0`")[0])
         self.assertNotIn("适用版本：`v0.34.0`", hb)
         self.assertIn("74/74 PASS", hb)

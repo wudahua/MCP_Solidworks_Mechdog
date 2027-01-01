@@ -117,12 +117,19 @@ def _sha256_file(path: str) -> str:
     return h.hexdigest()
 
 
+def _sha256_lf_file(path: str) -> str:
+    with open(path, "rb") as fh:
+        data = fh.read().replace(b"\r\n", b"\n")
+    return hashlib.sha256(data).hexdigest()
+
+
 def extract_baseline_from_artifact(artifact: dict) -> dict:
     """Extract a normalized `crosscad-package/1` baseline dict from a SW `*.analysis.json` artifact."""
     recipe = artifact.get("recipe") or {}
     geom = recipe.get("geometry") or {}
     mp = recipe.get("mass_properties") or {}
-    bbox = recipe.get("bbox") or geom.get("bounding_box") or {}
+    bbox = recipe.get("bbox") or geom.get("bounding_box") or artifact.get("bbox") or {}
+    existing_tight_bbox = recipe.get("tight_bbox_m") if isinstance(recipe.get("tight_bbox_m"), dict) else None
     ident = artifact.get("identity") or {}
     mat = recipe.get("material") or {}
 
@@ -175,6 +182,8 @@ def extract_baseline_from_artifact(artifact: dict) -> dict:
             or "solidworks_engineering"
         )
 
+    vol_m3 = mp.get("volume") if mp.get("volume") is not None else mp.get("volume_m3")
+    area_m2 = mp.get("surface_area") if mp.get("surface_area") is not None else mp.get("surface_area_m2")
     baseline: dict[str, Any] = {
         "units": "SI (meters, kg, kg*m^2)",
         "source_cad": "solidworks",
@@ -189,12 +198,20 @@ def extract_baseline_from_artifact(artifact: dict) -> dict:
         },
         "face_type_census": geom.get("face_type_census"),
         "mass_properties": {
-            "volume_m3": mp.get("volume") if mp.get("volume") is not None else mp.get("volume_m3"),
-            "surface_area_m2": mp.get("surface_area") if mp.get("surface_area") is not None else mp.get("surface_area_m2"),
+            "volume_m3": vol_m3,
+            "surface_area_m2": area_m2,
             "center_of_mass_m": cg,
             "inertia_com_kg_m2": inertia or None,
         },
     }
+    if vol_m3 is not None:
+        baseline["volume_m3"] = vol_m3
+    if area_m2 is not None:
+        baseline["surface_area_m2"] = area_m2
+    if cg is not None:
+        baseline["center_of_mass_m"] = cg
+    if inertia:
+        baseline["inertia_com_kg_m2"] = inertia
     if bmin is not None and bmax is not None:
         baseline["tight_bbox_m"] = {
             "min": bmin,
@@ -202,6 +219,8 @@ def extract_baseline_from_artifact(artifact: dict) -> dict:
             "size": [round(bmax[i] - bmin[i], 9) for i in range(3)],
             "basis": bbox_basis,
         }
+    elif existing_tight_bbox is not None and isinstance(existing_tight_bbox.get("min"), list) and isinstance(existing_tight_bbox.get("max"), list):
+        baseline["tight_bbox_m"] = copy.deepcopy(existing_tight_bbox)
     bodies = recipe.get("bodies") or geom.get("bodies_detail") or []
     if isinstance(bodies, list) and bodies:
         bvols = sorted(
@@ -353,6 +372,7 @@ def export_crosscad_package(
     skipped_parts: list[dict[str, Any]] = []
     skipped_assemblies: list[dict[str, Any]] = []
     exported_part_irs: dict[str, dict[str, Any]] = {}
+    all_pkg_gaps: list[dict[str, Any]] = []
 
     used_keys: set[str] = set()
     part_records: list[dict[str, Any]] = []
@@ -384,6 +404,7 @@ def export_crosscad_package(
         ir_graph = copy.deepcopy(item.get("ir") or ((art.get("ir") or {}).get("graph") if art else None))
         if not isinstance(ir_graph, dict) or not ir_graph.get("nodes"):
             raise ValueError(f"Part '{src_name}' has no executable IR graph to export.")
+        omitted_for_part: list[dict[str, Any]] = []
         if use_tightener:
             from . import crosscad_export
             exp = crosscad_export.tighten_ir_to_profile(
@@ -396,9 +417,12 @@ def export_crosscad_package(
                     "errors": exp["errors"],
                     "warnings": exp["warnings"],
                 }
+                for g in exp["gaps"]:
+                    all_pkg_gaps.append({"scope": pkey, **g})
                 skipped_parts.append({"part_key": pkey, "source_name": src_name, "gaps": exp["gaps"], "errors": exp["errors"]})
                 continue
             ir_graph = exp["ir"]
+            omitted_for_part = list(exp.get("omitted_nodes") or [])
         else:
             ir_graph = ir_schema.normalize_crosscad_ir(ir_graph)
             ir_graph["schema_version"] = target_ir_schema
@@ -411,16 +435,35 @@ def export_crosscad_package(
 
         ir_rel = f"parts/{pkey}.ir.json"
         bl_rel = f"parts/{pkey}.baseline.json"
-        _atomic_write_json(os.path.join(out_root, ir_rel), ir_graph)
-        _atomic_write_json(os.path.join(out_root, bl_rel), baseline)
+        ir_abs = os.path.join(out_root, ir_rel)
+        bl_abs = os.path.join(out_root, bl_rel)
+        _atomic_write_json(ir_abs, ir_graph)
+        _atomic_write_json(bl_abs, baseline)
 
-        compat_parts[pkey] = classify_ir_compatibility(ir_graph)
+        p_compat = classify_ir_compatibility(ir_graph)
+        if omitted_for_part:
+            p_compat["partial"] = True
+            p_compat["omitted_nodes"] = omitted_for_part
+            p_compat["tier_counts"]["GAP-v1"] = p_compat["tier_counts"].get("GAP-v1", 0) + len(omitted_for_part)
+            for om in omitted_for_part:
+                gap_entry = {
+                    "node_id": str(om.get("id") or ""),
+                    "type": str(om.get("type") or ""),
+                    "reason": str(om.get("reason") or "GAP_UNSUPPORTED_NODE_V1"),
+                    "omitted": True,
+                }
+                p_compat["gaps"].append(gap_entry)
+                all_pkg_gaps.append({"scope": pkey, **gap_entry})
+        compat_parts[pkey] = p_compat
         exported_part_irs[pkey] = ir_graph
         part_records.append({
             "part_key": pkey,
             "source_name": src_name,
+            "path": ir_rel,
             "ir_path": ir_rel,
+            "sha256": _sha256_lf_file(ir_abs),
             "baseline_path": bl_rel,
+            "baseline_sha256": _sha256_lf_file(bl_abs),
         })
         build_order.append(pkey)
         source_to_part_key[os.path.basename(src_name).casefold()] = pkey
@@ -470,6 +513,7 @@ def export_crosscad_package(
                     src["path"] = f"parts/{known_pk}.ir.json"
 
         verified_origin = _verify_assembly_origin_anchors(ir_graph, exported_part_irs)
+        omitted_for_asm: list[dict[str, Any]] = []
         if use_tightener:
             from . import crosscad_export
             exp = crosscad_export.tighten_ir_to_profile(
@@ -482,6 +526,8 @@ def export_crosscad_package(
                     "errors": exp["errors"],
                     "warnings": exp["warnings"],
                 }
+                for g in exp["gaps"]:
+                    all_pkg_gaps.append({"scope": akey, **g})
                 skipped_assemblies.append({
                     "asm_key": akey,
                     "source_name": src_name,
@@ -490,6 +536,7 @@ def export_crosscad_package(
                 })
                 continue
             ir_graph = exp["ir"]
+            omitted_for_asm = list(exp.get("omitted_nodes") or [])
         else:
             ir_graph["schema_version"] = target_ir_schema
             ir_graph["units"] = "meters"
@@ -500,23 +547,43 @@ def export_crosscad_package(
         )
         ir_rel = f"assemblies/{akey}.ir.json"
         bl_rel = f"assemblies/{akey}.baseline.json"
-        _atomic_write_json(os.path.join(out_root, ir_rel), ir_graph)
-        _atomic_write_json(os.path.join(out_root, bl_rel), baseline)
+        ir_abs = os.path.join(out_root, ir_rel)
+        bl_abs = os.path.join(out_root, bl_rel)
+        _atomic_write_json(ir_abs, ir_graph)
+        _atomic_write_json(bl_abs, baseline)
 
         asm_compat = classify_ir_compatibility(ir_graph)
+        if omitted_for_asm:
+            asm_compat["partial"] = True
+            asm_compat["omitted_nodes"] = omitted_for_asm
+            asm_compat["tier_counts"]["GAP-v1"] = asm_compat["tier_counts"].get("GAP-v1", 0) + len(omitted_for_asm)
+            for om in omitted_for_asm:
+                gap_entry = {
+                    "node_id": str(om.get("id") or ""),
+                    "type": str(om.get("type") or ""),
+                    "reason": str(om.get("reason") or "GAP_UNSUPPORTED_NODE_V1"),
+                    "omitted": True,
+                }
+                asm_compat["gaps"].append(gap_entry)
+                all_pkg_gaps.append({"scope": akey, **gap_entry})
         if verified_origin:
             asm_compat["verified_origin_anchors"] = verified_origin
         compat_asms[akey] = asm_compat
         asm_records.append({
             "asm_key": akey,
             "source_name": src_name,
+            "path": ir_rel,
             "ir_path": ir_rel,
+            "sha256": _sha256_lf_file(ir_abs),
             "baseline_path": bl_rel,
+            "baseline_sha256": _sha256_lf_file(bl_abs),
         })
         build_order.append(akey)
 
     manifest = {
+        "package_version": PACKAGE_SCHEMA_VERSION,
         "package_schema": PACKAGE_SCHEMA_VERSION,
+        "schema_version": target_ir_schema,
         "ir_schema": target_ir_schema,
         "source_cad": "solidworks",
         "source_version": source_version,
@@ -526,6 +593,7 @@ def export_crosscad_package(
         "parts": part_records,
         "assemblies": asm_records,
         "build_order": build_order,
+        "gaps": all_pkg_gaps,
     }
     _atomic_write_json(os.path.join(out_root, "manifest.json"), manifest)
 

@@ -17,7 +17,7 @@ from adapters.claude import crosscad_export, crosscad_package  # noqa: E402
 
 class TestV0360Phase8Step1(unittest.TestCase):
     def test_crosscad_ir_v143_locked_and_verify_export_available(self):
-        self.assertEqual(crosscad_ir.__version__, "1.4.3")
+        self.assertEqual(crosscad_ir.__version__, "1.4.4")
         self.assertTrue(hasattr(crosscad_ir, "verify_export"))
 
     def test_verify_export_wired_and_strict_intent_enforced(self):

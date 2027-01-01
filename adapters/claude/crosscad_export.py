@@ -31,7 +31,27 @@ import re
 from typing import Any
 
 _ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,27}$")
-_FORBIDDEN_TOPO_KEYS = ("face_index", "edge_index", "edge_indices", "edge_conditions", "select_all_edges")
+_FORBIDDEN_TOPO_KEYS = (
+    "face_index",
+    "edge_index",
+    "edge_indices",
+    "edge_conditions",
+    "select_all_edges",
+    "region_index",
+    "region_indices",
+    "loop_index",
+    "contour_index",
+    "segment_index",
+    "segment_id",
+    "edge_id",
+)
+_REGION_ANCHOR_LAYER0_KEYS = frozenset({"loops", "owner_feature", "curve_id"})
+_STRIP_ROOT_VENDOR_KEYS = (
+    "fillet_policy",
+    "notes",
+    "compensate_flipped_face_normal",
+    "use_ir_normal",
+)
 
 _FALLBACK_PROFILES: dict[str, set[str]] = {
     "1.0": {
@@ -231,9 +251,17 @@ def _check_zero_anchors(obj: Any, path: str, nid: str, gaps: list[dict[str, Any]
             _check_zero_anchors(item, f"{path}[{i}]", nid, gaps)
 
 
-def _check_forbidden_topo(obj: Any, path: str, nid: str, gaps: list[dict[str, Any]]) -> None:
+def _check_forbidden_topo(
+    obj: Any,
+    path: str,
+    nid: str,
+    gaps: list[dict[str, Any]],
+    *,
+    in_region_anchors: bool = False,
+) -> None:
     if isinstance(obj, dict):
         for k, v in obj.items():
+            child_in_ra = in_region_anchors or (k == "region_anchors")
             if k in _FORBIDDEN_TOPO_KEYS:
                 gaps.append({
                     "code": "TOPOLOGY_INDEX_IN_EXCHANGE",
@@ -241,11 +269,247 @@ def _check_forbidden_topo(obj: Any, path: str, nid: str, gaps: list[dict[str, An
                     "path": f"{path}.{k}",
                     "message": f"Layer 1 forbids topology selector '{k}'.",
                 })
+            elif in_region_anchors and k in _REGION_ANCHOR_LAYER0_KEYS:
+                gaps.append({
+                    "code": "TOPOLOGY_INDEX_IN_EXCHANGE",
+                    "node_id": nid,
+                    "path": f"{path}.{k}",
+                    "message": f"Layer 1 forbids Layer-0 region_anchors key '{k}'.",
+                })
             else:
-                _check_forbidden_topo(v, f"{path}.{k}", nid, gaps)
+                _check_forbidden_topo(v, f"{path}.{k}", nid, gaps, in_region_anchors=child_in_ra)
     elif isinstance(obj, list):
         for i, item in enumerate(obj):
-            _check_forbidden_topo(item, f"{path}[{i}]", nid, gaps)
+            _check_forbidden_topo(item, f"{path}[{i}]", nid, gaps, in_region_anchors=in_region_anchors)
+    elif in_region_anchors and isinstance(obj, str) and obj.startswith("skseg:"):
+        gaps.append({
+            "code": "TOPOLOGY_INDEX_IN_EXCHANGE",
+            "node_id": nid,
+            "path": path,
+            "message": f"Layer 1 forbids Layer-0 sketch segment reference '{obj}' in region_anchors.",
+        })
+
+
+def _match_loop_edge_to_profile_prim(
+    edge: dict[str, Any],
+    profile: list[Any],
+    tol: float = 1e-5,
+) -> int | None:
+    """Match a single region_anchors loop edge to an exact whole primitive in sketch.profile."""
+    ekind = str(edge.get("kind") or "").lower()
+    if ekind == "line":
+        su = edge.get("start_uv")
+        eu = edge.get("end_uv")
+        if not (
+            isinstance(su, list) and len(su) >= 2
+            and isinstance(eu, list) and len(eu) >= 2
+        ):
+            return None
+        sx, sy = float(su[0]), float(su[1])
+        ex, ey = float(eu[0]), float(eu[1])
+        matches: list[int] = []
+        for idx, prim in enumerate(profile):
+            if not isinstance(prim, dict) or str(prim.get("kind") or "").lower() != "line":
+                continue
+            try:
+                x1, y1 = float(prim["x1"]), float(prim["y1"])
+                x2, y2 = float(prim["x2"]), float(prim["y2"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            d1 = math.hypot(sx - x1, sy - y1) + math.hypot(ex - x2, ey - y2)
+            d2 = math.hypot(sx - x2, sy - y2) + math.hypot(ex - x1, ey - y1)
+            if min(d1, d2) <= tol:
+                matches.append(idx)
+        return matches[0] if len(matches) == 1 else None
+    if ekind == "circle":
+        ctr = edge.get("center_uv") or edge.get("center")
+        rad = edge.get("radius")
+        if rad is None and isinstance(edge.get("diameter"), (int, float)):
+            rad = float(edge["diameter"]) / 2.0
+        if not (isinstance(ctr, list) and len(ctr) >= 2 and isinstance(rad, (int, float))):
+            return None
+        cx0, cy0, r0 = float(ctr[0]), float(ctr[1]), float(rad)
+        matches = []
+        for idx, prim in enumerate(profile):
+            if not isinstance(prim, dict) or str(prim.get("kind") or "").lower() != "circle":
+                continue
+            try:
+                pcx, pcy = float(prim["cx"]), float(prim["cy"])
+                pd = float(prim["diameter"]) if prim.get("diameter") is not None else float(prim["radius"]) * 2.0
+            except (KeyError, TypeError, ValueError):
+                continue
+            if math.hypot(cx0 - pcx, cy0 - pcy) <= tol and abs(r0 - pd / 2.0) <= tol:
+                matches.append(idx)
+        return matches[0] if len(matches) == 1 else None
+    if ekind in ("arc", "arc_3point"):
+        su = edge.get("start_uv")
+        eu = edge.get("end_uv")
+        ctr = edge.get("center_uv") or edge.get("center")
+        rad = edge.get("radius")
+        if not (
+            isinstance(su, list) and len(su) >= 2
+            and isinstance(eu, list) and len(eu) >= 2
+        ):
+            return None
+        sx, sy = float(su[0]), float(su[1])
+        ex, ey = float(eu[0]), float(eu[1])
+        matches = []
+        for idx, prim in enumerate(profile):
+            if not isinstance(prim, dict) or str(prim.get("kind") or "").lower() != "arc":
+                continue
+            try:
+                x1, y1 = float(prim["x1"]), float(prim["y1"])
+                x2, y2 = float(prim["x2"]), float(prim["y2"])
+                pcx, pcy = float(prim["cx"]), float(prim["cy"])
+                pr = math.hypot(x1 - pcx, y1 - pcy)
+            except (KeyError, TypeError, ValueError):
+                continue
+            d1 = math.hypot(sx - x1, sy - y1) + math.hypot(ex - x2, ey - y2)
+            d2 = math.hypot(sx - x2, sy - y2) + math.hypot(ex - x1, ey - y1)
+            if min(d1, d2) > tol:
+                continue
+            if isinstance(ctr, list) and len(ctr) >= 2:
+                if math.hypot(float(ctr[0]) - pcx, float(ctr[1]) - pcy) > tol:
+                    continue
+            if isinstance(rad, (int, float)) and abs(float(rad) - pr) > tol:
+                continue
+            matches.append(idx)
+        return matches[0] if len(matches) == 1 else None
+    return None
+
+
+def _extract_clean_region_profile_indices(
+    region_anchors: list[Any],
+    profile: list[Any],
+    tol: float = 1e-5,
+) -> list[int] | None:
+    """Return sorted profile primitive indices when every anchor cleanly maps to closed outer loops."""
+    if not region_anchors or not isinstance(profile, list) or not profile:
+        return None
+    matched_indices: set[int] = set()
+    for ra in region_anchors:
+        if not isinstance(ra, dict):
+            return None
+        loops = ra.get("loops")
+        if not isinstance(loops, list) or not loops:
+            return None
+        for lp in loops:
+            if not isinstance(lp, dict):
+                return None
+            if str(lp.get("role") or "").lower() != "outer":
+                return None
+            edges = lp.get("edges")
+            if not isinstance(edges, list) or not edges:
+                return None
+            if len(edges) == 1:
+                if str(edges[0].get("kind") or "").lower() != "circle":
+                    return None
+                pidx = _match_loop_edge_to_profile_prim(edges[0], profile, tol=tol)
+                if pidx is None:
+                    return None
+                matched_indices.add(pidx)
+                continue
+            # Check loop closure across edge endpoints
+            loop_pts: list[tuple[tuple[float, float], tuple[float, float]]] = []
+            for e in edges:
+                if not isinstance(e, dict):
+                    return None
+                su, eu = e.get("start_uv"), e.get("end_uv")
+                if not (isinstance(su, list) and len(su) >= 2 and isinstance(eu, list) and len(eu) >= 2):
+                    return None
+                pidx = _match_loop_edge_to_profile_prim(e, profile, tol=tol)
+                if pidx is None:
+                    return None
+                matched_indices.add(pidx)
+                loop_pts.append(((float(su[0]), float(su[1])), (float(eu[0]), float(eu[1]))))
+            for i in range(len(loop_pts)):
+                p_end = loop_pts[i][1]
+                n_start = loop_pts[(i + 1) % len(loop_pts)][0]
+                if math.hypot(p_end[0] - n_start[0], p_end[1] - n_start[1]) > tol:
+                    # Allow unordered edge orientation: every endpoint must match >= 2 occurrences (degree-2)
+                    all_eps = [pt for pair in loop_pts for pt in pair]
+                    for ep in all_eps:
+                        deg = sum(1 for other in all_eps if math.hypot(ep[0] - other[0], ep[1] - other[1]) <= tol)
+                        if deg != 2:
+                            return None
+                    break
+    return sorted(matched_indices) if matched_indices else None
+
+
+def _split_extrude_region_anchors(
+    kept_nodes: list[dict[str, Any]],
+    warnings: list[str],
+    gaps: list[dict[str, Any]],
+    used_ids: set[str],
+) -> None:
+    """Split deterministically matchable extrude.region_anchors into standalone single-contour sketches."""
+    sk_by_id: dict[str, dict[str, Any]] = {
+        n["id"]: n for n in kept_nodes if isinstance(n, dict) and n.get("type") == "sketch" and n.get("id")
+    }
+    consumer_counts: dict[str, int] = {}
+    for n in kept_nodes:
+        if not isinstance(n, dict):
+            continue
+        ref_sk = n.get("sketch")
+        if isinstance(ref_sk, str) and ref_sk in sk_by_id:
+            consumer_counts[ref_sk] = consumer_counts.get(ref_sk, 0) + 1
+
+    # Track which original shared sketch has already been reassigned in-place
+    in_place_reused: set[str] = set()
+    new_nodes: list[dict[str, Any]] = []
+    for node in kept_nodes:
+        if not (isinstance(node, dict) and node.get("type") == "extrude" and node.get("region_anchors")):
+            new_nodes.append(node)
+            continue
+        nid = str(node.get("id") or "")
+        sk_id = node.get("sketch")
+        sk_node = sk_by_id.get(sk_id) if isinstance(sk_id, str) else None
+        ras = node.get("region_anchors")
+        if sk_node is None or not isinstance(ras, list):
+            new_nodes.append(node)
+            continue
+        profile = sk_node.get("profile")
+        if not isinstance(profile, list):
+            new_nodes.append(node)
+            continue
+        matched_idx = _extract_clean_region_profile_indices(ras, profile)
+        if matched_idx is None:
+            gaps.append({
+                "code": "GAP_UNSUPPORTED_SUBMODE",
+                "node_id": nid,
+                "path": f"nodes.{nid}.region_anchors",
+                "message": (
+                    f"extrude '{nid}' uses uncalibrated region_anchors on sketch '{sk_id}' that "
+                    "cannot be deterministically split into standalone closed outer-contour sketches."
+                ),
+            })
+            new_nodes.append(node)
+            continue
+        orig_len = len(profile)
+        new_profile = [copy.deepcopy(profile[i]) for i in matched_idx]
+        if consumer_counts.get(sk_id, 0) == 1 and sk_id not in in_place_reused:
+            sk_node["profile"] = new_profile
+            node.pop("region_anchors", None)
+            in_place_reused.add(sk_id)
+            warnings.append(
+                f"SPLIT_MULTI_CONTOUR_SKETCH: narrowed sketch '{sk_id}' for extrude '{nid}' "
+                f"from {orig_len} to {len(new_profile)} primitive(s) and dropped region_anchors."
+            )
+            new_nodes.append(node)
+        else:
+            clone_sk = copy.deepcopy(sk_node)
+            clone_id = _sanitize_node_id(f"{nid}_sk", used_ids, len(new_nodes))
+            clone_sk["id"] = clone_id
+            clone_sk["profile"] = new_profile
+            node["sketch"] = clone_id
+            node.pop("region_anchors", None)
+            warnings.append(
+                f"SPLIT_MULTI_CONTOUR_SKETCH: cloned sketch '{sk_id}' -> '{clone_id}' for extrude '{nid}' "
+                f"({len(new_profile)}/{orig_len} primitive(s)) and dropped region_anchors."
+            )
+            new_nodes.append(clone_sk)
+            new_nodes.append(node)
+    kept_nodes[:] = new_nodes
 
 
 def _cross3(a: list[float], b: list[float]) -> list[float]:
@@ -991,6 +1255,9 @@ def tighten_ir_to_profile(
 
         # 5e4) cosmetic_thread & hole (v1.4 RFC-003 invariants)
         elif ntype == "component":
+            if "config" in node:
+                node.pop("config", None)
+                warnings.append(f"stripped SW Layer-0 component.config on '{nid}' for Layer 1 export.")
             tf = node.get("transform")
             if isinstance(tf, list) and len(tf) == 12:
                 if all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in tf):
@@ -1051,9 +1318,29 @@ def tighten_ir_to_profile(
                         "message": "Profile 1.4 hole.points must be a non-empty list of finite [x, y, z] coordinates.",
                     })
 
-        # 5f) extrude: convert SW canonical_datum zero-offset flipped frames -> sketch_frame
-        elif ntype == "extrude" and input_basis != "sketch_frame":
-            if node.get("end", "blind") not in ("mid_plane", "through_all_both"):
+        # 5f) extrude: fail-closed uncalibrated submodes & convert canonical_datum zero-offset flipped frames -> sketch_frame
+        elif ntype == "extrude":
+            if node.get("flip_side_to_cut") is True:
+                gaps.append({
+                    "code": "GAP_UNSUPPORTED_SUBMODE",
+                    "node_id": nid,
+                    "path": f"nodes.{nid}.flip_side_to_cut",
+                    "message": "extrude.flip_side_to_cut=true is not yet calibrated across Layer 1 CAD kernels.",
+                })
+            draft_ang = node.get("draft_angle")
+            if (
+                isinstance(draft_ang, (int, float))
+                and not isinstance(draft_ang, bool)
+                and abs(float(draft_ang)) > 1e-12
+                and not isinstance(node.get("draft_outward"), bool)
+            ):
+                gaps.append({
+                    "code": "GAP_EXT_PRECONDITION_FAILED",
+                    "node_id": nid,
+                    "path": f"nodes.{nid}.draft_angle",
+                    "message": "extrude.draft_angle requires explicit boolean draft_outward in Layer 1.",
+                })
+            if input_basis != "sketch_frame" and node.get("end", "blind") not in ("mid_plane", "through_all_both"):
                 sk_id = node.get("sketch")
                 sinfo = sketch_info.get(sk_id) if isinstance(sk_id, str) else None
                 if sinfo is not None:
@@ -1093,17 +1380,27 @@ def tighten_ir_to_profile(
                 if anc is not None:
                     node["ref"]["face"] = anc
 
-        # Remaining forbidden topology keys & fake zero anchors -> GAP
-        _check_forbidden_topo(node, f"nodes.{nid}", nid, gaps)
+        # Zero anchors checked immediately; forbidden topo checked after deterministic multi-contour split
         _check_zero_anchors(node, f"nodes.{nid}", nid, gaps)
+
+    # 5f2) Deterministic multi-contour shared sketch splitting for extrude.region_anchors
+    _split_extrude_region_anchors(kept_nodes, warnings, gaps, used_ids)
+
+    # Remaining forbidden topology keys (incl. Layer-0 region_anchors keys & skseg:*) -> GAP
+    for node in kept_nodes:
+        nid = str(node.get("id") or "")
+        _check_forbidden_topo(node, f"nodes.{nid}", nid, gaps)
 
     # 5g) Profile 1.4 best-effort associativity recovery (driving_radius & sketch.ref.attach)
     if profile == "1.4" and artifact is not None:
         _recover_v14_sketch_associativity(kept_nodes, artifact)
 
-    # 6) Graph-level declarations
+    # 6) Graph-level declarations (strip known harmless SW Layer-0 root vendor metadata)
     out_graph: dict[str, Any] = {}
     for k, v in src.items():
+        if k in _STRIP_ROOT_VENDOR_KEYS:
+            warnings.append(f"stripped SW Layer-0 root vendor field '{k}' for Layer 1 export.")
+            continue
         if k not in ("nodes", "schema_version", "units", "source_cad", "extrude_direction_basis",
                      "extensions_used", "extensions_required", "document_type"):
             out_graph[k] = v
@@ -1144,10 +1441,10 @@ def tighten_ir_to_profile(
             "omitted_nodes": omitted_nodes,
         }
 
-    # 7) Self-check via crosscad_ir.verify_export() (v1.4.3+) or validate() fallback
+    # 7) Self-check via crosscad_ir.verify_export() (v1.4.4+) or validate() fallback
     export_verify_report: dict[str, Any] | None = None
     rev_id_map = {new_id: orig_id for orig_id, new_id in id_map.items()}
-    exp_roots = [rev_id_map.get(n["id"], n["id"]) for n in kept_nodes]
+    exp_roots = [rev_id_map.get(n["id"], n["id"]) for n in kept_nodes if n["id"] in rev_id_map]
     acc_gap_roots = [str(o.get("id") or "") for o in omitted_nodes if str(o.get("id") or "").strip()]
     source_summary = {
         "source_roots": src_roots,
@@ -1187,6 +1484,7 @@ def tighten_ir_to_profile(
                     profile=profile,
                     source_summary=source_summary,
                     strict_intent=strict_intent,
+                    strict_fields=True,
                 )
             except (FileNotFoundError, KeyError, ValueError):
                 if profile not in ("1.3", "1.4"):
@@ -1282,6 +1580,7 @@ def tighten_ir_to_profile(
         "errors": [],
         "warnings": warnings,
         "omitted_nodes": omitted_nodes,
+        "partial": bool(omitted_nodes),
     }
     if export_verify_report is not None:
         res["export_verify"] = export_verify_report
