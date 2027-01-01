@@ -42,7 +42,7 @@ def _read_repo_version() -> str:
                 return ver
     except OSError:
         pass
-    return "0.35.5"
+    return "0.36.0"
 
 # §6.1 tier classification for compatibility.json preflight report
 NODE_TIERS: dict[str, str] = {

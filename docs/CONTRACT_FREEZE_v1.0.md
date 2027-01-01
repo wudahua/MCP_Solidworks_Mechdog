@@ -1,7 +1,7 @@
 # MCP_Solidworks_Mechdog v1.0 契约冻结清单
 
-> 基线版本：`v0.35.5`（2027-01-01，面向 `v1.0.0` 正式冻结）  
-> 权威校验源：`execution/solidworks/contracts/tool-schemas.json`、`adapters/claude/server.py`、`compiler/solidworks/pycompiler/ir_schema.py`（受 `test_schema_contract.py` 与 70 项离线门禁 + CrossCAD-IR L1 `58/58` 强制守护）
+> 基线版本：`v0.36.0`（2027-01-01，面向 `v1.0.0` 正式冻结）  
+> 权威校验源：`execution/solidworks/contracts/tool-schemas.json`、`adapters/claude/server.py`、`compiler/solidworks/pycompiler/ir_schema.py`（受 `test_schema_contract.py` 与 72 项离线门禁 + CrossCAD-IR L1 `58/58` 强制守护）
 
 ---
 
@@ -55,13 +55,13 @@
 
 ---
 
-## 3. Feature Graph IR 与 CrossCAD-IR v1.4.2 对齐规范
+## 3. Feature Graph IR 与 CrossCAD-IR v1.4.3 对齐规范
 
 ### 3.1 外部与交换协议支持
 
 | 协议 / Schema | 状态 | 说明 |
 | --- | --- | --- |
-| `crosscad-ir/1.4` | **默认导出 & 完整支持** | `Profile 1.4.0` 40 节点 `frozen`（含 `cosmetic_thread`、`hole.thread`、`hole.points[]`、`driving_radius`、`sketch.ref.attach`）；`crosscad-ir@v1.4.2` 达成四核 $K_4$ 15/15 全连通并上线 PR #110 曲面护栏与开放片体比较器；`server_info.crosscad.profiles_supported: ["1.4", "1.3", "1.2", "1.1", "1.0"]` |
+| `crosscad-ir/1.4` | **默认导出 & 完整支持** | `Profile 1.4.0` 40 节点 `frozen`（含 `cosmetic_thread`、`hole.thread`、`hole.points[]`、`driving_radius`、`sketch.ref.attach`）；`crosscad-ir@v1.4.3` 上线 Phase 8 草图设计意图契约（`eid`/`hybrid`/`constraints`/`dimensions`/`intent_summary` 与满配 `verify_export(..., strict_intent=True)`）；`server_info.crosscad.profiles_supported: ["1.4", "1.3", "1.2", "1.1", "1.0"]` |
 | `crosscad-ir/1.3` / `1.2` / `1.1` / `1.0` | **兼容导入 / 按需导出** | 自动规范化至内部编译表示；`1.2+` 必须显式声明 `extrude_direction_basis`（推荐 `"sketch_frame"`），严格禁用 Layer 1 拓扑下标与伪造零锚点 |
 | `crosscad-package/1` | **完整支持** | 支持 `entry` / `root` / `ir_file` 解包、`parts/*.ir.json` `doc_registry` 闭包与 `baseline.json` 对照 |
 | `crosscad-evidence/1` | **完整支持** | L3 实机证据校验（`final_reload` 强制门禁，CRLF→LF 归一化 SHA-256；含 PR #38 可选 `assembly_metrics` 扩展） |
@@ -90,7 +90,7 @@
 | `HEM_TYPES` | 4 | `closed`, `open`, `rolled`, `tear_drop` |
 | `THIN_TYPES` | 4 | `one_direction`, `opposite_direction`, `mid_plane`, `two_direction` |
 | `COMBINE_TYPES` | 3 | `add`, `subtract`, `common` |
-| `SKETCH_MODES` | 3 | `frozen`, `auto_dimension`, `fully_defined` |
+| `SKETCH_MODES` | 7 | `frozen`, `auto_dimension`, `fully_defined`, `hybrid`, `design_intent`, `geometry_first`, `profile_only` |
 | `FILLET_POLICIES` | 3 | `legacy`, `strict`, `verified` |
 | `EXTRUDE_DIRECTION_BASES` | 2 | `sketch_frame`, `canonical_datum` |
 | `DATUMS` | 3 | `front`, `top`, `right` |
@@ -123,4 +123,4 @@
 2. **Minor（`1.x.0`）**：允许新增可选参数、新增工具、新增 IR 节点或扩展词表，保持向后兼容。
 3. **弃用周期（Deprecation Policy）**：任何待移除或重命名的公开工具/参数/字段，必须先标记 `deprecated` 并在 `CHANGELOG`/工具描述中说明替代项，**至少保留 1 个完整 minor 版本周期**后方可在下一个 Major（`2.0.0`）移除。
 4. **Major（`2.0.0`）**：仅在发生不兼容的 Schema、工具签名或协议重构时递增。
-5. **契约守护**：所有公开工具、资源、模板与 IR 词表变更必须同步更新 `execution/solidworks/contracts/tool-schemas.json` 并通过 `test_schema_contract.py` 与 `scripts/crosscad_offline_gate.py`（70/70，含 CrossCAD-IR L1 `58/58`）。
+5. **契约守护**：所有公开工具、资源、模板与 IR 词表变更必须同步更新 `execution/solidworks/contracts/tool-schemas.json` 并通过 `test_schema_contract.py` 与 `scripts/crosscad_offline_gate.py`（72/72，含 CrossCAD-IR L1 `58/58`）。
