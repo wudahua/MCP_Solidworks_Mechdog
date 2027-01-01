@@ -1,6 +1,6 @@
 # MCP_Solidworks_Mechdog 生产运维手册
 
-> 适用版本：`v0.36.1`（面向 `v1.0.0` LTS 收口）  
+> 适用版本：`v0.36.2`（面向 `v1.0.0` LTS 收口）  
 > 目标环境：Windows 10/11 x64 + SolidWorks 2024 / 2025 / 2026 + .NET Framework 4.8 + Python 3.9+
 
 ---
