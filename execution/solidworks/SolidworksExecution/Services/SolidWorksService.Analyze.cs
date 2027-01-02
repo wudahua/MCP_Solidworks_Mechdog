@@ -6320,13 +6320,15 @@ namespace SolidworksExecution.Services
                         }
                     }
                     catch { }
-                    try { if (isCut && ed2.FlipSideToCut) ej["flip_side_to_cut"] = true; } catch { }
+                    bool flipSide = false;
+                    try { if (isCut && ed2.FlipSideToCut) { ej["flip_side_to_cut"] = true; flipSide = true; } } catch { }
                     try
                     {
                         if (ed2.GetDraftWhileExtruding(true))
                         {
                             ej["draft_angle"] = R6(ed2.GetDraftAngle(true));
-                            ej["draft_outward"] = ed2.GetDraftOutward(true);
+                            // Mirror FeatureCut4 inversion so readback obeys RFC-004 §3.1 contour-taper convention.
+                            ej["draft_outward"] = flipSide ? !ed2.GetDraftOutward(true) : ed2.GetDraftOutward(true);
                         }
                     }
                     catch { }

@@ -498,7 +498,7 @@ def _normalize_region_anchors(reg_anchors):
             aobj["interior_point"] = [float(aobj["point_2d"][0]), float(aobj["point_2d"][1])]
         ex_out = []
         seen_ex = set()
-        for src_list in (aobj.get("exclude_points"), aobj.get("excluded_regions")):
+        for src_list in (aobj.get("exclude_points"), aobj.get("excluded_points"), aobj.get("excluded_regions")):
             if not isinstance(src_list, list):
                 continue
             for item in src_list:
@@ -539,6 +539,8 @@ def lower_extrude(node, up_to_face_index=None):
         extra["draft_outward"] = True
     if node.get("depth2") is not None:
         extra["depth2"] = float(node["depth2"])
+    if node.get("end2") is not None:
+        extra["end2"] = str(node["end2"])
     if node.get("merge_result") is False:
         extra["merge_result"] = False
     tb = node.get("target_bodies")

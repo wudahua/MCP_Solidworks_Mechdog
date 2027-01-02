@@ -1914,6 +1914,64 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
         t_node_start = time.monotonic()
         try:
             resolved_subasm_path = None
+            if ntype == "base_brep":
+                _pkg_dir = graph.get("_package_dir") or ""
+                _step_rel = str(node.get("step_file") or "").strip()
+                if not _pkg_dir:
+                    raise ValueError("base_brep requires base_dir or graph_file directory to resolve step_file")
+                _base_abs = os.path.abspath(_pkg_dir)
+                _step_abs = os.path.abspath(os.path.join(_base_abs, _step_rel))
+                if os.path.commonpath([_base_abs, _step_abs]) != _base_abs:
+                    raise ValueError(f"base_brep step_file escapes base_dir: {_step_rel!r}")
+                if not os.path.isfile(_step_abs):
+                    raise FileNotFoundError(f"base_brep step_file not found: {_step_abs}")
+                _h = hashlib.sha256()
+                with open(_step_abs, "rb") as _sfh:
+                    for _chunk in iter(lambda: _sfh.read(65536), b""):
+                        _h.update(_chunk)
+                _actual_sha = _h.hexdigest()
+                _want_sha = str(node.get("step_sha256") or "").lower()
+                if _actual_sha.lower() != _want_sha:
+                    raise ValueError(f"base_brep step_sha256 mismatch: expected {_want_sha}, got {_actual_sha}")
+                _bb_resp = port.execute("open_document", {"file_path": _step_abs}, sv)
+                result.exec_calls += 1
+                if not isinstance(_bb_resp, dict) or _bb_resp.get("status") != "COMPLETED":
+                    _bb_err = (_bb_resp.get("error") if isinstance(_bb_resp, dict) else None) or {}
+                    result.status = "FAILED"
+                    result.error = {"code": _bb_err.get("code") or "BASE_BREP_OPEN_FAILED", "message": _bb_err.get("message") or str(_bb_resp)}
+                    rec["status"] = "FAILED"
+                    result.node_log.append(rec)
+                    result.final_state_version = sv
+                    result.elapsed_s = round(time.monotonic() - t_run_start, 3)
+                    return result
+                _new_sv = _bb_resp.get("stateVersion")
+                if isinstance(_new_sv, int):
+                    sv = _new_sv
+                _cad_doc = (_bb_resp.get("cadState") or {}).get("activeDocument")
+                if _cad_doc:
+                    result.active_document = _cad_doc
+                _want_bc = node.get("body_count")
+                if isinstance(_want_bc, int) and _want_bc >= 1:
+                    _bodies_resp = port.execute("analyze_model", {"analysis_type": "bodies"}, sv)
+                    _b_feats = ((_bodies_resp.get("cadState") or {}).get("features")) or []
+                    if _b_feats and isinstance(_b_feats[0], str):
+                        try:
+                            _b_obj = json.loads(_b_feats[0])
+                            _got_bc = _b_obj.get("body_count")
+                            if isinstance(_got_bc, int) and _got_bc != _want_bc:
+                                raise ValueError(f"base_brep body_count mismatch: expected {_want_bc}, got {_got_bc}")
+                        except json.JSONDecodeError:
+                            pass
+                rec["status"] = "COMPLETED"
+                rec["feature_name"] = _cad_doc or os.path.basename(_step_abs)
+                rec["step_sha256"] = _actual_sha
+                rec["elapsed_s"] = round(time.monotonic() - t_node_start, 3)
+                rec["ops"] = [{"tool": "open_document", "file_path": _step_abs, "state_version": sv}]
+                if nid:
+                    node_features[nid] = rec["feature_name"]
+                result.node_log.append(rec)
+                result.nodes_completed += 1
+                continue
             if ntype == "component" and (node.get("subassembly_graph") is not None or node.get("subassembly_artifact") is not None):
                 resolved_subasm_path, sv, sub_calls = _build_subassembly(
                     port, node, sv, subassembly_cache, _depth, require_sketch_frame, rec
@@ -2111,10 +2169,11 @@ def compile_and_run(port, graph, *, require_sketch_frame=False,
                                 else:
                                     _a2["interior_point"] = _src_ip
                             _ex_src = []
-                            if isinstance(_a2.get("exclude_points"), list):
-                                for _ep in _a2["exclude_points"]:
-                                    if isinstance(_ep, list) and len(_ep) == 2:
-                                        _ex_src.append([float(_ep[0]), float(_ep[1])])
+                            for _epk in ("exclude_points", "excluded_points"):
+                                if isinstance(_a2.get(_epk), list):
+                                    for _ep in _a2[_epk]:
+                                        if isinstance(_ep, list) and len(_ep) == 2:
+                                            _ex_src.append([float(_ep[0]), float(_ep[1])])
                             if not _ex_src and isinstance(_a2.get("excluded_regions"), list):
                                 for _er in _a2["excluded_regions"]:
                                     if isinstance(_er, dict):
@@ -2969,6 +3028,38 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
             rec["resolution"] = resolutions
         return lowering.lower_shell(node, resolved_remove_faces=resolved_rf)
     if ntype == "hole":
+        def _maybe_attach_v15_hole_dim(ops_list):
+            if (
+                graph_schema_version == "crosscad-ir/1.5"
+                and len(ops_list) == 3
+                and ops_list[0].tool == "create_sketch"
+                and ops_list[1].tool == "add_sketch_entity"
+                and (ops_list[1].params or {}).get("entity_type") == "circle"
+                and ops_list[2].tool == "extrude_feature"
+                and node.get("diameter") is not None
+            ):
+                _intent = {
+                    "eids": ["e1"],
+                    "constraints": [],
+                    "dimensions": [{
+                        "type": "diameter",
+                        "value": float(node["diameter"]),
+                        "refs": [{"eid": "e1", "point": "whole"}],
+                    }],
+                    "rollback_tol_m": 1e-6,
+                }
+                return [
+                    ops_list[0],
+                    ops_list[1],
+                    lowering.Op(
+                        "add_sketch_constraint",
+                        {"constraint_type": "apply_sketch_intent", "intent_json": json.dumps(_intent, ensure_ascii=False)},
+                        "hole: driving diameter dimension",
+                    ),
+                    ops_list[2],
+                ]
+            return ops_list
+
         # v0.9.10: Mode C — 3D point/points + axis hole (RFC-003 P1-A1 adds multi-point hole.points[])
         if node.get("point") is not None or node.get("points") is not None:
             pts_c = node.get("points") if node.get("points") is not None else [node["point"]]
@@ -2983,12 +3074,12 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
             elif uz > 0.999 and ux < 0.01 and uy < 0.01:
                 pdatum = "front"
             if node.get("through") is True and pdatum is not None:
-                return lowering.lower_hole_3d(node, principal_datum=pdatum)
+                return _maybe_attach_v15_hole_dim(lowering.lower_hole_3d(node, principal_datum=pdatum))
             fi, f_ev = resolve_face_by_anchor(
                 port, state_version, {"near": list(pts_c[0])}, node_id=node.get("id"))
             if rec is not None:
                 rec["resolution"] = f_ev
-            return lowering.lower_hole_3d(node, face_index=fi, principal_datum=pdatum)
+            return _maybe_attach_v15_hole_dim(lowering.lower_hole_3d(node, face_index=fi, principal_datum=pdatum))
         # v0.9.10: Mode B — 2D planar hole on datum/offset or face anchor
         if node.get("on") is not None:
             on = node["on"]
@@ -2996,8 +3087,8 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
                 fi, f_ev = resolve_face_by_anchor(port, state_version, on["face"], node_id=node.get("id"))
                 if rec is not None:
                     rec["resolution"] = f_ev
-                return lowering.lower_hole_on_plane(node, face_index=fi)
-            return lowering.lower_hole_on_plane(node)
+                return _maybe_attach_v15_hole_dim(lowering.lower_hole_on_plane(node, face_index=fi))
+            return _maybe_attach_v15_hole_dim(lowering.lower_hole_on_plane(node))
         # Mode A (legacy v0.5): ref.node_face + position=center
         target_normal = None
         nf = (node.get("ref") or {}).get("node_face") if isinstance(node.get("ref"), dict) else None
@@ -3009,7 +3100,7 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
         face_index, info = resolve_top_face(port, state_version, node_id=node.get("id"),
                                             target_normal=target_normal)
         center2d = resolve_center_on_face(info)
-        return lowering.lower_hole(node, face_index, center2d)
+        return _maybe_attach_v15_hole_dim(lowering.lower_hole(node, face_index, center2d))
     if ntype in ("fillet", "chamfer"):
         lower_fn = lowering.lower_fillet if ntype == "fillet" else lowering.lower_chamfer
         if ntype == "fillet" and node.get("mode") in ("full_round", "face"):
@@ -3044,14 +3135,23 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
                     rec["resolution"] = {"edge_conditions_face": f_ev}
             return lower_fn(node, resolved_conditions=cond)
         eff_policy = node.get("fillet_policy") or fillet_policy or "legacy"
-        if ntype == "fillet" and eff_policy in ("strict", "verified") and isinstance(node.get("edges"), list):
+        _has_v15_edge_hints = (
+            ntype == "fillet"
+            and isinstance(node.get("edges"), list)
+            and any(
+                isinstance(e, dict) and (e.get("full_loop") is True or e.get("adjacent_normals") is not None)
+                for e in node["edges"]
+            )
+        )
+        if ntype == "fillet" and (eff_policy in ("strict", "verified") or _has_v15_edge_hints) and isinstance(node.get("edges"), list):
+            _eff_pol_arg = eff_policy if eff_policy in ("strict", "verified") else "verified"
             rich_edges = []
             for e in node["edges"]:
                 if not isinstance(e, dict) or not (isinstance(e.get("near"), list) and len(e["near"]) >= 3):
                     rich_edges = None
                     break
                 entry = {"ex": float(e["near"][0]), "ey": float(e["near"][1]), "ez": float(e["near"][2])}
-                for opt_k in ("kind", "length", "radius", "dir", "adjacent_normals", "anchor_source", "snap_tol"):
+                for opt_k in ("kind", "length", "radius", "dir", "adjacent_normals", "anchor_source", "snap_tol", "full_loop"):
                     if e.get(opt_k) is not None:
                         entry[opt_k] = e[opt_k]
                 rich_edges.append(entry)
@@ -3059,7 +3159,7 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
                 return lower_fn(
                     node,
                     direct_edges=rich_edges,
-                    fillet_policy=eff_policy,
+                    fillet_policy=_eff_pol_arg,
                     watch_targets=watch_targets,
                 )
         # v0.9.10: Opt-in direct_edge_coords fast path — pass pure [x,y,z] coordinates directly

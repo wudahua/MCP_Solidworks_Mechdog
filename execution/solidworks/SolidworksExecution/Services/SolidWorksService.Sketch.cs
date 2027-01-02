@@ -1738,17 +1738,138 @@ namespace SolidworksExecution.Services
             return null;
         }
 
+        private static bool TryComputeVirtualSharp(
+            Dictionary<string, ISketchSegment> eidMap,
+            JObject vsObj,
+            out string cacheKey,
+            out ISketchSegment seg1,
+            out ISketchSegment seg2,
+            out double vx,
+            out double vy)
+        {
+            cacheKey = "";
+            seg1 = null;
+            seg2 = null;
+            vx = 0.0;
+            vy = 0.0;
+            if (vsObj == null) return false;
+            string eid1 = (vsObj.Value<string>("eid1") ?? "").Trim();
+            string eid2 = (vsObj.Value<string>("eid2") ?? "").Trim();
+            if (string.IsNullOrEmpty(eid1) || string.IsNullOrEmpty(eid2) || eid1 == eid2) return false;
+            if (!eidMap.TryGetValue(eid1, out seg1) || !(seg1 is ISketchLine ln1)) return false;
+            if (!eidMap.TryGetValue(eid2, out seg2) || !(seg2 is ISketchLine ln2)) return false;
+            var p1a = ln1.IGetStartPoint2();
+            var p1b = ln1.IGetEndPoint2();
+            var p2a = ln2.IGetStartPoint2();
+            var p2b = ln2.IGetEndPoint2();
+            if (p1a == null || p1b == null || p2a == null || p2b == null) return false;
+            double d1x = p1b.X - p1a.X, d1y = p1b.Y - p1a.Y;
+            double d2x = p2b.X - p2a.X, d2y = p2b.Y - p2a.Y;
+            double l1 = Math.Sqrt(d1x * d1x + d1y * d1y);
+            double l2 = Math.Sqrt(d2x * d2x + d2y * d2y);
+            if (l1 <= 1e-12 || l2 <= 1e-12) return false;
+            double denom = d1x * d2y - d1y * d2x;
+            double sinTheta = Math.Abs(denom) / (l1 * l2);
+            if (sinTheta <= 1e-4) return false;
+            double t = ((p2a.X - p1a.X) * d2y - (p2a.Y - p1a.Y) * d2x) / denom;
+            vx = p1a.X + t * d1x;
+            vy = p1a.Y + t * d1y;
+            if (double.IsNaN(vx) || double.IsInfinity(vx) || double.IsNaN(vy) || double.IsInfinity(vy))
+                return false;
+            cacheKey = string.CompareOrdinal(eid1, eid2) <= 0 ? $"{eid1}|{eid2}" : $"{eid2}|{eid1}";
+            return true;
+        }
+
+        private static void WeldCoincidentLineEndpoints(IModelDoc2 modelDoc, List<ISketchSegment> liveSegs)
+        {
+            if (modelDoc == null || liveSegs == null || liveSegs.Count < 2) return;
+            var pts = new List<ISketchPoint>();
+            foreach (var seg in liveSegs)
+            {
+                if (seg is ISketchLine ln)
+                {
+                    var sp = ln.GetStartPoint2() as ISketchPoint;
+                    var ep = ln.GetEndPoint2() as ISketchPoint;
+                    if (sp != null) pts.Add(sp);
+                    if (ep != null) pts.Add(ep);
+                }
+            }
+            var used = new HashSet<int>();
+            for (int i = 0; i < pts.Count; i++)
+            {
+                if (used.Contains(i)) continue;
+                for (int j = i + 1; j < pts.Count; j++)
+                {
+                    if (used.Contains(j)) continue;
+                    double dx = pts[i].X - pts[j].X;
+                    double dy = pts[i].Y - pts[j].Y;
+                    if (dx * dx + dy * dy <= 1e-14) // <= 1e-7 m
+                    {
+                        modelDoc.ClearSelection2(true);
+                        if (pts[i].Select4(false, null) && pts[j].Select4(true, null))
+                        {
+                            try { modelDoc.SketchAddConstraints("sgMERGEPOINTS"); } catch { }
+                            used.Add(j);
+                        }
+                        modelDoc.ClearSelection2(true);
+                    }
+                }
+            }
+        }
+
         private static bool SelectIntentRef(
+            IModelDoc2 modelDoc,
             Dictionary<string, ISketchSegment> eidMap,
             ISketchPoint originPt,
+            Dictionary<string, ISketchPoint> vsCache,
+            List<KeyValuePair<string, ISketchPoint>> createdVsInItem,
             JObject refObj,
             bool append,
             out double rx,
-            out double ry)
+            out double ry,
+            out int auxDelta)
         {
             rx = 0.0;
             ry = 0.0;
+            auxDelta = 0;
             if (refObj == null) return false;
+            if (refObj["virtual_sharp"] is JObject vsObj)
+            {
+                string cacheKey;
+                ISketchSegment s1, s2;
+                double vx, vy;
+                if (!TryComputeVirtualSharp(eidMap, vsObj, out cacheKey, out s1, out s2, out vx, out vy))
+                    return false;
+                ISketchPoint vsPt;
+                if (!vsCache.TryGetValue(cacheKey, out vsPt) || vsPt == null)
+                {
+                    var sm = modelDoc.SketchManager;
+                    bool prevAddToDb = sm.AddToDB;
+                    sm.AddToDB = true;
+                    try { vsPt = sm.CreatePoint(vx, vy, 0.0) as ISketchPoint; }
+                    finally { sm.AddToDB = prevAddToDb; }
+                    if (vsPt == null) return false;
+                    // Constrain construction point to both lines' infinite extensions
+                    int cAdded = 0;
+                    modelDoc.ClearSelection2(true);
+                    if (vsPt.Select4(false, null) && s1.Select4(true, null))
+                    {
+                        try { modelDoc.SketchAddConstraints("sgCOINCIDENT"); cAdded++; } catch { }
+                    }
+                    modelDoc.ClearSelection2(true);
+                    if (vsPt.Select4(false, null) && s2.Select4(true, null))
+                    {
+                        try { modelDoc.SketchAddConstraints("sgCOINCIDENT"); cAdded++; } catch { }
+                    }
+                    modelDoc.ClearSelection2(true);
+                    vsCache[cacheKey] = vsPt;
+                    createdVsInItem?.Add(new KeyValuePair<string, ISketchPoint>(cacheKey, vsPt));
+                    auxDelta = 1 + cAdded; // 1 virtual point + 2 coincident relations = 3
+                }
+                rx = vsPt.X;
+                ry = vsPt.Y;
+                return vsPt.Select4(append, null);
+            }
             string eid = refObj.Value<string>("eid") ?? "";
             string role = (refObj.Value<string>("point") ?? "whole").Trim().ToLowerInvariant();
             if (eid == "@origin")
@@ -1851,6 +1972,11 @@ namespace SolidworksExecution.Services
                 }
             }
             var originPt = FindSketchOriginPoint(modelDoc);
+            var vsCache = new Dictionary<string, ISketchPoint>(StringComparer.Ordinal);
+            bool hasVirtualSharp = intentJson.IndexOf("\"virtual_sharp\"", StringComparison.Ordinal) >= 0;
+            if (hasVirtualSharp)
+                WeldCoincidentLineEndpoints(modelDoc, liveSegs);
+            int auxiliaryAdded = 0;
 
             var constraints = new List<JObject>();
             if (intentObj["constraints"] is JArray cArr)
@@ -1906,24 +2032,40 @@ namespace SolidworksExecution.Services
                 var beforePts = SnapshotSketchPointCoords(activeSketch);
                 int beforeCount;
                 var beforeRelCounts = SnapshotSketchRelationFingerprints(rm, out beforeCount);
+                var createdVsInItem = new List<KeyValuePair<string, ISketchPoint>>();
+                int itemAux = 0;
 
                 modelDoc.ClearSelection2(true);
                 bool selOk = true;
                 for (int ri = 0; ri < refs.Count; ri++)
                 {
                     double rx, ry;
-                    if (!SelectIntentRef(eidMap, originPt, refs[ri] as JObject, ri > 0, out rx, out ry))
+                    int ad;
+                    if (!SelectIntentRef(modelDoc, eidMap, originPt, vsCache, createdVsInItem, refs[ri] as JObject, ri > 0, out rx, out ry, out ad))
                     {
                         selOk = false;
                         break;
                     }
+                    itemAux += ad;
                 }
                 if (!selOk)
                 {
+                    foreach (var kv in createdVsInItem)
+                    {
+                        vsCache.Remove(kv.Key);
+                        try
+                        {
+                            modelDoc.ClearSelection2(true);
+                            if (kv.Value.Select4(false, null)) modelDoc.EditDelete();
+                        }
+                        catch { }
+                    }
+                    DeleteNewlyAddedRelations(rm, beforeRelCounts);
                     cRolledBack++;
                     warnings.Add($"WARNING=CONSTRAINT_ROLLED_BACK(type={ct},reason=select_failed)");
                     continue;
                 }
+                auxiliaryAdded += itemAux;
 
                 try { modelDoc.SketchAddConstraints(swCode); }
                 catch { }
@@ -1947,6 +2089,17 @@ namespace SolidworksExecution.Services
                 if (badAfter)
                 {
                     DeleteNewlyAddedRelations(rm, beforeRelCounts);
+                    foreach (var kv in createdVsInItem)
+                    {
+                        vsCache.Remove(kv.Key);
+                        try
+                        {
+                            modelDoc.ClearSelection2(true);
+                            if (kv.Value.Select4(false, null)) modelDoc.EditDelete();
+                        }
+                        catch { }
+                    }
+                    auxiliaryAdded -= itemAux;
                     double residual = RestoreSketchPointCoords(modelDoc, activeSketch, beforePts);
                     cRolledBack++;
                     warnings.Add($"WARNING=CONSTRAINT_ROLLED_BACK(type={ct},status={stAfter},disp={maxDisp:G4})");
@@ -1984,26 +2137,70 @@ namespace SolidworksExecution.Services
                         dAttempted++;
 
                         var beforePts = SnapshotSketchPointCoords(activeSketch);
+                        int beforeDimRelCount;
+                        var beforeDimRels = SnapshotSketchRelationFingerprints(rm, out beforeDimRelCount);
+                        var createdVsInDim = new List<KeyValuePair<string, ISketchPoint>>();
+                        int dimAux = 0;
                         modelDoc.ClearSelection2(true);
                         bool selOk = true;
                         double sumX = 0.0, sumY = 0.0;
+                        // Create any virtual_sharp points BEFORE clearing selection for final dimension pair.
+                        var dimTargets = new List<Tuple<JObject, double, double>>();
                         for (int ri = 0; ri < refs.Count; ri++)
                         {
-                            double rx, ry;
-                            if (!SelectIntentRef(eidMap, originPt, refs[ri] as JObject, ri > 0, out rx, out ry))
+                            var rObj = refs[ri] as JObject;
+                            if (rObj != null && rObj["virtual_sharp"] is JObject vsPre)
                             {
-                                selOk = false;
-                                break;
+                                double rx, ry;
+                                int ad;
+                                if (!SelectIntentRef(modelDoc, eidMap, originPt, vsCache, createdVsInDim, rObj, false, out rx, out ry, out ad))
+                                {
+                                    selOk = false;
+                                    break;
+                                }
+                                dimAux += ad;
+                                dimTargets.Add(Tuple.Create(rObj, rx, ry));
                             }
-                            sumX += rx;
-                            sumY += ry;
+                            else
+                            {
+                                dimTargets.Add(Tuple.Create(rObj, 0.0, 0.0));
+                            }
+                        }
+                        if (selOk)
+                        {
+                            modelDoc.ClearSelection2(true);
+                            for (int ri = 0; ri < refs.Count; ri++)
+                            {
+                                double rx, ry;
+                                int ad;
+                                if (!SelectIntentRef(modelDoc, eidMap, originPt, vsCache, createdVsInDim, refs[ri] as JObject, ri > 0, out rx, out ry, out ad))
+                                {
+                                    selOk = false;
+                                    break;
+                                }
+                                dimAux += ad;
+                                sumX += rx;
+                                sumY += ry;
+                            }
                         }
                         if (!selOk)
                         {
+                            DeleteNewlyAddedRelations(rm, beforeDimRels);
+                            foreach (var kv in createdVsInDim)
+                            {
+                                vsCache.Remove(kv.Key);
+                                try
+                                {
+                                    modelDoc.ClearSelection2(true);
+                                    if (kv.Value.Select4(false, null)) modelDoc.EditDelete();
+                                }
+                                catch { }
+                            }
                             dRolledBack++;
                             warnings.Add($"WARNING=DIMENSION_ROLLED_BACK(type={dt},reason=select_failed)");
                             continue;
                         }
+                        auxiliaryAdded += dimAux;
 
                         double lx = sumX / refs.Count + 0.008;
                         double ly = sumY / refs.Count + 0.008;
@@ -2028,6 +2225,18 @@ namespace SolidworksExecution.Services
 
                         if (createdDd == null)
                         {
+                            DeleteNewlyAddedRelations(rm, beforeDimRels);
+                            foreach (var kv in createdVsInDim)
+                            {
+                                vsCache.Remove(kv.Key);
+                                try
+                                {
+                                    modelDoc.ClearSelection2(true);
+                                    if (kv.Value.Select4(false, null)) modelDoc.EditDelete();
+                                }
+                                catch { }
+                            }
+                            auxiliaryAdded -= dimAux;
                             dRolledBack++;
                             warnings.Add($"WARNING=DIMENSION_ROLLED_BACK(type={dt},reason=create_null)");
                             continue;
@@ -2066,6 +2275,18 @@ namespace SolidworksExecution.Services
                                 if (delSel) modelDoc.EditDelete();
                             }
                             catch { }
+                            DeleteNewlyAddedRelations(rm, beforeDimRels);
+                            foreach (var kv in createdVsInDim)
+                            {
+                                vsCache.Remove(kv.Key);
+                                try
+                                {
+                                    modelDoc.ClearSelection2(true);
+                                    if (kv.Value.Select4(false, null)) modelDoc.EditDelete();
+                                }
+                                catch { }
+                            }
+                            auxiliaryAdded -= dimAux;
                             double residual = RestoreSketchPointCoords(modelDoc, activeSketch, beforePts);
                             dRolledBack++;
                             warnings.Add($"WARNING=DIMENSION_ROLLED_BACK(type={dt},status={stAfter},disp={maxDisp:G4})");
@@ -2097,7 +2318,7 @@ namespace SolidworksExecution.Services
                 ["dimensions_attempted"] = dAttempted,
                 ["dimensions_retained"] = dRetained,
                 ["dimensions_rolled_back"] = dRolledBack,
-                ["auxiliary_added"] = 0,
+                ["auxiliary_added"] = auxiliaryAdded,
             };
             var featOut = new List<string>
             {

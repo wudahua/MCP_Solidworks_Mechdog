@@ -812,13 +812,32 @@ namespace SolidworksExecution.Services
                                 }
                                 // Validate that no exclude point / excluded region point falls inside matched region.
                                 var exPoints = new List<double[]>();
-                                var exArr = obj["exclude_points"] as JArray;
-                                if (exArr != null)
+                                foreach (var epKey in new[] { "exclude_points", "excluded_points" })
                                 {
-                                    foreach (var etok in exArr)
+                                    var exArr = obj[epKey] as JArray;
+                                    if (exArr != null)
                                     {
-                                        if (etok is JArray ea && ea.Count == 2)
-                                            exPoints.Add(new[] { (double)ea[0], (double)ea[1] });
+                                        foreach (var etok in exArr)
+                                        {
+                                            if (etok is JArray ea && ea.Count == 2)
+                                                exPoints.Add(new[] { (double)ea[0], (double)ea[1] });
+                                        }
+                                    }
+                                }
+                                double? expectedAreaM2 = obj.Value<double?>("expected_area_m2");
+                                if (expectedAreaM2.HasValue && expectedAreaM2.Value > 0.0)
+                                {
+                                    double matchedArea = Math.Abs(RegionAnchorMath.SignedArea(regionOuters[matchedRi]));
+                                    var matchedHoles = regionHoles[matchedRi];
+                                    if (matchedHoles != null)
+                                        foreach (var mh in matchedHoles)
+                                            matchedArea -= Math.Abs(RegionAnchorMath.SignedArea(mh));
+                                    if (matchedArea < 0) matchedArea = 0;
+                                    double areaTol = Math.Max(1e-9, 0.02 * expectedAreaM2.Value);
+                                    if (Math.Abs(matchedArea - expectedAreaM2.Value) > areaTol)
+                                    {
+                                        error = $"anchor_unresolved in sketch '{sketchName}': matched region r{matchedRi} area={matchedArea:G9}m2 deviates from expected_area_m2={expectedAreaM2.Value:G9}m2.";
+                                        return false;
                                     }
                                 }
                                 if (exPoints.Count == 0 && obj["excluded_regions"] is JArray erArr)
@@ -4160,6 +4179,8 @@ namespace SolidworksExecution.Services
                                 double ez = edgeArray[i].Value<double>("ez");
                                 string wantKind = aObj?.Value<string>("kind")?.Trim().ToLowerInvariant();
                                 double? wantLen = aObj?.Value<double?>("length");
+                                double? wantRad = aObj?.Value<double?>("radius");
+                                bool wantFullLoop = aObj?.Value<bool?>("full_loop") ?? false;
                                 string anchorSrc = aObj?.Value<string>("anchor_source")?.Trim().ToLowerInvariant();
                                 double? explicitSnapTol = aObj?.Value<double?>("snap_tol");
                                 var dirTok = aObj?["dir"] as JArray;
@@ -4288,6 +4309,65 @@ namespace SolidworksExecution.Services
                                     cands.Add(Tuple.Create(penalty + d, d, ei));
                                 }
                                 cands.Sort((a, b) => a.Item1.CompareTo(b.Item1));
+                                if (wantFullLoop && cands.Count >= 1)
+                                {
+                                    int primaryIdx = cands[0].Item3;
+                                    double primaryDist = cands[0].Item2;
+                                    double[] pCp = null;
+                                    try { pCp = (allEdges[primaryIdx].GetCurve() as ICurve)?.CircleParams as double[]; } catch { }
+                                    var loopIndices = new List<int> { primaryIdx };
+                                    if (pCp != null && pCp.Length >= 7)
+                                    {
+                                        double[] pCenter = { pCp[0], pCp[1], pCp[2] };
+                                        double[] pAxis = VecNorm3(new[] { pCp[3], pCp[4], pCp[5] });
+                                        double pRad = pCp[6];
+                                        double rTolLoop = Math.Max(1e-4, 0.02 * pRad);
+                                        if (!wantRad.HasValue || Math.Abs(pRad - wantRad.Value) <= Math.Max(1e-3, 0.05 * wantRad.Value))
+                                        {
+                                            for (int ei = 0; ei < allEdges.Count; ei++)
+                                            {
+                                                if (ei == primaryIdx || isSmoothRailIdx(ei)) continue;
+                                                double[] cp = null;
+                                                try { cp = (allEdges[ei].GetCurve() as ICurve)?.CircleParams as double[]; } catch { }
+                                                if (cp == null || cp.Length < 7) continue;
+                                                double dc = Math.Sqrt(Math.Pow(cp[0] - pCenter[0], 2) + Math.Pow(cp[1] - pCenter[1], 2) + Math.Pow(cp[2] - pCenter[2], 2));
+                                                if (dc > 1e-4 || Math.Abs(cp[6] - pRad) > rTolLoop) continue;
+                                                double[] ax = VecNorm3(new[] { cp[3], cp[4], cp[5] });
+                                                if (pAxis != null && ax != null && Math.Abs(VecDot3(pAxis, ax)) < 0.999) continue;
+                                                loopIndices.Add(ei);
+                                            }
+                                        }
+                                    }
+                                    int addedCnt = 0;
+                                    foreach (int lIdx in loopIndices)
+                                    {
+                                        if (seen.Add(lIdx))
+                                        {
+                                            selectedEdgeIndices.Add(lIdx);
+                                            addedCnt++;
+                                            coordAnchorMatches.Add(new JObject
+                                            {
+                                                ["anchor"] = i,
+                                                ["edge"] = lIdx,
+                                                ["distance"] = Math.Round(primaryDist, 6),
+                                                ["full_loop"] = true,
+                                                ["status"] = "matched",
+                                            });
+                                        }
+                                    }
+                                    if (addedCnt == 0)
+                                    {
+                                        coordAnchorMatches.Add(new JObject
+                                        {
+                                            ["anchor"] = i,
+                                            ["edge"] = primaryIdx,
+                                            ["distance"] = Math.Round(primaryDist, 6),
+                                            ["status"] = "duplicate",
+                                        });
+                                        coordFailures.Add($"anchor[{i}]->edge[{primaryIdx}](duplicate,d={Math.Round(primaryDist, 6)}m)");
+                                    }
+                                    continue;
+                                }
                                 if (cands.Count >= 2 && (cands[1].Item1 - cands[0].Item1) <= 2e-4)
                                 {
                                     allAnchorsAmbiguous = true;
@@ -7897,6 +7977,9 @@ namespace SolidworksExecution.Services
             double thickness1, double thickness2, int thinType, bool useFeatScope,
             int startCond = (int)swStartConditions_e.swStartSketchPlane, double startOffset = 0.0, bool flipStartOffset = false)
         {
+            // SW2024 calibration (RFC-004 §3.1): DraftOutward is relative to the cut void;
+            // invert when flipSideToCut=true so draft_outward=true always expands contour along v_ext.
+            bool swCutDraftOutward = flipSideToCut ? !draftOutward : draftOutward;
             // FeatureCutThin2 has the FeatureExtrusionThin2 shape minus Merge. It has no
             // Normal Cut switch; sheet-metal requests are rejected before entering this path.
             return featureMgr.FeatureCutThin2(
@@ -7904,7 +7987,7 @@ namespace SolidworksExecution.Services
                 endCond, endCond2,
                 depthVal, depth2Val,
                 draftEnable, !singleDir && draftEnable,
-                draftOutward, draftOutward,
+                swCutDraftOutward, swCutDraftOutward,
                 draftRad, (!singleDir && draftEnable) ? draftRad : 0.0,
                 false, false, false, false,
                 thickness1, thickness2, 0.0, thinType, 0, false, 0.0,
@@ -8885,12 +8968,16 @@ namespace SolidworksExecution.Services
             int startCond = (int)swStartConditions_e.swStartSketchPlane, double startOffset = 0.0, bool flipStartOffset = false,
             bool useAutoSelect = true)
         {
+            // SW2024 calibration (RFC-004 §3.1): FeatureCut4 defines DraftOutward relative to
+            // the cut void, so when flipSideToCut=true we invert it to keep draft_outward=true
+            // meaning "contour expands along v_ext".
+            bool swCutDraftOutward = flipSideToCut ? !draftOutward : draftOutward;
             return featureMgr.FeatureCut4(
                 singleDir, flipSideToCut, dir,
                 endCond, endCond2,
                 depthVal, depth2Val,
                 draftEnable, !singleDir && draftEnable,
-                draftOutward, draftOutward,
+                swCutDraftOutward, swCutDraftOutward,
                 draftRad, (!singleDir && draftEnable) ? draftRad : 0.0,
                 offsetReverse, false, translateSurface, false,
                 normalCut, true, useAutoSelect,

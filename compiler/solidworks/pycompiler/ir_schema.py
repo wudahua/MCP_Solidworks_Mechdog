@@ -38,7 +38,7 @@ MATE_ALIGNMENTS = frozenset(("aligned", "anti_aligned", "closest"))
 ANCHOR_KINDS_FACE = frozenset(("plane", "cylinder", "cone", "sphere", "datum_plane", "swept_surface", "set", "origin"))
 ANCHOR_KINDS_EDGE = frozenset(("line", "circle"))
 ANCHOR_KINDS = ANCHOR_KINDS_FACE | ANCHOR_KINDS_EDGE
-NODE_TYPES = frozenset(("box", "sketch", "sketch_3d", "helix", "projected_curve", "intersection_curve",
+NODE_TYPES = frozenset(("box", "base_brep", "sketch", "sketch_3d", "helix", "projected_curve", "intersection_curve",
                         "extrude", "revolve", "sweep", "rib", "hole", "fillet",
                         "chamfer", "shell", "loft", "linear_pattern", "circular_pattern", "curve_pattern", "sheet_metal",
                         "sketched_bend", "mirror", "edge_flange", "hem",
@@ -63,12 +63,12 @@ FACE_SELECTORS = frozenset(("top",))          # v0.5: only 'top'
 POSITIONS = frozenset(("center",))            # v0.5: only 'center'
 THROUGH_DEPTHS = frozenset(("through_all", "through"))
 EXTRUDE_ENDS = frozenset(("blind", "through_all", "up_to_surface", "offset_from_surface", "up_to_body", "mid_plane", "up_to_next", "through_all_both"))
-EXTRUDE_ENDS_DIR2 = frozenset(("blind", "through_all", "up_to_next"))
+EXTRUDE_ENDS_DIR2 = frozenset(("blind", "through_all", "up_to_next", "up_to_surface", "offset_from_surface", "up_to_body"))
 THIN_TYPES = frozenset(("one_direction", "opposite_direction", "mid_plane", "two_direction"))
 # Canonical model axes for linear_pattern's direction (the tool selects the default plane whose
 # normal is that axis; 'flip' patterns toward the negative axis).
 PATTERN_DIRECTIONS = frozenset(("x", "y", "z"))
-BODY_PRODUCERS = frozenset(("box", "extrude", "revolve", "sweep", "move_copy_body", "split_body"))  # node types whose body a 'hole' may reference
+BODY_PRODUCERS = frozenset(("box", "base_brep", "extrude", "revolve", "sweep", "move_copy_body", "split_body"))  # node types whose body a 'hole' may reference
 SURFACE_PRODUCERS = frozenset(("surface_extrude", "surface_revolve", "surface_sweep", "surface_loft", "surface_planar",
                                "surface_offset", "surface_extend", "surface_fill", "surface_boundary", "ruled_surface",
                                "knit_surface", "mirror_body", "trim_surface", "move_copy_body", "untrim_surface",
@@ -76,7 +76,7 @@ SURFACE_PRODUCERS = frozenset(("surface_extrude", "surface_revolve", "surface_sw
 # Node types that CREATE a named feature — valid seeds for a linear/circular/curve pattern / mirror
 # (the compiler substitutes the seed's runtime-created feature name). Patterns themselves are
 # producers too: a grid composes as a pattern OF a pattern (the D2-less linear tool).
-FEATURE_PRODUCERS = frozenset(("box", "extrude", "revolve", "sweep", "rib", "hole", "fillet", "chamfer",
+FEATURE_PRODUCERS = frozenset(("box", "base_brep", "extrude", "revolve", "sweep", "rib", "hole", "fillet", "chamfer",
                                "shell", "loft", "linear_pattern", "circular_pattern", "curve_pattern", "sheet_metal",
                                "sketched_bend", "mirror", "edge_flange", "hem", "belt_chain", "component_pattern",
                                "projected_curve", "intersection_curve",
@@ -166,6 +166,12 @@ def _validate_edge_selection(node, label, errors):
                     errors.append("%s.edges[%d]: 'snap_tol' must be a positive number (meters)." % (label, j))
                 if e.get("kind") is not None and (not isinstance(e.get("kind"), str) or not e.get("kind").strip()):
                     errors.append("%s.edges[%d]: 'kind' must be a non-empty string." % (label, j))
+                if e.get("full_loop") is not None and not isinstance(e.get("full_loop"), bool):
+                    errors.append("%s.edges[%d]: 'full_loop' must be a boolean." % (label, j))
+                if e.get("adjacent_normals") is not None:
+                    an = e.get("adjacent_normals")
+                    if not (isinstance(an, list) and 1 <= len(an) <= 2 and all(_is_point3(v) for v in an)):
+                        errors.append("%s.edges[%d]: 'adjacent_normals' must be 1-2 unit 3D vectors." % (label, j))
     elif has_cond:
         cond = node.get("edge_conditions")
         if not isinstance(cond, dict) or len(cond) == 0:
@@ -207,6 +213,7 @@ SUPPORTED_EXTERNAL_SCHEMAS = frozenset((
     "crosscad-ir/1.2",
     "crosscad-ir/1.3",
     "crosscad-ir/1.4",
+    "crosscad-ir/1.5",
 ))
 THREAD_PLACEMENTS = frozenset(("external", "internal"))
 THREAD_HANDEDNESS = frozenset(("right", "left"))
@@ -341,6 +348,7 @@ _LEGACY_NATIVE_SCHEMAS = frozenset((
 EXTRUDE_DIRECTION_BASES = frozenset(("canonical_datum", "sketch_frame"))
 _CROSSCAD_V11_ONLY_NODES = frozenset(("surface_revolve", "surface_sweep", "surface_offset", "surface_fill"))
 _CROSSCAD_V12_ONLY_NODES = frozenset(("surface_cut", "var_fillet"))
+_CROSSCAD_V15_ONLY_NODES = frozenset(("base_brep",))
 
 
 def is_crosscad_ir_schema(sv):
@@ -703,7 +711,8 @@ def validate(graph, *, require_sketch_frame=False, doc_registry=None):
             )
 
     is_crosscad_raw = isinstance(raw_sv, str) and raw_sv.startswith("crosscad-ir/")
-    is_crosscad_v13 = raw_sv in ("crosscad-ir/1.3", "crosscad-ir/1.4")
+    is_crosscad_v13 = raw_sv in ("crosscad-ir/1.3", "crosscad-ir/1.4", "crosscad-ir/1.5")
+    is_crosscad_v15 = raw_sv == "crosscad-ir/1.5"
     # Validate raw CrossCAD-IR surface guardrails before normalization masks invalid inputs.
     if is_crosscad_raw and isinstance(graph.get("nodes"), list):
         for _ri, _rn in enumerate(graph["nodes"]):
@@ -804,7 +813,7 @@ def validate(graph, *, require_sketch_frame=False, doc_registry=None):
 
     graph = normalize_crosscad_ir(graph)
     is_crosscad = isinstance(raw_sv, str) and raw_sv.startswith("crosscad-ir/")
-    is_crosscad_v12 = raw_sv in ("crosscad-ir/1.2", "crosscad-ir/1.3", "crosscad-ir/1.4")
+    is_crosscad_v12 = raw_sv in ("crosscad-ir/1.2", "crosscad-ir/1.3", "crosscad-ir/1.4", "crosscad-ir/1.5")
 
     if graph.get("units") != "meters":
         errors.append("units must be 'meters' (got %r)." % graph.get("units"))
@@ -947,14 +956,19 @@ def validate(graph, *, require_sketch_frame=False, doc_registry=None):
         label = "%s (%s '%s')" % (where, ntype, nid)
 
         # SW-02: Profile version node gating & node-level undeclared extension check.
-        if raw_sv == "crosscad-ir/1.0" and ntype in (_CROSSCAD_V11_ONLY_NODES | _CROSSCAD_V12_ONLY_NODES):
+        if raw_sv == "crosscad-ir/1.0" and ntype in (_CROSSCAD_V11_ONLY_NODES | _CROSSCAD_V12_ONLY_NODES | _CROSSCAD_V15_ONLY_NODES):
             errors.append(
                 "%s: UNSUPPORTED_NODE_IN_PROFILE — '%s' requires crosscad-ir/1.1+ (got %s)."
                 % (label, ntype, raw_sv)
             )
-        elif raw_sv == "crosscad-ir/1.1" and ntype in _CROSSCAD_V12_ONLY_NODES:
+        elif raw_sv == "crosscad-ir/1.1" and ntype in (_CROSSCAD_V12_ONLY_NODES | _CROSSCAD_V15_ONLY_NODES):
             errors.append(
                 "%s: UNSUPPORTED_NODE_IN_PROFILE — '%s' requires crosscad-ir/1.2 (got %s)."
+                % (label, ntype, raw_sv)
+            )
+        elif raw_sv in ("crosscad-ir/1.2", "crosscad-ir/1.3", "crosscad-ir/1.4") and ntype in _CROSSCAD_V15_ONLY_NODES:
+            errors.append(
+                "%s: UNSUPPORTED_NODE_IN_PROFILE — '%s' requires crosscad-ir/1.5 (got %s)."
                 % (label, ntype, raw_sv)
             )
         if is_crosscad_v12 and isinstance(node.get("extensions"), dict):
@@ -965,7 +979,33 @@ def validate(graph, *, require_sketch_frame=False, doc_registry=None):
                         "extensions_used/extensions_required." % (label, ns)
                     )
 
-        if ntype == "box":
+        if ntype == "base_brep":
+            if pos != 0:
+                errors.append("%s: CROSSCAD_PROFILE_INVALID — base_brep must appear at nodes[0]." % label)
+            if graph.get("transfer_tier") != "hybrid_brep":
+                errors.append("%s: CROSSCAD_PROFILE_INVALID — base_brep requires root transfer_tier='hybrid_brep'." % label)
+            sf = node.get("step_file")
+            if not isinstance(sf, str) or not sf.strip():
+                errors.append("%s: CROSSCAD_PROFILE_INVALID — base_brep requires non-empty 'step_file'." % label)
+            else:
+                sf_norm = sf.replace("\\", "/").strip()
+                if sf_norm.startswith("/") or ":" in sf_norm or ".." in sf_norm.split("/"):
+                    errors.append("%s: CROSSCAD_PROFILE_INVALID — base_brep.step_file must be a safe relative path (got %r)." % (label, sf))
+                elif not sf_norm.lower().endswith((".step", ".stp")):
+                    errors.append("%s: CROSSCAD_PROFILE_INVALID — base_brep.step_file must end with .step/.stp (got %r)." % (label, sf))
+            sha = node.get("step_sha256")
+            if not (isinstance(sha, str) and len(sha) == 64 and all(c in "0123456789abcdefABCDEF" for c in sha)):
+                errors.append("%s: CROSSCAD_PROFILE_INVALID — base_brep.step_sha256 must be a 64-char hex digest." % label)
+            if node.get("step_units") not in ("meters", "millimeters"):
+                errors.append("%s: CROSSCAD_PROFILE_INVALID — base_brep.step_units must be 'meters' or 'millimeters'." % label)
+            bc = node.get("body_count")
+            if bc is not None and (not isinstance(bc, int) or isinstance(bc, bool) or bc < 1):
+                errors.append("%s: CROSSCAD_PROFILE_INVALID — base_brep.body_count must be integer >= 1." % label)
+            fa = node.get("frame_anchor")
+            if fa is not None and (not isinstance(fa, dict) or not all(_is_point3(fa.get(k)) for k in ("origin", "xdir", "ydir"))):
+                errors.append("%s: CROSSCAD_PROFILE_INVALID — base_brep.frame_anchor must be {origin, xdir, ydir}." % label)
+
+        elif ntype == "box":
             _check_datum(node, label, errors)
             for k in ("width", "depth", "height"):
                 if not _is_pos_number(node.get(k)):
@@ -993,6 +1033,28 @@ def validate(graph, *, require_sketch_frame=False, doc_registry=None):
                         or not all(_is_point3(frame.get(k)) for k in ("origin", "xdir", "ydir"))):
                     errors.append("%s: 'frame' must be {origin:[x,y,z], xdir:[x,y,z], ydir:[x,y,z]} "
                                   "— the ORIGINAL sketch's frame from analyze_model(sketch)." % label)
+                elif is_crosscad_v15 and isinstance(node.get("ref"), dict) and node["ref"].get("datum") in DATUMS:
+                    _datum_normals = {
+                        "front": (0.0, 0.0, 1.0),
+                        "top": (0.0, 1.0, 0.0),
+                        "right": (1.0, 0.0, 0.0),
+                    }
+                    _xd, _yd = frame["xdir"], frame["ydir"]
+                    _nx = float(_xd[1]) * float(_yd[2]) - float(_xd[2]) * float(_yd[1])
+                    _ny = float(_xd[2]) * float(_yd[0]) - float(_xd[0]) * float(_yd[2])
+                    _nz = float(_xd[0]) * float(_yd[1]) - float(_xd[1]) * float(_yd[0])
+                    _nm = math.sqrt(_nx * _nx + _ny * _ny + _nz * _nz)
+                    if _nm > 1e-12:
+                        _ux, _uy, _uz = _nx / _nm, _ny / _nm, _nz / _nm
+                        _dx, _dy, _dz = _datum_normals[node["ref"]["datum"]]
+                        _cx = _uy * _dz - _uz * _dy
+                        _cy = _uz * _dx - _ux * _dz
+                        _cz = _ux * _dy - _uy * _dx
+                        if math.sqrt(_cx * _cx + _cy * _cy + _cz * _cz) > 1e-4:
+                            errors.append(
+                                "%s: CROSSCAD_PROFILE_INVALID — tilted sketch plane cannot fold onto ref.datum='%s'."
+                                % (label, node["ref"]["datum"])
+                            )
             # RFC-003 (Profile 1.4.0) P0-A5-2: associative sketch.ref.attach
             ref_obj = node.get("ref")
             attach = ref_obj.get("attach") if isinstance(ref_obj, dict) else None
@@ -1063,14 +1125,17 @@ def validate(graph, *, require_sketch_frame=False, doc_registry=None):
                             errors.append("%s.region_anchors[%d]: requires legacy 3D 'center' [x,y,z] (m, model space) or 'interior_point'/'point_2d' [u,v] (m, sketch_local space)." % (label, ai))
                         if ip is not None and not ip_ok:
                             errors.append("%s.region_anchors[%d]: 'interior_point'/'point_2d' must be [u, v] finite numbers in meters (sketch_local)." % (label, ai))
-                        if "exclude_points" in aobj:
-                            ep_list = aobj.get("exclude_points")
-                            if not isinstance(ep_list, list):
-                                errors.append("%s.region_anchors[%d]: 'exclude_points' must be an array of [u, v] points (meters)." % (label, ai))
-                            else:
-                                for ei, ep in enumerate(ep_list):
-                                    if not (isinstance(ep, list) and len(ep) == 2 and all(_is_number(x) for x in ep)):
-                                        errors.append("%s.region_anchors[%d].exclude_points[%d]: must be [u, v] finite numbers (meters)." % (label, ai, ei))
+                        for _ep_key in ("exclude_points", "excluded_points"):
+                            if _ep_key in aobj:
+                                ep_list = aobj.get(_ep_key)
+                                if not isinstance(ep_list, list):
+                                    errors.append("%s.region_anchors[%d]: '%s' must be an array of [u, v] points (meters)." % (label, ai, _ep_key))
+                                else:
+                                    for ei, ep in enumerate(ep_list):
+                                        if not (isinstance(ep, list) and len(ep) == 2 and all(_is_number(x) for x in ep)):
+                                            errors.append("%s.region_anchors[%d].%s[%d]: must be [u, v] finite numbers (meters)." % (label, ai, _ep_key, ei))
+                        if "expected_area_m2" in aobj and not _is_pos_number(aobj.get("expected_area_m2")):
+                            errors.append("%s.region_anchors[%d]: 'expected_area_m2' must be > 0." % (label, ai))
                         if "excluded_regions" in aobj:
                             er_list = aobj.get("excluded_regions")
                             if not isinstance(er_list, list):
@@ -1109,6 +1174,8 @@ def validate(graph, *, require_sketch_frame=False, doc_registry=None):
                     errors.append("%s: 'draft_outward' must be a boolean." % label)
                 elif node.get("draft_outward") is True and not (_is_number(draft_angle) and draft_angle > 0.0):
                     errors.append("%s: 'draft_outward=true' requires 'draft_angle' > 0." % label)
+            elif is_crosscad_v15 and _is_number(draft_angle) and draft_angle > 0.0:
+                errors.append("%s: CROSSCAD_PROFILE_INVALID — Profile 1.5 extrude with draft_angle > 0 requires explicit boolean 'draft_outward'." % label)
             depth2 = node.get("depth2")
             end2 = node.get("end2")
             if end2 is not None:
