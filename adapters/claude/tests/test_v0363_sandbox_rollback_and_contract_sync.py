@@ -74,7 +74,7 @@ class TestV0363SandboxRollbackAndContractSync(unittest.TestCase):
         self.assertIn("15 资源 / 2 模板 / 1 Prompt", hb)
         self.assertNotIn("14 资源 / 2 模板", hb)
         self.assertIn("v0.36.5", lsb)
-        self.assertIn("77", lsb)
+        self.assertIn("78", lsb)
         self.assertIn("mechdog_call_tool", recipe_txt.split("## acceptance_sop")[1])
 
     def test_prompt_invalid_args_surface_mcp_error_message(self):

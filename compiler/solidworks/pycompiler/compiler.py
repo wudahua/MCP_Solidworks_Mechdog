@@ -740,23 +740,48 @@ def _load_manifest_key_map(root_dir):
     if not os.path.isfile(manifest_path):
         return {}
     key_map = {}
+
+    def _stem_from_rel(rel_path):
+        bn = os.path.basename(str(rel_path).replace("\\", "/"))
+        if bn.lower().endswith(".ir.json"):
+            return bn[:-8]
+        return os.path.splitext(bn)[0]
+
     try:
         with open(manifest_path, "r", encoding="utf-8-sig") as mfh:
             mobj = json.load(mfh)
         if isinstance(mobj, dict):
             for rec in (mobj.get("parts") or []):
-                if isinstance(rec, dict) and rec.get("ir_path"):
-                    pk = rec.get("part_key")
-                    if pk:
-                        key_map[str(pk).strip().casefold()] = str(rec["ir_path"])
-                    sf = rec.get("source_filename")
-                    if sf:
-                        key_map[os.path.splitext(os.path.basename(str(sf)))[0].casefold()] = str(rec["ir_path"])
+                if not isinstance(rec, dict):
+                    continue
+                rel = rec.get("path") or rec.get("ir_path")
+                if not rel:
+                    continue
+                rel_s = str(rel)
+                pk = rec.get("part_key")
+                if pk:
+                    key_map[str(pk).strip().casefold()] = rel_s
+                else:
+                    stem = _stem_from_rel(rel_s).strip()
+                    if stem:
+                        key_map[stem.casefold()] = rel_s
+                sf = rec.get("source_filename")
+                if sf:
+                    key_map[os.path.splitext(os.path.basename(str(sf)))[0].casefold()] = rel_s
             for rec in (mobj.get("assemblies") or []):
-                if isinstance(rec, dict) and rec.get("ir_path"):
-                    ak = rec.get("asm_key")
-                    if ak:
-                        key_map[str(ak).strip().casefold()] = str(rec["ir_path"])
+                if not isinstance(rec, dict):
+                    continue
+                rel = rec.get("path") or rec.get("ir_path")
+                if not rel:
+                    continue
+                rel_s = str(rel)
+                ak = rec.get("asm_key")
+                if ak:
+                    key_map[str(ak).strip().casefold()] = rel_s
+                else:
+                    stem = _stem_from_rel(rel_s).strip()
+                    if stem:
+                        key_map[stem.casefold()] = rel_s
     except Exception:
         return {}
     return key_map

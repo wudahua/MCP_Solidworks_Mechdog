@@ -37,7 +37,7 @@ class TestV0171CrossCadBatch2(unittest.TestCase):
                 "schema_version": "0.8.0-mechdog-draft",
                 "units": "meters",
                 "nodes": [
-                    {"id": "sk1", "type": "sketch", "ref": {"datum": "front"}, "profile": [{"kind": "circle", "cx": 0.0, "cy": 0.0, "diameter": 0.04}]},
+                    {"id": "sk1", "type": "sketch", "ref": {"datum": "front"}, "frame": {"origin": [0.0, 0.0, 0.0], "xdir": [1.0, 0.0, 0.0], "ydir": [0.0, 1.0, 0.0]}, "profile": [{"kind": "circle", "cx": 0.0, "cy": 0.0, "diameter": 0.04}]},
                     {"id": "e1", "type": "extrude", "operation": "boss", "sketch": "sk1", "depth": 0.05},
                 ],
             }

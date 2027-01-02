@@ -21,9 +21,9 @@ from adapters.claude import crosscad_export, crosscad_package, server, thin_ir_m
 
 class TestV0364TrackedSkateboardFixes(unittest.TestCase):
     def test_v145_version_and_requirements_locked(self):
-        self.assertEqual(crosscad_ir.__version__, "1.4.5")
+        self.assertEqual(crosscad_ir.__version__, "1.4.6")
         req = (REPO / "requirements.txt").read_text(encoding="utf-8")
-        self.assertIn("CrossCAD-IR@v1.4.5", req)
+        self.assertIn("CrossCAD-IR@v1.4.6", req)
 
     def test_p1_sketch_cs_keeps_addtodb_true_and_arc_presnap_threshold(self):
         src = (

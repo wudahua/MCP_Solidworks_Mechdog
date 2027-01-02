@@ -320,6 +320,10 @@ COMMANDS: list[tuple[str, list[str]]] = [
         "v0365_json_compat_and_p6_m2_fixes",
         [str(ROOT / "adapters/claude/tests/test_v0365_json_compat_and_p6_m2_fixes.py")],
     ),
+    (
+        "v0366_v146_package_verify_and_dof_audit",
+        [str(ROOT / "adapters/claude/tests/test_v0366_v146_package_verify_and_dof_audit.py")],
+    ),
 ]
 
 

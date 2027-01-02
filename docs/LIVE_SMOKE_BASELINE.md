@@ -1,11 +1,11 @@
 # MCP_Solidworks_Mechdog 跨版本 24 项实机冒烟测试基线（`v0.36.5`）
 
-本基线对应官方实机冒烟脚本 `scripts/live_smoke_suite.py`（`T1`–`T24` 共 **24 项**）与一键离线门禁脚本 `scripts/crosscad_offline_gate.py`（**77 项**含 R9 工作树零污染校验），用于在 **SolidWorks 2024 SP4 / 2025 SP5 / 2026 SP0** 实机上捕获离线单测无法覆盖的 COM/API 回归。
+本基线对应官方实机冒烟脚本 `scripts/live_smoke_suite.py`（`T1`–`T24` 共 **24 项**）与一键离线门禁脚本 `scripts/crosscad_offline_gate.py`（**78 项**含 R9 工作树零污染校验），用于在 **SolidWorks 2024 SP4 / 2025 SP5 / 2026 SP0** 实机上捕获离线单测无法覆盖的 COM/API 回归。
 
 ## 1. 标准执行命令
 
 ```powershell
-# 1) 一键离线全量门禁（77 项：单测 + 编译器 + 三套契约 + 历代专项 + PR #3/#4/#25 专项 + Profile 1.3/1.4 导出与回放专项 + Phase 8/8.5 与滑板车/圆角专项 + v0.36.5 JSON 兼容与 P6/M2 专项 + R9 工作树零污染）
+# 1) 一键离线全量门禁（78 项：单测 + 编译器 + 三套契约 + 历代专项 + PR #3/#4/#25 专项 + Profile 1.3/1.4 导出与回放专项 + Phase 8/8.5 与滑板车/圆角专项 + v0.36.5 JSON 兼容与 P6/M2 专项 + v1.4.6 整包校验/6-DOF 审计专项 + R9 工作树零污染）
 .venv\Scripts\python.exe scripts\crosscad_offline_gate.py --json-out offline_gate_report.json
 
 # 2) 确保 SolidWorks 已启动（或允许 ensure_ready 自动冷启动），运行 24 项真机冒烟
@@ -16,8 +16,8 @@
 ```
 
 > 离线契约与单测基线（`v0.36.5`，2027-01-02 全绿）：
-> - `scripts/crosscad_offline_gate.py`：**77 / 77 PASS**（含 `worktree_clean_after_tests`、`v0361_contract_and_mutual_trim_guards`、`v0363_sandbox_rollback_and_contract_sync`、`v0363_phase85_v144_leak_guards_and_sw_fixes`、`v0364_tracked_skateboard_fixes`、`v0365_json_compat_and_p6_m2_fixes`、AST 未定义全局名扫描与单进程全量 pytest）
-> - `CrossCAD-IR v1.4.5` L1 黑盒合规：**58 / 58 PASS**（锁定 `crosscad-ir@v1.4.5`，40 节点 `frozen` + Phase 8 草图设计意图层 + Phase 8.5 野生防漏门禁与滑板车护栏）
+> - `scripts/crosscad_offline_gate.py`：**78 / 78 PASS**（含 `worktree_clean_after_tests`、`v0361_contract_and_mutual_trim_guards`、`v0363_sandbox_rollback_and_contract_sync`、`v0363_phase85_v144_leak_guards_and_sw_fixes`、`v0364_tracked_skateboard_fixes`、`v0365_json_compat_and_p6_m2_fixes`、`v0366_v146_package_verify_and_dof_audit`、AST 未定义全局名扫描与单进程全量 pytest）
+> - `CrossCAD-IR v1.4.6` L1 黑盒合规：**58 / 58 PASS**（锁定 `crosscad-ir@v1.4.6`，40 节点 `frozen` + Phase 8 草图设计意图层 + Phase 8.5 野生防漏门禁 + Phase 9 `package verify` / `dof-audit`）
 > - `adapters/claude/tests/test_schema_contract.py`：`85 tools / 15 resources + 2 template + 1 prompt / VERSION / RECIPE_VERSION` 全部同步
 > - SolidWorks 2024 SP4（`32.4.0`）发布 EXE 实机冒烟 `T1`–`T24`：**24 / 24 PASS**（总计 `208.0s` / `3m28s`，2027-01-02）
 

@@ -47,12 +47,14 @@ class TestCrosscadPackageComponentSource(unittest.TestCase):
                 source_version="test",
             )
             manifest = json.loads(open(os.path.join(td, "manifest.json"), encoding="utf-8").read())
-            asm_rel = manifest["assemblies"][0]["ir_path"]
+            asm_rel = manifest["assemblies"][0]["path"]
+            self.assertEqual(manifest["entry"], asm_rel)
             exported_asm = json.loads(open(os.path.join(td, asm_rel), encoding="utf-8").read())
-            return manifest, exported_asm
+            compat = json.loads(open(os.path.join(td, "compatibility.json"), encoding="utf-8").read())
+            return manifest, exported_asm, compat
 
     def test_part_key_only_and_path_sources_both_produce_valid_source(self):
-        manifest, exported_asm = self._export([
+        manifest, exported_asm, compat = self._export([
             {"part_key": "part_a"},
             {"path": r"C:\somewhere\part_b.SLDPRT"},
         ])
@@ -61,9 +63,10 @@ class TestCrosscadPackageComponentSource(unittest.TestCase):
         comp_srcs = [n["source"] for n in exported_asm["nodes"] if n["type"] == "component"]
         self.assertEqual(comp_srcs[0], {"part_key": "part_a", "path": "parts/part_a.ir.json"})
         self.assertEqual(comp_srcs[1], {"part_key": "part_b", "path": "parts/part_b.ir.json"})
-        manifest_keys = {p["part_key"] for p in manifest["parts"]}
+        manifest_paths = {p["path"] for p in manifest["parts"]}
         for s in comp_srcs:
-            self.assertIn(s["part_key"], manifest_keys)
+            self.assertIn(s["path"], manifest_paths)
+            self.assertIn(s["part_key"], compat["parts"])
 
 
 if __name__ == "__main__":
