@@ -75,13 +75,28 @@ original — these rules replace the readback discipline there. C1–C5 still ap
   name (the compiler substitutes runtime names; `sweep` passes explicit `profile_sketch` aligned
   with CrossCAD-IR `ADJACENT_SKETCH_CONSUMERS`). Units METERS, angles RADIANS; nodes build in
   array order.
-- **Sketch profiles close by SHARED ENDPOINTS.** Consecutive primitives sharing identical
-  endpoint coordinates close the contour — for **reverse reconstruction** keep
-  `sketch_mode="frozen"` (do NOT add extra constraints or dimensions); for **forward
-  parametric design**, pass `submit_feature_graph(..., sketch_mode="fully_defined")` (or
-  explicit `constraints`/`dimensions` on sketch nodes) so SolidWorks generates editable
-  driving dimensions and origin-anchored relations. Arcs need `dir` (+1 CCW / −1 CW). OMIT `frame` — it is
-  reverse-replay data; a forward sketch on a datum/offset support needs none.
+- **Sketch profiles close by SHARED ENDPOINTS — 3-tier constraint strategy:** Consecutive primitives sharing identical endpoint coordinates close the contour. Arcs need `dir` (+1 CCW / −1 CW). OMIT `frame` for forward sketches on a datum/offset support (it is reverse-replay data). Choose constraints by intent — never rely on low-level `AutoInference`, which can snap tilted lines or cause over-definition:
+  1. **Forward mechanical parts (RECOMMENDED default for new designs — semantic design intent via `apply_sketch_intent`):** Assign `eid` (`"e1"`, `"e2"`, …) to each 2D profile primitive and declare engineering `constraints[]` (`horizontal`, `vertical`, `coincident`, `tangent`, `concentric`, `equal_length`, `equal_radius`, `parallel`, `perpendicular`, `symmetric`, `midpoint`, `collinear`, `point_on`) and key driving `dimensions[]` (`length`, `diameter`, `radius`, `distance`, `horizontal_distance`, `vertical_distance`, `angle`) using `refs` (including `{"eid": "@origin", "point": "center"}`), with `"sketch_mode": "hybrid"`. The compiler automatically runs the `1e-6 m` per-item rollback sandbox (`apply_sketch_intent`) **even when top-level `sketch_mode` remains `"frozen"`**, yielding clean, editable driving dimensions with zero silent geometry drift. Minimal self-consistent example (origin-centered circular flange sketch):
+     ```json
+     {
+       "id": "n1",
+       "type": "sketch",
+       "ref": {"datum": "front"},
+       "frame": {"origin": [0.0, 0.0, 0.0], "xdir": [1.0, 0.0, 0.0], "ydir": [0.0, 1.0, 0.0]},
+       "sketch_mode": "hybrid",
+       "profile": [
+         {"eid": "e1", "kind": "circle", "cx": 0.0, "cy": 0.0, "diameter": 0.02}
+       ],
+       "constraints": [
+         {"type": "coincident", "refs": [{"eid": "e1", "point": "center"}, {"eid": "@origin", "point": "center"}]}
+       ],
+       "dimensions": [
+         {"type": "diameter", "value": 0.02, "unit": "m", "refs": [{"eid": "e1", "point": "whole"}], "driving": true}
+       ]
+     }
+     ```
+  2. **Simple prismatic fallback:** When no explicit `constraints[]` / `dimensions[]` are authored on a simple closed profile, pass `submit_feature_graph(..., sketch_mode="fully_defined")` to invoke SolidWorks native `FullyDefineSketch` (relations + driving dimensions).
+  3. **Splines / freeform / open-path / reverse replay:** Keep `sketch_mode="frozen"` (pure exact coordinates; do NOT add extra solver passes). Note: low-level tools (`create_sketch` / `add_sketch_entities`) intentionally NEVER add constraints implicitly — call `add_sketch_constraint` / `add_dimension` explicitly only when needed.
 - **Design anchors from the geometry you are CREATING.** An edge/face anchor's `near` must be
   the target's coordinate IN THE STATE the node executes (after all earlier nodes). Compute it
   from your own intended dimensions — and know the TOOL DEFAULTS that decide where geometry

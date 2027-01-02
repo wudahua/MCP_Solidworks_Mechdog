@@ -3,8 +3,10 @@ package verify (--strict-export/--strict-intent/--strict-fields/--check-dof), ga
 and offline 6-DOF assembly dof-audit."""
 from __future__ import annotations
 
+import inspect
 import json
 import pathlib
+import re
 import sys
 import tempfile
 import unittest
@@ -265,6 +267,52 @@ class TestV0366V146PackageVerifyAndDofAudit(unittest.TestCase):
             mpath.write_text(json.dumps(bad_sha, indent=2) + "\n", encoding="utf-8")
             errs2 = crosscad_package.verify_crosscad_package(td)
             self.assertTrue(any("PACKAGE_SHA256_MISMATCH" in e for e in errs2), errs2)
+
+    def test_forward_recipe_sketch_intent_guidance_and_example(self):
+        from adapters.claude import server  # noqa: PLC0415
+        from pycompiler import ir_schema, lowering  # noqa: PLC0415
+
+        # Top-level API default stays 'frozen' for backward compatibility / replay safety.
+        sig = inspect.signature(server.submit_feature_graph)
+        self.assertEqual(sig.parameters["sketch_mode"].default, "frozen")
+
+        # Docstring and tool-schemas.json document automatic apply_sketch_intent routing.
+        self.assertIn("apply_sketch_intent", server.submit_feature_graph.__doc__ or "")
+        schemas = json.loads((REPO / "execution" / "solidworks" / "contracts" / "tool-schemas.json").read_text(encoding="utf-8"))
+        self.assertIn("apply_sketch_intent", schemas["submit_feature_graph"]["input"]["params"]["sketch_mode"])
+
+        # Forward recipe explains all 3 tiers and embeds a valid minimal hybrid sketch example.
+        fwd = server.get_recipe(section="forward")
+        for tok in ("apply_sketch_intent", '"hybrid"', "fully_defined", "frozen"):
+            self.assertIn(tok, fwd)
+        m = re.search(r"```json\s*(\{.*?\})\s*```", fwd, re.S)
+        self.assertIsNotNone(m, "forward recipe missing fenced json example")
+        sk_node = json.loads(m.group(1))
+        graph = {
+            "schema_version": "crosscad-ir/1.4",
+            "units": "meters",
+            "extrude_direction_basis": "sketch_frame",
+            "nodes": [
+                sk_node,
+                {
+                    "id": "n2",
+                    "type": "extrude",
+                    "sketch": sk_node["id"],
+                    "operation": "boss",
+                    "end": "blind",
+                    "depth": 0.01,
+                    "reversed": False,
+                },
+            ],
+        }
+        self.assertEqual(ir_schema.validate(graph), [])
+        ops = lowering.lower_sketch(sk_node)
+        self.assertTrue(
+            any(op.tool == "add_sketch_constraint" and op.params.get("constraint_type") == "apply_sketch_intent" for op in ops),
+            ops,
+        )
+        vrep = crosscad_ir.verify_export(graph, profile="1.4", strict_intent=True, strict_fields=True)
+        self.assertTrue(vrep["ok"], vrep)
 
 
 if __name__ == "__main__":

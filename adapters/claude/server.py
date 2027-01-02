@@ -8215,10 +8215,14 @@ def submit_feature_graph(
         all sketch nodes in the graph (individual sketch nodes can still override with
         `fully_define: false` / `auto_dimension: false`):
         - 'frozen' (default): exact frozen coordinates, no extra solver passes — RECOMMENDED for
-          reverse engineering / TXT-only reconstruction of complex/spline/multi-contour sketches.
+          reverse engineering, cross-CAD replay, and complex/spline/open-path sketches. Note:
+          sketch nodes carrying explicit `eid` + `constraints[]`/`dimensions[]` (`refs`, e.g.
+          `sketch_mode: "hybrid"`) STILL automatically run the `1e-6 m` `apply_sketch_intent`
+          per-item rollback sandbox — RECOMMENDED primary pattern for forward mechanical design
+          (see `recipe://usage/forward`).
         - 'fully_defined': runs SolidWorks native FullyDefineSketch (geometric relations + driving
-          dimensions) on every sketch — RECOMMENDED for forward design / drawing-driven modeling so
-          deliverables have editable, constrained sketches across Front/Top/Right/offset planes.
+          dimensions) fallback for simple prismatic forward/drawing sketches without explicit
+          `constraints[]`/`dimensions[]`.
         - 'auto_dimension': adds driving dimensions only without extra geometric relations.
 
     Returns the compiler's per-node report: COMPLETED n/n, or FAILED with a feature-level error
