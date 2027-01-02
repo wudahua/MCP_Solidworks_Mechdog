@@ -6125,6 +6125,53 @@ namespace SolidworksExecution.Services
                 return false;
             }
 
+            // v0.36.8 (R2): SolidWorks GetBodies2 does NOT guarantee feature creation order —
+            // modifying a secondary body (e.g. Belt3-27 chamfers s3..s6) can move it ahead of
+            // the primary base body in the internal body list. Sort solid bodies deterministically
+            // by earliest owning feature ordinal in the feature tree before resolving integer indices.
+            var featOrder = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                var walk = modelDoc.FirstFeature() as IFeature;
+                int ord = 0;
+                while (walk != null && ord < 50000)
+                {
+                    string fn = walk.Name;
+                    if (!string.IsNullOrEmpty(fn) && !featOrder.ContainsKey(fn))
+                        featOrder[fn] = ord;
+                    ord++;
+                    walk = walk.GetNextFeature() as IFeature;
+                }
+            }
+            catch { }
+
+            var orderedSolidBodies = solidBodies
+                .Select((b, rawIdx) =>
+                {
+                    int minOrd = int.MaxValue;
+                    try
+                    {
+                        var bfArr = b.GetFeatures() as object[];
+                        if (bfArr != null)
+                        {
+                            foreach (var o in bfArr)
+                            {
+                                if (o is IFeature bf && !string.IsNullOrEmpty(bf.Name)
+                                    && featOrder.TryGetValue(bf.Name, out int fo) && fo < minOrd)
+                                {
+                                    minOrd = fo;
+                                }
+                            }
+                        }
+                    }
+                    catch { }
+                    return new { Body = b, MinOrd = minOrd, RawIdx = rawIdx };
+                })
+                .OrderBy(x => x.MinOrd)
+                .ThenBy(x => x.RawIdx)
+                .Select(x => x.Body)
+                .ToList();
+
             var selMgr = modelDoc.SelectionManager as ISelectionMgr;
             var sd = selMgr?.CreateSelectData();
             if (sd != null) sd.Mark = mark;
@@ -6136,17 +6183,38 @@ namespace SolidworksExecution.Services
                 if (arr[i].Type == JTokenType.Integer)
                 {
                     int idx = arr[i].Value<int>();
-                    if (idx < 0 || idx >= solidBodies.Count)
+                    if (idx < 0 || idx >= orderedSolidBodies.Count)
                     {
-                        error = $"Body index {idx} out of range (part has {solidBodies.Count} solid bodies).";
+                        error = $"Body index {idx} out of range (part has {orderedSolidBodies.Count} solid bodies).";
                         return false;
                     }
-                    target = solidBodies[idx];
+                    target = orderedSolidBodies[idx];
+                    ExecLog.Write($"SelectSolidBodiesForPattern: idx={idx} -> '{target.Name}' (ordered {orderedSolidBodies.Count} solid bodies)");
                 }
                 else
                 {
                     string bname = arr[i].ToString().Trim();
                     target = solidBodies.FirstOrDefault(b => string.Equals(b.Name, bname, StringComparison.OrdinalIgnoreCase));
+                    if (target == null)
+                    {
+                        // v0.36.8 (R2): Unique owning-feature match across solid bodies when body name changed.
+                        var matches = new List<IBody2>();
+                        foreach (var sb in solidBodies)
+                        {
+                            try
+                            {
+                                var bfArr = sb.GetFeatures() as object[];
+                                if (bfArr != null && bfArr.Any(o => o is IFeature bf && string.Equals(bf.Name, bname, StringComparison.OrdinalIgnoreCase)))
+                                    matches.Add(sb);
+                            }
+                            catch { }
+                        }
+                        if (matches.Count == 1)
+                        {
+                            target = matches[0];
+                            ExecLog.Write($"SelectSolidBodiesForPattern: unique feature-owner match '{bname}' -> '{target.Name}'");
+                        }
+                    }
                     if (target == null)
                     {
                         // v0.26.6: Support mirroring/patterning surface sheet bodies (e.g. PS5 Mirror6).
@@ -6177,6 +6245,7 @@ namespace SolidworksExecution.Services
                         error = $"Body '{bname}' not found (solids: {string.Join(", ", solidBodies.Select(b => b.Name))}; sheets: {string.Join(", ", sheetBodies.Select(b => b.Name))}).";
                         return false;
                     }
+                    ExecLog.Write($"SelectSolidBodiesForPattern: name='{bname}' -> '{target.Name}' (isSheet={isSheet})");
                 }
                 bool selOk = isSheet
                     ? (modelDoc.Extension.SelectByID2(target.Name, "SURFACEBODY", 0, 0, 0, appendFirst || i > 0, mark, null, 0) || target.Select2(appendFirst || i > 0, sd))
