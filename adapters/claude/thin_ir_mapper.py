@@ -1139,15 +1139,35 @@ def _curve_pattern_node(
     if not curve_id:
         raise ThinIrMappingError("RESOLVER_GAP", f"{name}: curve_pattern curve {curve_name!r} could not be resolved")
     seed_names = block.get("features")
-    if not isinstance(seed_names, list) or not seed_names:
-        raise ThinIrMappingError("RESOLVER_GAP", f"{name}: curve_pattern requires non-empty features list")
-    mapped_ids = []
-    for sn in seed_names:
-        nid = feature_name_to_id.get(sn)
-        if not nid:
-            raise ThinIrMappingError(
-                "RESOLVER_GAP", f"{name}: curve_pattern seed feature {sn!r} was not mapped to an earlier node")
-        mapped_ids.append(nid)
+    body_names = block.get("body_names")
+    use_bodies = (
+        isinstance(body_names, list)
+        and bool(body_names)
+        and (block.get("body_pattern") is True or not (isinstance(seed_names, list) and seed_names))
+    )
+    mapped_bodies: list[str] = []
+    mapped_ids: list[str] = []
+    if use_bodies:
+        for bn in body_names:
+            if not isinstance(bn, str) or not bn.strip():
+                raise ThinIrMappingError("RESOLVER_GAP", f"{name}: curve_pattern contains invalid body name {bn!r}")
+            b_clean = _strip_body_idx(bn.strip())
+            nid = feature_name_to_id.get(b_clean) or feature_name_to_id.get(bn.strip())
+            if not nid:
+                raise ThinIrMappingError(
+                    "RESOLVER_GAP", f"{name}: curve_pattern body {bn!r} was not mapped to an earlier node")
+            mapped_bodies.append(nid)
+        if not mapped_bodies:
+            raise ThinIrMappingError("RESOLVER_GAP", f"{name}: curve_pattern requires non-empty bodies list")
+    else:
+        if not isinstance(seed_names, list) or not seed_names:
+            raise ThinIrMappingError("RESOLVER_GAP", f"{name}: curve_pattern requires non-empty features list")
+        for sn in seed_names:
+            nid = feature_name_to_id.get(sn)
+            if not nid:
+                raise ThinIrMappingError(
+                    "RESOLVER_GAP", f"{name}: curve_pattern seed feature {sn!r} was not mapped to an earlier node")
+            mapped_ids.append(nid)
     eq = block.get("equal_spacing") is True
     node: dict[str, Any] = {
         "type": "curve_pattern",
@@ -1157,10 +1177,13 @@ def _curve_pattern_node(
     }
     spacing = block.get("spacing")
     if isinstance(spacing, (int, float)) and not isinstance(spacing, bool) and float(spacing) > 0:
-        node["spacing"] = float(spacing)
+        if not (eq and float(spacing) <= 1e-7):
+            node["spacing"] = float(spacing)
     elif not eq:
         raise ThinIrMappingError("RESOLVER_GAP", f"{name}: curve_pattern with equal_spacing=false requires positive spacing")
-    if len(mapped_ids) == 1:
+    if use_bodies:
+        node["bodies"] = mapped_bodies
+    elif len(mapped_ids) == 1:
         node["feature"] = mapped_ids[0]
     else:
         node["features"] = mapped_ids
@@ -2816,6 +2839,23 @@ def _sketch_node(feature: dict, node_id: str, read_sketch) -> dict:
     if not isinstance(segments, list) or not segments:
         raise ThinIrMappingError("RESOLVER_GAP", f"{name}: full sketch segments are required")
 
+    # Verify the actual frame normal against the named cardinal datum so legacy artifacts whose
+    # ReadSketchPlane snapped a slightly tilted wall (e.g. 0.3 deg) to Top/Front/Right Plane do not
+    # collapse into an axis-aligned datum plane.
+    datum_rejected_by_normal = False
+    if datum is not None and datum in _DATUM_AXIS_INDEX:
+        xd = frame["xdir"]
+        yd = frame["ydir"]
+        nx = xd[1] * yd[2] - xd[2] * yd[1]
+        ny = xd[2] * yd[0] - xd[0] * yd[2]
+        nz = xd[0] * yd[1] - xd[1] * yd[0]
+        nlen = math.sqrt(nx * nx + ny * ny + nz * nz)
+        if nlen > 1e-9:
+            n_vec = (nx / nlen, ny / nlen, nz / nlen)
+            if abs(n_vec[_DATUM_AXIS_INDEX[datum]]) < 0.999999:
+                datum = None
+                datum_rejected_by_normal = True
+
     if datum is not None:
         ref = {"datum": datum}
         if "offset" in plane:
@@ -2830,12 +2870,55 @@ def _sketch_node(feature: dict, node_id: str, read_sketch) -> dict:
                 "ydir": list(frame["ydir"]),
             }
         }
-    elif isinstance(plane.get("origin"), list) and len(plane["origin"]) == 3:
-        # v0.8.0: Non-axis-aligned planar face support from ReadSketchPlane -> face anchor + exact frame.
-        ref = {"face": {"near": list(plane["origin"])}}
     else:
-        raise ThinIrMappingError(
-            "RESOLVER_GAP", f"{name}: non-canonical sketch support {plane.get('ref')!r}")
+        # Non-axis-aligned planar face support:
+        # 1) Prefer exact face_anchor from IFace2.GetClosestPointOn (with kind='plane').
+        # 2) If a legacy artifact mis-labeled a tilted wall as a cardinal datum, project the 2D
+        #    sketch segment midpoint into world coords via frame (with kind='plane').
+        # 3) Otherwise preserve the legacy v0.8.0 {"face": {"near": plane["origin"]}} contract.
+        fa = plane.get("face_anchor")
+        if (
+            isinstance(fa, list)
+            and len(fa) == 3
+            and all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v)) for v in fa)
+        ):
+            ref = {"face": {"near": [float(fa[0]), float(fa[1]), float(fa[2])], "kind": "plane"}}
+        elif datum_rejected_by_normal:
+            us: list[float] = []
+            vs: list[float] = []
+            for seg in segments:
+                if not isinstance(seg, dict):
+                    continue
+                for uk, vk in (("x1", "y1"), ("x2", "y2"), ("cx", "cy"), ("x", "y")):
+                    uv = seg.get(uk)
+                    vv = seg.get(vk)
+                    if (
+                        isinstance(uv, (int, float)) and not isinstance(uv, bool) and math.isfinite(float(uv))
+                        and isinstance(vv, (int, float)) and not isinstance(vv, bool) and math.isfinite(float(vv))
+                    ):
+                        us.append(float(uv))
+                        vs.append(float(vv))
+            if us and vs:
+                u_mid = 0.5 * (min(us) + max(us))
+                v_mid = 0.5 * (min(vs) + max(vs))
+                fo = frame["origin"]
+                xd = frame["xdir"]
+                yd = frame["ydir"]
+                near_pt = [
+                    float(fo[0]) + u_mid * float(xd[0]) + v_mid * float(yd[0]),
+                    float(fo[1]) + u_mid * float(xd[1]) + v_mid * float(yd[1]),
+                    float(fo[2]) + u_mid * float(xd[2]) + v_mid * float(yd[2]),
+                ]
+            elif isinstance(plane.get("origin"), list) and len(plane["origin"]) == 3:
+                near_pt = [float(plane["origin"][0]), float(plane["origin"][1]), float(plane["origin"][2])]
+            else:
+                near_pt = [float(frame["origin"][0]), float(frame["origin"][1]), float(frame["origin"][2])]
+            ref = {"face": {"near": near_pt, "kind": "plane"}}
+        elif isinstance(plane.get("origin"), list) and len(plane["origin"]) == 3:
+            ref = {"face": {"near": list(plane["origin"])}}
+        else:
+            raise ThinIrMappingError(
+                "RESOLVER_GAP", f"{name}: non-canonical sketch support {plane.get('ref')!r}")
 
     profile = [_profile_primitive(segment, name) for segment in segments]
     node_out = {

@@ -199,6 +199,53 @@ class TestV0365JsonCompatAndP6M2Fixes(unittest.TestCase):
         self.assertEqual(cp_node["feature"], "n4")
         self.assertTrue(cp_node["tangent_to_curve"])
 
+        # Body-level CurvePattern (Belt3-27 曲线阵列2: body_pattern=True, body_names=['倒角4'])
+        cp_body = thin_ir_mapper._curve_pattern_node(
+            {"name": "曲线阵列2", "type": "CurvePattern"},
+            {
+                "count": 57,
+                "equal_spacing": True,
+                "spacing": 1e-8,
+                "flip": False,
+                "tangent_to_curve": True,
+                "offset_curve": True,
+                "geometry_pattern": False,
+                "curve": "草图1",
+                "body_pattern": True,
+                "body_count": 1,
+                "body_names": ["倒角4"],
+            },
+            {"草图1": "n1", "倒角4": "n11"},
+            lambda _nm: "n1",
+        )
+        self.assertEqual(cp_body["bodies"], ["n11"])
+        self.assertNotIn("feature", cp_body)
+        self.assertNotIn("features", cp_body)
+        self.assertNotIn("spacing", cp_body)
+        self.assertTrue(cp_body["tangent_to_curve"])
+        self.assertTrue(cp_body["offset_curve"])
+        sys.path.insert(0, str(REPO / "compiler" / "solidworks"))
+        from pycompiler import ir_schema as _ir_schema  # noqa: PLC0415
+        val_errs = _ir_schema.validate({
+            "schema_version": "0.8.0-mechdog-draft",
+            "units": "meters",
+            "nodes": [
+                {
+                    "id": "n1",
+                    "type": "sketch",
+                    "ref": {"datum": "front"},
+                    "frame": {"origin": [0.0, 0.0, 0.0], "xdir": [1.0, 0.0, 0.0], "ydir": [0.0, 1.0, 0.0]},
+                    "profile": [{"kind": "circle", "cx": 0.0, "cy": 0.0, "diameter": 0.02}],
+                },
+                {"id": "n11", "type": "extrude", "sketch": "n1", "operation": "boss", "end": "blind", "depth": 0.01, "reversed": False},
+                {"id": "n12", **cp_body},
+            ],
+        })
+        self.assertEqual(val_errs, [])
+        from pycompiler import lowering as _lowering  # noqa: PLC0415
+        ops = _lowering.lower_curve_pattern(cp_body, "草图1", body_names=["倒角4"])
+        self.assertEqual(json.loads(ops[0].params["bodies_json"]), ["倒角4"])
+
         # Layer 1 export must still fail closed honestly on tangent_to_curve=True
         g = {
             "schema_version": "0.8.0-mechdog-draft",
@@ -322,6 +369,56 @@ class TestV0365JsonCompatAndP6M2Fixes(unittest.TestCase):
         self.assertIn("face_closest_point_off_origin", asm_src)
         self.assertIn('ej["origin_geom_verified"] = true;', asm_src)
         self.assertIn("SWEEP_PROFILE_OFF_PATH", feat_src)
+        self.assertIn("PrincipalAxisStrict(nx, ny, nz)", analyze_src)
+        self.assertIn("const double near1 = 0.999999, near0 = 1e-4;", analyze_src)
+        self.assertIn('pj["face_anchor"] = new JArray', analyze_src)
+
+    def test_tilted_plane_0p3_deg_does_not_collapse_to_top_datum(self):
+        tilted_frame = {
+            "origin": [0.001135541, -0.217315993, 0.0],
+            "xdir": [0.99998634842, 0.005225224689, 0.0],
+            "ydir": [0.0, 0.0, -1.0],
+        }
+        segs = [
+            {"kind": "line", "x1": 0.23316803, "y1": -0.04, "x2": 0.24816803, "y2": -0.04},
+            {"kind": "line", "x1": 0.23316803, "y1": 0.04, "x2": 0.24816803, "y2": 0.04},
+        ]
+        # 1) Legacy artifact mis-labeled "Top Plane" with face_anchor -> uses ref.face.near == face_anchor
+        detail_fa = {
+            "plane": {
+                "ref": "Top Plane",
+                "offset": -0.217316,
+                "support_kind": "face",
+                "face_anchor": [0.340141, -0.215545, 0.0],
+                "frame": tilted_frame,
+            },
+            "sketch": {"segments": segs},
+        }
+        n_fa = thin_ir_mapper._sketch_node({"name": "Sketch3"}, "n3", lambda _nm: detail_fa)
+        self.assertNotIn("datum", n_fa["ref"])
+        self.assertEqual(n_fa["ref"], {"face": {"near": [0.340141, -0.215545, 0.0], "kind": "plane"}})
+
+        # 2) Without face_anchor -> projects 2D sketch midpoint through frame onto the tilted face
+        detail_mid = {
+            "plane": {"ref": "Top Plane", "offset": -0.217316, "frame": tilted_frame},
+            "sketch": {"segments": segs},
+        }
+        n_mid = thin_ir_mapper._sketch_node({"name": "Sketch3"}, "n3", lambda _nm: detail_mid)
+        self.assertNotIn("datum", n_mid["ref"])
+        self.assertEqual(n_mid["ref"]["face"]["kind"], "plane")
+        near = n_mid["ref"]["face"]["near"]
+        self.assertAlmostEqual(near[0], 0.001135541 + 0.24066803 * 0.99998634842, places=6)
+        self.assertAlmostEqual(near[1], -0.217315993 + 0.24066803 * 0.005225224689, places=6)
+        self.assertAlmostEqual(near[2], 0.0, places=6)
+
+        # 3) Tilted ref_plane still emits ref.plane
+        detail_rp = {
+            "plane": {"ref": "Top Plane", "support_kind": "ref_plane", "frame": tilted_frame},
+            "sketch": {"segments": segs},
+        }
+        n_rp = thin_ir_mapper._sketch_node({"name": "Sketch3"}, "n3", lambda _nm: detail_rp)
+        self.assertIn("plane", n_rp["ref"])
+        self.assertNotIn("face", n_rp["ref"])
 
 
 if __name__ == "__main__":

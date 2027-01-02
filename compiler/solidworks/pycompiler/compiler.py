@@ -2925,7 +2925,10 @@ def _plan_node(port, node, state_version, node_features, rec=None, component_ent
                     raise FeatureError("curve_pattern seed '%s' has no recorded runtime feature name" % fid,
                                        code="NODE_FEATURE_UNAVAILABLE", node_id=node.get("id"))
                 feature_names.append(nm)
-        return lowering.lower_curve_pattern(node, curve_name, feature_names)
+        body_names = None
+        if node.get("bodies") is not None:
+            body_names = [node_features.get(bid, bid) for bid in node["bodies"]]
+        return lowering.lower_curve_pattern(node, curve_name, feature_names, body_names=body_names)
     if ntype == "shell":
         raw_rf = node.get("remove_faces") or []
         resolved_rf = []

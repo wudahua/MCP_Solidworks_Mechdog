@@ -1063,7 +1063,7 @@ def lower_hem(node, edge_indices):
                "hem (%s) on %d edge(s)" % (params["hem_type"], len(edge_indices)))]
 
 
-def lower_curve_pattern(node, curve_name, feature_names=None):
+def lower_curve_pattern(node, curve_name, feature_names=None, body_names=None):
     """curve_pattern -> ONE create_pattern(curve)."""
     params = {
         "pattern_type": "curve",
@@ -1074,7 +1074,7 @@ def lower_curve_pattern(node, curve_name, feature_names=None):
     if node.get("spacing") is not None:
         params["spacing"] = float(node["spacing"])
     if node.get("bodies") is not None:
-        params["bodies_json"] = json.dumps(node["bodies"])
+        params["bodies_json"] = json.dumps(body_names if body_names is not None else node["bodies"])
     elif node.get("features") is not None:
         params["features_json"] = json.dumps(feature_names or [])
     else:

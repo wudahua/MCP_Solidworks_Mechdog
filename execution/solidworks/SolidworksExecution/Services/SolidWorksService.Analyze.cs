@@ -6590,7 +6590,7 @@ namespace SolidworksExecution.Services
                     ["ydir"] = new JArray { R6(yx), R6(yy), R6(yz) },
                 };
                 if (frameRepaired) pj["frame_repaired"] = true;
-                string axisName = PrincipalAxis(nx, ny, nz);
+                string axisName = PrincipalAxisStrict(nx, ny, nz);
                 string refName = DefaultPlaneForAxis(axisName);
                 if (refName != null)
                 {
@@ -6628,12 +6628,50 @@ namespace SolidworksExecution.Services
                         if (refEntObj is IFeature refFeat && !string.IsNullOrEmpty(refFeat.Name))
                             pj["support_name"] = refFeat.Name;
                     }
-                    else if (refEntType == 2) pj["support_kind"] = "face";
+                    else if (refEntType == 2)
+                    {
+                        pj["support_kind"] = "face";
+                        if (refEntObj is IFace2 rf)
+                        {
+                            try
+                            {
+                                double[] box = rf.GetBox() as double[];
+                                if (box != null && box.Length >= 6)
+                                {
+                                    double cx = 0.5 * (box[0] + box[3]);
+                                    double cy = 0.5 * (box[1] + box[4]);
+                                    double cz = 0.5 * (box[2] + box[5]);
+                                    double[] cp = rf.GetClosestPointOn(cx, cy, cz) as double[];
+                                    if (cp != null && cp.Length >= 3
+                                        && !double.IsNaN(cp[0]) && !double.IsInfinity(cp[0])
+                                        && !double.IsNaN(cp[1]) && !double.IsInfinity(cp[1])
+                                        && !double.IsNaN(cp[2]) && !double.IsInfinity(cp[2]))
+                                    {
+                                        pj["face_anchor"] = new JArray { R6(cp[0]), R6(cp[1]), R6(cp[2]) };
+                                    }
+                                }
+                            }
+                            catch { }
+                        }
+                    }
                 }
                 catch { }
                 return pj;
             }
             catch { return null; }
+        }
+
+        // Strict principal-axis classification for sketch plane support: only true cardinal planes
+        // within ~0.006 deg snap to Front/Top/Right Plane so slightly tilted walls (e.g. 0.3 deg) keep
+        // their explicit tilted frame/face support.
+        private static string PrincipalAxisStrict(double x, double y, double z)
+        {
+            double ax = Math.Abs(x), ay = Math.Abs(y), az = Math.Abs(z);
+            const double near1 = 0.999999, near0 = 1e-4;
+            if (az >= near1 && ax <= near0 && ay <= near0) return "Z";
+            if (ay >= near1 && ax <= near0 && az <= near0) return "Y";
+            if (ax >= near1 && ay <= near0 && az <= near0) return "X";
+            return null;
         }
 
         // Map an (approximately) axis-aligned unit vector to its principal axis "X"/"Y"/"Z", else null.
