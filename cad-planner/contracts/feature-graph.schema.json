@@ -47,6 +47,7 @@
   "covered_subset": {
     "_note": "The subset pycompiler compiles today (key renamed from v05_covered_subset at 0.7.0 — the version lives in _meta, not the key). Outside it the compiler rejects the graph at structural-validation time (no silent gaps). Superset of the v0-exp subset (box+hole fixture still compiles unchanged). CONTRACT (0.7.1, audit-A1): every ARRAY in this block is machine-diffed against the matching frozenset in compiler/solidworks/pycompiler/ir_schema.py by pycompiler/tests/test_ir_schema_contract.py — both directions, exact set equality. Adding a token on one side alone FAILS CI. The prose keys (_note, datum_offset, assumptions) are deliberately NOT contract; per-param types/ranges live in ir_schema.py code and are exercised by the pycompiler suite, not by string-parsing this file.",
     "node_types": [
+      "base_brep",
       "box",
       "chamfer",
       "circular_pattern",
@@ -231,6 +232,7 @@
       "circle"
     ],
     "body_producers": [
+      "base_brep",
       "box",
       "extrude",
       "move_copy_body",
@@ -261,6 +263,7 @@
       "var_fillet"
     ],
     "feature_producers": [
+      "base_brep",
       "belt_chain",
       "box",
       "chamfer",
@@ -332,6 +335,14 @@
   },
   "feature_types": {
     "_note": "Profile and operation are SEPARATED on purpose (avoids combinatorial type explosion like 'extruded_circle' + 'extruded_rectangle' + 'revolved_circle'...). Key renamed from feature_types_v05 at 0.7.0 — the version lives in _meta.",
+    "base_brep": {
+      "description": "Semi-parametric hybrid STEP base node (CrossCAD-IR Profile 1.5, transfer_tier='hybrid_brep'). Must appear at nodes[0]; imports a verified local STEP blank via open_document/LoadFile4 before downstream live parametric features.",
+      "step_file": "string — safe package-relative path to .step/.stp file",
+      "step_sha256": "string — 64-character lowercase hex SHA-256 digest of step_file",
+      "step_units": "string — 'meters' | 'millimeters'",
+      "body_count": "integer >= 1 (optional — verified after import)",
+      "frame_anchor": "object (optional — {origin, xdir, ydir})"
+    },
     "box": {
       "description": "Rectangular boss convenience node — a single IR node that the compiler lowers to many tool calls (create_sketch on the datum + a centred rectangle + a boss extrude). The clearest demonstration of one feature -> many ops.",
       "ref": "datum (the base plane the box is built on; default 'top')",

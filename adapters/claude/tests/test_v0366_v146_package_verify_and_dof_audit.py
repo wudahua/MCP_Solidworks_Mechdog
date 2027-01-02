@@ -100,7 +100,7 @@ class TestV0366V146PackageVerifyAndDofAudit(unittest.TestCase):
         self.assertTrue(callable(getattr(crosscad_ir, "verify_package", None)))
         self.assertTrue(callable(getattr(crosscad_ir, "audit_assembly_dof", None)))
         req = (REPO / "requirements.txt").read_text(encoding="utf-8")
-        self.assertIn("CrossCAD-IR@v1.4.6", req)
+        self.assertIn("CrossCAD-IR.git@0cb6515bfc054290b5e79dcd9318bb594b6570cf", req)
 
     def test_single_part_package_passes_strict_verify_package(self):
         plate = _plate_ir()

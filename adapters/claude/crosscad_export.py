@@ -78,6 +78,9 @@ _FALLBACK_PROFILES["1.3"] = _FALLBACK_PROFILES["1.2"] | {
 _FALLBACK_PROFILES["1.4"] = _FALLBACK_PROFILES["1.3"] | {
     "cosmetic_thread",
 }
+_FALLBACK_PROFILES["1.5"] = _FALLBACK_PROFILES["1.4"] | {
+    "base_brep",
+}
 
 _CANONICAL_FRAMES: dict[str, tuple[list[float], list[float], list[float]]] = {
     # (xdir, ydir, normal_axis)
@@ -1164,7 +1167,7 @@ def tighten_ir_to_profile(
     strict_intent: bool = True,
 ) -> dict[str, Any]:
     """Tighten a SolidWorks Layer 0 Feature Graph IR to a validated CrossCAD-IR Layer 1 graph."""
-    if profile not in ("1.0", "1.1", "1.2", "1.3", "1.4"):
+    if profile not in ("1.0", "1.1", "1.2", "1.3", "1.4", "1.5"):
         raise ValueError(f"Unsupported target CrossCAD-IR profile: {profile!r}")
     if not isinstance(graph, dict) or not isinstance(graph.get("nodes"), list):
         return {
@@ -1424,7 +1427,7 @@ def tighten_ir_to_profile(
                     })
 
         # 5e2) surface_revolve (v1.3/v1.4 PR #49 errata): require explicit non-degenerate 2D axis
-        elif ntype == "surface_revolve" and profile in ("1.3", "1.4"):
+        elif ntype == "surface_revolve" and profile in ("1.3", "1.4", "1.5"):
             ax = node.get("axis")
             ax_ok = (
                 isinstance(ax, dict)
@@ -1470,7 +1473,7 @@ def tighten_ir_to_profile(
                 else:
                     node["reversed"] = bool(node.pop("reverse"))
             node["reversed"] = bool(node.get("reversed", False))
-            if profile in ("1.3", "1.4"):
+            if profile in ("1.3", "1.4", "1.5"):
                 if node.get("closed") is True:
                     gaps.append({
                         "code": "CROSSCAD_PROFILE_INVALID",
@@ -1530,7 +1533,7 @@ def tighten_ir_to_profile(
                     })
 
         # 5e3b) draft Layer 0 -> Layer 1 (v1.3 / v1.4 RFC-001 canonical fields)
-        elif ntype == "draft" and profile in ("1.3", "1.4"):
+        elif ntype == "draft" and profile in ("1.3", "1.4", "1.5"):
             if "neutral_plane" not in node and isinstance(node.get("plane"), str):
                 p_low = node["plane"].strip().lower()
                 d_map = {"front plane": "front", "top plane": "top", "right plane": "right", "front": "front", "top": "top", "right": "right"}
@@ -1573,7 +1576,7 @@ def tighten_ir_to_profile(
                 if all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in tf):
                     node["transform"] = [float(v) for v in tf] + [1.0]
 
-        elif ntype == "cosmetic_thread" and profile == "1.4":
+        elif ntype == "cosmetic_thread" and profile in ("1.4", "1.5"):
             if isinstance(node.get("start_face_index"), int) and "start_face" not in node and faces_by_i:
                 sfinfo = faces_by_i.get(node["start_face_index"])
                 sanc = _face_anchor_from_info(sfinfo) if sfinfo else None
@@ -1595,7 +1598,7 @@ def tighten_ir_to_profile(
                     "message": "Profile 1.4 blind cosmetic_thread requires explicit start_face anchor.",
                 })
 
-        elif ntype == "hole" and profile == "1.4":
+        elif ntype == "hole" and profile in ("1.4", "1.5"):
             has_pt = node.get("point") is not None
             has_pts = node.get("points") is not None
             if has_pt and has_pts:
@@ -1630,7 +1633,7 @@ def tighten_ir_to_profile(
 
         # 5f) extrude: fail-closed uncalibrated submodes & convert canonical_datum flipped frames -> sketch_frame
         elif ntype == "extrude":
-            if node.get("flip_side_to_cut") is True:
+            if node.get("flip_side_to_cut") is True and profile != "1.5":
                 gaps.append({
                     "code": "GAP_UNSUPPORTED_SUBMODE",
                     "node_id": nid,
@@ -1715,7 +1718,7 @@ def tighten_ir_to_profile(
         _check_forbidden_topo(node, f"nodes.{nid}", nid, gaps)
 
     # 5g) Profile 1.4 best-effort associativity recovery (driving_radius & sketch.ref.attach)
-    if profile == "1.4" and artifact is not None:
+    if profile in ("1.4", "1.5") and artifact is not None:
         _recover_v14_sketch_associativity(kept_nodes, artifact)
 
     # 6) Graph-level declarations (strip known harmless SW Layer-0 root vendor metadata)
@@ -1728,7 +1731,7 @@ def tighten_ir_to_profile(
                      "extensions_used", "extensions_required", "document_type"):
             out_graph[k] = v
     out_graph["schema_version"] = f"crosscad-ir/{profile}"
-    if profile == "1.4":
+    if profile in ("1.4", "1.5"):
         out_graph["profile_version"] = "1.4.0"
     out_graph["units"] = "meters"
     out_graph["source_cad"] = "solidworks"

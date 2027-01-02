@@ -266,7 +266,7 @@ class TestServerParamForwardingAndSurface(unittest.TestCase):
         self.assertIn("DIMENSION_DRIVEN", ft)
         self.assertIn("INVALID_DIMENSION_VALUE", ft)
         self.assertIn("CollectErrorFeatures", ft)
-        self.assertIn("CrossCAD-IR@v1.4.6", req)
+        self.assertIn("CrossCAD-IR.git@0cb6515bfc054290b5e79dcd9318bb594b6570cf", req)
 
     def test_sheet_metal_cut_basis_and_body_lineage_fallback(self):
         ft_path = os.path.join(_REPO_ROOT, "execution", "solidworks", "SolidworksExecution", "Services", "SolidWorksService.Features.cs")

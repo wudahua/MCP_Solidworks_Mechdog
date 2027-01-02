@@ -25,17 +25,17 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt pytest
 
-      - name: Run full offline gate (79 checks incl. single-process pytest)
+      - name: Run full offline gate (80 checks incl. single-process pytest)
         run: python scripts/crosscad_offline_gate.py --json-out $env:RUNNER_TEMP\offline_gate_report.json
 
       - name: Checkout CrossCAD-IR fixtures
         uses: actions/checkout@v4
         with:
           repository: wudahua/CrossCAD-IR
-          ref: v1.4.6
+          ref: 0cb6515bfc054290b5e79dcd9318bb594b6570cf
           path: _crosscad_ir_repo
 
-      - name: Run CrossCAD-IR L1 conformance (SW adapter, 58/58)
+      - name: Run CrossCAD-IR L1 conformance (SW adapter, 70/70)
         run: |
           $env:PYTHONPATH = "${{ github.workspace }}"
           Push-Location _crosscad_ir_repo

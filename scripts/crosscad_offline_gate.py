@@ -329,6 +329,10 @@ COMMANDS: list[tuple[str, list[str]]] = [
         [str(ROOT / "adapters/claude/tests/test_v0367_feedback_fixes.py")],
     ),
     (
+        "v15_profile_stage3",
+        [str(ROOT / "adapters/claude/tests/test_v15_profile_stage3.py")],
+    ),
+    (
         "v0368_belt3_dangling_pkg_and_axis_point",
         [str(ROOT / "adapters/claude/tests/test_v0368_belt3_dangling_pkg_and_axis_point.py")],
     ),

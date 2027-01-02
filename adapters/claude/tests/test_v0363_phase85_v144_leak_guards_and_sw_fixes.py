@@ -114,7 +114,7 @@ class TestV0363Phase85V144AndSwFixes(unittest.TestCase):
     def test_v144_version_and_requirements_locked(self):
         self.assertEqual(crosscad_ir.__version__, "1.4.6")
         req = (REPO / "requirements.txt").read_text(encoding="utf-8")
-        self.assertIn("CrossCAD-IR@v1.4.6", req)
+        self.assertIn("CrossCAD-IR.git@0cb6515bfc054290b5e79dcd9318bb594b6570cf", req)
 
     def test_strip_known_sw_vendor_fields_and_reject_unknown_vendor_field(self):
         g = {

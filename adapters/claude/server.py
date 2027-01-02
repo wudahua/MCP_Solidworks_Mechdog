@@ -4462,6 +4462,9 @@ def _load_graph_input(graph: str = "", graph_file: str = "", base_dir: str = "")
             graph_obj, resolved_base or detected_pkg_root,
             pkg_root=detected_pkg_root, explicit_base=explicit_base,
         )
+        if not graph_obj.get("_package_dir"):
+            graph_obj = dict(graph_obj)
+            graph_obj["_package_dir"] = resolved_base or detected_pkg_root
     return graph_obj, ""
 
 
@@ -8048,18 +8051,20 @@ def _run_graph(graph_obj, fresh_document, *, close_previous: bool = False,
         fresh_document = False
     if fresh_document:
         # The graph type picks the document: an assembly graph (component/mate nodes) needs an
-        # assembly, a part graph a part.
+        # assembly, a part graph a part. Hybrid base_brep graphs open their STEP blank at nodes[0].
         nodes = graph_obj.get("nodes") or [] if isinstance(graph_obj, dict) else []
-        is_assembly_graph = any(isinstance(n, dict) and n.get("type") in ("component", "mate")
-                                for n in nodes)
-        new_tool = "open_new_assembly" if is_assembly_graph else "open_new_part"
-        open_params = {"close_previous": True} if close_previous else {}
-        opened = _call_raw(new_tool, open_params)
-        if opened.get("status") != "COMPLETED":
-            err = opened.get("error") or {}
-            return (f"FAILED | {new_tool.upper()}_FAILED | {err.get('code')}: {err.get('message')}",
-                    False, _state_version)
-        opened_doc_title = (opened.get("cadState") or {}).get("activeDocument")
+        starts_with_base_brep = bool(nodes and isinstance(nodes[0], dict) and nodes[0].get("type") == "base_brep")
+        if not starts_with_base_brep:
+            is_assembly_graph = any(isinstance(n, dict) and n.get("type") in ("component", "mate")
+                                    for n in nodes)
+            new_tool = "open_new_assembly" if is_assembly_graph else "open_new_part"
+            open_params = {"close_previous": True} if close_previous else {}
+            opened = _call_raw(new_tool, open_params)
+            if opened.get("status") != "COMPLETED":
+                err = opened.get("error") or {}
+                return (f"FAILED | {new_tool.upper()}_FAILED | {err.get('code')}: {err.get('message')}",
+                        False, _state_version)
+            opened_doc_title = (opened.get("cadState") or {}).get("activeDocument")
 
     # Lazy import: a missing compiler tree degrades to a clean tool error instead of killing the
     # whole MCP server at startup.
