@@ -22,12 +22,10 @@ class AssemblyWriteContractTests(unittest.TestCase):
             {"components_json", "components_file"})
         self.assertEqual(
             set(tools["set_component_transform"].input_schema["properties"]),
-            {"component_name", "transform_json"})
+            {"component_name", "transform_json", "rebuild", "transforms_json"})
         self.assertEqual(
             set(tools["set_component_fixed"].input_schema["properties"]),
-            {"component_name", "fixed"})
-        self.assertEqual(tools["set_component_fixed"].input_schema["required"],
-                         ["component_name", "fixed"])
+            {"component_name", "fixed", "rebuild", "components_json"})
 
     def test_adapter_routes_each_tool_without_rewriting_payloads(self):
         original = server._call
@@ -42,6 +40,7 @@ class AssemblyWriteContractTests(unittest.TestCase):
         self.assertEqual([c.args[0] for c in call.call_args_list], [
             "insert_components", "set_component_transform", "set_component_fixed"])
         self.assertIs(call.call_args_list[2].args[1]["fixed"], False)
+        self.assertIs(call.call_args_list[2].args[1]["rebuild"], True)
 
     def test_csharp_uses_addcomponents3_and_explicit_transform_conversion(self):
         path = os.path.join(

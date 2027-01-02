@@ -6160,12 +6160,17 @@ namespace SolidworksExecution.Services
 
                 var featureMgr = modelDoc.FeatureManager;
                 IFeature feature = null;
+                JObject prePatternSummary = (patternType == "linear" || patternType == "circular" || patternType == "curve")
+                    ? BuildBodySummary(modelDoc)
+                    : null;
+                int patternCount = 0;
 
                 if (patternType == "linear")
                 {
                     string direction = (p?.Value<string>("direction") ?? "X").ToUpperInvariant();
                     double spacing = p?.Value<double?>("spacing") ?? 0.01;
                     int count = p?.Value<int?>("count") ?? 2;
+                    patternCount = count;
                     int count2 = p?.Value<int?>("count2") ?? 1;
                     double spacing2 = p?.Value<double?>("spacing2") ?? 0.01;
                     bool flip = p?.Value<bool?>("flip") ?? false;
@@ -6420,6 +6425,7 @@ namespace SolidworksExecution.Services
                             "curve pattern requires curve_name (sketch or curve feature name, e.g. 'Sketch2').");
 
                     int count = p?.Value<int?>("count") ?? 4;
+                    patternCount = count;
                     double spacing = p?.Value<double?>("spacing") ?? 0.01;
                     bool equalSpacing = p?.Value<bool?>("equal_spacing") ?? false;
                     bool flip = p?.Value<bool?>("flip") ?? false;
@@ -6519,6 +6525,7 @@ namespace SolidworksExecution.Services
                 {
                     string axisName = p?.Value<string>("axis_name");
                     int count = p?.Value<int?>("count") ?? 4;
+                    patternCount = count;
                     double angleDeg = p?.Value<double?>("angle") ?? 90.0;
                     double angleRad = angleDeg * Math.PI / 180.0;
                     // equal_spacing=true (default): angle = TOTAL angle spread across all instances (pass
@@ -6606,6 +6613,7 @@ namespace SolidworksExecution.Services
                         $"Pattern feature creation returned null. Verify seed feature and direction/axis are valid.");
 
                 // v0.2.7 (#9) / v0.2.8: optional skip_instances (JSON array of 1-based instance indices) for linear/circular/curve patterns.
+                int skippedCount = 0;
                 string skipJson = p?.Value<string>("skip_instances");
                 if (!string.IsNullOrWhiteSpace(skipJson) && skipJson.Trim() != "[]"
                     && (patternType == "linear" || patternType == "circular" || patternType == "curve"))
@@ -6679,6 +6687,56 @@ namespace SolidworksExecution.Services
                                 $"Pattern '{feature.Name}' created, but applying skip_instances={skipJson} via ModifyDefinition returned false.",
                                 stage: "skip_instances");
                         modelDoc.EditRebuild3();
+                        skippedCount = skipIdx.Length;
+                    }
+                }
+
+                // v0.36.7 (fail-closed): Detect silent zero-instance shell patterns (e.g. disjoint
+                // feature-level mark=4 patterns in empty space on SW2024/SW2026) and roll back.
+                JObject postPatternSummary = BuildBodySummary(modelDoc);
+                int effectiveCount = patternCount - skippedCount;
+                if ((patternType == "linear" || patternType == "circular" || patternType == "curve")
+                    && effectiveCount > 1
+                    && prePatternSummary != null
+                    && postPatternSummary != null)
+                {
+                    int preBodies = prePatternSummary.Value<int?>("body_count") ?? -1;
+                    int postBodies = postPatternSummary.Value<int?>("body_count") ?? -1;
+                    int preSheets = prePatternSummary.Value<int?>("surface_body_count") ?? -1;
+                    int postSheets = postPatternSummary.Value<int?>("surface_body_count") ?? -1;
+                    int preFaces = prePatternSummary.Value<int?>("faces") ?? -1;
+                    int postFaces = postPatternSummary.Value<int?>("faces") ?? -1;
+                    int preEdges = prePatternSummary.Value<int?>("edges") ?? -1;
+                    int postEdges = postPatternSummary.Value<int?>("edges") ?? -1;
+                    double preVol = prePatternSummary.Value<double?>("volume") ?? 0.0;
+                    double postVol = postPatternSummary.Value<double?>("volume") ?? 0.0;
+                    double preArea = prePatternSummary.Value<double?>("surface_area") ?? 0.0;
+                    double postArea = postPatternSummary.Value<double?>("surface_area") ?? 0.0;
+                    bool geomUnchanged =
+                        preBodies >= 0 && preBodies == postBodies
+                        && preSheets == postSheets
+                        && preFaces == postFaces
+                        && preEdges == postEdges
+                        && Math.Abs(preVol - postVol) <= 1e-15
+                        && Math.Abs(preArea - postArea) <= 1e-15;
+                    if (geomUnchanged)
+                    {
+                        string patName = feature.Name;
+                        int patErrCode = 0;
+                        bool patIsWarn = false;
+                        try { patErrCode = feature.GetErrorCode2(out patIsWarn); } catch { }
+                        try
+                        {
+                            modelDoc.ClearSelection2(true);
+                            if (feature.Select2(false, 0))
+                                modelDoc.Extension.DeleteSelection2((int)swDeleteSelectionOptions_e.swDelete_Absorbed);
+                            modelDoc.EditRebuild3();
+                        }
+                        catch { }
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "PATTERN_NO_INSTANCES",
+                            $"Pattern '{patName}' produced 0 effective geometry instances (count={patternCount}, skipped={skippedCount}, error_code={patErrCode}, is_warning={patIsWarn}) and was rolled back. In SolidWorks, feature-level patterns (feature_name/features_json at mark=4) cannot create disjoint bodies in empty space — merge the seed feature onto a shared base body, or use bodies_json (body-level pattern at mark=256) for disjoint copies.",
+                            stage: "verify_geometry");
                     }
                 }
 
@@ -6698,7 +6756,7 @@ namespace SolidworksExecution.Services
                         Dimensions = new List<string>()
                     },
                     // In-band body summary so the caller can verify the pattern without a separate analyze.
-                    ResultGeometry = BuildBodySummary(modelDoc),
+                    ResultGeometry = postPatternSummary,
                     Error = null
                 };
 

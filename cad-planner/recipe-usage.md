@@ -300,9 +300,8 @@ separately).
     `subassembly_graph` / `subassembly_artifact` (+ optional `save_as`). Repeated identical
     subassemblies are automatically deduplicated by content hash and built once bottom-up.
   - **Suppressed components** remain a recorded `VOCABULARY_GAP` — stop (C5).
-- **`mate` node — type/alignment/value verbatim from the ENUMS (C7):** the reader maps
-  `swMateType_e`/`swMateAlign_e` to canonical strings (locale-proof); NEVER derive type or
-  alignment from resulting positions, and never touch display names. `value` for distance
+- **`mate` node — type/alignment/value verbatim from the ENUMS (C7), except `coincident`/`concentric` alignment:** the reader maps
+  `swMateType_e`/`swMateAlign_e` to canonical strings (locale-proof); NEVER derive type from resulting positions, and never touch display names. **Warning (`SW-M1`):** `analyze_assembly(mates).alignment` on `coincident`/`concentric` is a readback sign convention influenced by face/cylinder axis orientation — feeding `aligned`/`anti_aligned` verbatim into `AddMate5` on pre-placed assemblies can flip components to another solver branch! Always use **`alignment: "closest"`** for `coincident`/`concentric` when components are inserted at target transforms (keep explicit `alignment`/`flip` on `distance`/`angle`). Note: SolidWorks `MateBeltDim` (mate type 10) is reported as `type: "gear"` with `derived_from: "belt"`. `value` for distance
   (meters) / angle (radians) mates comes from the mate's own dimension (SI). A mate type outside
   the covered slice (coincident / concentric / perpendicular / parallel / tangent / distance /
   angle / lock / width / gear) is a `VOCABULARY_GAP`, stop (C5). Assembly-level `belt_chain`

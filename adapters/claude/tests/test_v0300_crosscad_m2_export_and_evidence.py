@@ -198,8 +198,13 @@ class TestV0300CrossCadM2ExportAndEvidence(unittest.TestCase):
         self.assertIn("UNSUPPORTED_SCHEMA_VERSION", bad_res["codes"])
 
         cc_root = pathlib.Path(r"D:\CrossCAD-IR\CrossCAD-IR")
-        if not (cc_root / "conformance" / "manifest.json").is_file():
+        manifest_path = cc_root / "conformance" / "manifest.json"
+        if not manifest_path.is_file():
             self.skipTest("local D:\\CrossCAD-IR\\CrossCAD-IR not present")
+        # Inspect installed crosscad-ir version before prepending cc_root so
+        # v1.5 draft fixtures in a newer local checkout don't break v1.4.x lock.
+        import crosscad_ir as _installed_ir
+        installed_ir_ver = str(getattr(_installed_ir, "__version__", ""))
         prev_cwd = os.getcwd()
         prev_pypath = os.environ.get("PYTHONPATH")
         cc_src = str(cc_root)
@@ -211,12 +216,31 @@ class TestV0300CrossCadM2ExportAndEvidence(unittest.TestCase):
         adapter_script = REPO / "adapters" / "claude" / "crosscad_adapter.py"
         try:
             os.chdir(str(cc_root))
-            rep = cc_conf.run_conformance(
-                level="L1",
-                cad="sw",
-                manifest_path=cc_root / "conformance" / "manifest.json",
-                adapter_cmd=f'"{sys.executable}" "{adapter_script}"',
-            )
+            manifest_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+            fixtures = manifest_data.get("fixtures", [])
+            has_v15 = any(str(f.get("id", "")).startswith(("v15_", "invalid_v15_")) for f in fixtures)
+            if installed_ir_ver.startswith("1.4.") and has_v15:
+                filtered = dict(manifest_data)
+                filtered["fixtures"] = [
+                    f for f in fixtures
+                    if not str(f.get("id", "")).startswith(("v15_", "invalid_v15_"))
+                ]
+                with tempfile.TemporaryDirectory() as td:
+                    tmp_manifest = pathlib.Path(td) / "manifest_v14.json"
+                    tmp_manifest.write_text(json.dumps(filtered, ensure_ascii=False, indent=2), encoding="utf-8")
+                    rep = cc_conf.run_conformance(
+                        level="L1",
+                        cad="sw",
+                        manifest_path=tmp_manifest,
+                        adapter_cmd=f'"{sys.executable}" "{adapter_script}"',
+                    )
+            else:
+                rep = cc_conf.run_conformance(
+                    level="L1",
+                    cad="sw",
+                    manifest_path=manifest_path,
+                    adapter_cmd=f'"{sys.executable}" "{adapter_script}"',
+                )
         finally:
             os.chdir(prev_cwd)
             if prev_pypath is None:
@@ -224,7 +248,7 @@ class TestV0300CrossCadM2ExportAndEvidence(unittest.TestCase):
             else:
                 os.environ["PYTHONPATH"] = prev_pypath
         self.assertTrue(rep["ok"], rep)
-        self.assertGreaterEqual(rep["passed"], 7)
+        self.assertGreaterEqual(rep["passed"], 58)
 
     def test_sw09_evidence_payload_and_verifier_roundtrip(self):
         cc_root = pathlib.Path(r"D:\CrossCAD-IR\CrossCAD-IR")

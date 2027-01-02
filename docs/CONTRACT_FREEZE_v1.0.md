@@ -1,7 +1,7 @@
 # MCP_Solidworks_Mechdog v1.0 契约冻结清单
 
-> 基线版本：`v0.36.6`（2027-01-02，面向 `v1.0.0` 正式冻结）  
-> 权威校验源：`execution/solidworks/contracts/tool-schemas.json`、`adapters/claude/server.py`、`compiler/solidworks/pycompiler/ir_schema.py`（受 `test_schema_contract.py` 与 78 项离线门禁 + CrossCAD-IR L1 `58/58` 强制守护）
+> 基线版本：`v0.36.7`（2027-01-02，面向 `v1.0.0` 正式冻结）  
+> 权威校验源：`execution/solidworks/contracts/tool-schemas.json`、`adapters/claude/server.py`、`compiler/solidworks/pycompiler/ir_schema.py`（受 `test_schema_contract.py` 与 79 项离线门禁 + CrossCAD-IR L1 `58/58` 强制守护）
 
 ---
 
@@ -128,4 +128,4 @@
 2. **Minor（`1.x.0`）**：允许新增可选参数、新增工具、新增 IR 节点或扩展词表，保持向后兼容。
 3. **弃用周期（Deprecation Policy）**：任何待移除或重命名的公开工具/参数/字段，必须先标记 `deprecated` 并在 `CHANGELOG`/工具描述中说明替代项，**至少保留 1 个完整 minor 版本周期**后方可在下一个 Major（`2.0.0`）移除。
 4. **Major（`2.0.0`）**：仅在发生不兼容的 Schema、工具签名或协议重构时递增。
-5. **契约守护**：所有公开工具、资源、模板与 IR 词表变更必须同步更新 `execution/solidworks/contracts/tool-schemas.json` 并通过 `test_schema_contract.py` 与 `scripts/crosscad_offline_gate.py`（78/78，含 CrossCAD-IR L1 `58/58`）。
+5. **契约守护**：所有公开工具、资源、模板与 IR 词表变更必须同步更新 `execution/solidworks/contracts/tool-schemas.json` 并通过 `test_schema_contract.py` 与 `scripts/crosscad_offline_gate.py`（79/79，含 CrossCAD-IR L1 `58/58`）。

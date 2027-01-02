@@ -675,6 +675,39 @@ namespace SolidworksExecution.Services
             return axis;
         }
 
+        private static JArray McpTransformFromNative(double[] n)
+        {
+            return new JArray(
+                Math.Round(n[0], 9), Math.Round(n[3], 9), Math.Round(n[6], 9),
+                Math.Round(n[1], 9), Math.Round(n[4], 9), Math.Round(n[7], 9),
+                Math.Round(n[2], 9), Math.Round(n[5], 9), Math.Round(n[8], 9),
+                Math.Round(n[9], 9), Math.Round(n[10], 9), Math.Round(n[11], 9),
+                Math.Round(n[12], 9));
+        }
+
+        private static void ComputeTransformError(JArray actual, double[] expectedNative, out double posErr, out double rotErr)
+        {
+            posErr = double.NaN;
+            rotErr = double.NaN;
+            if (actual == null || actual.Count < 12 || expectedNative == null || expectedNative.Length < 12) return;
+            double[] expMcp = {
+                expectedNative[0], expectedNative[3], expectedNative[6],
+                expectedNative[1], expectedNative[4], expectedNative[7],
+                expectedNative[2], expectedNative[5], expectedNative[8],
+                expectedNative[9], expectedNative[10], expectedNative[11],
+            };
+            rotErr = 0.0;
+            for (int i = 0; i < 9; i++)
+            {
+                double d = Math.Abs(actual[i].Value<double>() - expMcp[i]);
+                if (d > rotErr) rotErr = d;
+            }
+            double dx = actual[9].Value<double>() - expMcp[9];
+            double dy = actual[10].Value<double>() - expMcp[10];
+            double dz = actual[11].Value<double>() - expMcp[11];
+            posErr = Math.Sqrt(dx * dx + dy * dy + dz * dz);
+        }
+
         public ExecutionResponse SetComponentTransform(ToolRequest request)
         {
             if (_guard.IsDuplicate(request.OperationId)) return _guard.GetDuplicate(request.OperationId);
@@ -687,36 +720,115 @@ namespace SolidworksExecution.Services
             try
             {
                 var p = request.Params as JObject;
-                string name = p?.Value<string>("component_name");
-                if (string.IsNullOrWhiteSpace(name))
-                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                        "MISSING_PARAMETER", "component_name is required (the occurrence Name2).");
-                string error;
-                var expected = NativeTransform(p?.Value<string>("transform_json"), 0, 0, 0, out error);
-                if (expected == null)
-                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                        "INVALID_PARAMETER", error, stage: "validate_inputs", requiredCount: 1);
+                bool doRebuild = p?.Value<bool?>("rebuild") ?? true;
+                string batchJson = p?.Value<string>("transforms_json");
+                var items = new List<Tuple<string, double[]>>();
+                if (!string.IsNullOrWhiteSpace(batchJson))
+                {
+                    JArray batchArr;
+                    try { batchArr = JArray.Parse(batchJson); }
+                    catch (Exception ex)
+                    {
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "INVALID_PARAMETER", "transforms_json must be a valid JSON array: " + ex.Message,
+                            stage: "validate_inputs");
+                    }
+                    if (batchArr.Count == 0)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "INVALID_PARAMETER", "transforms_json must be non-empty.", stage: "validate_inputs");
+                    foreach (var tok in batchArr)
+                    {
+                        var obj = tok as JObject;
+                        string cn = obj?.Value<string>("component_name");
+                        if (string.IsNullOrWhiteSpace(cn))
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "INVALID_PARAMETER", "Each transforms_json entry requires component_name.", stage: "validate_inputs");
+                        string tfRaw = obj["transform_json"]?.Type == JTokenType.String
+                            ? obj.Value<string>("transform_json")
+                            : obj["transform"]?.ToString(Formatting.None);
+                        string tfErr;
+                        var nat = NativeTransform(tfRaw, 0, 0, 0, out tfErr);
+                        if (nat == null)
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "INVALID_PARAMETER", $"'{cn}': {tfErr}", stage: "validate_inputs");
+                        items.Add(Tuple.Create(cn, nat));
+                    }
+                }
+                else
+                {
+                    string name = p?.Value<string>("component_name");
+                    if (string.IsNullOrWhiteSpace(name))
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "MISSING_PARAMETER", "component_name (or transforms_json batch) is required.");
+                    string error;
+                    var expected = NativeTransform(p?.Value<string>("transform_json"), 0, 0, 0, out error);
+                    if (expected == null)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "INVALID_PARAMETER", error, stage: "validate_inputs", requiredCount: 1);
+                    items.Add(Tuple.Create(name, expected));
+                }
+
                 var modelDoc = _solidWorks.IActiveDoc2 as IModelDoc2;
                 var asm = modelDoc as IAssemblyDoc;
-                var comp = asm != null ? FindComponentByName(asm, name) : null;
-                if (comp == null)
+                if (asm == null)
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                        "COMPONENT_NOT_FOUND", $"No top-level component named '{name}'.", stage: "resolve_component");
+                        "WRONG_DOCUMENT_TYPE", "set_component_transform requires an active ASSEMBLY document.");
                 var math = _solidWorks.IGetMathUtility();
-                var transform = math.CreateTransform(expected) as MathTransform;
-                if (transform == null)
-                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                        "TRANSFORM_FAILED", "CreateTransform rejected the converted 16-double array.",
-                        stage: "set_transform");
-                comp.Transform2 = transform;
-                modelDoc.ForceRebuild3(true);
-                var actual = TransformJson(comp);
-                if (!TransformMatches(actual, expected))
-                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                        "TRANSFORM_READBACK_MISMATCH", $"Component '{comp.Name2}' did not retain the requested transform.",
-                        stage: "readback", selectedCount: 0, requiredCount: 1);
-                return ComponentWriteResponse(request, modelDoc,
-                    new List<string> { comp.Name2, "transform=" + actual.ToString(Formatting.None) }, 1);
+                var resolved = new List<Tuple<IComponent2, double[], bool>>();
+                foreach (var it in items)
+                {
+                    var comp = FindComponentByName(asm, it.Item1);
+                    if (comp == null)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "COMPONENT_NOT_FOUND", $"No top-level component named '{it.Item1}'.",
+                            stage: "resolve_component", selectedCount: resolved.Count, requiredCount: items.Count);
+                    bool wasFloating = false;
+                    try { wasFloating = !comp.IsFixed(); } catch { }
+                    resolved.Add(Tuple.Create(comp, it.Item2, wasFloating));
+                }
+
+                foreach (var entry in resolved)
+                {
+                    var transform = math.CreateTransform(entry.Item2) as MathTransform;
+                    if (transform == null)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "TRANSFORM_FAILED", $"CreateTransform rejected the 16-double array for '{entry.Item1.Name2}'.",
+                            stage: "set_transform", selectedCount: 1, requiredCount: items.Count);
+                    entry.Item1.Transform2 = transform;
+                }
+                if (doRebuild)
+                    modelDoc.ForceRebuild3(true);
+
+                var features = new List<string>();
+                for (int i = 0; i < resolved.Count; i++)
+                {
+                    var comp = resolved[i].Item1;
+                    var expNat = resolved[i].Item2;
+                    bool wasFloating = resolved[i].Item3;
+                    var actual = TransformJson(comp);
+                    if (!TransformMatches(actual, expNat))
+                    {
+                        double posErr, rotErr;
+                        ComputeTransformError(actual, expNat, out posErr, out rotErr);
+                        string code = (wasFloating && doRebuild) ? "POSE_REVERTED_BY_SOLVER" : "TRANSFORM_READBACK_MISMATCH";
+                        string reqStr = McpTransformFromNative(expNat).ToString(Formatting.None);
+                        string actStr = actual != null ? actual.ToString(Formatting.None) : "null";
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            code,
+                            $"Component '{comp.Name2}' did not retain the requested transform (was_floating={wasFloating}, rebuild={doRebuild}, position_err_m={posErr:G6}, rotation_err={rotErr:G6}, requested={reqStr}, readback={actStr}).",
+                            stage: "readback", selectedCount: resolved.Count, requiredCount: resolved.Count);
+                    }
+                    if (resolved.Count == 1)
+                    {
+                        features.Add(comp.Name2);
+                        features.Add("transform=" + actual.ToString(Formatting.None));
+                    }
+                    else
+                    {
+                        features.Add($"{comp.Name2}:transform=" + actual.ToString(Formatting.None));
+                    }
+                }
+                return ComponentWriteResponse(request, modelDoc, features, resolved.Count);
             }
             catch (COMException ex)
             {
@@ -742,29 +854,90 @@ namespace SolidworksExecution.Services
             try
             {
                 var p = request.Params as JObject;
-                string name = p?.Value<string>("component_name");
-                bool? fixedState = p?.Value<bool?>("fixed");
-                if (string.IsNullOrWhiteSpace(name) || !fixedState.HasValue)
-                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                        "MISSING_PARAMETER", "component_name and boolean fixed are required.");
+                bool doRebuild = p?.Value<bool?>("rebuild") ?? true;
+                string batchJson = p?.Value<string>("components_json");
+                var items = new List<Tuple<string, bool>>();
+                if (!string.IsNullOrWhiteSpace(batchJson))
+                {
+                    JArray batchArr;
+                    try { batchArr = JArray.Parse(batchJson); }
+                    catch (Exception ex)
+                    {
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "INVALID_PARAMETER", "components_json must be a valid JSON array: " + ex.Message,
+                            stage: "validate_inputs");
+                    }
+                    if (batchArr.Count == 0)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "INVALID_PARAMETER", "components_json must be non-empty.", stage: "validate_inputs");
+                    foreach (var tok in batchArr)
+                    {
+                        var obj = tok as JObject;
+                        string cn = obj?.Value<string>("component_name");
+                        bool? fx = obj?.Value<bool?>("fixed");
+                        if (string.IsNullOrWhiteSpace(cn) || !fx.HasValue)
+                            return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                                "INVALID_PARAMETER", "Each components_json entry requires component_name and boolean fixed.",
+                                stage: "validate_inputs");
+                        items.Add(Tuple.Create(cn, fx.Value));
+                    }
+                }
+                else
+                {
+                    string name = p?.Value<string>("component_name");
+                    bool? fixedState = p?.Value<bool?>("fixed");
+                    if (string.IsNullOrWhiteSpace(name) || !fixedState.HasValue)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "MISSING_PARAMETER", "component_name and boolean fixed (or components_json batch) are required.");
+                    items.Add(Tuple.Create(name, fixedState.Value));
+                }
+
                 var modelDoc = _solidWorks.IActiveDoc2 as IModelDoc2;
                 var asm = modelDoc as IAssemblyDoc;
-                var comp = asm != null ? FindComponentByName(asm, name) : null;
-                if (comp == null)
+                if (asm == null)
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                        "COMPONENT_NOT_FOUND", $"No top-level component named '{name}'.", stage: "resolve_component");
-                string stateError = ApplyFixedState(modelDoc, asm, comp, fixedState.Value);
-                if (stateError != null)
-                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                        "FIXED_STATE_FAILED", stateError, stage: "set_fixed", selectedCount: 0, requiredCount: 1);
-                modelDoc.EditRebuild3();
-                if (comp.IsFixed() != fixedState.Value)
-                    return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
-                        "FIXED_STATE_READBACK_MISMATCH",
-                        $"Component '{comp.Name2}' fixed={comp.IsFixed()}, expected={fixedState.Value}.",
-                        stage: "readback", selectedCount: 0, requiredCount: 1);
-                return ComponentWriteResponse(request, modelDoc,
-                    new List<string> { comp.Name2, $"fixed={comp.IsFixed()}" }, 1);
+                        "WRONG_DOCUMENT_TYPE", "set_component_fixed requires an active ASSEMBLY document.");
+                var resolved = new List<Tuple<IComponent2, bool>>();
+                foreach (var it in items)
+                {
+                    var comp = FindComponentByName(asm, it.Item1);
+                    if (comp == null)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "COMPONENT_NOT_FOUND", $"No top-level component named '{it.Item1}'.",
+                            stage: "resolve_component", selectedCount: resolved.Count, requiredCount: items.Count);
+                    resolved.Add(Tuple.Create(comp, it.Item2));
+                }
+                foreach (var entry in resolved)
+                {
+                    string stateError = ApplyFixedState(modelDoc, asm, entry.Item1, entry.Item2);
+                    if (stateError != null)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "FIXED_STATE_FAILED", stateError, stage: "set_fixed", selectedCount: 1, requiredCount: resolved.Count);
+                }
+                if (doRebuild)
+                    modelDoc.EditRebuild3();
+
+                var features = new List<string>();
+                foreach (var entry in resolved)
+                {
+                    var comp = entry.Item1;
+                    bool expected = entry.Item2;
+                    if (comp.IsFixed() != expected)
+                        return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
+                            "FIXED_STATE_READBACK_MISMATCH",
+                            $"Component '{comp.Name2}' fixed={comp.IsFixed()}, expected={expected}.",
+                            stage: "readback", selectedCount: resolved.Count, requiredCount: resolved.Count);
+                    if (resolved.Count == 1)
+                    {
+                        features.Add(comp.Name2);
+                        features.Add($"fixed={comp.IsFixed()}");
+                    }
+                    else
+                    {
+                        features.Add($"{comp.Name2}:fixed={comp.IsFixed()}");
+                    }
+                }
+                return ComponentWriteResponse(request, modelDoc, features, resolved.Count);
             }
             catch (COMException ex)
             {

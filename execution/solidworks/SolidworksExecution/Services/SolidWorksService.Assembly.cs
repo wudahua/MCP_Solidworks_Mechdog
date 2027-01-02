@@ -495,6 +495,96 @@ namespace SolidworksExecution.Services
         // per entity: owning component (null = the assembly's own datum), geometry KIND, and
         // EntityParams (location + direction + radii, assembly space) as the geometric anchor.
         // Read-only: plain FeatureData reads, no AccessSelections needed.
+        private JObject ReadAssemblyFeatures(IModelDoc2 modelDoc)
+        {
+            var root = new JObject();
+            var arr = new JArray();
+            var belts = new JArray();
+            int idx = 0;
+            var feat = modelDoc.FirstFeature() as IFeature;
+            int guard = 0;
+            while (feat != null && guard++ < 5000)
+            {
+                string fName = "";
+                string fType = "";
+                try { fName = feat.Name ?? ""; } catch { }
+                try { fType = feat.GetTypeName2() ?? ""; } catch { }
+                var fj = new JObject
+                {
+                    ["i"] = idx++,
+                    ["name"] = fName,
+                    ["type"] = fType,
+                };
+                try { fj["suppressed"] = feat.IsSuppressed(); } catch { }
+                try
+                {
+                    bool isWarn = false;
+                    int ecode = feat.GetErrorCode2(out isWarn);
+                    if (ecode != 0)
+                    {
+                        fj["error_code"] = ecode;
+                        fj["is_warning"] = isWarn;
+                    }
+                }
+                catch { }
+                if (fType.IndexOf("Belt", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    try
+                    {
+                        var bd = feat.GetDefinition() as IBeltChainFeatureData;
+                        if (bd != null)
+                        {
+                            var bj = new JObject { ["name"] = fName, ["type"] = fType };
+                            try { bj["belt_length"] = Math.Round(bd.BeltLength, 9); } catch { }
+                            try { bj["use_belt_thickness"] = bd.UseBeltThickness; } catch { }
+                            try { bj["belt_thickness"] = Math.Round(bd.BeltThickness, 9); } catch { }
+                            try { bj["engage_belt"] = bd.EngageBelt; } catch { }
+                            try { bj["driving_length"] = bd.DrivingLength; } catch { }
+                            try { bj["create_belt_part"] = bd.CreateBeltPart; } catch { }
+                            try
+                            {
+                                var flips = bd.FlipSides as bool[];
+                                if (flips != null) bj["flip_sides"] = new JArray(flips);
+                            }
+                            catch { }
+                            try
+                            {
+                                var pObjs = bd.PulleyComponents as object[];
+                                if (pObjs != null)
+                                {
+                                    bj["pulley_count"] = pObjs.Length;
+                                    var pNames = new JArray();
+                                    foreach (var po in pObjs)
+                                    {
+                                        string pn = "";
+                                        try
+                                        {
+                                            if (po is IComponent2 pc) pn = pc.Name2 ?? "";
+                                            else if (po is IEntity ent && ent.GetComponent() is IComponent2 ec) pn = ec.Name2 ?? "";
+                                        }
+                                        catch { }
+                                        pNames.Add(pn);
+                                    }
+                                    bj["pulleys"] = pNames;
+                                }
+                            }
+                            catch { }
+                            fj["belt_chain"] = bj;
+                            belts.Add(bj);
+                        }
+                    }
+                    catch { }
+                }
+                arr.Add(fj);
+                feat = feat.GetNextFeature() as IFeature;
+            }
+            root["feature_count"] = arr.Count;
+            root["belt_chain_count"] = belts.Count;
+            root["features"] = arr;
+            if (belts.Count > 0) root["belt_chains"] = belts;
+            return root;
+        }
+
         private JObject ReadMates(IModelDoc2 modelDoc)
         {
             var root = new JObject();
@@ -516,6 +606,7 @@ namespace SolidworksExecution.Services
                             var mj = new JObject();
                             mj["i"] = idx++;
                             mj["name"] = sub.Name;
+                            mj["mate_group"] = feat.Name;
                             int mtype = -1;
                             try { mtype = mate.Type; } catch { }
                             mj["type"] = MateTypeName(mtype);
@@ -534,15 +625,28 @@ namespace SolidworksExecution.Services
                             try
                             {
                                 string rawAlign = MateAlignName(mate.Alignment);
+                                mj["raw_alignment"] = rawAlign;
                                 if (mtype == 11) // swMateWIDTH (Centered): normalize alignment to 'closest'
                                 {
                                     mj["alignment"] = "closest";
                                     mj["width_option"] = 0;
-                                    if (rawAlign != "closest") mj["raw_alignment"] = rawAlign;
                                 }
                                 else
                                 {
                                     mj["alignment"] = rawAlign;
+                                }
+                            }
+                            catch { }
+                            try { mj["flipped"] = mate.Flipped; } catch { }
+                            try { mj["suppressed"] = sub.IsSuppressed(); } catch { }
+                            try
+                            {
+                                bool isWarn = false;
+                                int ecode = sub.GetErrorCode2(out isWarn);
+                                if (ecode != 0)
+                                {
+                                    mj["error_code"] = ecode;
+                                    mj["is_warning"] = isWarn;
                                 }
                             }
                             catch { }
@@ -1132,6 +1236,10 @@ namespace SolidworksExecution.Services
                         matesObj["mates"] = sliced;
                     }
                     results.Add(matesObj.ToString(Newtonsoft.Json.Formatting.None));
+                }
+                else if (analysisType == "features")
+                {
+                    results.Add(ReadAssemblyFeatures(modelDoc).ToString(Newtonsoft.Json.Formatting.None));
                 }
                 else if (analysisType == "faces" || analysisType == "edges")
                 {

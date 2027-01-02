@@ -324,6 +324,10 @@ COMMANDS: list[tuple[str, list[str]]] = [
         "v0366_v146_package_verify_and_dof_audit",
         [str(ROOT / "adapters/claude/tests/test_v0366_v146_package_verify_and_dof_audit.py")],
     ),
+    (
+        "v0367_feedback_fixes",
+        [str(ROOT / "adapters/claude/tests/test_v0367_feedback_fixes.py")],
+    ),
 ]
 
 

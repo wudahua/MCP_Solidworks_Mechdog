@@ -265,9 +265,10 @@ def _compute_assembly_pose_check(
         "status": "matched" if matched else ("unavailable" if total_with_tf == 0 else "mismatched"),
         "checked": checked,
         "total": total_with_tf,
+        "mismatch_count": len(mismatches),
         "max_translation_err_m": round(max_trans_err, 9),
         "max_rotation_err": round(max_rot_err, 9),
-        "mismatches": mismatches[:5],
+        "mismatches": mismatches[:20],
     }
 
 
@@ -483,7 +484,7 @@ def open_new_assembly(template_path: str = "", close_previous: bool = False) -> 
 # ---------------------------------------------------------------------------
 @mcp.tool(structured_output=False)
 def analyze_assembly(
-    analysis_type: Literal["components", "components_flat", "mates", "faces", "edges", "geometry"],
+    analysis_type: Literal["components", "components_flat", "mates", "faces", "edges", "geometry", "features"],
     component: str = "",
     document: str = "",
     include_children: bool = False,
@@ -658,22 +659,52 @@ def create_component_pattern(
 
 
 @mcp.tool(structured_output=False)
-def set_component_transform(component_name: str, transform_json: str) -> str:
-    """Write an EXISTING component occurrence's Transform2, force rebuild and read it back.
-    component_name: exact Name2 from analyze_assembly(components).
+def set_component_transform(
+    component_name: str = "",
+    transform_json: str = "",
+    rebuild: bool = True,
+    transforms_json: str = "",
+) -> str:
+    """Write existing component occurrence Transform2(s), optionally rebuild and read back.
+    component_name: exact Name2 from analyze_assembly(components) (omit when using transforms_json).
     transform_json: JSON STRING of EXACTLY 13 numbers — row-major 3x3 rotation + translation
         xyz (METERS) + scale, exactly analyze_assembly's transform layout. Native 16-double
-        ArrayData is NOT accepted; conversion is explicit and tested. Bumps state_version."""
-    return _call("set_component_transform", {
-        "component_name": component_name, "transform_json": transform_json})
+        ArrayData is NOT accepted; conversion is explicit and tested.
+    transforms_json (optional): batch JSON array of {"component_name": "...", "transform": [13 floats]}
+        (writes all transforms first, then rebuilds once if rebuild=True).
+    rebuild (default True): set False to defer ForceRebuild3 during multi-step pose recovery.
+    When a floating component is pulled back by the mate solver during rebuild, returns
+    POSE_REVERTED_BY_SOLVER with requested/readback/position_err_m/rotation_err/was_floating.
+    Bumps state_version."""
+    params: dict[str, Any] = {"rebuild": rebuild}
+    if transforms_json:
+        params["transforms_json"] = transforms_json
+    else:
+        params["component_name"] = component_name
+        params["transform_json"] = transform_json
+    return _call("set_component_transform", params)
 
 
 @mcp.tool(structured_output=False)
-def set_component_fixed(component_name: str, fixed: bool) -> str:
-    """Set an EXISTING component occurrence fixed/floating, rebuild and verify IsFixed().
-    component_name: exact Name2 from analyze_assembly(components). Use this to override the
-    first component SolidWorks auto-fixed, without reinserting it. Bumps state_version."""
-    return _call("set_component_fixed", {"component_name": component_name, "fixed": fixed})
+def set_component_fixed(
+    component_name: str = "",
+    fixed: bool = True,
+    rebuild: bool = True,
+    components_json: str = "",
+) -> str:
+    """Set existing component occurrence(s) fixed/floating, optionally rebuild and verify IsFixed().
+    component_name: exact Name2 from analyze_assembly(components) (omit when using components_json).
+    components_json (optional): batch JSON array of {"component_name": "...", "fixed": true|false}
+        (applies all flags first, then rebuilds once if rebuild=True).
+    rebuild (default True): set False to defer EditRebuild3 during multi-step pose recovery.
+    Bumps state_version."""
+    params: dict[str, Any] = {"rebuild": rebuild}
+    if components_json:
+        params["components_json"] = components_json
+    else:
+        params["component_name"] = component_name
+        params["fixed"] = fixed
+    return _call("set_component_fixed", params)
 
 
 # ---------------------------------------------------------------------------
@@ -5318,7 +5349,12 @@ def _build_assembly_ir_from_recipe(
             "mate_type": mtype,
             "sides": sides,
         }
-        if mate.get("alignment"):
+        # SW-M1: analyze_assembly(mates).alignment on coincident/concentric is a readback sign
+        # convention and can flip pre-placed assemblies to another solver branch when fed verbatim
+        # into AddMate5; default to 'closest' for coincident/concentric auto-IR.
+        if mtype in ("coincident", "concentric"):
+            mnode["alignment"] = "closest"
+        elif mate.get("alignment"):
             mnode["alignment"] = str(mate["alignment"])
         if mate.get("value") is not None:
             mnode["value"] = float(mate["value"])
@@ -8126,6 +8162,13 @@ def _run_graph(graph_obj, fresh_document, *, close_previous: bool = False,
                         if isinstance(act_comps, list):
                             pose_chk = _compute_assembly_pose_check(graph_obj, comp_name_map, act_comps)
                             summary += " | pose_check=" + json.dumps(pose_chk, ensure_ascii=False, separators=(",", ":"))
+                            if pose_chk.get("status") == "mismatched":
+                                summary += (
+                                    f" | WARNING=POSE_CHECK_MISMATCH("
+                                    f"mismatched={pose_chk.get('mismatch_count', len(pose_chk.get('mismatches') or []))}/{pose_chk.get('total', 0)},"
+                                    f"max_trans_m={pose_chk.get('max_translation_err_m', 0)},"
+                                    f"max_rot={pose_chk.get('max_rotation_err', 0)})"
+                                )
                 except Exception:  # noqa: BLE001
                     pass
     _res_err = getattr(result, "error", None)

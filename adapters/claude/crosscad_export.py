@@ -51,6 +51,10 @@ _STRIP_ROOT_VENDOR_KEYS = (
     "notes",
     "compensate_flipped_face_normal",
     "use_ir_normal",
+    "ignored_sketches",
+    "skipped_suppressed_features",
+    "skipped_dead_reference_features",
+    "_params",
 )
 
 _FALLBACK_PROFILES: dict[str, set[str]] = {
@@ -1690,7 +1694,12 @@ def tighten_ir_to_profile(
                 if anc is not None:
                     node["ref"]["face"] = anc
 
-        # Filter 180-deg G1 smooth seams & dedup propagate_tangent chains on fillet nodes
+        # Filter 180-deg G1 smooth seams & dedup propagate_tangent chains on fillet nodes;
+        # relocate SW-specific keep_features on fillet/chamfer into declared extensions.solidworks.
+        if ntype in ("fillet", "chamfer") and "keep_features" in node:
+            kf_val = node.pop("keep_features")
+            node.setdefault("extensions", {}).setdefault("solidworks", {})["keep_features"] = kf_val
+            warnings.append(f"relocated SW-specific '{ntype}.keep_features' into extensions.solidworks on node '{nid}'.")
         if ntype == "fillet":
             _clean_fillet_edges_for_export(node, edges_by_i, warnings)
 
