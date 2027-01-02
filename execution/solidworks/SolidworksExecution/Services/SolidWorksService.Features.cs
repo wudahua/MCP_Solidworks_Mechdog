@@ -2106,6 +2106,15 @@ namespace SolidworksExecution.Services
                         }
                         catch { }
                     }
+                    if (featureType == "sweep")
+                    {
+                        double swTwAng = p?.Value<double?>("twist_angle") ?? 0.0;
+                        string swTwCtrl = (p?.Value<string>("twist_ctrl") ?? "").Trim();
+                        if (string.IsNullOrEmpty(swTwCtrl) && Math.Abs(swTwAng) < 1e-12)
+                        {
+                            cutBboxDiag += " [SWEEP_PROFILE_OFF_PATH] Sweep without twist_ctrl/twist_angle returned null; if the profile is offset from a straight path (e.g. helical spring), pass explicit twist_ctrl/twist_angle or ensure the profile pierces/intersects the path.";
+                        }
+                    }
                     return BuildFailed(request.OperationId, _guard.GetCurrentStateVersion(),
                         "EXTRUSION_FAILED",
                         $"Feature creation returned null for feature_type '{featureType}' (profile_sketch='{activeProfileSketchName ?? "<none>"}'). Check the profile is valid and direction hits material. " +

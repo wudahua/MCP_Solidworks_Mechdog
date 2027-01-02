@@ -2403,6 +2403,10 @@ def analyze_model(
     rollback_budget_s: Annotated[float, Field(ge=0.0, le=120.0, description="Optional rollback/AccessSelections time budget in seconds for features mode (0 = default 25s cutoff)")] = 0.0,
 ) -> str:
     """Analyze the active SolidWorks PART or ASSEMBLY document (read-only, does NOT change state).
+    Return format (strict standard JSON envelope on COMPLETED; errors raise ToolError):
+        {"status":"COMPLETED","analysis_type":"...","state_version":<int>,"document":"...","sketch":<str|null>,"data":<dict|list>}
+        Optional fields when present: result_geometry, verified (false only), and on feature_map timeout:
+        partial=true and next_offset.
     analysis_type='mass_properties': returns volume, surface_area, center of gravity (cx, cy, cz), mass,
         density, moments/products of inertia (Ixx..Iyz, inertia_frame=center_of_mass_aligned),
         inertia_product_sign=solidworks_engineering (+∫xy dm), and standard physics/ISO tensor off-diagonals
@@ -5212,16 +5216,87 @@ def _build_assembly_ir_from_recipe(
         return None
 
     omitted_mates: list[dict] = []
+    belt_pairs: list[tuple[str, list[dict]]] = []
     mate_list = (mates or {}).get("mates") if isinstance(mates, dict) else None
+
+    def _build_side_from_ent(ent: dict) -> tuple[bool, dict | None]:
+        rc_name = ent.get("component")
+        prms = ent.get("params")
+        if rc_name is None:
+            anc: dict = {"kind": str(ent.get("kind") or "datum_plane")}
+            if isinstance(prms, list) and len(prms) >= 3:
+                anc["near"] = [float(prms[0]), float(prms[1]), float(prms[2])]
+            has_unit_dir = False
+            if isinstance(prms, list) and len(prms) >= 6:
+                dvec = [float(prms[3]), float(prms[4]), float(prms[5])]
+                dlen = math.sqrt(sum(c * c for c in dvec))
+                if dlen > 1e-12:
+                    anc["dir"] = [round(c / dlen, 9) for c in dvec]
+                    has_unit_dir = True
+            if ent.get("is_datum_plane") is True:
+                anc["kind"] = "datum_plane"
+                if has_unit_dir:
+                    anc["origin_anchor_verified"] = True
+            return True, {"component": None, "anchor": anc}
+        rc_str = str(rc_name)
+        cid = comp_id_by_name.get(rc_str)
+        if not cid:
+            return False, None
+        tf = comp_tf_by_name.get(rc_str)
+        ekind = str(ent.get("kind") or "plane").lower()
+        anc = {"kind": ekind}
+        has_unit_dir = False
+        if isinstance(prms, list) and len(prms) >= 6:
+            dvec = _inv_row_major_transform(tf, prms[3:6], is_dir=True) if tf else [float(prms[3]), float(prms[4]), float(prms[5])]
+            dlen = math.sqrt(sum(c * c for c in dvec))
+            if dlen > 1e-12:
+                anc["dir"] = [round(c / dlen, 9) for c in dvec]
+                has_unit_dir = True
+        has_pos_radius = False
+        if ekind in ("cylinder", "circle", "cone") and isinstance(prms, list) and len(prms) >= 7 and float(prms[6]) > 0.0:
+            anc["radius"] = float(prms[6])
+            has_pos_radius = True
+        if isinstance(prms, list) and len(prms) >= 3:
+            local_near = _inv_row_major_transform(tf, prms[:3], is_dir=False) if tf else [float(prms[0]), float(prms[1]), float(prms[2])]
+            anc["near"] = local_near
+            if math.sqrt(sum(c * c for c in local_near)) < 1e-9:
+                if ent.get("is_datum_plane") is True:
+                    anc["kind"] = "datum_plane"
+                    if has_unit_dir:
+                        anc["origin_anchor_verified"] = True
+                elif ekind in ("cylinder", "circle", "cone") and has_unit_dir and has_pos_radius and (
+                    ent.get("origin_geom_verified") is True or ekind == "circle"
+                ):
+                    anc["origin_anchor_verified"] = True
+                elif ekind == "plane" and has_unit_dir and (
+                    ent.get("face_origin_verified") is True
+                    or ent.get("params_source") in ("face_closest_point", "face_closest_point_off_origin")
+                ):
+                    anc["origin_anchor_verified"] = True
+        return True, {"component": cid, "anchor": anc}
+
     for midx, mate in enumerate(mate_list or [], start=1):
         if not isinstance(mate, dict):
             continue
         mname = str(mate.get("name") or f"mate_{midx}")
         mtype = str(mate.get("type") or "").strip().lower()
         if str(mate.get("derived_from") or "").strip().lower() == "belt":
-            omitted_mates.append({"name": mname, "type": mtype, "reason": "derived_from_belt"})
+            bsides: list[dict] = []
+            belt_ok = True
+            for ent in mate.get("entities") or []:
+                if not isinstance(ent, dict):
+                    continue
+                ok_s, side_obj = _build_side_from_ent(ent)
+                if not ok_s or side_obj is None or side_obj.get("component") is None:
+                    belt_ok = False
+                    break
+                bsides.append(side_obj)
+            if belt_ok and len(bsides) >= 2:
+                belt_pairs.append((mname, bsides[:2]))
+            else:
+                omitted_mates.append({"name": mname, "type": mtype, "reason": "derived_from_belt"})
             continue
-        if not mtype or mtype in ("unknown", "limit_distance", "limit_angle", "cam", "path", "rack_pinion", "slot"):
+        if not mtype or mtype in ("unknown", "limit_distance", "limit_angle", "cam", "path", "rack_pinion", "slot", "lock_to_sketch"):
             omitted_mates.append({"name": mname, "type": mtype, "reason": "unsupported_mate_type"})
             continue
         sides: list[dict] = []
@@ -5229,52 +5304,11 @@ def _build_assembly_ir_from_recipe(
         for ent in mate.get("entities") or []:
             if not isinstance(ent, dict):
                 continue
-            rc_name = ent.get("component")
-            if rc_name is None:
-                # Assembly-level datum plane/axis reference
-                prms = ent.get("params")
-                anc: dict = {"kind": str(ent.get("kind") or "datum_plane")}
-                if isinstance(prms, list) and len(prms) >= 3:
-                    anc["near"] = [float(prms[0]), float(prms[1]), float(prms[2])]
-                has_unit_dir = False
-                if isinstance(prms, list) and len(prms) >= 6:
-                    dvec = [float(prms[3]), float(prms[4]), float(prms[5])]
-                    dlen = math.sqrt(sum(c * c for c in dvec))
-                    if dlen > 1e-12:
-                        anc["dir"] = [round(c / dlen, 9) for c in dvec]
-                        has_unit_dir = True
-                if ent.get("is_datum_plane") is True:
-                    anc["kind"] = "datum_plane"
-                    if has_unit_dir:
-                        anc["origin_anchor_verified"] = True
-                sides.append({"component": None, "anchor": anc})
-                continue
-            rc_str = str(rc_name)
-            cid = comp_id_by_name.get(rc_str)
-            if not cid:
+            ok_s, side_obj = _build_side_from_ent(ent)
+            if not ok_s or side_obj is None:
                 bad_side = True
                 break
-            tf = comp_tf_by_name.get(rc_str)
-            prms = ent.get("params")
-            ekind = str(ent.get("kind") or "plane").lower()
-            anc = {"kind": ekind}
-            has_unit_dir = False
-            if isinstance(prms, list) and len(prms) >= 6:
-                dvec = _inv_row_major_transform(tf, prms[3:6], is_dir=True) if tf else [float(prms[3]), float(prms[4]), float(prms[5])]
-                dlen = math.sqrt(sum(c * c for c in dvec))
-                if dlen > 1e-12:
-                    anc["dir"] = [round(c / dlen, 9) for c in dvec]
-                    has_unit_dir = True
-            if isinstance(prms, list) and len(prms) >= 3:
-                local_near = _inv_row_major_transform(tf, prms[:3], is_dir=False) if tf else [float(prms[0]), float(prms[1]), float(prms[2])]
-                anc["near"] = local_near
-                if ent.get("is_datum_plane") is True and math.sqrt(sum(c * c for c in local_near)) < 1e-9:
-                    anc["kind"] = "datum_plane"
-                    if has_unit_dir:
-                        anc["origin_anchor_verified"] = True
-            if ekind in ("cylinder", "circle", "cone") and isinstance(prms, list) and len(prms) >= 7 and float(prms[6]) > 0.0:
-                anc["radius"] = float(prms[6])
-            sides.append({"component": cid, "anchor": anc})
+            sides.append(side_obj)
         if bad_side or len(sides) < 2:
             omitted_mates.append({"name": mname, "type": mtype, "reason": "unresolvable_mate_sides"})
             continue
@@ -5289,6 +5323,23 @@ def _build_assembly_ir_from_recipe(
         if mate.get("value") is not None:
             mnode["value"] = float(mate["value"])
         nodes.append(mnode)
+
+    # Assemble consecutive derived_from="belt" mate pairs into Layer-0 belt_chain nodes (P6 / M1).
+    chains: list[list[dict]] = []
+    for _mname, pair in belt_pairs:
+        p0, p1 = pair[0], pair[1]
+        if chains and chains[-1][-1].get("component") == p0.get("component"):
+            chains[-1].append(p1)
+        else:
+            chains.append([p0, p1])
+    for bc_idx, pulleys in enumerate(chains, start=1):
+        if len(pulleys) >= 2:
+            nodes.append({
+                "id": f"bc{bc_idx}",
+                "type": "belt_chain",
+                "pulleys": pulleys,
+                "engage_belt": True,
+            })
 
     graph = {
         "schema_version": "0.8.0-mechdog-draft",

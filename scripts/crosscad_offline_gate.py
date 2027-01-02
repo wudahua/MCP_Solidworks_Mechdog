@@ -316,6 +316,10 @@ COMMANDS: list[tuple[str, list[str]]] = [
         "v0364_tracked_skateboard_fixes",
         [str(ROOT / "adapters/claude/tests/test_v0364_tracked_skateboard_fixes.py")],
     ),
+    (
+        "v0365_json_compat_and_p6_m2_fixes",
+        [str(ROOT / "adapters/claude/tests/test_v0365_json_compat_and_p6_m2_fixes.py")],
+    ),
 ]
 
 

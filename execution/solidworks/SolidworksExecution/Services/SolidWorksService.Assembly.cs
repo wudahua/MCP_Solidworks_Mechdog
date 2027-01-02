@@ -632,15 +632,83 @@ namespace SolidworksExecution.Services
                                                         }
                                                         if (matched)
                                                         {
+                                                            double[] compOrigin = new[] { 0.0, 0.0, 0.0 };
+                                                            double[] compTd = null;
+                                                            if (rc != null && rc.Transform2 != null)
+                                                            {
+                                                                try
+                                                                {
+                                                                    compTd = rc.Transform2.ArrayData as double[];
+                                                                    if (compTd != null && compTd.Length >= 13)
+                                                                        compOrigin = new[] { compTd[9], compTd[10], compTd[11] };
+                                                                }
+                                                                catch { }
+                                                            }
+                                                            Func<double[], double> distToCompOrig = (double[] pt) =>
+                                                                Math.Sqrt((pt[0] - compOrigin[0]) * (pt[0] - compOrigin[0])
+                                                                    + (pt[1] - compOrigin[1]) * (pt[1] - compOrigin[1])
+                                                                    + (pt[2] - compOrigin[2]) * (pt[2] - compOrigin[2]));
+                                                            string srcTag = "face_closest_point";
+                                                            if (kindStr == "plane" && distToCompOrig(cand) < 1e-6)
+                                                            {
+                                                                double dxB = fBox[3] - fBox[0], dyB = fBox[4] - fBox[1], dzB = fBox[5] - fBox[2];
+                                                                double[][] probes = new[]
+                                                                {
+                                                                    new[] { mx + 0.25 * dxB, my, mz },
+                                                                    new[] { mx - 0.25 * dxB, my, mz },
+                                                                    new[] { mx, my + 0.25 * dyB, mz },
+                                                                    new[] { mx, my - 0.25 * dyB, mz },
+                                                                    new[] { mx, my, mz + 0.25 * dzB },
+                                                                    new[] { mx, my, mz - 0.25 * dzB },
+                                                                    new[] { mx + 0.25 * dxB, my + 0.25 * dyB, mz },
+                                                                    new[] { mx - 0.25 * dxB, my - 0.25 * dyB, mz },
+                                                                };
+                                                                bool foundOffOrigin = false;
+                                                                foreach (var pr in probes)
+                                                                {
+                                                                    var cp2 = mFace.GetClosestPointOn(pr[0], pr[1], pr[2]) as double[];
+                                                                    if (cp2 == null || cp2.Length < 3) continue;
+                                                                    double[] c2 = new[] { cp2[0], cp2[1], cp2[2] };
+                                                                    bool m2 = fitsMate(c2);
+                                                                    if (!m2 && compTd != null && compTd.Length >= 13)
+                                                                    {
+                                                                        double sc2 = compTd[12] != 0.0 ? compTd[12] : 1.0;
+                                                                        c2 = new[]
+                                                                        {
+                                                                            sc2 * (compTd[0] * cp2[0] + compTd[3] * cp2[1] + compTd[6] * cp2[2]) + compTd[9],
+                                                                            sc2 * (compTd[1] * cp2[0] + compTd[4] * cp2[1] + compTd[7] * cp2[2]) + compTd[10],
+                                                                            sc2 * (compTd[2] * cp2[0] + compTd[5] * cp2[1] + compTd[8] * cp2[2]) + compTd[11],
+                                                                        };
+                                                                        m2 = fitsMate(c2);
+                                                                    }
+                                                                    if (m2 && distToCompOrig(c2) > 1e-5)
+                                                                    {
+                                                                        cand = c2;
+                                                                        srcTag = "face_closest_point_off_origin";
+                                                                        foundOffOrigin = true;
+                                                                        break;
+                                                                    }
+                                                                }
+                                                                if (!foundOffOrigin)
+                                                                    ej["face_origin_verified"] = true;
+                                                            }
                                                             prms[0] = cand[0];
                                                             prms[1] = cand[1];
                                                             prms[2] = cand[2];
-                                                            ej["params_source"] = "face_closest_point";
+                                                            ej["params_source"] = srcTag;
                                                         }
                                                     }
                                                 }
                                             }
                                             catch { }
+                                        }
+                                        if ((refObj is IEdge || (refObj is IFace2 && kindStr == "cylinder"))
+                                            && (kindStr == "circle" || kindStr == "cylinder" || kindStr == "cone")
+                                            && prms.Length >= 7 && prms[6] > 0.0)
+                                        {
+                                            double dLen2 = prms[3] * prms[3] + prms[4] * prms[4] + prms[5] * prms[5];
+                                            if (dLen2 > 1e-12)
+                                                ej["origin_geom_verified"] = true;
                                         }
                                         var pa = new JArray();
                                         foreach (var v in prms) pa.Add(Math.Round(v, 9));

@@ -327,7 +327,8 @@ class TestV0364TrackedSkateboardFixes(unittest.TestCase):
             / "SolidWorksService.Assembly.cs"
         ).read_text(encoding="utf-8")
         self.assertIn('ej["is_datum_plane"] = true;', asm_src)
-        self.assertIn('ej["params_source"] = "face_closest_point";', asm_src)
+        self.assertIn('string srcTag = "face_closest_point";', asm_src)
+        self.assertIn('ej["params_source"] = srcTag;', asm_src)
 
         def fake_call_raw(tool, params):
             if tool == "analyze_assembly" and params.get("analysis_type") == "components":
@@ -404,12 +405,12 @@ class TestV0364TrackedSkateboardFixes(unittest.TestCase):
             self.assertIsInstance(art["ir"], dict)
             self.assertEqual(art["ir"]["status"], "unverified")
             g = art["ir"]["graph"]
-            self.assertEqual([n["type"] for n in g["nodes"]], ["component", "component", "mate"])
+            self.assertEqual([n["type"] for n in g["nodes"]], ["component", "component", "mate", "belt_chain"])
             mate = g["nodes"][2]
             self.assertEqual(mate["sides"][0]["anchor"]["kind"], "datum_plane")
             self.assertTrue(mate["sides"][0]["anchor"]["origin_anchor_verified"])
             self.assertEqual(mate["sides"][1]["anchor"]["near"], [0.02, 0.01, 0.0])
-            self.assertEqual(art["ir"]["omitted_mates"], [{"name": "BeltGear1", "type": "gear", "reason": "derived_from_belt"}])
+            self.assertEqual(art["ir"]["omitted_mates"], [])
 
     def test_p7_ref_axis_readback_and_resolution(self):
         analyze_src = (

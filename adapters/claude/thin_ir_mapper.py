@@ -648,6 +648,8 @@ def map_thin_graph(
                 node = _move_copy_body_node(feature, feature.get("move_copy_body") or {}, feature_name_to_id)
             elif feature_type == "CirPattern" and isinstance(feature.get("instances"), int):
                 node = _circular_pattern_node(feature, feature, feature_name_to_id)
+            elif isinstance(feature.get("curve_pattern"), dict) or feature_type == "CurvePattern":
+                node = _curve_pattern_node(feature, feature.get("curve_pattern") or {}, feature_name_to_id, _ensure_curve_or_sketch_id)
             elif skip_imported_placeholders and feature_type in _IMPORTED_BODY_TYPES:
                 node = {
                     "type": "__PLACEHOLDER_IMPORTED_BODY__",
@@ -880,8 +882,7 @@ def _extrude_node(feature: dict, block: dict) -> dict:
         node["flip_side_to_cut"] = True
     if isinstance(block.get("draft_angle"), (int, float)) and block["draft_angle"] > 0:
         node["draft_angle"] = block["draft_angle"]
-        if block.get("draft_outward") is True:
-            node["draft_outward"] = True
+        node["draft_outward"] = block.get("draft_outward") is True
     if isinstance(block.get("depth2"), (int, float)) and block["depth2"] > 0:
         node["depth2"] = block["depth2"]
     if block.get("merge_result") is False:
@@ -1117,6 +1118,56 @@ def _circular_pattern_node(feature: dict, block: dict, feature_name_to_id: dict[
         node["features"] = mapped_ids
     if block.get("geometry_pattern") is True:
         node["geometry_pattern"] = True
+    return node
+
+
+def _curve_pattern_node(
+    feature: dict,
+    block: dict,
+    feature_name_to_id: dict[str, str],
+    ensure_curve_or_sketch_id,
+) -> dict:
+    """Map CurvePattern (ICurveDrivenPatternFeatureData) -> IR curve_pattern node (M2)."""
+    name = feature.get("name")
+    count = block.get("count") if isinstance(block.get("count"), int) else feature.get("instances")
+    if not isinstance(count, int) or isinstance(count, bool) or count < 2:
+        raise ThinIrMappingError("RESOLVER_GAP", f"{name}: curve_pattern requires integer count >= 2")
+    curve_name = block.get("curve")
+    if not isinstance(curve_name, str) or not curve_name.strip():
+        raise ThinIrMappingError("RESOLVER_GAP", f"{name}: curve_pattern requires driving curve name")
+    curve_id = feature_name_to_id.get(curve_name) or ensure_curve_or_sketch_id(curve_name)
+    if not curve_id:
+        raise ThinIrMappingError("RESOLVER_GAP", f"{name}: curve_pattern curve {curve_name!r} could not be resolved")
+    seed_names = block.get("features")
+    if not isinstance(seed_names, list) or not seed_names:
+        raise ThinIrMappingError("RESOLVER_GAP", f"{name}: curve_pattern requires non-empty features list")
+    mapped_ids = []
+    for sn in seed_names:
+        nid = feature_name_to_id.get(sn)
+        if not nid:
+            raise ThinIrMappingError(
+                "RESOLVER_GAP", f"{name}: curve_pattern seed feature {sn!r} was not mapped to an earlier node")
+        mapped_ids.append(nid)
+    eq = block.get("equal_spacing") is True
+    node: dict[str, Any] = {
+        "type": "curve_pattern",
+        "curve": curve_id,
+        "count": count,
+        "equal_spacing": eq,
+    }
+    spacing = block.get("spacing")
+    if isinstance(spacing, (int, float)) and not isinstance(spacing, bool) and float(spacing) > 0:
+        node["spacing"] = float(spacing)
+    elif not eq:
+        raise ThinIrMappingError("RESOLVER_GAP", f"{name}: curve_pattern with equal_spacing=false requires positive spacing")
+    if len(mapped_ids) == 1:
+        node["feature"] = mapped_ids[0]
+    else:
+        node["features"] = mapped_ids
+    for bkey in ("tangent_to_curve", "align_to_curve", "offset_curve", "flip", "geometry_pattern"):
+        if bkey in block and isinstance(block.get(bkey), bool):
+            if block[bkey] is True:
+                node[bkey] = True
     return node
 
 
@@ -1563,8 +1614,7 @@ def _surface_extrude_node(feature: dict, block: dict) -> dict:
         node["cap_end"] = True
     if isinstance(block.get("draft_angle_deg"), (int, float)) and abs(float(block["draft_angle_deg"])) > 1e-9:
         node["draft_angle_deg"] = float(block["draft_angle_deg"])
-        if block.get("draft_outward") is True:
-            node["draft_outward"] = True
+        node["draft_outward"] = block.get("draft_outward") is True
     dp = block.get("direction_plane")
     if isinstance(dp, str) and dp.strip():
         node["direction_plane"] = _DATUMS.get(dp.strip(), dp.strip())

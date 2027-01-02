@@ -9,7 +9,27 @@ from typing import Any, Dict, Optional
 
 
 def _parse_mass_volume(mass_out: str) -> Optional[float]:
-    m = re.search(r"volume=([0-9eE.+\-]+)", mass_out)
+    if not isinstance(mass_out, str) or not mass_out.strip():
+        return None
+    text = mass_out.strip()
+    if text.startswith("{"):
+        try:
+            obj = json.loads(text)
+        except Exception:
+            obj = None
+        if isinstance(obj, dict):
+            candidates = []
+            if isinstance(obj.get("data"), dict):
+                candidates.append(obj["data"].get("volume"))
+            candidates.append(obj.get("volume"))
+            if isinstance(obj.get("result_geometry"), dict):
+                candidates.append(obj["result_geometry"].get("volume"))
+            for val in candidates:
+                if isinstance(val, (int, float)) and not isinstance(val, bool):
+                    fv = float(val)
+                    if fv == fv and abs(fv) != float("inf"):
+                        return fv
+    m = re.search(r"volume=([0-9eE.+\-]+)", text)
     return float(m.group(1)) if m else None
 
 

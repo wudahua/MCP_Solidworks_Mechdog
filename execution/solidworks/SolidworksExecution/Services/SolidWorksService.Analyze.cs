@@ -1321,7 +1321,8 @@ namespace SolidworksExecution.Services
             bool hasFilter = typeFilter != null && typeFilter.Count > 0;
 
             // Count solid + sheet bodies cheaply (<5ms) to auto-engage rollback protection on large surfacing parts.
-            int totalBodies = 0;
+            int solidBodies = 0;
+            int sheetBodies = 0;
             try
             {
                 var pd = modelDoc as IPartDoc;
@@ -1329,14 +1330,16 @@ namespace SolidworksExecution.Services
                 {
                     var sb = pd.GetBodies2((int)swBodyType_e.swSolidBody, true) as object[];
                     var sh = pd.GetBodies2((int)swBodyType_e.swSheetBody, true) as object[];
-                    totalBodies = (sb?.Length ?? 0) + (sh?.Length ?? 0);
+                    solidBodies = sb?.Length ?? 0;
+                    sheetBodies = sh?.Length ?? 0;
                 }
             }
             catch { }
+            int totalBodies = solidBodies + sheetBodies;
 
             bool prevSkip = _skipAccessSelections;
             bool prevDefer = _deferTrimRollbackRestore;
-            bool rollbackSkipped = lightweight || totalBodies >= 25;
+            bool rollbackSkipped = lightweight || sheetBodies >= 25 || totalBodies >= 100;
             _skipAccessSelections = rollbackSkipped;
             _deferTrimRollbackRestore = hasFilter && !rollbackSkipped;
             _trimRollbackActive = false;
@@ -1657,7 +1660,8 @@ namespace SolidworksExecution.Services
                         foreach (var po in parents)
                         {
                             var pf = po as IFeature;
-                            if (pf != null && pf.GetTypeName2() == "ProfileFeature")
+                            var ptn = pf?.GetTypeName2();
+                            if (pf != null && (ptn == "ProfileFeature" || ptn == "BeltProfileFeature"))
                             {
                                 foundSketch = pf.Name;
                                 break;
@@ -1670,7 +1674,8 @@ namespace SolidworksExecution.Services
                         int sguard = 0;
                         while (sf != null && sguard++ < 50)
                         {
-                            if (sf.GetTypeName2() == "ProfileFeature")
+                            var stn = sf.GetTypeName2();
+                            if (stn == "ProfileFeature" || stn == "BeltProfileFeature")
                             {
                                 foundSketch = sf.Name;
                                 break;
@@ -5356,9 +5361,14 @@ namespace SolidworksExecution.Services
         {
             dihedralDeg = 0.0;
             if (ed == null || midPt == null || midPt.Length < 3) return false;
+            if (double.IsNaN(midPt[0]) || double.IsInfinity(midPt[0])
+                || double.IsNaN(midPt[1]) || double.IsInfinity(midPt[1])
+                || double.IsNaN(midPt[2]) || double.IsInfinity(midPt[2]))
+                return false;
             try
             {
-                var adj = ed.GetTwoAdjacentFaces2() as object[];
+                object[] adj = null;
+                try { adj = ed.GetTwoAdjacentFaces2() as object[]; } catch { return false; }
                 if (adj == null || adj.Length < 2) return false;
                 var f0 = adj[0] as IFace2;
                 var f1 = adj[1] as IFace2;
@@ -5368,17 +5378,28 @@ namespace SolidworksExecution.Services
                 {
                     p0 = Marshal.GetIUnknownForObject(f0);
                     p1 = Marshal.GetIUnknownForObject(f1);
-                    if (p0 == p1) return false;
+                    if (p0 == IntPtr.Zero || p1 == IntPtr.Zero || p0 == p1) return false;
                 }
-                catch { }
+                catch { return false; }
                 finally
                 {
-                    if (p0 != IntPtr.Zero) Marshal.Release(p0);
-                    if (p1 != IntPtr.Zero) Marshal.Release(p1);
+                    if (p0 != IntPtr.Zero) try { Marshal.Release(p0); } catch { }
+                    if (p1 != IntPtr.Zero) try { Marshal.Release(p1); } catch { }
                 }
+                try
+                {
+                    if (f0.IGetSurface() == null || f1.IGetSurface() == null) return false;
+                }
+                catch { return false; }
                 var n0 = FaceNormalAtPoint(f0, midPt[0], midPt[1], midPt[2]);
                 var n1 = FaceNormalAtPoint(f1, midPt[0], midPt[1], midPt[2]);
-                if (n0 == null || n1 == null) return false;
+                if (n0 == null || n1 == null || n0.Length < 3 || n1.Length < 3) return false;
+                for (int k = 0; k < 3; k++)
+                {
+                    if (double.IsNaN(n0[k]) || double.IsInfinity(n0[k])
+                        || double.IsNaN(n1[k]) || double.IsInfinity(n1[k]))
+                        return false;
+                }
                 double dot = Math.Max(-1.0, Math.Min(1.0, n0[0] * n1[0] + n0[1] * n1[1] + n0[2] * n1[2]));
                 dihedralDeg = 180.0 - Math.Acos(dot) * (180.0 / Math.PI);
                 return dot >= 0.9994;
@@ -6305,7 +6326,7 @@ namespace SolidworksExecution.Services
                         if (ed2.GetDraftWhileExtruding(true))
                         {
                             ej["draft_angle"] = R6(ed2.GetDraftAngle(true));
-                            if (ed2.GetDraftOutward(true)) ej["draft_outward"] = true;
+                            ej["draft_outward"] = ed2.GetDraftOutward(true);
                         }
                     }
                     catch { }

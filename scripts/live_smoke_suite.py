@@ -30,6 +30,20 @@ import server
 
 
 def _parse_json_feature(resp_text: str) -> dict:
+    text = resp_text.strip()
+    if text.startswith("{"):
+        try:
+            obj = json.loads(text)
+        except Exception:
+            obj = None
+        if isinstance(obj, dict):
+            if obj.get("status") == "COMPLETED" and "data" in obj:
+                data = obj.get("data")
+                if isinstance(data, dict):
+                    return data
+                if isinstance(data, list) and len(data) == 1 and isinstance(data[0], dict):
+                    return data[0]
+            return obj
     m = re.search(r"features=(\[.*?\])(?:\s*\||$)", resp_text, re.S)
     if m:
         arr = ast.literal_eval(m.group(1))
@@ -39,6 +53,17 @@ def _parse_json_feature(resp_text: str) -> dict:
 
 
 def _parse_volume(mp_text: str) -> float:
+    text = mp_text.strip()
+    if text.startswith("{"):
+        try:
+            obj = json.loads(text)
+        except Exception:
+            obj = None
+        if isinstance(obj, dict):
+            data = obj.get("data") if isinstance(obj.get("data"), dict) else obj
+            val = data.get("volume")
+            if isinstance(val, (int, float)) and not isinstance(val, bool):
+                return float(val)
     m = re.search(r"volume=([0-9eE.+-]+)", mp_text)
     if not m:
         raise AssertionError(f"Could not parse volume from: {mp_text}")
@@ -56,9 +81,10 @@ def t1_split_body() -> dict:
         tool_names=json.dumps(["Right Plane"]),
         consume_cut_bodies=False,
     )
-    geom = server.analyze_model("geometry")
-    assert "bodies=2" in geom, f"Expected bodies=2, got: {geom}"
-    return {"result": r[:160], "geometry": geom[:160]}
+    geom_raw = server.analyze_model("geometry")
+    geom = _parse_json_feature(geom_raw)
+    assert int(geom.get("bodies", 0)) == 2 or "bodies=2" in geom_raw, f"Expected bodies=2, got: {geom_raw}"
+    return {"result": r[:160], "geometry": geom_raw[:160]}
 
 
 def t2_convert_to_sheet_metal() -> dict:
@@ -659,11 +685,9 @@ def t17_tilted_plane_conic_boundary_surface() -> dict:
         nf_m = re.search(r"node_features=(\{[^\n|]+\})", out)
         assert nf_m, out
         nf = json.loads(nf_m.group(1))
-        sk2_raw = server.analyze_model("sketch", name=nf["n2"])
-        sk2 = json.JSONDecoder().raw_decode(sk2_raw, sk2_raw.index("{"))[0]
+        sk2 = _parse_json_feature(server.analyze_model("sketch", name=nf["n2"]))
         assert sk2.get("plane", {}).get("support_kind") == "ref_plane", sk2.get("plane")
-        bodies_raw = server.analyze_model("bodies")
-        bodies = json.JSONDecoder().raw_decode(bodies_raw, bodies_raw.index("{"))[0]
+        bodies = _parse_json_feature(server.analyze_model("bodies"))
         sheet_bodies = bodies.get("surface_bodies") or []
         assert len(sheet_bodies) == 1, bodies
         return {"support_kind": "ref_plane", "sheet_bodies": len(sheet_bodies), "boundary_feat": nf["n3"]}
@@ -709,8 +733,7 @@ def t18_circular_surface_sweep_and_extend_edge_anchor() -> dict:
         out = server.submit_feature_graph(json.dumps(g), fresh_document=True, close_previous=True, discard_on_failure=True)
         assert "COMPLETED | IR built 4/4" in out, out
         doc_title = server._call_raw("list_documents", {})["cadState"]["activeDocument"]
-        bodies_raw = server.analyze_model("bodies")
-        bodies = json.JSONDecoder().raw_decode(bodies_raw, bodies_raw.index("{"))[0]
+        bodies = _parse_json_feature(server.analyze_model("bodies"))
         sheet_bodies = bodies.get("surface_bodies") or []
         assert len(sheet_bodies) == 2, bodies
         return {"nodes_built": 4, "sheet_bodies": len(sheet_bodies)}
@@ -770,8 +793,7 @@ def t19_intersection_split_delete_face_and_chained_knit() -> dict:
         out = server.submit_feature_graph(json.dumps(g), fresh_document=True, close_previous=True, discard_on_failure=True)
         assert "COMPLETED | IR built 13/13" in out, out
         doc_title = server._call_raw("list_documents", {})["cadState"]["activeDocument"]
-        bodies_raw = server.analyze_model("bodies")
-        bodies = json.JSONDecoder().raw_decode(bodies_raw, bodies_raw.index("{"))[0]
+        bodies = _parse_json_feature(server.analyze_model("bodies"))
         sheet_bodies = bodies.get("surface_bodies") or []
         assert len(sheet_bodies) == 1, bodies
         assert sheet_bodies[0].get("face_count") == 3, sheet_bodies[0]
@@ -823,8 +845,7 @@ def t20_native_trim_surface_polarity_keep_and_remove() -> dict:
             assert ("剪裁" in trim_feat or "Trim" in trim_feat) and ("删除面" not in trim_feat and "DeleteFace" not in trim_feat), (
                 f"Expected native trim feature for mode={mode}, got {trim_feat!r}"
             )
-            bodies_raw = server.analyze_model("bodies")
-            bodies = json.JSONDecoder().raw_decode(bodies_raw, bodies_raw.index("{"))[0]
+            bodies = _parse_json_feature(server.analyze_model("bodies"))
             sheet_bodies = bodies.get("surface_bodies") or []
             assert len(sheet_bodies) == 1, bodies
             area = float(sheet_bodies[0]["area"])
@@ -867,12 +888,9 @@ def t21_hybrid_solid_sheet_index_parity_and_offset() -> dict:
         out = server.submit_feature_graph(json.dumps(g), fresh_document=True, close_previous=True, discard_on_failure=True)
         assert "COMPLETED | IR built 5/5" in out, out
         doc_title = server._call_raw("list_documents", {})["cadState"]["activeDocument"]
-        faces_raw = server.analyze_model("faces")
-        faces = json.JSONDecoder().raw_decode(faces_raw, faces_raw.index("{"))[0].get("faces") or []
-        edges_raw = server.analyze_model("edges")
-        edges = json.JSONDecoder().raw_decode(edges_raw, edges_raw.index("{"))[0].get("edges") or []
-        bodies_raw = server.analyze_model("bodies")
-        bodies = json.JSONDecoder().raw_decode(bodies_raw, bodies_raw.index("{"))[0]
+        faces = _parse_json_feature(server.analyze_model("faces")).get("faces") or []
+        edges = _parse_json_feature(server.analyze_model("edges")).get("edges") or []
+        bodies = _parse_json_feature(server.analyze_model("bodies"))
         solids = bodies.get("bodies") or []
         sheets = bodies.get("surface_bodies") or []
         assert len(faces) == 8, f"Expected 8 faces (6 solid + 2 sheet), got {len(faces)}"
@@ -925,8 +943,7 @@ def t22_move_copy_rot_deg_and_mirror_sheet_body() -> dict:
         out = server.submit_feature_graph(json.dumps(g), fresh_document=True, close_previous=True, discard_on_failure=True)
         assert "COMPLETED | IR built 6/6" in out, out
         doc_title = server._call_raw("list_documents", {})["cadState"]["activeDocument"]
-        bodies_raw = server.analyze_model("bodies")
-        bodies = json.JSONDecoder().raw_decode(bodies_raw, bodies_raw.index("{"))[0]
+        bodies = _parse_json_feature(server.analyze_model("bodies"))
         solids = bodies.get("bodies") or []
         sheets = bodies.get("surface_bodies") or []
         assert len(solids) == 4, f"Expected 4 solid bodies, got {len(solids)}: {solids}"
