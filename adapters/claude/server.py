@@ -5253,8 +5253,15 @@ def _build_assembly_ir_from_recipe(
     def _build_side_from_ent(ent: dict) -> tuple[bool, dict | None]:
         rc_name = ent.get("component")
         prms = ent.get("params")
+        raw_ap = ent.get("axis_point")
+        has_raw_ap = (
+            isinstance(raw_ap, list)
+            and len(raw_ap) >= 3
+            and all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v)) for v in raw_ap[:3])
+        )
         if rc_name is None:
-            anc: dict = {"kind": str(ent.get("kind") or "datum_plane")}
+            ekind0 = str(ent.get("kind") or "datum_plane").lower()
+            anc: dict = {"kind": ekind0}
             if isinstance(prms, list) and len(prms) >= 3:
                 anc["near"] = [float(prms[0]), float(prms[1]), float(prms[2])]
             has_unit_dir = False
@@ -5264,6 +5271,8 @@ def _build_assembly_ir_from_recipe(
                 if dlen > 1e-12:
                     anc["dir"] = [round(c / dlen, 9) for c in dvec]
                     has_unit_dir = True
+            if has_raw_ap and ekind0 in ("cylinder", "cone"):
+                anc["axis_point"] = [round(float(raw_ap[0]), 9), round(float(raw_ap[1]), 9), round(float(raw_ap[2]), 9)]
             if ent.get("is_datum_plane") is True:
                 anc["kind"] = "datum_plane"
                 if has_unit_dir:
@@ -5283,6 +5292,13 @@ def _build_assembly_ir_from_recipe(
             if dlen > 1e-12:
                 anc["dir"] = [round(c / dlen, 9) for c in dvec]
                 has_unit_dir = True
+        if has_raw_ap and ekind in ("cylinder", "cone"):
+            local_ap = (
+                _inv_row_major_transform(tf, [float(raw_ap[0]), float(raw_ap[1]), float(raw_ap[2])], is_dir=False)
+                if tf
+                else [float(raw_ap[0]), float(raw_ap[1]), float(raw_ap[2])]
+            )
+            anc["axis_point"] = [round(float(c), 9) for c in local_ap]
         has_pos_radius = False
         if ekind in ("cylinder", "circle", "cone") and isinstance(prms, list) and len(prms) >= 7 and float(prms[6]) > 0.0:
             anc["radius"] = float(prms[6])

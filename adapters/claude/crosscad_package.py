@@ -392,6 +392,9 @@ def export_crosscad_package(
     gen_ver = (generator_version or "").strip() or _read_repo_version()
     use_tightener = bool(strict_profile or profile in ("1.1", "1.2", "1.3", "1.4"))
     skipped_parts: list[dict[str, Any]] = []
+    skipped_part_keys_cf: set[str] = set()
+    exported_part_keys_cf: set[str] = set()
+    exported_asm_keys_cf: set[str] = set()
     skipped_assemblies: list[dict[str, Any]] = []
     exported_part_irs: dict[str, dict[str, Any]] = {}
     all_pkg_gaps: list[dict[str, Any]] = []
@@ -437,6 +440,8 @@ def export_crosscad_package(
             if not exp["ok"]:
                 compat_parts[pkey] = {
                     "status": "SKIPPED_INVALID",
+                    "l0_rebuildable": True,
+                    "skip_reason": "profile_gap",
                     "gaps": exp["gaps"],
                     "errors": exp["errors"],
                     "warnings": exp["warnings"],
@@ -446,6 +451,11 @@ def export_crosscad_package(
                 for err_msg in exp["errors"]:
                     all_pkg_gaps.append({"scope": pkey, "code": "SKIPPED_INVALID_ERROR", "message": str(err_msg)})
                 skipped_parts.append({"part_key": pkey, "source_name": src_name, "gaps": exp["gaps"], "errors": exp["errors"]})
+                _src_base = os.path.basename(src_name)
+                _src_stem = os.path.splitext(_src_base)[0]
+                for _alias in (pkey, _src_base, _src_stem, sanitize_part_key(src_name)):
+                    if _alias:
+                        skipped_part_keys_cf.add(_alias.casefold())
                 continue
             ir_graph = exp["ir"]
             omitted_for_part = list(exp.get("omitted_nodes") or [])
@@ -482,6 +492,7 @@ def export_crosscad_package(
                 all_pkg_gaps.append({"scope": pkey, **gap_entry})
         compat_parts[pkey] = p_compat
         exported_part_irs[pkey] = ir_graph
+        exported_part_keys_cf.add(pkey.casefold())
         ir_sha_lf = _sha256_lf_file(ir_abs)
         bl_sha_lf = _sha256_lf_file(bl_abs)
         if not part_records:
@@ -549,6 +560,128 @@ def export_crosscad_package(
                     # Subassembly part_key references are intentionally left untouched (not leaf parts).
                     src["part_key"] = known_pk
                     src["path"] = f"parts/{known_pk}.ir.json"
+
+        # v0.36.8 (R1): Never emit an assembly containing dangling component references to skipped/missing parts.
+        pruned_components: list[dict[str, Any]] = []
+        pruned_mates: list[dict[str, Any]] = []
+        dangling_comps: list[tuple[str, str]] = []
+        has_parts_input = bool(parts)
+        for node in ir_graph.get("nodes") or []:
+            if not (isinstance(node, dict) and node.get("type") == "component"):
+                continue
+            src = node.get("source")
+            if not isinstance(src, dict):
+                continue
+            target_pk = str(src.get("part_key") or "").strip().casefold()
+            src_path = str(src.get("path") or "").replace("\\", "/")
+            is_missing = False
+            if target_pk and target_pk in skipped_part_keys_cf:
+                is_missing = True
+            elif has_parts_input and (src_path.startswith("parts/") or target_pk):
+                if target_pk not in exported_part_keys_cf and target_pk not in exported_asm_keys_cf:
+                    is_missing = True
+            if is_missing:
+                dangling_comps.append((str(node.get("id") or ""), str(src.get("part_key") or src_path)))
+
+        if dangling_comps:
+            missing_pks = sorted({pk for _cid, pk in dangling_comps if pk})
+            if not allow_partial:
+                gap_list = [{
+                    "code": "PACKAGE_COMPONENT_REF_BROKEN",
+                    "node_id": cid,
+                    "part_key": pk,
+                    "message": f"Component '{cid}' references missing/skipped part '{pk}'.",
+                } for cid, pk in dangling_comps]
+                err_msg = f"Assembly '{src_name}' references missing/skipped part(s): {', '.join(missing_pks)}."
+                compat_asms[akey] = {
+                    "status": "SKIPPED_INVALID",
+                    "gaps": gap_list,
+                    "errors": [err_msg],
+                    "warnings": [],
+                }
+                for g in gap_list:
+                    all_pkg_gaps.append({"scope": akey, **g})
+                all_pkg_gaps.append({"scope": akey, "code": "SKIPPED_INVALID_ERROR", "message": err_msg})
+                skipped_assemblies.append({
+                    "asm_key": akey,
+                    "source_name": src_name,
+                    "gaps": gap_list,
+                    "errors": [err_msg],
+                })
+                continue
+
+            dangling_ids = {cid for cid, _pk in dangling_comps if cid}
+            kept_asm_nodes: list[dict[str, Any]] = []
+            for node in ir_graph.get("nodes") or []:
+                if not isinstance(node, dict):
+                    continue
+                ntype = node.get("type")
+                nid = str(node.get("id") or "")
+                if ntype == "component" and nid in dangling_ids:
+                    src = node.get("source") if isinstance(node.get("source"), dict) else {}
+                    pruned_components.append({
+                        "id": nid,
+                        "part_key": str(src.get("part_key") or src.get("path") or ""),
+                        "reason": "missing_part_ir",
+                    })
+                    continue
+                if ntype == "mate":
+                    ref_cids: set[str] = set()
+                    if isinstance(node.get("sides"), list):
+                        for s in node["sides"]:
+                            if isinstance(s, dict) and s.get("component") is not None:
+                                ref_cids.add(str(s["component"]))
+                    for side_key in ("a", "b"):
+                        side = node.get(side_key)
+                        if isinstance(side, dict) and side.get("component") is not None:
+                            ref_cids.add(str(side["component"]))
+                    if ref_cids & dangling_ids:
+                        pruned_mates.append({
+                            "id": nid,
+                            "type": str(node.get("mate_type") or "mate"),
+                            "reason": "references_pruned_component",
+                        })
+                        continue
+                if ntype == "belt_chain" or isinstance(node.get("pulleys"), list):
+                    pulleys = node.get("pulleys") or []
+                    pulley_cids = {
+                        str(pul["component"]) for pul in pulleys
+                        if isinstance(pul, dict) and pul.get("component") is not None
+                    }
+                    if pulley_cids & dangling_ids:
+                        pruned_mates.append({
+                            "id": nid,
+                            "type": str(ntype or "belt_chain"),
+                            "reason": "references_pruned_component",
+                        })
+                        continue
+                kept_asm_nodes.append(node)
+            ir_graph["nodes"] = kept_asm_nodes
+            remaining_comps = sum(1 for n in kept_asm_nodes if isinstance(n, dict) and n.get("type") == "component")
+            if remaining_comps == 0:
+                gap_list = [{
+                    "code": "EMPTY_ASSEMBLY_AFTER_PRUNE",
+                    "node_id": akey,
+                    "message": f"Assembly '{src_name}' has 0 remaining components after pruning dangling refs ({', '.join(missing_pks)}).",
+                }]
+                err_msg = gap_list[0]["message"]
+                compat_asms[akey] = {
+                    "status": "SKIPPED_INVALID",
+                    "pruned_components": pruned_components,
+                    "pruned_mates": pruned_mates,
+                    "gaps": gap_list,
+                    "errors": [err_msg],
+                    "warnings": [],
+                }
+                for g in gap_list:
+                    all_pkg_gaps.append({"scope": akey, **g})
+                skipped_assemblies.append({
+                    "asm_key": akey,
+                    "source_name": src_name,
+                    "gaps": gap_list,
+                    "errors": [err_msg],
+                })
+                continue
 
         verified_origin = _verify_assembly_origin_anchors(ir_graph, exported_part_irs)
         omitted_for_asm: list[dict[str, Any]] = []
@@ -618,8 +751,32 @@ def export_crosscad_package(
                                 "type": str(rm.get("type") or "gear").strip().lower(),
                                 "reason": "derived_from_belt",
                             })
-        if omitted_for_asm or omitted_mates_art:
+        if omitted_for_asm or omitted_mates_art or pruned_components or pruned_mates:
             asm_compat["partial"] = True
+        if pruned_components:
+            asm_compat["pruned_components"] = pruned_components
+            for pc in pruned_components:
+                gap_entry = {
+                    "code": "PRUNED_DANGLING_COMPONENT",
+                    "node_id": str(pc.get("id") or ""),
+                    "part_key": str(pc.get("part_key") or ""),
+                    "reason": str(pc.get("reason") or "missing_part_ir"),
+                    "omitted": True,
+                }
+                asm_compat["gaps"].append(gap_entry)
+                all_pkg_gaps.append({"scope": akey, **gap_entry})
+        if pruned_mates:
+            asm_compat["pruned_mates"] = pruned_mates
+            for pm in pruned_mates:
+                gap_entry = {
+                    "code": "PRUNED_DANGLING_MATE",
+                    "node_id": str(pm.get("id") or ""),
+                    "type": str(pm.get("type") or "mate"),
+                    "reason": str(pm.get("reason") or "references_pruned_component"),
+                    "omitted": True,
+                }
+                asm_compat["gaps"].append(gap_entry)
+                all_pkg_gaps.append({"scope": akey, **gap_entry})
         if omitted_for_asm:
             asm_compat["omitted_nodes"] = omitted_for_asm
             asm_compat["tier_counts"]["GAP-v1"] = asm_compat["tier_counts"].get("GAP-v1", 0) + len(omitted_for_asm)
@@ -647,6 +804,7 @@ def export_crosscad_package(
         if verified_origin:
             asm_compat["verified_origin_anchors"] = verified_origin
         compat_asms[akey] = asm_compat
+        exported_asm_keys_cf.add(akey.casefold())
         ir_sha_lf = _sha256_lf_file(ir_abs)
         bl_sha_lf = _sha256_lf_file(bl_abs)
         asm_records.append({

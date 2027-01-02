@@ -1,7 +1,7 @@
 # MCP_Solidworks_Mechdog v1.0 契约冻结清单
 
-> 基线版本：`v0.36.7`（2027-01-02，面向 `v1.0.0` 正式冻结）  
-> 权威校验源：`execution/solidworks/contracts/tool-schemas.json`、`adapters/claude/server.py`、`compiler/solidworks/pycompiler/ir_schema.py`（受 `test_schema_contract.py` 与 79 项离线门禁 + CrossCAD-IR L1 `58/58` 强制守护）
+> 基线版本：`v0.36.8`（2027-01-02，面向 `v1.0.0` 正式冻结）  
+> 权威校验源：`execution/solidworks/contracts/tool-schemas.json`、`adapters/claude/server.py`、`compiler/solidworks/pycompiler/ir_schema.py`（受 `test_schema_contract.py` 与 80 项离线门禁 + CrossCAD-IR L1 `58/58` 强制守护）
 
 ---
 

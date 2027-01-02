@@ -687,6 +687,17 @@ namespace SolidworksExecution.Services
                                         string kindStr = ej["kind"]?.Value<string>() ?? "";
                                         object refObj = null;
                                         try { refObj = me.Reference; } catch { }
+                                        if ((kindStr == "cylinder" || kindStr == "cone") && prms.Length >= 3)
+                                        {
+                                            // v0.36.8 (R3): Preserve raw IMateEntity2.EntityParams[0..2] (axis point)
+                                            // before GetClosestPointOn replaces prms[0..2] with a surface pick point.
+                                            ej["axis_point"] = new JArray
+                                            {
+                                                Math.Round(prms[0], 9),
+                                                Math.Round(prms[1], 9),
+                                                Math.Round(prms[2], 9),
+                                            };
+                                        }
                                         if (refObj is IRefPlane)
                                         {
                                             ej["is_datum_plane"] = true;

@@ -4255,6 +4255,16 @@ namespace SolidworksExecution.Services
                         try { def.ReleaseSelectionAccess(); } catch { }
                     }
                 }
+                else
+                {
+                    // v0.36.8 (R2): Expose why curve/body_names were omitted without mutating rollback state.
+                    cj["access_selections_ok"] = false;
+                    try
+                    {
+                        if (def.BodyPattern) cj["body_pattern"] = true;
+                    }
+                    catch { }
+                }
                 fj["curve_pattern"] = cj;
             }
             catch { }
