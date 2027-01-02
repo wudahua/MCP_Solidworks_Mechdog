@@ -362,7 +362,7 @@ class TestV0365JsonCompatAndP6M2Fixes(unittest.TestCase):
         feat_src = (
             REPO / "execution" / "solidworks" / "SolidworksExecution" / "Services" / "SolidWorksService.Features.cs"
         ).read_text(encoding="utf-8")
-        self.assertIn('ej["draft_outward"] = ed2.GetDraftOutward(true);', analyze_src)
+        self.assertIn('ej["draft_outward"] = flipSide ? !ed2.GetDraftOutward(true) : ed2.GetDraftOutward(true);', analyze_src)
         self.assertIn("BeltProfileFeature", analyze_src)
         self.assertIn("sheetBodies >= 25 || totalBodies >= 100", analyze_src)
         self.assertIn("f0.IGetSurface() == null || f1.IGetSurface() == null", analyze_src)

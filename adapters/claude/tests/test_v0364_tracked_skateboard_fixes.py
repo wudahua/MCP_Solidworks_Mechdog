@@ -23,7 +23,7 @@ class TestV0364TrackedSkateboardFixes(unittest.TestCase):
     def test_v145_version_and_requirements_locked(self):
         self.assertEqual(crosscad_ir.__version__, "1.4.6")
         req = (REPO / "requirements.txt").read_text(encoding="utf-8")
-        self.assertIn("CrossCAD-IR@v1.4.6", req)
+        self.assertIn("CrossCAD-IR.git@0cb6515bfc054290b5e79dcd9318bb594b6570cf", req)
 
     def test_p1_sketch_cs_keeps_addtodb_true_and_arc_presnap_threshold(self):
         src = (
